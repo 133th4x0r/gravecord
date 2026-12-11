@@ -178,6 +178,12 @@ fn fallback_body_with(message: &Value, text: &dyn Fn(&dc_markdown::Span) -> Stri
         .unwrap_or_default()
 }
 
+/// Whether the gateway event `name` leaves every unread and mention count as it was, so the badge on the taskbar
+/// and the tray icon need no new look: someone's presence, someone typing.
+pub(super) fn event_keeps_counts(name: &str) -> bool {
+    matches!(name, "PRESENCE_UPDATE" | "TYPING_START")
+}
+
 impl Root {
     /// `refresh_notification_badge` at most every `BADGE_EVERY`. It walks every channel of every server, and the client
     /// runs it for each update it gets (a picture, a presence, a typing notice); a refresh asked for inside the interval
@@ -775,6 +781,22 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_presence_or_a_typing_notice_leaves_the_badge_alone() {
+        assert!(event_keeps_counts("PRESENCE_UPDATE"));
+        assert!(event_keeps_counts("TYPING_START"));
+        // Anything that can change what is unread, mentioned or asked of the account counts again.
+        for name in [
+            "MESSAGE_CREATE",
+            "MESSAGE_ACK",
+            "RELATIONSHIP_ADD",
+            "GUILD_DELETE",
+            "READY",
+        ] {
+            assert!(!event_keeps_counts(name), "{name}");
+        }
+    }
     use serde_json::json;
     #[test]
     fn threads_and_posts_are_titled_with_their_parent() {

@@ -1006,6 +1006,8 @@ pub struct Root {
     /// local read marks. `Prepared` remembers the count each step last ran at, so a render that follows no change
     /// does not walk the member list or the feed again.
     data_revision: u64,
+    /// How many of those revisions left every unread count as it was (someone's presence or typing).
+    count_free_revisions: u64,
     /// Gateway events held while the client is in the background, applied together (ackground_updates).
     held_updates: Vec<Update>,
     held_flush_armed: bool,
@@ -1985,6 +1987,7 @@ impl Root {
             batch_seq: 0,
             live_fetch_rev: 0,
             data_revision: 0,
+            count_free_revisions: 0,
             held_updates: Vec::new(),
             held_flush_armed: false,
             prepared: Prepared::default(),
@@ -2794,6 +2797,13 @@ impl Root {
         if crate::latency::enabled() {
             crate::latency::update_applied(stage == Some("msgs_applied"), is_image);
         }
+        // Someone's presence or typing changes no unread count: the badge and the tray stay as they are.
+        let counts_kept = matches!(
+            &update,
+            Update::Dispatch { name, .. } if notifications::event_keeps_counts(name)
+        );
+        #[cfg(feature = "capture")]
+        let counts_kept = counts_kept && !crate::perf::legacy("count_free");
         let applying = std::time::Instant::now();
         self.apply_update(update, cx);
         if let Some(stage) = stage {
@@ -2807,7 +2817,11 @@ impl Root {
         if !is_image {
             self.data_revision += 1;
             // Native indicators must update even while the window is hidden and not rendering.
-            self.refresh_notification_badge_soon(cx);
+            if counts_kept {
+                self.count_free_revisions += 1;
+            } else {
+                self.refresh_notification_badge_soon(cx);
+            }
         }
         self.splash_check();
     }
@@ -18367,7 +18381,10 @@ impl Render for Root {
         self.global_badges_prepare();
         // Not in the pinned client: SteamStatusSync (`plugin_hooks/steam_status_sync.rs`).
         self.steam_status_sync(cx);
-        if changed(&mut self.prepared.badge, self.data_revision) {
+        if changed(
+            &mut self.prepared.badge,
+            self.data_revision.wrapping_sub(self.count_free_revisions),
+        ) {
             self.refresh_notification_badge_soon(cx);
         }
         self.tray_runtime.attach(window);
