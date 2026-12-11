@@ -304,6 +304,7 @@ mod oauth;
 mod oauth_spec;
 mod official_messages;
 mod onboarding_prompts;
+mod open_intent;
 mod overlay;
 mod overlay_chat;
 mod overlay_panel;
@@ -311,6 +312,7 @@ mod overlay_survey;
 mod overlay_video;
 mod overlay_wheel;
 mod overlay_widgets;
+mod page_shelf;
 mod paste;
 #[cfg(feature = "capture")]
 mod perf;
@@ -1108,6 +1110,8 @@ pub struct Root {
     too_long: Option<String>,
     /// Small chat dialogs and chained thread requests (`chat_notices`).
     chat_extra: chat_notices::State,
+    /// The channel the pointer rests on, before it opens (`open_intent`).
+    open_intent: open_intent::OpenIntent,
     focus: FocusHandle,
     /// Focus bookkeeping and keyboard modality (`keyboard`).
     keys: keyboard::State,
@@ -2059,6 +2063,7 @@ impl Root {
             voice_drag: voice_drag::State::default(),
             too_long: None,
             chat_extra: chat_notices::State::default(),
+            open_intent: open_intent::OpenIntent::default(),
             focus: cx.focus_handle(),
             keys: Default::default(),
             images: image_retry::Images::default(),
@@ -3585,6 +3590,11 @@ impl Root {
                 }
                 self.request_images();
                 if Some(channel) == self.channel {
+                    page_shelf::save(
+                        self.stores.current_user.as_ref().map(|me| me.id),
+                        channel,
+                        &page,
+                    );
                     let pictures = self.start_pictures();
                     self.keep_start_pictures(&pictures);
                     start_cache::save_messages(
@@ -9217,7 +9227,24 @@ impl Root {
         let live = self.live_guild_icon(guild, self.avatar_hovered(&hover_key), cx);
         let tile = div()
             .id(SharedString::from(format!("guild-{id}")))
-            .on_hover(self.avatar_hover(hover_key, cx))
+            .on_hover({
+                let avatar_hover = self.avatar_hover(hover_key, cx);
+                let intent = cx.listener(move |this, inside: &bool, _, cx| {
+                    let target = this.guild_open_target(id);
+                    this.hover_channel(target, *inside, cx);
+                });
+                move |inside: &bool, window: &mut gpui::Window, cx: &mut gpui::App| {
+                    avatar_hover(inside, window, cx);
+                    intent(inside, window, cx);
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    let target = this.guild_open_target(id);
+                    this.press_channel(target);
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
@@ -9735,6 +9762,15 @@ impl Root {
                         cx.stop_propagation();
                     }),
                 )
+                // `onMouseDown: preloadChannel` of the text channel row (module 616740 `sC`), and a rest of the
+                // pointer on it (`open_intent`).
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, _| this.press_channel(Some(target))),
+                )
+                .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                    this.hover_channel(Some(target), *inside, cx);
+                }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if voice {
                         // The clicked row keeps its action icons until a press lands elsewhere (`:focus-within`).

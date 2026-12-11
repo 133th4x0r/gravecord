@@ -16,6 +16,7 @@ use tracing::{debug, warn};
 
 pub(crate) mod file_upload;
 mod song_spotlight;
+pub(crate) mod warm_pages;
 
 pub enum Update {
     SpotifyReply {
@@ -515,6 +516,11 @@ pub enum Request {
     /// `Update::Messages`; the view's own `LoadMessages` of that channel before READY is answered by it instead of a
     /// second request (`StartPage`). After READY every load goes to the server again.
     PrefetchMessages {
+        channel: u64,
+    },
+    /// The newest page of a channel about to open, asked for when it is pressed or the pointer rests on it
+    /// (`warm_pages`): the open's `LoadMessages` of that channel takes this answer instead of a second request.
+    WarmMessages {
         channel: u64,
     },
     /// `fetchMessages` for a page `before` or `after` the window, or `around` a message (`jumpToMessage`).
@@ -1645,6 +1651,7 @@ impl Request {
             Request::React { .. } => "React",
             Request::LoadMessages { .. } => "LoadMessages",
             Request::PrefetchMessages { .. } => "PrefetchMessages",
+            Request::WarmMessages { .. } => "WarmMessages",
             Request::FetchMessages { .. } => "FetchMessages",
             Request::Send { .. } => "Send",
             Request::SendLocal { .. } => "SendLocal",
@@ -1702,6 +1709,7 @@ impl Request {
             | Request::PluginProbeUrl { .. }
             | Request::LoadMessages { .. }
             | Request::PrefetchMessages { .. }
+            | Request::WarmMessages { .. }
             | Request::FetchMessages { .. }
             | Request::SoundboardSounds { .. }
             | Request::GuildMembers { .. }
@@ -3352,6 +3360,125 @@ impl StartPage {
     }
 }
 
+/// The request an open sends for a channel's newest page (`GET /channels/{id}/messages?limit=50`) and when it was
+/// sent (Unix milliseconds). An open and a request ahead of it (`warm_pages`) send exactly this.
+pub(crate) async fn newest_page(
+    client: &Client,
+    channel: u64,
+) -> Result<(Value, u64), dc_http::Error> {
+    let started_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default();
+    let route = format!("/channels/{channel}/messages?limit={MESSAGE_PAGE}");
+    client
+        .get_hedged(&route, PAGE_HEDGE_AFTER)
+        .await
+        .map(|page| (page, started_ms))
+}
+
+/// The pages asked for ahead of their channels' opens.
+type SharedWarm = Arc<std::sync::Mutex<warm_pages::WarmPages>>;
+
+/// `Request::WarmMessages`: asks for `channel`'s newest page ahead of its open, unless it is on its way or held. The
+/// answer is held for the open, or delivered at once when the open already waits for it.
+fn warm_ahead(
+    warm: &SharedWarm,
+    client: Arc<Client>,
+    channel: u64,
+    updates: mpsc::UnboundedSender<Update>,
+) {
+    let start = warm
+        .lock()
+        .map(|mut warm| warm.warm(channel, std::time::Instant::now()));
+    let Ok(warm_pages::Warm::Start { seq }) = start else {
+        return;
+    };
+    let shared = warm.clone();
+    let task = tokio::spawn(async move {
+        match newest_page(&client, channel).await {
+            Ok((page, started_ms)) => {
+                let waited = shared.lock().ok().and_then(|mut warm| {
+                    warm.arrived(seq, page, started_ms, std::time::Instant::now())
+                });
+                if let Some(page) = waited {
+                    let _ = updates.send(Update::Messages {
+                        channel,
+                        page,
+                        started_ms,
+                    });
+                } else {
+                    // Held: dropped once `HELD_FOR` has passed, even when nothing is hovered or opened after it.
+                    drop((client, updates));
+                    let expiry = warm_pages::HELD_FOR + std::time::Duration::from_secs(1);
+                    tokio::time::sleep(expiry).await;
+                    if let Ok(mut warm) = shared.lock() {
+                        warm.drop_expired(std::time::Instant::now());
+                    }
+                }
+            }
+            Err(error) => {
+                debug!(
+                    rate_limited = matches!(error, dc_http::Error::RateLimited { .. }),
+                    "a page asked for ahead did not load"
+                );
+                let waited = shared.lock().is_ok_and(|mut warm| {
+                    warm.failed(
+                        seq,
+                        warm_pages::rate_limit_wait(&error),
+                        std::time::Instant::now(),
+                    )
+                });
+                if waited {
+                    load_messages(&client, channel, &updates).await;
+                }
+            }
+        }
+    });
+    if let Ok(mut warm) = warm.lock() {
+        warm.started(seq, task.abort_handle());
+    }
+}
+
+/// `Request::LoadMessages` of `channel` (its open) takes what was asked ahead: waits for the request on its way, or
+/// delivers the held page (and asks again behind one that may miss changes). Returns `false` when nothing was asked
+/// ahead and the load goes on as usual.
+fn claim_ahead(
+    warm: &SharedWarm,
+    client: &Arc<Client>,
+    channel: u64,
+    updates: &mpsc::UnboundedSender<Update>,
+) -> bool {
+    let claim = warm
+        .lock()
+        .map(|mut warm| warm.claim(channel, std::time::Instant::now()))
+        .unwrap_or(warm_pages::Claim::Fetch);
+    match claim {
+        warm_pages::Claim::Fetch => false,
+        warm_pages::Claim::Wait => true,
+        warm_pages::Claim::Deliver { page, started_ms } => {
+            let _ = updates.send(Update::Messages {
+                channel,
+                page,
+                started_ms,
+            });
+            true
+        }
+        warm_pages::Claim::DeliverThenFetch { page, started_ms } => {
+            let _ = updates.send(Update::Messages {
+                channel,
+                page,
+                started_ms,
+            });
+            let (client, updates) = (client.clone(), updates.clone());
+            tokio::spawn(async move {
+                load_messages(&client, channel, &updates).await;
+            });
+            true
+        }
+    }
+}
+
 /// `GET /channels/{id}/messages`, the newest page, delivered as `Update::Messages` (or `MessagesFailed`).
 async fn load_messages(
     client: &Client,
@@ -3359,13 +3486,8 @@ async fn load_messages(
     updates: &mpsc::UnboundedSender<Update>,
 ) -> bool {
     crate::start_trace::mark("msgs_req");
-    let started_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or_default();
-    let route = format!("/channels/{channel}/messages?limit={MESSAGE_PAGE}");
-    match client.get_hedged(&route, PAGE_HEDGE_AFTER).await {
-        Ok(page) => {
+    match newest_page(client, channel).await {
+        Ok((page, started_ms)) => {
             crate::start_trace::mark("msgs_recv");
             let _ = updates.send(Update::Messages {
                 channel,
@@ -3699,6 +3821,8 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
     let forward = updates.clone();
     let gw_client = client.clone();
     let start_page = Arc::new(std::sync::Mutex::new(StartPage::None));
+    let warm: SharedWarm = Arc::new(std::sync::Mutex::new(warm_pages::WarmPages::default()));
+    let gw_warm = warm.clone();
     let in_flight_fetches = InFlightFetches::default();
     let ready_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let saw_ready = ready_seen.clone();
@@ -3724,6 +3848,17 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         _ => {}
                     }
                     let connected = matches!(name.as_str(), "READY" | "RESUMED");
+                    if name == "READY" {
+                        if let Ok(mut warm) = gw_warm.lock() {
+                            warm.all_stale();
+                        }
+                    } else if warm_pages::makes_page_stale(&name)
+                        && let Some(channel) =
+                            data["channel_id"].as_str().and_then(|id| id.parse().ok())
+                        && let Ok(mut warm) = gw_warm.lock()
+                    {
+                        warm.stale(channel);
+                    }
                     if connected {
                         saw_ready.store(true, std::sync::atomic::Ordering::SeqCst);
                         if disconnected && ever_ready {
@@ -3747,6 +3882,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 Event::Reconnecting { delay } => {
                     warn!("gateway reconnecting in {delay:?}");
                     disconnected = true;
+                    if let Ok(mut warm) = gw_warm.lock() {
+                        warm.all_stale();
+                    }
                     GATEWAY_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
                     let _ = forward.send(Update::GatewayConnected(false));
                     let _ = forward.send(Update::GatewayReconnecting {
@@ -3759,6 +3897,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 }
                 Event::Closed { .. } => {
                     disconnected = true;
+                    if let Ok(mut warm) = gw_warm.lock() {
+                        warm.all_stale();
+                    }
                     GATEWAY_STATE.store(2, std::sync::atomic::Ordering::Relaxed);
                     let _ = forward.send(Update::GatewayConnected(false));
                 }
@@ -3794,6 +3935,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 }
             }
             Request::LoadMessages { channel } => {
+                if claim_ahead(&warm, &client, channel, &updates) {
+                    continue;
+                }
                 let ready = ready_seen.load(std::sync::atomic::Ordering::SeqCst);
                 let used = start_page
                     .lock()
@@ -3867,6 +4011,12 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             }
                         }
                     });
+                }
+            }
+            Request::WarmMessages { channel } => {
+                // Before READY the start page (`StartPage`) owns the first loads.
+                if ready_seen.load(std::sync::atomic::Ordering::SeqCst) {
+                    warm_ahead(&warm, client, channel, updates);
                 }
             }
             Request::FetchMessages { spec } => {
@@ -8923,5 +9073,156 @@ mod sheet_tests {
                 .join("/games?game_ids=1", "game-profile-batch:2".to_owned())
                 .is_some()
         );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod warm_page_replay_tests {
+    use super::{SharedWarm, Update, claim_ahead, warm_ahead, warm_pages};
+    use dc_http::Client;
+    use dc_proto::identity::Identity;
+    use dc_proto::secrets::Token;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc;
+
+    /// A server that answers every `GET /channels/<id>/messages?limit=50` with `page` after `delay`, as a recording is
+    /// replayed, and counts the requests (with the paths it saw).
+    pub(crate) async fn serve_page(
+        page: Value,
+        delay: Duration,
+    ) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (counted, seen) = (count.clone(), paths.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (page, counted, seen) = (page.clone(), counted.clone(), seen.clone());
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 4096];
+                    loop {
+                        let mut head = Vec::new();
+                        while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                            match stream.read(&mut buffer).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(read) => head.extend_from_slice(&buffer[..read]),
+                            }
+                        }
+                        let line = String::from_utf8_lossy(&head)
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned();
+                        let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                        if path.contains("/messages") {
+                            counted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        seen.lock().unwrap().push(path);
+                        tokio::time::sleep(delay).await;
+                        let body = page.to_string();
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if stream.write_all(answer.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (origin, count, paths)
+    }
+
+    pub(crate) fn client(origin: &str) -> Arc<Client> {
+        Arc::new(
+            Client::new(Token::new("fixture"), Identity::new())
+                .unwrap()
+                .with_api_base(origin.to_owned()),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_press_and_the_open_after_it_send_one_request() {
+        let page = json!([{"id": "101", "channel_id": "10", "content": "newest"}]);
+        let (origin, count, paths) = serve_page(page.clone(), Duration::from_millis(250)).await;
+        let client = client(&origin);
+        let warm: SharedWarm = Arc::default();
+        let (updates, mut received) = mpsc::unbounded_channel();
+        // The row is pressed: the page is asked for.
+        warm_ahead(&warm, client.clone(), 10, updates.clone());
+        // A second press (or the pointer resting on the row) asks nothing more.
+        warm_ahead(&warm, client.clone(), 10, updates.clone());
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        // The click lands: the open's load waits for the answer on its way.
+        assert!(claim_ahead(&warm, &client, 10, &updates));
+        let update = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .expect("the page lands")
+            .unwrap();
+        let Update::Messages {
+            channel,
+            page: landed,
+            started_ms,
+        } = update
+        else {
+            panic!("a page of messages");
+        };
+        assert_eq!((channel, &landed), (10, &page));
+        assert!(started_ms > 0);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        // The same request an open sends.
+        assert_eq!(
+            paths.lock().unwrap().as_slice(),
+            ["/channels/10/messages?limit=50"]
+        );
+        // Delivered once: the next load of the channel asks the server.
+        assert!(!claim_ahead(&warm, &client, 10, &updates));
+    }
+
+    #[tokio::test]
+    async fn a_page_that_landed_before_the_click_is_drawn_without_a_request() {
+        let page = json!([{"id": "7", "channel_id": "20"}]);
+        let (origin, count, _) = serve_page(page.clone(), Duration::from_millis(10)).await;
+        let client = client(&origin);
+        let warm: SharedWarm = Arc::default();
+        let (updates, mut received) = mpsc::unbounded_channel();
+        warm_ahead(&warm, client.clone(), 20, updates.clone());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Nothing reached the view while the channel was only hovered.
+        assert!(received.try_recv().is_err());
+        assert!(claim_ahead(&warm, &client, 20, &updates));
+        let Ok(Update::Messages { page: landed, .. }) = received.try_recv() else {
+            panic!("delivered at the click");
+        };
+        assert_eq!(landed, page);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_edit_while_held_draws_the_page_and_asks_again() {
+        let page = json!([{"id": "7", "channel_id": "30"}]);
+        let (origin, count, _) = serve_page(page, Duration::from_millis(10)).await;
+        let client = client(&origin);
+        let warm: SharedWarm = Arc::default();
+        let (updates, mut received) = mpsc::unbounded_channel();
+        warm_ahead(&warm, client.clone(), 30, updates.clone());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        warm.lock().unwrap().stale(30);
+        assert!(claim_ahead(&warm, &client, 30, &updates));
+        for _ in 0..2 {
+            let update = tokio::time::timeout(Duration::from_secs(5), received.recv())
+                .await
+                .expect("two pages land")
+                .unwrap();
+            assert!(matches!(update, Update::Messages { channel: 30, .. }));
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert!(warm_pages::makes_page_stale("MESSAGE_UPDATE"));
     }
 }
