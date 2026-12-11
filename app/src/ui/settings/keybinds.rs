@@ -1022,8 +1022,8 @@ impl Root {
                 }
             }
             Effect::Talk(held) => {
-                super::voice::set_push_to_talk_held(held);
-                self.ptt_held_changed(held);
+                super::voice::set_push_to_talk_held(super::voice::Talk::Keybind, held);
+                self.ptt_held_changed();
             }
             Effect::PushToMute(held) => {
                 self.settings_extra.kb.temp_mute = held;

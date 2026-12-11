@@ -3715,7 +3715,7 @@ impl Root {
                 key,
                 event,
             } => self.on_stream_event(generation, key, event, cx),
-            Update::PushToTalk(held) => self.ptt_held_changed(held),
+            Update::PushToTalk => self.ptt_held_changed(),
             Update::RawMouseButton { code, down } => {
                 if motion::window_active()
                     && self.is_recording_shortcut()
