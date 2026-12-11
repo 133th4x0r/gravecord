@@ -684,6 +684,18 @@ pub(crate) fn color(name: &str) -> Rgba {
 /// Selection highlight, measured on the official client. The bundle sets no `::selection`.
 const SELECTION: u32 = 0x093da7ff;
 
+/// The `alt` of an emoji's `<img>` (module 565645), which is what a selection copies of it (the copy listener of
+/// module 654255 steps in only for game mentions): a unicode emoji as written (`originalMatch[0]`, module 930101), a
+/// custom one, animated or not, by its `:name:` (the `customEmoji` rule of module 605275). Jumbo emoji are the same
+/// pictures at a larger size.
+pub(crate) fn emoji_alt(kind: &Kind, text: &str) -> Option<String> {
+    match kind {
+        Kind::Unicode => Some(text.to_owned()),
+        Kind::Emoji { name, .. } => Some(format!(":{name}:")),
+        _ => None,
+    }
+}
+
 fn hsla_from(value: u32) -> Hsla {
     rgba(value).into()
 }
@@ -7923,7 +7935,8 @@ impl Root {
             }
             for (index, block) in parse(&message.content).iter().enumerate() {
                 let text = self.rendered_block_text(block);
-                if let Some((from, to)) = selection.range_in((message.id, index as u32), text.len())
+                if let Some((from, to)) =
+                    selection.atomic_range_in((message.id, index as u32), text.len())
                 {
                     let from = clamp_char_boundary(&text, from);
                     let to = clamp_char_boundary(&text, to);
@@ -12773,7 +12786,9 @@ impl Root {
             Kind::Game(id) => self
                 .game_mention_name(*id)
                 .unwrap_or_else(|| dc_intl::t("11pdXZ").to_owned()),
-            Kind::Emoji { name, .. } => format!(":{name}:"),
+            Kind::Emoji { .. } | Kind::Unicode => {
+                emoji_alt(&span.kind, &span.text).unwrap_or_else(|| span.text.clone())
+            }
             Kind::Timestamp { unix, format } => format_timestamp(*unix, *format),
             // Module 990474 `E`: "/" and the command's name, as a link or as plain text.
             Kind::Command { name, .. } => format!("/{name}"),
@@ -12784,11 +12799,9 @@ impl Root {
             Kind::StaticRoute { .. } | Kind::ChannelUrl { .. } => {
                 self.route_mention_label(span).unwrap_or_default()
             }
-            Kind::Text
-            | Kind::Link(_)
-            | Kind::AttachmentLink(_)
-            | Kind::Everyone
-            | Kind::Unicode => span.text.clone(),
+            Kind::Text | Kind::Link(_) | Kind::AttachmentLink(_) | Kind::Everyone => {
+                span.text.clone()
+            }
         }
     }
 
