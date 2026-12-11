@@ -70,6 +70,8 @@ pub(crate) struct Window {
     pub repaired: u64,
     pub expired_packets: u64,
     pub late_packets: u64,
+    /// Packets refused because the window no longer waits for them: already there, given up on, or older than it.
+    pub stale_packets: u64,
     pub response_ms: u64,
 }
 
@@ -82,9 +84,19 @@ impl Window {
             repaired: self.repaired,
             expired_packets: self.expired_packets,
             late_packets: self.late_packets,
+            stale_packets: self.stale_packets,
             response_ms: self.response_ms,
             ..Self::default()
         };
+    }
+
+    /// Whether `sequence` is older than every packet the window still waits for, yet close enough not to be a
+    /// sequence restart: a straggler.
+    pub fn is_behind(&self, sequence: u16) -> bool {
+        self.next.is_some_and(|next| {
+            let behind = (next as u16).wrapping_sub(sequence);
+            sequence.wrapping_sub(next as u16) >= 32768 && behind <= BACKWARD_RESTART_THRESHOLD
+        })
     }
 
     #[cfg(test)]
@@ -190,10 +202,12 @@ impl Window {
                 self.late_packets += 1;
                 self.observe_repair(&missing, now);
             }
+            self.stale_packets += 1;
             return false;
         } // Old or duplicate, including expired RTX.
         let extended = next + u64::from(distance);
         if self.packets.contains_key(&extended) {
+            self.stale_packets += 1;
             return false;
         }
         let budget = self.budget();
@@ -202,6 +216,7 @@ impl Window {
             .get(&extended)
             .is_some_and(|missing| now.saturating_duration_since(missing.since) >= budget)
         {
+            self.stale_packets += 1;
             return false;
         }
         let reset = u64::from(distance) >= MAX_PACKETS

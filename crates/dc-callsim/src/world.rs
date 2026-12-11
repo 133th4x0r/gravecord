@@ -343,6 +343,15 @@ impl Sim {
         }
     }
 
+    /// The stream server moves the retransmissions of `name`'s Go Live video to a new SSRC and tells the viewers
+    /// with an op 12 (`VoiceServer::move_rtx`).
+    pub fn stream_move_rtx(&self, name: &str) -> String {
+        match self.inner.stream_server.move_rtx(name) {
+            Some(ssrc) => format!("{name}'s retransmissions moved to {ssrc}"),
+            None => format!("{name} sends no stream video"),
+        }
+    }
+
     /// The stream server drops our connections to its streams with `code`, and nothing is dispatched: a transient
     /// loss the client has to recover from by itself.
     pub fn stream_drop(&self, code: u16) -> String {

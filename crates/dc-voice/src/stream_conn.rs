@@ -1574,6 +1574,12 @@ pub(crate) async fn run(
                         nacks_sent = received.nacks,
                         plis_sent = received.plis,
                         rtx_repaired = received.repaired,
+                        rtx_received = received.rtx_received,
+                        rtx_unknown_ssrc = received.rtx_unknown_ssrc,
+                        rtx_outside_window = received.rtx_outside_window,
+                        rtx_late = received.rtx_late,
+                        unknown_payload_type = received.unknown_payload_type,
+                        video_unknown_ssrc = received.video_unknown_ssrc,
                         holes_expired = received.expired,
                         window_resets = received.window_resets,
                         transport_feedback_sent = received.feedback_reports,
@@ -1662,6 +1668,10 @@ pub(crate) async fn run(
                     tally_at = now + Duration::from_secs(5);
                 }
                 if now >= stats_at {
+                    #[cfg(feature = "sim")]
+                    if !sending && crate::sim::active() {
+                        crate::sim::publish_stream_received(&join.session_id, owner, receivers.tally());
+                    }
                     let sf_version = if dave.ready || dave.unencrypted() {
                         u32::from(dave.protocol())
                     } else {
@@ -2029,7 +2039,7 @@ pub(crate) async fn run(
                             }
                         }
                     }
-                    _ => {}
+                    _ => receivers.refuse_payload_type(),
                 }
             },
             event = async {
@@ -2328,6 +2338,29 @@ pub(crate) async fn run(
                                             mixer.announce(remote.user, remote.audio_ssrc)?;
                                         }
                                     }
+                                    let before = receivers.source_of(remote.user);
+                                    let streams = remote
+                                        .streams
+                                        .iter()
+                                        .map(|s| format!("{}/{}/q{}{}", s.ssrc, s.rtx_ssrc, s.quality, if s.active { "" } else { "/off" }))
+                                        .collect::<Vec<_>>()
+                                        .join(",");
+                                    debug!(
+                                        video_ssrc = remote.video.map_or(0, |(video, _)| video),
+                                        rtx_ssrc = remote.video.map_or(0, |(_, rtx)| rtx),
+                                        previous_video_ssrc = before.map_or(0, |(video, ..)| video),
+                                        previous_rtx_ssrc = before.map_or(0, |(_, rtx, ..)| rtx),
+                                        codec = before.and_then(|(.., codec, _)| codec).map_or("none", VideoCodec::wire_name),
+                                        payload_type = before.map_or(0, |(.., pt)| pt),
+                                        rtx_payload_type = before
+                                            .and_then(|(.., codec, _)| codec)
+                                            .and_then(|codec| codecs.entry_for(codec))
+                                            .map_or(0, |entry| entry.rtx_payload_type),
+                                        height = remote.quality.and_then(|(height, _)| height).unwrap_or(0),
+                                        fps = remote.quality.map_or(0, |(_, fps)| fps),
+                                        streams = %streams,
+                                        "stream op 12 announced the video source"
+                                    );
                                     match remote.video {
                                         Some((video, rtx)) => {
                                             receivers.announce(remote.user, video, rtx)?;

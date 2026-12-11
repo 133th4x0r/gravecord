@@ -198,13 +198,25 @@ impl Source {
 
 /// What the receiving side did so far, summed over its video sources, for the tally line of the log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReceiveTally {
+pub struct ReceiveTally {
     pub video_bytes: u64,
     pub nacks: u64,
     pub plis: u64,
     /// Holes filled by a retransmission, and holes given up on.
     pub repaired: u64,
     pub expired: u64,
+    /// Retransmissions (RFC 4588) bound to a source, retransmissions on an SSRC no source announced as its RTX
+    /// SSRC, retransmissions of a packet the window no longer waits for (already there, given up on, older than
+    /// the window, or of the codec the source switched away from), and video packets dropped for a payload type
+    /// outside the codec table.
+    pub rtx_received: u64,
+    pub rtx_unknown_ssrc: u64,
+    pub rtx_outside_window: u64,
+    pub unknown_payload_type: u64,
+    /// Retransmissions of a hole the window had already given up on (counted in `rtx_outside_window` too), and
+    /// original video packets on an SSRC no source announced.
+    pub rtx_late: u64,
+    pub video_unknown_ssrc: u64,
     pub window_resets: u64,
     /// Transport-wide feedback messages built, and packets reported again after a message called them missing.
     pub feedback_reports: u64,
@@ -237,6 +249,20 @@ impl ReceiveTally {
             plis: self.plis.saturating_sub(earlier.plis),
             repaired: self.repaired.saturating_sub(earlier.repaired),
             expired: self.expired.saturating_sub(earlier.expired),
+            rtx_received: self.rtx_received.saturating_sub(earlier.rtx_received),
+            rtx_unknown_ssrc: self
+                .rtx_unknown_ssrc
+                .saturating_sub(earlier.rtx_unknown_ssrc),
+            rtx_outside_window: self
+                .rtx_outside_window
+                .saturating_sub(earlier.rtx_outside_window),
+            unknown_payload_type: self
+                .unknown_payload_type
+                .saturating_sub(earlier.unknown_payload_type),
+            rtx_late: self.rtx_late.saturating_sub(earlier.rtx_late),
+            video_unknown_ssrc: self
+                .video_unknown_ssrc
+                .saturating_sub(earlier.video_unknown_ssrc),
             window_resets: self.window_resets.saturating_sub(earlier.window_resets),
             feedback_reports: self
                 .feedback_reports
@@ -473,6 +499,8 @@ pub(crate) struct Receivers {
     paused: bool,
     /// Last observed DAVE `(epochs, protocol)` so epoch transitions release held keyframe requests once.
     dave_key_state: Option<(u16, u16)>,
+    /// The last SSRC a retransmission came on that no source announced, so each new one is logged once.
+    unknown_rtx_ssrc: u32,
     /// Transport-wide feedback as it was before the back window (`TransportFeedback::drop_late`).
     #[cfg(test)]
     pub drop_late_feedback: bool,
@@ -496,6 +524,7 @@ impl Receivers {
             handed: ReceiveTally::default(),
             paused: false,
             dave_key_state: None,
+            unknown_rtx_ssrc: 0,
             #[cfg(test)]
             drop_late_feedback: false,
         }
@@ -524,6 +553,19 @@ impl Receivers {
         Ok(())
     }
 
+    /// The video and RTX SSRC bound to `user`, with the codec and media payload type its packets last came with.
+    pub fn source_of(&self, user: u64) -> Option<(u32, u32, Option<VideoCodec>, u8)> {
+        self.sources
+            .iter()
+            .find(|s| s.user == user)
+            .map(|s| (s.ssrc, s.rtx, s.codec, s.payload_type))
+    }
+
+    /// A video packet whose payload type is outside the codec table, dropped before it reached a source.
+    pub fn refuse_payload_type(&mut self) {
+        self.handed.unknown_payload_type += 1;
+    }
+
     pub fn remove(&mut self, user: u64) {
         self.sources.retain(|s| s.user != user);
     }
@@ -535,12 +577,27 @@ impl Receivers {
                 (true, codec, rtp.payload_type, rtp.ssrc, rtp.sequence)
             } else if let Some(codec) = self.codecs.lookup_rtx(rtp.payload_type) {
                 // RFC 4588: the original sequence number leads the payload.
+                let Some(source) = self.sources.iter().find(|s| s.rtx == rtp.ssrc) else {
+                    self.handed.rtx_unknown_ssrc += 1;
+                    if std::mem::replace(&mut self.unknown_rtx_ssrc, rtp.ssrc) != rtp.ssrc {
+                        let owner = self
+                            .sources
+                            .iter()
+                            .find(|s| s.ssrc == rtp.ssrc.wrapping_sub(1));
+                        tracing::debug!(
+                            ssrc = rtp.ssrc,
+                            payload_type = rtp.payload_type,
+                            video_ssrc_before = owner.map_or(0, |s| s.ssrc),
+                            announced_rtx_ssrc = owner.map_or(0, |s| s.rtx),
+                            "retransmission on an SSRC no source announced"
+                        );
+                    }
+                    return;
+                };
                 if rtp.payload.len() < 3 {
                     return;
                 }
-                let Some(source) = self.sources.iter().find(|s| s.rtx == rtp.ssrc) else {
-                    return;
-                };
+                self.handed.rtx_received += 1;
                 let sequence = u16::from_be_bytes([rtp.payload[0], rtp.payload[1]]);
                 rtp.payload.drain(..2);
                 let media_pt = self
@@ -549,11 +606,24 @@ impl Receivers {
                     .map_or(rtp::H264_PAYLOAD_TYPE, |e| e.payload_type);
                 (false, codec, media_pt, source.ssrc, sequence)
             } else {
+                self.handed.unknown_payload_type += 1;
                 return;
             };
         let Some(source) = self.sources.iter_mut().find(|s| s.ssrc == ssrc) else {
+            if original {
+                self.handed.video_unknown_ssrc += 1;
+            }
             return;
         };
+        if source.codec.is_some_and(|known| known != codec) && source.window.is_behind(sequence) {
+            // A straggler of the codec the sender switched away from (the sequence carries on across a switch):
+            // switching back for it would throw the new codec's window away.
+            source.window.stale_packets += 1;
+            if !original {
+                self.handed.rtx_outside_window += 1;
+            }
+            return;
+        }
         if source.codec != Some(codec) {
             let switched = source.codec.is_some();
             if switched {
@@ -578,10 +648,17 @@ impl Receivers {
             source.stats.observe(sequence, rtp.timestamp, now);
         }
         source.bytes_received += rtp.payload.len() as u64;
-        if source
+        let (stale, late) = (source.window.stale_packets, source.window.late_packets);
+        let reset = source
             .window
-            .push(sequence, rtp.timestamp, rtp.marker, &rtp.payload, now)
-        {
+            .push(sequence, rtp.timestamp, rtp.marker, &rtp.payload, now);
+        if !original && source.window.stale_packets > stale {
+            self.handed.rtx_outside_window += 1;
+        }
+        if !original && source.window.late_packets > late {
+            self.handed.rtx_late += 1;
+        }
+        if reset {
             // A bound or sequence restart forced the window to give up on the chain.
             source.assembler = Assembler::new(codec);
             if !std::mem::replace(&mut source.awaiting, true) {
@@ -840,6 +917,12 @@ impl Receivers {
             decoder_lost: self.handed.decoder_lost,
             dave_unknown: self.handed.dave_unknown,
             decoder_restarts: self.handed.decoder_restarts,
+            rtx_received: self.handed.rtx_received,
+            rtx_unknown_ssrc: self.handed.rtx_unknown_ssrc,
+            rtx_outside_window: self.handed.rtx_outside_window,
+            unknown_payload_type: self.handed.unknown_payload_type,
+            video_unknown_ssrc: self.handed.video_unknown_ssrc,
+            rtx_late: self.handed.rtx_late,
             ..ReceiveTally::default()
         };
         if let Some(transport) = &self.transport {
@@ -1732,6 +1815,65 @@ mod tests {
     }
 
     #[test]
+    fn retransmissions_follow_an_rtx_ssrc_an_announcement_moves_and_the_tally_counts_the_rest() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut receivers = Receivers::default();
+        receivers.announce(5, 100, 101).unwrap();
+        receivers.push(rtp(101, 100, 1, false, &[0x7c, 0x85, 1]), at(0));
+        receivers.push(rtp(101, 100, 3, true, &[0x7c, 0x45, 3]), at(0));
+        assert!(
+            !receivers.feedback(7, at(20)).is_empty(),
+            "the hole is asked for"
+        );
+        // A later op 12 names another RTX SSRC for the same video SSRC.
+        receivers.announce(5, 100, 105).unwrap();
+        assert_eq!(
+            receivers.source_of(5).map(|(v, r, ..)| (v, r)),
+            Some((100, 105))
+        );
+        receivers.push(rtp(102, 101, 1, false, &[0, 2, 0x7c, 0x05, 2]), at(40));
+        assert_eq!(
+            receivers.tally().rtx_unknown_ssrc,
+            1,
+            "the old RTX SSRC is no longer bound"
+        );
+        receivers.push(rtp(102, 105, 1, false, &[0, 2, 0x7c, 0x05, 2]), at(50));
+        receivers.push(rtp(102, 105, 2, false, &[0, 2, 0x7c, 0x05, 2]), at(60));
+        // A payload type the gate refused, one that reached the receiver without a table entry, and media on an SSRC
+        // no op 12 named.
+        receivers.refuse_payload_type();
+        receivers.push(rtp(96, 100, 4, true, &[0x41, 1]), at(60));
+        receivers.push(rtp(101, 300, 1, true, &[0x41, 1]), at(60));
+        let tally = receivers.tally();
+        assert_eq!(
+            (
+                tally.repaired,
+                tally.rtx_received,
+                tally.rtx_outside_window,
+                tally.unknown_payload_type,
+                tally.video_unknown_ssrc,
+                tally.rtx_late
+            ),
+            (1, 2, 1, 2, 1, 0),
+            "the repair on the new RTX SSRC fills the hole; its duplicate is outside the window"
+        );
+        let mut out = Vec::new();
+        receivers.drain(at(60), &mut out);
+        assert_eq!(out.len(), 1, "the repaired picture is whole");
+        // Packet 4 never comes: the window gives up on it, and its retransmission then arrives late.
+        receivers.push(rtp(101, 100, 5, true, &[0x41, 5]), at(100));
+        receivers.drain(at(700), &mut out);
+        receivers.push(rtp(102, 105, 3, false, &[0, 4, 0x41, 4]), at(710));
+        let tally = receivers.tally();
+        assert_eq!(
+            (tally.rtx_received, tally.rtx_outside_window, tally.rtx_late),
+            (3, 2, 1),
+            "a retransmission of a hole given up on is late"
+        );
+    }
+
+    #[test]
     fn a_failed_codec_does_not_hold_back_the_decoder_for_the_codec_the_sender_switches_to() {
         use dc_media::synthetic::Generator;
         let hub = VideoHub::new();
@@ -2053,5 +2195,31 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].codec, VideoCodec::H264);
         assert_eq!(out[0].data, [0, 0, 0, 1, 0x65, 0x01]);
+        assert!(receivers.accept(5, true));
+
+        // Stragglers of the codec the sender left, an original and a retransmission, do not switch it back.
+        receivers.push(
+            rtp(av1.payload_type, 100, 2, true, &[0x18, 0x08, 0x11, 0x22]),
+            now + Duration::from_millis(70),
+        );
+        receivers.push(
+            rtp(
+                av1.rtx_payload_type,
+                101,
+                1,
+                true,
+                &[0, 2, 0x18, 0x08, 0x11, 0x22],
+            ),
+            now + Duration::from_millis(71),
+        );
+        assert_eq!(
+            receivers.video_sources_snapshot()[0].codec,
+            VideoCodec::H264
+        );
+        assert!(
+            receivers.accept(5, false),
+            "the H.264 chain goes on without waiting for another keyframe"
+        );
+        assert_eq!(receivers.tally().rtx_outside_window, 1);
     }
 }
