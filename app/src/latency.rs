@@ -1852,7 +1852,7 @@ pub fn dump() -> Vec<String> {
 }
 
 /// The harness's `latency reset`.
-#[cfg(any(test, feature = "capture"))]
+#[cfg(feature = "capture")]
 pub fn reset() {
     with(Recorder::reset);
 }
