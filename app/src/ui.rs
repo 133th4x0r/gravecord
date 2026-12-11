@@ -18101,6 +18101,7 @@ impl Render for Root {
             crate::latency::frame_begin(
                 self.open_channel_has_messages(),
                 window.became_dirty_at(),
+                window.became_dirty_by(),
             );
         }
         self.dismiss_layers_on_navigation(cx);
