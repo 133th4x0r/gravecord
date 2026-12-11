@@ -1131,7 +1131,7 @@ impl Root {
     }
 
     /// Open channels plus thread starter references and open thread-browser threads whose latest messages are visible.
-    fn pinned_channel_set(&self) -> std::collections::HashSet<dc_state::Id> {
+    pub(super) fn pinned_channel_set(&self) -> std::collections::HashSet<dc_state::Id> {
         let mut shown = self.open_channel_set();
         // A shown channel's "started a thread" cards and the thread browser's cards show their threads' latest
         // message, which is not fetched again while they stay open.

@@ -487,6 +487,25 @@ pub fn legacy(name: &str) -> bool {
         .any(|item| item == name)
 }
 
+static TALLIES: std::sync::Mutex<std::collections::BTreeMap<&'static str, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Counts one occurrence of `name`; `perf ticks` reports each name's rate as `why_<name>_per_s`.
+pub fn tally(name: &'static str) {
+    *TALLIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(name)
+        .or_default() += 1;
+}
+
+pub fn tallies() -> std::collections::BTreeMap<&'static str, u64> {
+    TALLIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 #[cfg(windows)]
 fn ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)

@@ -179,6 +179,19 @@ pub(crate) fn take_full_paint(window_id: u64) -> bool {
     })
 }
 
+/// The bit a region reads presences under (`dc_state::presence::reading`).
+pub(crate) fn reader_bit(kind: Kind) -> u32 {
+    1 << kind as u32
+}
+
+/// The regions whose bits are set in `readers`.
+pub(crate) fn kinds_of(readers: u32) -> Vec<Kind> {
+    ALL.iter()
+        .copied()
+        .filter(|kind| readers & reader_bit(*kind) != 0)
+        .collect()
+}
+
 fn id_of(kind: Kind) -> Option<EntityId> {
     IDS.with(|ids| ids.borrow().1.get(kind as usize).copied())
 }
@@ -353,6 +366,8 @@ impl Render for Region {
             motion::leave_view();
         }
         let kind = self.kind;
+        // A presence this area asks for is one it shows: an update of it redraws the area (`presence_readers`).
+        let _reading = dc_state::presence::reading(reader_bit(kind));
         let content = match self.root.upgrade() {
             Some(root) => root.update(cx, |root, cx| {
                 let content = root.render_region(kind, window, cx);
@@ -568,6 +583,8 @@ impl Root {
                         #[cfg(feature = "capture")]
                         let _row = crate::perf::Timer::row();
                         // The rows are built while the list is prepared, after the region's own render ended.
+                        let _reading = enabled(Kind::Messages)
+                            .then(|| dc_state::presence::reading(reader_bit(Kind::Messages)));
                         if enabled(Kind::Messages) {
                             motion::enter_view(window.current_view());
                         }

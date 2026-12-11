@@ -83,13 +83,6 @@ pub(crate) fn shrink_map_if_sparse<K: Eq + std::hash::Hash, V>(map: &mut HashMap
     }
 }
 
-/// Shrinks `set` only when its capacity is both > 4x its length and > 256 slots, avoiding resize thrash.
-pub(crate) fn shrink_set_if_sparse<T: Eq + std::hash::Hash>(set: &mut HashSet<T>) {
-    if set.capacity() > set.len().saturating_mul(4) && set.capacity() > 256 {
-        set.shrink_to_fit();
-    }
-}
-
 /// Shrinks `vec` only when its capacity is both > 4x its length and > 256 slots, avoiding resize thrash.
 pub(crate) fn shrink_vec_if_sparse<T>(vec: &mut Vec<T>) {
     if vec.capacity() > vec.len().saturating_mul(4) && vec.capacity() > 256 {
@@ -2770,6 +2763,8 @@ pub struct Stores {
     pub theme: u64,
     pub account: Account,
     pub users: HashMap<Id, User>,
+    /// Counts the users an event's own user objects added or changed (`users_revision`).
+    users_revision: u64,
     /// Channel to who is typing and when that notice ends.
     pub typing: HashMap<Id, Vec<(Id, Instant)>>,
     /// Channels whose typing was ever asked for (`typing_users`); a notice anywhere else changes nothing on screen.
@@ -4958,11 +4953,16 @@ impl Stores {
     pub fn merge_user(&mut self, value: &Value) -> Option<&User> {
         let user_id = id(&value["id"])?;
         if let Some(existing) = self.users.get_mut(&user_id) {
+            let before = existing.clone();
             existing.merge_value(value);
+            if *existing != before {
+                self.users_revision += 1;
+            }
             return self.users.get(&user_id);
         }
         let user = User::from_value(value)?;
         self.users.insert(user_id, user);
+        self.users_revision += 1;
         self.users.get(&user_id)
     }
 
@@ -4971,10 +4971,22 @@ impl Stores {
             return;
         };
         if let Some(existing) = self.users.get_mut(&user_id) {
+            let before = existing.clone();
             existing.enrich_from_value(value);
+            if *existing != before {
+                self.users_revision += 1;
+            }
         } else if let Some(user) = User::from_value(value) {
             self.users.insert(user_id, user);
+            self.users_revision += 1;
         }
+    }
+
+    /// Goes up each time the user object of an event (a message's author and mentions, a member list row, a
+    /// relationship) adds a user or changes one: the same number before and after an event means the event left
+    /// every user it carries as they were.
+    pub fn users_revision(&self) -> u64 {
+        self.users_revision
     }
 
     /// Caches users referenced by a message payload into `UserStore` (module `287809` `P`),

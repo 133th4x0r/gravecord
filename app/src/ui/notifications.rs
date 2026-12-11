@@ -399,7 +399,8 @@ impl Root {
         named.unwrap_or_else(|| span.source().to_owned())
     }
 
-    pub(super) fn notify_message(&mut self, message: &Value, cx: &mut Context<Self>) {
+    /// Returns whether the message was announced: a notification, a sound, a flash or an activity toast.
+    pub(super) fn notify_message(&mut self, message: &Value, cx: &mut Context<Self>) -> bool {
         self.speak_incoming(message, cx);
         let decision = message_decision(
             &self.stores,
@@ -411,6 +412,10 @@ impl Root {
         );
         // Not in the pinned client: OnePingPerDM's one sound per unread DM (`plugin_hooks.rs`).
         let decision = super::plugin_hooks::one_ping_per_dm(&self.stores, message, decision);
+        let announced = decision.desktop
+            || decision.sound.is_some()
+            || decision.flash
+            || dc_overlay::nudge::activity_kind(message).is_some();
         let overlay_handles = self.overlay_handles_text_notifications();
         let msg_id = message["id"].as_str().and_then(|id| id.parse::<Id>().ok());
         let (deliver_desktop, deliver_flash) = Self::should_deliver_desktop(
@@ -445,19 +450,19 @@ impl Root {
             )
             && self.overlay_activity_notice(message, cx);
         if !decision.desktop {
-            return;
+            return announced;
         }
         let Some(channel) = message["channel_id"]
             .as_str()
             .and_then(|id| id.parse::<Id>().ok())
         else {
-            return;
+            return announced;
         };
         let Some(id) = message["id"].as_str().and_then(|id| id.parse::<Id>().ok()) else {
-            return;
+            return announced;
         };
         let Some(author) = dc_state::User::from_value(&message["author"]) else {
-            return;
+            return announced;
         };
         // 411238 `J`: the author's name by channel kind (a server's nickname, a DM's friend nickname), then the
         // channel line of `Q`.
@@ -509,7 +514,7 @@ impl Root {
         // Not in the pinned client: XSOverlay VR notifications (`plugin_hooks/xs_overlay.rs`).
         self.xs_overlay_on_message(message, channel, &author, &title, &body, cx);
         if !deliver_desktop {
-            return;
+            return announced;
         }
         // Module 534765 passes the author's avatar with `isUserAvatar`, and module 119622 waits for it before it shows
         // the notification: the server avatar first, then the account's, then the default one.
@@ -546,6 +551,7 @@ impl Root {
             url,
             cx,
         );
+        announced
     }
 
     /// Module 534765 `THREAD_CREATE`: a post just created in a forum or media channel whose "New Posts Created" is on

@@ -198,6 +198,7 @@ mod message_tips;
 mod platform_presence;
 mod premium_announcement_modal;
 mod premium_upsell;
+mod elsewhere;
 mod presence;
 mod provider_player;
 mod role_dot;
@@ -2929,6 +2930,7 @@ impl Root {
                 total,
             } => self.send_progress(&nonce, index, sent, total, cx),
             Update::Dispatch { name, data } => {
+                let plugins_acted = crate::plugins::acted();
                 // Not in the pinned client: KeywordNotify's interceptor (`plugin_hooks/keyword_notify.rs`).
                 let data = self.keyword_notify_dispatch(&name, data);
                 // Not in the pinned client: ReplyPingControl's `modifyMentions` (`plugin_hooks/reply_ping_control.rs`).
@@ -3024,6 +3026,13 @@ impl Root {
                 }
                 // Nothing on screen reads what this event changes: the stores take it without a redraw.
                 let unseen = self.dispatch_unseen(&name, &data);
+                // A message of a server that is not open shows in that server's mark in the rail, if anywhere.
+                let elsewhere = self.message_elsewhere(&name, &data, plugins_acted);
+                let mut announced = false;
+                // A presence that only some regions show redraws those.
+                let presence_readers = self.presence_readers(&name, &data);
+                // The member list of a server that is not open is not on screen.
+                let list_elsewhere = self.member_list_elsewhere(&name, &data);
                 self.stores.dispatch(&name, &data);
                 plugin_hooks::unread_count_badge::dispatch_event(&name, &data, &self.stores);
                 self.incoming_arrival_after(incoming_arrival);
@@ -3156,8 +3165,18 @@ impl Root {
                 if name == "ACTIVITY_USER_ACTION" {
                     self.overlay_user_action(&data, cx);
                 }
-                self.calls_after_dispatch(&name, !unseen, cx);
-                self.interaction_dispatched(&name, &data, cx);
+                self.calls_after_dispatch(
+                    &name,
+                    !unseen
+                        && elsewhere.is_none()
+                        && presence_readers.is_none()
+                        && list_elsewhere.is_none(),
+                    cx,
+                );
+                // A message elsewhere is no reply to a command of this client (`message_elsewhere`).
+                if elsewhere.is_none() {
+                    self.interaction_dispatched(&name, &data, cx);
+                }
                 if name == "READY" {
                     self.voice_after_dispatch(&name, cx);
                     self.voice_rejoin_on_ready(cx);
@@ -3284,7 +3303,7 @@ impl Root {
                     self.listen_along_recheck(cx);
                 }
                 if name == "MESSAGE_CREATE" {
-                    self.notify_message(&data, cx);
+                    announced = self.notify_message(&data, cx);
                 }
                 if name == "THREAD_CREATE" {
                     self.notify_forum_post(&data, cx);
@@ -3549,6 +3568,30 @@ impl Root {
                 // Nothing on screen read what changed: no redraw at the end of the update either.
                 if unseen {
                     return;
+                }
+                if let Some(kinds) = &presence_readers
+                    && regions::wake_kinds(cx, kinds)
+                {
+                    return;
+                }
+                let redraw = match (&elsewhere, &list_elsewhere) {
+                    (Some(elsewhere), _) => self.message_elsewhere_redraw(elsewhere, announced),
+                    (_, Some(list)) => self.member_list_elsewhere_redraw(list),
+                    _ => elsewhere::Redraw::All,
+                };
+                match redraw {
+                    elsewhere::Redraw::All => {}
+                    // The main view alone: its own drawing over the regions' kept frames.
+                    elsewhere::Redraw::Regions(kinds) if kinds.is_empty() => {
+                        regions::wake_main(cx);
+                        return;
+                    }
+                    elsewhere::Redraw::Regions(kinds) => {
+                        if regions::wake_kinds(cx, &kinds) {
+                            return;
+                        }
+                    }
+                    elsewhere::Redraw::Nothing => return,
                 }
             }
             Update::Messages {

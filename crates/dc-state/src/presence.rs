@@ -131,11 +131,36 @@ pub struct PresenceStore {
     /// The account's own presence from `SelfPresenceStore` (module 894768): 290863 ignores the server's updates
     /// for it and takes this one through `setCurrentUserOnConnectionOpen`.
     own: Option<Presence>,
-    /// Everyone whose presence was ever asked for. A presence of anyone else changes nothing on screen, so its update
-    /// needs no redraw (`Stores::unseen_by_views`). It only grows: a view that read someone once may show them again.
-    asked: std::sync::Mutex<HashSet<Id>>,
+    /// Everyone whose presence was ever asked for, and by which readers (`reading`). A presence of anyone else
+    /// changes nothing on screen, so its update needs no redraw (`Stores::unseen_by_views`). It only grows: a view
+    /// that read someone once may show them again.
+    asked: std::sync::Mutex<HashMap<Id, u32>>,
     /// Set once everyone's presence was read at once (`all`): from then on every update may show.
     asked_all: std::sync::atomic::AtomicBool,
+}
+
+thread_local! {
+    /// Who reads presences on this thread now (`reading`); 0 while nobody said.
+    static READER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The reader bit of a presence asked for while no reader was named.
+pub const ANY_READER: u32 = 1 << 31;
+
+/// Until the guard is dropped, a presence asked for on this thread is remembered as asked by `reader`: one or more
+/// bits below `ANY_READER` that the caller gives a meaning (an area of the window). An update of that presence then
+/// concerns those areas only (`PresenceStore::asked_by`).
+pub fn reading(reader: u32) -> Reading {
+    Reading(READER.replace(reader & !ANY_READER))
+}
+
+/// Restores the reader that was reading before (`reading`).
+pub struct Reading(u32);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READER.set(self.0);
+    }
 }
 
 fn id(value: &Value) -> Option<Id> {
@@ -204,22 +229,36 @@ impl PresenceStore {
             .max_by_key(|presence| (presence.revision, presence.activities.len()))
     }
 
-    /// Remembers that a view asked for `user`'s presence, found or not.
+    /// Remembers that a view asked for `user`'s presence, found or not, and which reader it was (`reading`).
     pub fn mark_asked(&self, user: Id) {
-        self.asked
+        let reader = match READER.get() {
+            0 => ANY_READER,
+            reader => reader,
+        };
+        *self
+            .asked
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(user);
+            .entry(user)
+            .or_default() |= reader;
     }
 
     /// Whether anything ever asked for `user`'s presence.
     pub fn was_asked(&self, user: Id) -> bool {
-        self.asked_all.load(std::sync::atomic::Ordering::Relaxed)
-            || self
-                .asked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains(&user)
+        self.asked_by(user) != 0
+    }
+
+    /// The readers that ever asked for `user`'s presence: their bits, with `ANY_READER` for one that named none.
+    pub fn asked_by(&self, user: Id) -> u32 {
+        if self.asked_all.load(std::sync::atomic::Ordering::Relaxed) {
+            return u32::MAX;
+        }
+        self.asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&user)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn len(&self) -> usize {
@@ -325,7 +364,7 @@ impl PresenceStore {
     }
 
     /// Deduplicated user IDs currently advertising a non-offline activity matching `party_id`.
-    /// Does not mark `asked_all`, preserving view-driven redraw filtering.
+    /// Does not mark `asked_all`, preserving view-driven redraw filtering; the members found are marked as asked.
     pub fn party_members(&self, party_id: &str) -> Vec<Id> {
         let mut members = Vec::new();
         let has_party = |presence: &Presence| {
@@ -349,6 +388,9 @@ impl PresenceStore {
             }
         }
         members.sort_unstable();
+        for member in &members {
+            self.mark_asked(*member);
+        }
         members
     }
 
@@ -399,10 +441,10 @@ impl PresenceStore {
         if asked.len() > max_entries {
             let me = self.me;
             let by_user = &self.by_user;
-            asked.retain(|user| {
+            asked.retain(|user, _| {
                 me == Some(*user) || protected_users.contains(user) || by_user.contains_key(user)
             });
-            crate::shrink_set_if_sparse(&mut asked);
+            crate::shrink_map_if_sparse(&mut asked);
         }
         removed
     }
@@ -888,6 +930,33 @@ mod tests {
             assert!(store.get(user, None).is_some());
         }
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_presence_remembers_which_readers_asked_for_it() {
+        let store = PresenceStore::default();
+        assert_eq!(store.asked_by(5), 0);
+        {
+            let _friends = reading(1 << 3);
+            store.get(5, None);
+            {
+                let _members = reading(1 << 6);
+                store.get(5, None);
+                store.get(6, None);
+            }
+            // The outer reader reads again once the inner one is done.
+            store.get(7, None);
+        }
+        assert_eq!(store.asked_by(5), 1 << 3 | 1 << 6);
+        assert_eq!(store.asked_by(6), 1 << 6);
+        assert_eq!(store.asked_by(7), 1 << 3);
+        // Asked with no reader named: anything may show it.
+        store.get(6, None);
+        assert_eq!(store.asked_by(6), 1 << 6 | ANY_READER);
+        assert!(store.was_asked(6) && !store.was_asked(8));
+        // Everyone's presence read at once concerns every reader.
+        let _ = store.all().count();
+        assert_eq!(store.asked_by(8), u32::MAX);
     }
 
     #[test]
