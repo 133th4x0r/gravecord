@@ -10514,10 +10514,12 @@ impl Root {
                         }
                         if far {
                             // The mention badge keeps its place in its transition while the row is not built.
-                            motion::badges::frame(
-                                motion::key(&("channel-badge", row.id)),
-                                mentions,
-                            );
+                            motion::unseen(|| {
+                                motion::badges::frame(
+                                    motion::key(&("channel-badge", row.id)),
+                                    mentions,
+                                )
+                            });
                             // Capture only: where the row would be, for `channel click` to scroll to it.
                             #[cfg(feature = "capture")]
                             {
@@ -10544,10 +10546,12 @@ impl Root {
                                 sidebar_items.push((y, y + 34., unread, mentions > 0));
                             }
                             if far {
-                                motion::badges::frame(
-                                    motion::key(&("thread-badge", thread.id)),
-                                    mentions,
-                                );
+                                motion::unseen(|| {
+                                    motion::badges::frame(
+                                        motion::key(&("thread-badge", thread.id)),
+                                        mentions,
+                                    )
+                                });
                             }
                             y += 34.;
                         }
