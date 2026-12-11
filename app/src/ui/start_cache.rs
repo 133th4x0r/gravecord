@@ -1030,6 +1030,7 @@ pub(crate) fn forget() {
     if let Some(dir) = file(START_PICTURES_DIR) {
         let _ = std::fs::remove_dir_all(dir);
     }
+    super::page_shelf::forget();
 }
 
 /// A member list to keep: its server, its `GUILD_MEMBER_LIST_UPDATE` and its rows' avatars (key and URL).

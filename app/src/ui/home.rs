@@ -568,8 +568,13 @@ impl Root {
                     } else if this.hovered_dm == Some(id) {
                         this.hovered_dm = None;
                     }
+                    this.hover_channel(Some(id), *inside, cx);
                     cx.notify();
                 }))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _, _, _| this.press_channel(Some(id))),
+                )
                 .flex_none()
                 .relative()
                 .h(px(44.))
