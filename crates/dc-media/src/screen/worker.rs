@@ -320,10 +320,14 @@ impl Worker {
         self.state.fell_back.load(Ordering::Acquire)
     }
 
-    /// Whether system audio capture failed to start while video capture kept running (`1001`).
+    /// Whether system audio capture failed to start, or broke and is being opened again, while video capture kept
+    /// running (`1001`).
     pub fn soundshare_failed(&self) -> bool {
         self.state.soundshare_failed.load(Ordering::Acquire)
-            || self._audio.as_ref().is_some_and(AudioCapture::finished)
+            || self
+                ._audio
+                .as_ref()
+                .is_some_and(|audio| audio.finished() || audio.failing())
     }
 
     /// Frames the capture API delivered that the pacing gate accepted.

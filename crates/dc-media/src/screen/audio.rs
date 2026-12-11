@@ -186,6 +186,18 @@ impl AudioCapture {
         Err(Error::Unsupported("system audio capture"))
     }
 
+    /// Whether a capture that ran has broken and is being opened again.
+    pub fn failing(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.failing()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     /// Whether the capture thread has ended (a failure, since only dropping stops it).
     pub fn finished(&self) -> bool {
         #[cfg(any(windows, target_os = "linux"))]
@@ -207,7 +219,7 @@ mod native {
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
         sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicU32, Ordering},
             mpsc::{SyncSender, sync_channel},
         },
         time::{Duration, Instant},
@@ -235,6 +247,8 @@ mod native {
     pub(super) struct Running {
         thread: Option<std::thread::JoinHandle<()>>,
         stop: Arc<AtomicBool>,
+        /// Failures in a row of a capture that ran, while it is opened again.
+        broken: Arc<AtomicU32>,
     }
 
     /// Whose sound is captured.
@@ -251,12 +265,14 @@ mod native {
             let stop = Arc::new(AtomicBool::new(false));
             let (started, result) = sync_channel(1);
             let thread_stop = stop.clone();
+            let broken = Arc::new(AtomicU32::new(0));
+            let thread_broken = broken.clone();
             let thread = std::thread::Builder::new()
                 .name("dc-media-audio".into())
                 .spawn(move || {
                     let _audio_prio = crate::throttle::AudioPriority::acquire();
                     let mut callback = callback;
-                    if run(&thread_stop, &mut callback, started, mode).is_err() {
+                    if run(&thread_stop, &mut callback, started, mode, &thread_broken).is_err() {
                         thread_stop.store(true, Ordering::Release);
                     }
                 })
@@ -264,6 +280,7 @@ mod native {
             let running = Self {
                 thread: Some(thread),
                 stop,
+                broken,
             };
             result.recv_timeout(Duration::from_secs(4)).map_err(|_| {
                 Error::unavailable(
@@ -271,6 +288,10 @@ mod native {
                 )
             })?;
             Ok(running)
+        }
+
+        pub(super) fn failing(&self) -> bool {
+            self.broken.load(Ordering::Acquire) > 0
         }
 
         pub(super) fn finished(&self) -> bool {
@@ -330,18 +351,15 @@ mod native {
         callback: &mut Callback,
         started: SyncSender<()>,
         mode: Mode,
+        broken: &AtomicU32,
     ) -> windows::core::Result<()> {
         // This dedicated thread initializes and releases all COM objects in one MTA.
         // SAFETY: balanced with CoUninitialize below.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
         let mut started = Some(started);
-        let result = keep_capturing(
-            stop,
-            &mut started,
-            mode,
-            RESTART_DELAY,
-            |started, broken| capture(stop, callback, started, mode, broken),
-        );
+        let result = keep_capturing(stop, &mut started, mode, RESTART_DELAY, broken, |started| {
+            capture(stop, callback, started, mode, broken)
+        });
         // SAFETY: matches the CoInitializeEx above, after every COM object of `capture` was dropped.
         unsafe { CoUninitialize() };
         result
@@ -350,23 +368,23 @@ mod native {
     /// Runs `capture` until `stop`. A capture that never started is refused to the caller (`started` still holds
     /// its answer); one that ran and broke (the output device changed or went away, a packet out of bounds) opens
     /// again after `delay`, as the native engine retries a soundshare that failed (`willRetry` of
-    /// `handleSoundshareFailed`, module 31595). `capture` gets the count of failures in a row before it.
+    /// `handleSoundshareFailed`, module 31595). `broken` counts the failures in a row; `capture` clears it once it
+    /// runs.
     fn keep_capturing<T>(
         stop: &AtomicBool,
         started: &mut Option<T>,
         mode: Mode,
         delay: Duration,
-        mut capture: impl FnMut(&mut Option<T>, &mut u32) -> windows::core::Result<()>,
+        broken: &AtomicU32,
+        mut capture: impl FnMut(&mut Option<T>) -> windows::core::Result<()>,
     ) -> windows::core::Result<()> {
-        let mut broken = 0u32;
         while !stop.load(Ordering::Acquire) {
-            match capture(started, &mut broken) {
+            match capture(started) {
                 Ok(()) => {}
                 Err(error) if started.is_some() => return Err(error),
                 Err(_) if stop.load(Ordering::Acquire) => break,
                 Err(error) => {
-                    broken += 1;
-                    if broken == 1 {
+                    if broken.fetch_add(1, Ordering::AcqRel) == 0 {
                         tracing::warn!(%error, ?mode, "system audio capture broke; opening it again");
                     }
                     wait_unless_stopped(stop, delay);
@@ -393,7 +411,7 @@ mod native {
         callback: &mut Callback,
         started: &mut Option<SyncSender<()>>,
         mode: Mode,
-        broken: &mut u32,
+        broken: &AtomicU32,
     ) -> windows::core::Result<()> {
         if stop.load(Ordering::Acquire) {
             return Err(E_FAIL.into());
@@ -486,9 +504,9 @@ mod native {
         if let Some(started) = started.take() {
             let _ = started.try_send(());
         }
-        if *broken > 0 {
-            tracing::info!(attempts = *broken, ?mode, "system audio capture runs again");
-            *broken = 0;
+        let attempts = broken.swap(0, Ordering::AcqRel);
+        if attempts > 0 {
+            tracing::info!(attempts, ?mode, "system audio capture runs again");
         }
         let result = packets(stop, callback, &capture, &event);
         // Always stop before releasing the capture client and event, including after packet errors.
@@ -555,15 +573,17 @@ mod native {
             let stop = AtomicBool::new(false);
             let mut started = Some(());
             let mut opened = 0;
+            let broken = AtomicU32::new(0);
             let mut seen_broken = Vec::new();
             let result = keep_capturing(
                 &stop,
                 &mut started,
                 Mode::ExcludeOwnTree,
                 Duration::ZERO,
-                |started, broken| {
+                &broken,
+                |started| {
                     opened += 1;
-                    seen_broken.push(*broken);
+                    seen_broken.push(broken.load(Ordering::Acquire));
                     match opened {
                         // Starts, then the device goes away.
                         1 => {
@@ -574,7 +594,7 @@ mod native {
                         2 => Err(E_FAIL.into()),
                         // Runs until stopped.
                         _ => {
-                            *broken = 0;
+                            broken.store(0, Ordering::Release);
                             stop.store(true, Ordering::Release);
                             Ok(())
                         }
@@ -584,6 +604,7 @@ mod native {
             assert!(result.is_ok());
             assert_eq!(opened, 3);
             assert_eq!(seen_broken, [0, 1, 2]);
+            assert_eq!(broken.load(Ordering::Acquire), 0);
 
             let stop = AtomicBool::new(false);
             let mut never = Some(());
@@ -593,7 +614,8 @@ mod native {
                 &mut never,
                 Mode::OnlyProcessTree(4242),
                 Duration::ZERO,
-                |_, _| {
+                &AtomicU32::new(0),
+                |_| {
                     tries += 1;
                     Err(E_FAIL.into())
                 },
