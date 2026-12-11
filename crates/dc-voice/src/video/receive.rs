@@ -206,8 +206,9 @@ pub struct ReceiveTally {
     pub repaired: u64,
     pub expired: u64,
     /// Retransmissions (RFC 4588) bound to a source, retransmissions on an SSRC no source announced as its RTX
-    /// SSRC, retransmissions of a packet the window no longer waits for (already there, given up on, or older than
-    /// the window), and video packets dropped for a payload type outside the codec table.
+    /// SSRC, retransmissions of a packet the window no longer waits for (already there, given up on, older than
+    /// the window, or of the codec the source switched away from), and video packets dropped for a payload type
+    /// outside the codec table.
     pub rtx_received: u64,
     pub rtx_unknown_ssrc: u64,
     pub rtx_outside_window: u64,
@@ -614,6 +615,15 @@ impl Receivers {
             }
             return;
         };
+        if source.codec.is_some_and(|known| known != codec) && source.window.is_behind(sequence) {
+            // A straggler of the codec the sender switched away from (the sequence carries on across a switch):
+            // switching back for it would throw the new codec's window away.
+            source.window.stale_packets += 1;
+            if !original {
+                self.handed.rtx_outside_window += 1;
+            }
+            return;
+        }
         if source.codec != Some(codec) {
             let switched = source.codec.is_some();
             if switched {
@@ -2185,5 +2195,31 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].codec, VideoCodec::H264);
         assert_eq!(out[0].data, [0, 0, 0, 1, 0x65, 0x01]);
+        assert!(receivers.accept(5, true));
+
+        // Stragglers of the codec the sender left, an original and a retransmission, do not switch it back.
+        receivers.push(
+            rtp(av1.payload_type, 100, 2, true, &[0x18, 0x08, 0x11, 0x22]),
+            now + Duration::from_millis(70),
+        );
+        receivers.push(
+            rtp(
+                av1.rtx_payload_type,
+                101,
+                1,
+                true,
+                &[0, 2, 0x18, 0x08, 0x11, 0x22],
+            ),
+            now + Duration::from_millis(71),
+        );
+        assert_eq!(
+            receivers.video_sources_snapshot()[0].codec,
+            VideoCodec::H264
+        );
+        assert!(
+            receivers.accept(5, false),
+            "the H.264 chain goes on without waiting for another keyframe"
+        );
+        assert_eq!(receivers.tally().rtx_outside_window, 1);
     }
 }

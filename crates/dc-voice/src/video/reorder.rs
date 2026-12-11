@@ -90,6 +90,15 @@ impl Window {
         };
     }
 
+    /// Whether `sequence` is older than every packet the window still waits for, yet close enough not to be a
+    /// sequence restart: a straggler.
+    pub fn is_behind(&self, sequence: u16) -> bool {
+        self.next.is_some_and(|next| {
+            let behind = (next as u16).wrapping_sub(sequence);
+            sequence.wrapping_sub(next as u16) >= 32768 && behind <= BACKWARD_RESTART_THRESHOLD
+        })
+    }
+
     #[cfg(test)]
     pub fn budget_ms(&self) -> u64 {
         self.budget().as_millis() as u64
