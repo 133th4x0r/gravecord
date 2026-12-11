@@ -1463,7 +1463,8 @@ impl Root {
                 || permissions::can_in_guild(guild, me, permissions::MANAGE_GUILD_EXPRESSIONS));
         Ctx {
             current: guild.map(|guild| guild.id),
-            everywhere: dc_state::premium::PremiumType::from_wire(self.premium_wire())
+            everywhere: self
+                .account_premium()
                 .has(dc_state::premium::Feature::SoundboardEverywhere),
             external,
             can_create,

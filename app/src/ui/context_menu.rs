@@ -5601,7 +5601,7 @@ impl Root {
                 )
             }
             Target::BadgeCustomization { badge_id } => {
-                let can_reorder = self.premium() != dc_state::premium::PremiumType::None
+                let can_reorder = self.account_premium() != dc_state::premium::PremiumType::None
                     || cfg!(feature = "capture");
                 let order: &[u64] = self
                     .profile_editor
