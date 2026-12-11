@@ -10255,9 +10255,8 @@ impl Root {
                     .collect();
                 ordered.retain(|row| !pinned.iter().any(|known| known.id == row.id));
                 ordered.splice(0..0, pinned.iter().copied());
-                let collapsed = |row: &Channel| {
-                    !pinned.iter().any(|known| known.id == row.id) && collapsed(row.parent_id)
-                };
+                let is_pinned = |row: &Channel| pinned.iter().any(|known| known.id == row.id);
+                let collapsed = |row: &Channel| !is_pinned(row) && collapsed(row.parent_id);
                 let now = chrono::Utc::now();
                 let mut y = top_content_height + rows_pt;
                 let mut rows = Vec::new();
@@ -10266,21 +10265,25 @@ impl Root {
                     .filter(|row| self.sidebar_can_view(guild, row))
                     .filter(|row| self.followed_sidebar_row(guild, row))
                     .filter(|row| self.view_as_role_shows(guild, row))
-                    // Selected channels and mentions precede mute/collapse filtering (791513.eA).
+                    // Selected channels and mentions precede mute/collapse filtering (791513.eA); pinned channels
+                    // are listed whatever their mute (`ef`).
                     .filter(|row| {
                         !self.hide_muted(guild.id)
                             || row.kind == ChannelKind::Category
+                            || is_pinned(row)
                             || self.sidebar_channel_attention(guild, row)
                             || !self
                                 .stores
                                 .guild_settings
                                 .channel_muted(guild.id, row.id, now)
                     })
+                    // A collapsed category keeps its unread, open and mentioned channels and those listing
+                    // threads (791513.eA).
                     .filter(|row| {
                         row.kind == ChannelKind::Category
                             || !collapsed(row)
                             || (!plugin_hooks::cleaner_channel_groups_on()
-                                && self.sidebar_channel_attention(guild, row))
+                                && !self.sidebar_collapse_hides(guild, row))
                     })
                     .filter(|row| {
                         row.kind != ChannelKind::Voice
