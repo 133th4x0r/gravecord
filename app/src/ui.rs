@@ -6116,6 +6116,11 @@ impl Root {
         for (id, icon) in guilds {
             self.request_image(format!("guild:{id}"), guild_icon_url(id, &icon));
         }
+        // The invite dialog's rows draw `avatar_source` keys for people who need not be in the channel (`invite.rs`).
+        for user in self.invite_people() {
+            let (key, url) = avatar_source(&user);
+            self.request_image(key, url);
+        }
         if let Some(me) = self.stores.current_user.clone() {
             let (key, url) = avatar_source(&me);
             self.request_image(key, url);
