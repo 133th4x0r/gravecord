@@ -9078,7 +9078,7 @@ mod sheet_tests {
 
 #[cfg(test)]
 pub(crate) mod warm_page_replay_tests {
-    use super::{SharedWarm, Update, claim_ahead, warm_ahead, warm_pages};
+    use super::{SharedWarm, Update, claim_ahead, newest_page, warm_ahead, warm_pages};
     use dc_http::Client;
     use dc_proto::identity::Identity;
     use dc_proto::secrets::Token;
@@ -9205,7 +9205,7 @@ pub(crate) mod warm_page_replay_tests {
     }
 
     #[tokio::test]
-    async fn an_edit_while_held_draws_the_page_and_asks_again() {
+    async fn a_page_held_through_an_edit_is_not_drawn_and_the_open_asks_the_server() {
         let page = json!([{"id": "7", "channel_id": "30"}]);
         let (origin, count, _) = serve_page(page, Duration::from_millis(10)).await;
         let client = client(&origin);
@@ -9214,14 +9214,12 @@ pub(crate) mod warm_page_replay_tests {
         warm_ahead(&warm, client.clone(), 30, updates.clone());
         tokio::time::sleep(Duration::from_millis(300)).await;
         warm.lock().unwrap().stale(30);
-        assert!(claim_ahead(&warm, &client, 30, &updates));
-        for _ in 0..2 {
-            let update = tokio::time::timeout(Duration::from_secs(5), received.recv())
-                .await
-                .expect("two pages land")
-                .unwrap();
-            assert!(matches!(update, Update::Messages { channel: 30, .. }));
-        }
+        // The open's own request goes out (`LoadMessages`), and the held page is never delivered.
+        assert!(!claim_ahead(&warm, &client, 30, &updates));
+        assert!(received.try_recv().is_err());
+        let (page, _) = newest_page(&client, 30).await.expect("the open's page");
+        assert_eq!(page, json!([{"id": "7", "channel_id": "30"}]));
+        assert!(received.try_recv().is_err());
         assert_eq!(count.load(Ordering::SeqCst), 2);
         assert!(warm_pages::makes_page_stale("MESSAGE_UPDATE"));
     }
