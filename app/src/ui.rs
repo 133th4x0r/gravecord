@@ -345,6 +345,7 @@ mod reaction_tip;
 mod reactions_modal;
 mod reference_layer;
 pub(crate) mod regions;
+mod relationship_write;
 mod remediation;
 mod reminder_modal;
 mod reorder_hint;
@@ -3850,8 +3851,7 @@ impl Root {
                 if self.server_shop_fetched(&key, &body, cx) {
                     return;
                 }
-                if key.starts_with(friend_accept::KEY_PREFIX) {
-                    self.friend_accept_answered(&key, &body, cx);
+                if self.relationship_write_answered(&key, &body, cx) {
                     return;
                 }
                 if key.starts_with(message_requests::KEY_PREFIX) {

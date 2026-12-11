@@ -3600,13 +3600,28 @@ fn dispatch_rest_request(
             }
             Err(error) => {
                 warn!("{} failed: {error}", dc_http::redact::url(&route));
-                json!({"ok": false, "status": 0, "body": null})
+                rest_failure_report(&error)
             }
         };
         if let Some(key) = key {
             let _ = updates.send(Update::Fetched { key, body: report });
         }
     });
+}
+
+/// The envelope of a request that got no usable answer: status 0, and `rate_limited` with the last wait asked for
+/// when every attempt (or the only one, for a request sent once) was answered 429.
+fn rest_failure_report(error: &dc_http::Error) -> Value {
+    match error {
+        dc_http::Error::RateLimited { retry_after, .. } => json!({
+            "ok": false,
+            "status": 0,
+            "body": null,
+            "rate_limited": true,
+            "retry_after": retry_after,
+        }),
+        _ => json!({"ok": false, "status": 0, "body": null}),
+    }
 }
 
 pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests: RequestQueue) {
@@ -7776,6 +7791,17 @@ Connection: close
         );
         assert!(!is_fetch_failure(&json!([])));
         assert!(!is_fetch_failure(&json!({"ok": false})));
+    }
+
+    #[test]
+    fn a_rate_limited_request_says_so_in_its_envelope() {
+        let limited = crate::net::rest_failure_report(&dc_http::Error::RateLimited {
+            route: "/users/@me/relationships".to_owned(),
+            retry_after: Some(2.5),
+        });
+        assert_eq!(limited["status"], 0);
+        assert_eq!(limited["rate_limited"], true);
+        assert_eq!(limited["retry_after"], 2.5);
     }
 
     #[test]
