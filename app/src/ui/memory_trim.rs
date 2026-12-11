@@ -1071,7 +1071,7 @@ impl Root {
     fn open_channel_set(&self) -> std::collections::HashSet<dc_state::Id> {
         let mut shown = std::collections::HashSet::new();
         shown.extend(self.channel);
-        shown.extend(self.thread_side.as_ref().map(|side| side.thread));
+        shown.extend(self.side_views().map(|side| side.channel));
         shown.extend(super::plugin_hooks::sidebar_chat::shown_channels());
         shown
     }

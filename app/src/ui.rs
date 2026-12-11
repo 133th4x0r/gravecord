@@ -1786,7 +1786,7 @@ pub struct Root {
     /// The composer's text row (`scrollableContainer_2x8-Qn`) and the caret it last followed.
     composer_scroll: gpui::ScrollHandle,
     /// A thread open beside the channel (`thread_side.rs`).
-    thread_side: Option<thread_side::ThreadSide>,
+    thread_side: Option<thread_side::SideView>,
     /// Session override for an open forum post: `Some(true)` = Full View, `Some(false)` = Split View.
     forum_post_full_view: Option<bool>,
     /// The header title's text end, its clipping box's end, and whether the text is clipped (`title_clip_probe`).
@@ -9002,7 +9002,7 @@ impl Root {
         list.extend(self.channel_status_fields());
         list.extend(self.guild_events_editors());
         list.extend(self.schedule_editors());
-        list.extend(self.thread_side.as_ref().map(|side| side.composer.clone()));
+        list.extend(self.side_views().map(|side| side.composer.clone()));
         list.extend(self.search.as_ref().map(|search| search.field.clone()));
         list.extend(
             self.search

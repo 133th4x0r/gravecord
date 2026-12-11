@@ -6011,7 +6011,7 @@ impl Root {
                     in_split: if parent.as_ref().is_some_and(Channel::is_forum) {
                         self.channel == Some(id) && self.forum_post_in_split_viewport()
                     } else {
-                        self.thread_side.as_ref().is_some_and(|s| s.thread == id)
+                        self.thread_side.as_ref().is_some_and(|s| s.channel == id)
                     },
                     in_full: self.channel == Some(id)
                         && (!parent.as_ref().is_some_and(Channel::is_forum)
@@ -8402,7 +8402,7 @@ impl Root {
                 self.open_channel_full_view(channel, cx);
             }
             (Act::ThreadJumpToTop, Target::Thread(thread)) => {
-                if let Some(side) = self.thread_side.as_ref().filter(|s| s.thread == thread)
+                if let Some(side) = self.thread_side.as_ref().filter(|s| s.channel == thread)
                     && !self.stores.window(thread).has_more_before
                 {
                     side.list.scroll_to(gpui::ListOffset {
