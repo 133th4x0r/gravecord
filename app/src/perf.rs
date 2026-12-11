@@ -499,6 +499,22 @@ pub fn tally(name: &'static str) {
         .or_default() += 1;
 }
 
+/// Counts one occurrence under `<what>@<file>:<line>` of the caller's caller: which line of the program woke a view.
+pub fn tally_at(what: &'static str, at: &'static std::panic::Location<'static>) {
+    static NAMES: std::sync::Mutex<
+        std::collections::BTreeMap<(&'static str, &'static str, u32), &'static str>,
+    > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let name = *NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry((what, at.file(), at.line()))
+        .or_insert_with(|| {
+            let file = at.file().rsplit(['/', '\\']).next().unwrap_or_default();
+            Box::leak(format!("{what}@{file}:{}", at.line()).into_boxed_str())
+        });
+    tally(name);
+}
+
 pub fn tallies() -> std::collections::BTreeMap<&'static str, u64> {
     TALLIES
         .lock()

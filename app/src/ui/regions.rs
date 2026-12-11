@@ -234,6 +234,8 @@ pub(crate) fn view_named(name: &str) -> Option<EntityId> {
 /// parent). The main view itself is woken through its pulse, so what it alone draws does not redraw every region.
 #[track_caller]
 pub(crate) fn wake_views(cx: &mut App, views: &[EntityId]) {
+    #[cfg(feature = "capture")]
+    crate::perf::tally_at("wake", std::panic::Location::caller());
     let root = IDS.with(|ids| ids.borrow().0);
     let pulse = PULSE.get();
     for view in views {
@@ -255,6 +257,8 @@ fn wake_target(view: EntityId, root: Option<EntityId>, pulse: Option<EntityId>) 
 /// telling their observers.
 #[track_caller]
 pub(crate) fn wake_main(cx: &mut App) {
+    #[cfg(feature = "capture")]
+    crate::perf::tally_at("wake_main", std::panic::Location::caller());
     match PULSE.get() {
         Some(pulse) => cx.notify(pulse),
         None => notify_root(cx),
@@ -275,6 +279,8 @@ pub(crate) fn wake_shop(cx: &mut App) {
 /// Notifies every region (the main view's observers do the same on its own notify).
 #[track_caller]
 pub(crate) fn notify_all(cx: &mut App) {
+    #[cfg(feature = "capture")]
+    crate::perf::tally_at("wake_all", std::panic::Location::caller());
     let ids = IDS.with(|ids| ids.borrow().1.clone());
     for id in ids {
         cx.notify(id);
@@ -284,6 +290,8 @@ pub(crate) fn notify_all(cx: &mut App) {
 /// Notifies the main view (`Root`) so all observed regions render on the next frame (producing a full paint).
 #[track_caller]
 pub(crate) fn notify_root(cx: &mut App) {
+    #[cfg(feature = "capture")]
+    crate::perf::tally_at("wake_root", std::panic::Location::caller());
     if let Some(root) = IDS.with(|ids| ids.borrow().0) {
         cx.notify(root);
     }
