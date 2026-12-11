@@ -94,9 +94,8 @@ impl Root {
     fn call_camera_image(&self) -> Option<Arc<RenderImage>> {
         let me = self.stores.current_user.as_ref()?.id;
         let key = (me, dc_voice::VideoSource::Camera);
-        let image = self.video.images.image(&key)?.clone();
         self.video_shown_unmasked(key, crate::ui::video_tiles::Shown::Contain(387., 218.));
-        Some(image)
+        self.video.images.image(&key).cloned()
     }
 
     /// The newest picture of the running test camera, as an image.
