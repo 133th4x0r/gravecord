@@ -502,7 +502,6 @@ impl Root {
                 self.friend_nickname.is_some(),
                 self.favorite_nickname.is_some(),
                 self.reorder_hint.is_some(),
-                self.add_friend.is_some(),
                 self.profile_menu_can_render(),
                 self.remediation.is_some(),
                 self.file_menu.is_some(),
@@ -1836,5 +1835,217 @@ mod tests {
             false,
             false,
         ));
+    }
+}
+
+/// The whole window drawn: a channel or DM opened, a key typed with nothing focused, a paste then Enter.
+#[cfg(all(test, feature = "capture"))]
+mod root_tests {
+    use crate::net::{Request, RequestQueue, request_channel};
+    use crate::ui::Root;
+    use gpui::{ClipboardItem, Entity, Focusable, VisualTestContext};
+    use serde_json::json;
+
+    const ME: u64 = 1;
+    const OTHER: u64 = 14;
+    const DM: u64 = 501;
+    const GUILD: u64 = 100;
+    const CHAT: u64 = 32;
+    const OTHER_CHAT: u64 = 34;
+
+    fn root(cx: &mut gpui::TestAppContext) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+        let (requests, queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": ME.to_string(), "username": "me"},
+                    "guilds": [{
+                        "id": GUILD.to_string(),
+                        "properties": {"name": "fixture", "owner_id": ME.to_string()},
+                        "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": "3072"}],
+                        "channels": [
+                            {"id": CHAT.to_string(), "type": 0, "name": "chat", "position": 0},
+                            {"id": OTHER_CHAT.to_string(), "type": 0, "name": "other", "position": 1},
+                        ],
+                    }],
+                    "private_channels": [{
+                        "id": DM.to_string(),
+                        "type": 1,
+                        "recipients": [{"id": OTHER.to_string(), "username": "other"}],
+                    }],
+                }),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (root, queue, cx)
+    }
+
+    fn composer_focused(root: &Entity<Root>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| {
+            root.read(cx)
+                .composer
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        })
+    }
+
+    fn state(root: &Entity<Root>, cx: &mut VisualTestContext) -> String {
+        root.update_in(cx, |root, window, cx| {
+            format!(
+                "{} channel={:?} guild={:?} reachable={} drawn={} disabled={} modals={} layers={} active={} pending={}",
+                root.focus_report(window, cx),
+                root.channel,
+                root.guild,
+                root.composer_reachable(),
+                root.composer_drawn(),
+                root.composer_disabled(),
+                root.modal_open(),
+                root.layer_count(),
+                window.is_window_active(),
+                root.keys.pending_composer_focus,
+            )
+        })
+    }
+
+    fn composer_text(root: &Entity<Root>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| root.read(cx).composer.read(cx).text().to_owned())
+    }
+
+    /// The window's own handle has focus, as after a click on the message list or on the server list.
+    fn focus_window(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        root.update_in(cx, |root, window, cx| {
+            window.focus(&root.focus, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!composer_focused(root, cx));
+    }
+
+    fn sent(queue: &mut RequestQueue) -> Vec<(u64, String)> {
+        std::iter::from_fn(|| queue.try_recv())
+            .filter_map(|request| match request {
+                Request::SendLocal {
+                    channel, content, ..
+                } => Some((channel, content)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Module 415173 dispatches `TEXTAREA_FOCUS` for every channel the chat opens, and the text area of module 699344
+    /// takes it: a channel, another channel of the server, a DM. The Friends page shown first opened its Add Friend
+    /// section (an account with no friend yet, or a click on its tab); that section is part of the page, not a dialog,
+    /// and keeps nothing from the message box once a chat is open.
+    fn opening_a_channel_or_a_dm_focuses_the_message_box_in(cx: &mut gpui::TestAppContext) {
+        let (root, _queue, cx) = root(cx);
+        assert!(root.read_with(cx, |root, _| root.add_friend.is_some()));
+        for open in [Some(CHAT), Some(OTHER_CHAT), None] {
+            focus_window(&root, cx);
+            root.update(cx, |root, cx| {
+                match open {
+                    Some(channel) => root.select(GUILD, Some(channel)),
+                    None => root.select_home(Some(DM)),
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(composer_focused(&root, cx), "{open:?} {}", state(&root, cx));
+        }
+    }
+
+    /// Module 82038: a printable key with nothing focused goes to the text area, and Enter sends what it holds.
+    fn typing_with_nothing_focused_types_in_the_message_box_in(cx: &mut gpui::TestAppContext) {
+        let (root, mut queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select(GUILD, Some(CHAT));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        focus_window(&root, cx);
+        cx.simulate_keystrokes("h i");
+        assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+        assert_eq!(composer_text(&root, cx), "hi");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent(&mut queue), vec![(CHAT, "hi".to_owned())]);
+        assert_eq!(composer_text(&root, cx), "");
+    }
+
+    /// Ctrl+V puts the clipboard's text in the focused message box and Enter sends it.
+    fn paste_then_enter(
+        copied: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Vec<(u64, String)>, String) {
+        let (root, mut queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+        cx.write_to_clipboard(ClipboardItem::new_string(copied.to_owned()));
+        cx.simulate_keystrokes("ctrl-v");
+        assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+        assert_eq!(composer_text(&root, cx), copied);
+        cx.simulate_keystrokes("enter");
+        (sent(&mut queue), composer_text(&root, cx))
+    }
+
+    fn enter_sends_a_pasted_line_in(cx: &mut gpui::TestAppContext) {
+        let (sent, left) = paste_then_enter("a pasted line", cx);
+        assert_eq!(sent, vec![(DM, "a pasted line".to_owned())]);
+        assert_eq!(left, "");
+    }
+
+    /// Text copied on Windows ends its lines with CR LF.
+    fn enter_sends_pasted_lines_in(cx: &mut gpui::TestAppContext) {
+        let (sent, left) = paste_then_enter("first line\r\nsecond line", cx);
+        let lines: Vec<(u64, Vec<&str>)> = sent
+            .iter()
+            .map(|(channel, content)| (*channel, content.lines().collect()))
+            .collect();
+        assert_eq!(lines, vec![(DM, vec!["first line", "second line"])]);
+        assert_eq!(left, "");
+    }
+
+    /// Runs `test` with a test app on a thread whose stack holds a drawing of the whole window (a debug build's frames
+    /// are deeper than a test thread's default stack).
+    fn with_window(test: fn(&mut gpui::TestAppContext)) {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                let mut cx = gpui::TestAppContext::single();
+                test(&mut cx);
+                cx.run_until_parked();
+                cx.update(|cx| cx.quit());
+                cx.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn opening_a_channel_or_a_dm_focuses_the_message_box() {
+        with_window(opening_a_channel_or_a_dm_focuses_the_message_box_in);
+    }
+
+    #[test]
+    fn typing_with_nothing_focused_types_in_the_message_box() {
+        with_window(typing_with_nothing_focused_types_in_the_message_box_in);
+    }
+
+    #[test]
+    fn enter_sends_a_pasted_line() {
+        with_window(enter_sends_a_pasted_line_in);
+    }
+
+    #[test]
+    fn enter_sends_pasted_lines() {
+        with_window(enter_sends_pasted_lines_in);
     }
 }
