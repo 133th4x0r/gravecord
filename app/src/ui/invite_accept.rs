@@ -365,7 +365,8 @@ impl Root {
             allow_dms: modal.settings.dms_allowed,
             show_activity: modal.settings.show_activity,
         };
-        self.pending_invite_joins.insert(code.clone(), join_settings);
+        self.pending_invite_joins
+            .insert(code.clone(), join_settings);
         let invite = self
             .fetched
             .get(&format!("{PREVIEW_KEY_PREFIX}{code}"))
@@ -466,7 +467,9 @@ impl Root {
         let is_error = matches!(modal.target, InviteTarget::Error(_));
         let is_loading = matches!(modal.target, InviteTarget::Loading);
 
-        let initial = title
+        // The icon keeps the server's initial while the header shows an error.
+        let initial = format_invite_header(&modal.target)
+            .1
             .chars()
             .next()
             .unwrap_or('?')
