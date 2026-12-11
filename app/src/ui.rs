@@ -5558,11 +5558,14 @@ impl Root {
         }
     }
 
-    /// Whether the open channel has messages in memory to list.
+    /// Whether the open channel has messages in memory to list: not only what the gateway brought before its first
+    /// page, which the chat does not list (`chat_skeleton::gateway_only`).
     pub(in crate::ui) fn open_channel_has_messages(&self) -> bool {
-        self.channel
-            .and_then(|channel| self.stores.messages.get(&channel))
-            .is_some_and(|messages| !messages.is_empty())
+        !self.chat_gateway_only()
+            && self
+                .channel
+                .and_then(|channel| self.stores.messages.get(&channel))
+                .is_some_and(|messages| !messages.is_empty())
     }
 
     pub(in crate::ui) fn clear_navigation_overlays(&mut self) {
@@ -7711,10 +7714,13 @@ impl Root {
         }
         self.refresh_command_mentions();
         self.rows.clear();
-        let has_messages = self
-            .channel
-            .and_then(|channel| self.stores.messages.get(&channel))
-            .is_some_and(|list| !list.is_empty());
+        // Before the first page, what the gateway brought is not listed: the loading placeholders show instead.
+        let gateway_only = self.chat_gateway_only();
+        let has_messages = !gateway_only
+            && self
+                .channel
+                .and_then(|channel| self.stores.messages.get(&channel))
+                .is_some_and(|list| !list.is_empty());
         let history_cutoff = self
             .channel
             .and_then(|channel| self.impersonate_history_cutoff(channel));
@@ -7743,6 +7749,7 @@ impl Root {
         let empty = Vec::new();
         let messages = self
             .channel
+            .filter(|_| !gateway_only)
             .and_then(|channel| self.stores.messages.get(&channel))
             .unwrap_or(&empty);
         let mut last_day = None;
