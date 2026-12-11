@@ -27,6 +27,7 @@ mod hitch;
 pub(crate) mod native;
 mod pace;
 mod settle;
+mod stream;
 mod ticks;
 
 const STEP_GAP: Duration = Duration::from_millis(60);
@@ -2861,6 +2862,17 @@ pub async fn run(
                     view,
                     &label.join(" "),
                     window,
+                    cx,
+                )
+                .await;
+                let _ = writeln!(output, "{line}");
+            }
+            // `perf stream <ms> <fps> <label>`: a watched stream's pictures from decoder to screen (see `stream.rs`).
+            ["perf", "stream", ms, fps, label @ ..] => {
+                let line = stream::run(
+                    ms.parse().unwrap_or(5000),
+                    fps.parse().unwrap_or(30.),
+                    &label.join(" "),
                     cx,
                 )
                 .await;
