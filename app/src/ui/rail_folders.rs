@@ -436,7 +436,7 @@ impl Root {
                 .want(format!("guild:{id}"), super::guild_icon_url(id, hash));
         }
         let selected = self.guild == Some(id) && !self.in_favorites();
-        let counts = self.guild_rail_counts(guild);
+        let counts = self.guild_rail_counts_as(guild, false);
         let row_key = format!("guild-{id}");
         // Not drawn: they move by the clock and ask for no frame.
         motion::unseen(|| {
