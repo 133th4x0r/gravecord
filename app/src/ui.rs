@@ -476,6 +476,7 @@ mod server_tag;
 mod server_template;
 mod server_webhooks;
 mod settings;
+mod sound_upload;
 mod soundboard;
 mod soundboard_nux;
 mod stream_menus;
@@ -19530,7 +19531,9 @@ impl Render for Root {
                     return;
                 }
                 if keys.key == "escape"
-                    && (this.sound_dialog.take().is_some() || this.stream_report.take().is_some())
+                    && (this.sound_dialog.take().is_some()
+                        || this.soundboard.settings_delete.take().is_some()
+                        || this.stream_report.take().is_some())
                 {
                     cx.notify();
                     cx.stop_propagation();
