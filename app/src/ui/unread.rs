@@ -62,18 +62,17 @@ impl Root {
     }
 
     /// Module 435470 `V3`: the forum's list on screen acks the forum at the current moment (334738 `hS`) once after
-    /// each channel selection, and again whenever one of its posts is unread past the forum's ack.
+    /// each channel selection, and again when one of its posts becomes unread past the forum's ack.
     pub(super) fn ack_shown_forum(&mut self, forum: Id) {
         let Some(guild) = self.guild else {
             return;
         };
-        let pending = self.forum_can_ack(forum);
-        if !pending
-            && self
+        let wanted = self.forum_can_ack(forum)
+            || self
                 .stores
                 .forum_unread_post_count(guild, forum, chrono::Utc::now())
-                == 0
-        {
+                > 0;
+        if !self.forum_ack_turned_on(forum, wanted) {
             return;
         }
         self.forum_acked(forum);

@@ -40,6 +40,9 @@ pub(super) struct Forum {
     /// `ForumActivePostStore.getCanAckThreads` (module 207777): set when a channel is selected, cleared once the
     /// list acks the forum.
     can_ack: bool,
+    /// Whether the list wanted to ack the forum when it was last drawn: the ack goes out only when this turns true,
+    /// as module 435470 `V3`'s effect runs when its condition changes.
+    ack_wanted: bool,
 }
 
 struct NewPost {
@@ -749,6 +752,7 @@ impl Root {
                 scroll: ScrollHandle::new(),
                 new_post: None,
                 can_ack: true,
+                ack_wanted: false,
             });
             self.load_forum_page(id);
         }
@@ -817,6 +821,7 @@ impl Root {
         // `CHANNEL_SELECT` refreshes the list's posts, which lets it ack the forum again.
         for view in self.forums.values_mut() {
             view.can_ack = true;
+            view.ack_wanted = false;
         }
     }
 
@@ -828,6 +833,15 @@ impl Root {
         if let Some(view) = self.forums.get_mut(&forum) {
             view.can_ack = false;
         }
+    }
+
+    /// Records whether the list wants to ack `forum` now; true only when it did not on the previous draw.
+    pub(super) fn forum_ack_turned_on(&mut self, forum: Id, wanted: bool) -> bool {
+        self.forums.get_mut(&forum).is_some_and(|view| {
+            let turned_on = wanted && !view.ack_wanted;
+            view.ack_wanted = wanted;
+            turned_on
+        })
     }
 
     fn reload_forum(&mut self, channel: Id) {
