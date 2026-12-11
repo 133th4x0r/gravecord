@@ -1198,7 +1198,6 @@ impl Root {
 
     #[cfg(feature = "capture")]
     fn field_name(&self, handle: &FocusHandle, cx: &Context<Self>) -> String {
-        let _ = cx;
         if let Some(name) = self.keys.stops.describe(handle) {
             return name;
         }
@@ -1211,7 +1210,7 @@ impl Root {
         if self
             .search
             .as_ref()
-            .is_some_and(|search| search.focused && is_field(handle))
+            .is_some_and(|search| search.field.read(cx).focus_handle(cx) == *handle)
         {
             return "channel-search".to_owned();
         }

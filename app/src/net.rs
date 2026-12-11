@@ -1494,6 +1494,14 @@ pub fn request_channel() -> (Requests, RequestQueue) {
     )
 }
 
+#[cfg(all(test, feature = "capture"))]
+impl RequestQueue {
+    /// The next request sent, if one is waiting.
+    pub fn try_recv(&mut self) -> Option<Request> {
+        self.receiver.try_recv().ok()
+    }
+}
+
 impl Requests {
     pub fn send(&self, request: Request) -> Result<(), Closed> {
         use std::sync::atomic::Ordering;
