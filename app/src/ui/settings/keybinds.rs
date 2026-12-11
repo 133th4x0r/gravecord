@@ -552,13 +552,6 @@ pub(in crate::ui) fn shadows_bind(
     })
 }
 
-/// Whether the focused window's own keys report a keybind. With a hook running the hook reports it, the window's keys
-/// included, so the window stays out; an Alt combo is reported by the window too, as a fallback for the focused window
-/// (issue #66), and [`claim`] lets the press act once.
-fn window_reports(hooked: bool, shortcut: &[[u32; 3]]) -> bool {
-    !hooked || has_alt(shortcut)
-}
-
 /// What module 775121 binds now: its binds leave out the keys of every keybind ([`shadows_bind`]), and none is bound
 /// while it is disabled (the Soundboard Keybind modal). The desktop menu's accelerators are not part of it.
 pub(in crate::ui) struct LayoutBinds {
@@ -1063,9 +1056,9 @@ impl Root {
             } else {
                 self.settings_extra.kb.active.remove(&keybind.id);
             }
-            if window_reports(self.kb_hooked(&keybind.id), &keybind.shortcut) {
-                edges.push((keybind.id.clone(), down));
-            }
+            // The focused window reports every keybind it sees, hooked or not, so a keybind works in the focused
+            // window whether or not the hook reports it there; [`claim`] folds the two reports into one press.
+            edges.push((keybind.id.clone(), down));
         }
         for (id, down) in edges {
             self.kb_fire(&id, down, Source::Window, cx);
@@ -2181,16 +2174,31 @@ mod tests {
         assert_eq!(handed.owner, None);
     }
 
-    /// Focused or not, a hooked keybind is reported once: by the hook, plus the window only for an Alt combo (whose
-    /// two reports `claim` folds into one press), or by the window alone when no hook runs.
+    /// Focused, a Ctrl+M toggle is reported by the hook and by the window, in either order and with either one's
+    /// release coming first: the press acts once on its down and once on its up, so the toggle fires once.
     #[test]
-    fn the_window_reports_a_keybind_only_without_a_hook_or_with_alt() {
-        let ctrl_m = [[0, CTRL, 1], [0, M, 1]];
-        let alt_m = [[0, ALT, 1], [0, M, 1]];
-        assert!(!window_reports(true, &ctrl_m));
-        assert!(window_reports(false, &ctrl_m));
-        assert!(window_reports(true, &alt_m));
-        assert!(window_reports(false, &alt_m));
+    fn a_focused_press_reported_twice_toggles_once() {
+        let t = Instant::now();
+        let (hook, window) = (Source::Hook, Source::Window);
+        let orders = [
+            [(hook, true), (window, true), (window, false), (hook, false)],
+            [(window, true), (hook, true), (hook, false), (window, false)],
+            [(hook, true), (hook, false), (window, true), (window, false)],
+            [(window, true), (window, false), (hook, true), (hook, false)],
+        ];
+        for order in orders {
+            let mut press = Press::default();
+            let mut toggles = 0;
+            for (source, down) in order {
+                let (acts, next) = claim(press, source, down, t);
+                if acts && effect("TOGGLE_MUTE", down, false).is_some() {
+                    toggles += 1;
+                }
+                press = next;
+            }
+            assert_eq!(toggles, 1, "{order:?}");
+            assert_eq!(press.owner, None, "{order:?}");
+        }
     }
 
     /// The default in-window Toggle Mute (`mod+shift+m`, module 14214) and a Toggle Mute keybind on Ctrl+Shift+M
