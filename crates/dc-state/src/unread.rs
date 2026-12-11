@@ -938,6 +938,11 @@ mod tests {
     fn joined_threads_mark_the_guild_unread_unless_the_thread_or_guild_is_muted() {
         let mut stores = setup();
         thread(&mut stores, 2, false);
+        // Someone else's thread makes its parent unread too: read the parent, so only the thread counts.
+        stores.dispatch(
+            "MESSAGE_ACK",
+            &json!({"channel_id":"20","message_id":"60","mention_count":0}),
+        );
         // The thread's newest message (90) was never read.
         let now = Utc::now();
         assert!(guild_counts(&stores, &stores.guilds[0], now).unread);

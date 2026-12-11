@@ -5188,6 +5188,9 @@ impl Root {
                     {
                         self.guild = Some(guild_id);
                         self.channel = Some(chan);
+                        if !self.stores.read_states.ack_at_select.contains_key(&chan) {
+                            self.note_channel_selected(guild_id, chan);
+                        }
                         self.subscribe_selected_channel(guild_id, chan);
                         if !self.current_channel().is_some_and(Channel::is_forum) {
                             let _ = self.requests.send(Request::LoadMessages { channel: chan });
@@ -5437,6 +5440,7 @@ impl Root {
         self.data_revision += 1;
         if let Some(channel) = channel {
             self.remember_channel(channel);
+            self.note_channel_selected(guild, channel);
             self.forum_reopened(channel);
         }
         if let Some(channel) = channel {
@@ -9731,10 +9735,13 @@ impl Root {
                 .guild_settings
                 .channel_muted(guild, channel.id, chrono::Utc::now())
         });
+        // Forum and media channels read unread too: a post makes the forum's newest entry (module 218461).
         let unread = !muted
-            && matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
+            && (matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
+                || channel.is_forum())
             && self.stores.is_unread(channel.id);
         let mentions = self.stores.read_states.mentions(channel.id);
+        let forum_count = self.forum_row_count(channel, muted);
         let dim = muted && !selected && !in_call && mentions == 0;
         // A live Stage this client is connected to: green glyph and the three row actions, like a voice row
         // (stage-ann/stage-live).
@@ -9789,7 +9796,26 @@ impl Root {
                     .when(self.vv.row_focus && in_call, |this| this.opacity(0.))
                     .group_hover(group.clone(), |style| style.opacity(0.))
             });
-        let has_channel_info = mentions > 0 || self.is_new_channel(channel) || timer.is_some();
+        let has_channel_info = mentions > 0
+            || self.is_new_channel(channel)
+            || forum_count.is_some()
+            || timer.is_some();
+        let primary_badge = unread_badges::animated_number(
+            motion::key(&("channel-badge", channel.id)),
+            mentions,
+            "--background-feedback-notification",
+            None,
+        )
+        .or_else(|| {
+            plugin_hooks::unread_count_badge::unread_pill_for_channel(
+                &self.stores,
+                self.guild,
+                channel.id,
+                muted,
+                mentions,
+            )
+        });
+        let has_primary_badge = primary_badge.is_some();
         let target = channel.id;
         let occupied_voice = voice
             && !facts.locked
@@ -9988,29 +10014,33 @@ impl Root {
                         .children(self.channel_badges_for_channel(channel, cx))
                         // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
                         // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
+                        .children(primary_badge.map(|badge| {
+                            div()
+                                .absolute()
+                                .right(px(0.))
+                                .group_hover(pill_group.clone(), |style| style.opacity(0.))
+                                .child(badge)
+                        }))
+                        // Module 616740 `sg` after the NEW badge: a forum's "N New" posts (`GkAbqY`) in `text-brand`,
+                        // else its unread posts in `text-muted`; `body-xs/semibold`, uppercase (`newPostCount_NegOwU`).
                         .children(
-                            unread_badges::animated_number(
-                                motion::key(&("channel-badge", channel.id)),
-                                mentions,
-                                "--background-feedback-notification",
-                                None,
-                            )
-                            .or_else(|| {
-                                plugin_hooks::unread_count_badge::unread_pill_for_channel(
-                                    &self.stores,
-                                    self.guild,
-                                    channel.id,
-                                    muted,
-                                    mentions,
-                                )
-                            })
-                            .map(|badge| {
-                                div()
-                                    .absolute()
-                                    .right(px(0.))
-                                    .group_hover(pill_group.clone(), |style| style.opacity(0.))
-                                    .child(badge)
-                            }),
+                            forum_count
+                                .filter(|_| {
+                                    !has_primary_badge
+                                        && mentions == 0
+                                        && !self.is_new_channel(channel)
+                                })
+                                .map(|(text, tint)| {
+                                    div()
+                                        .absolute()
+                                        .right(px(0.))
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color(tint))
+                                        .group_hover(pill_group.clone(), |style| style.opacity(0.))
+                                        .child(text)
+                                }),
                         )
                         .when(mentions == 0 && self.is_new_channel(channel), |row| {
                             row.child(
