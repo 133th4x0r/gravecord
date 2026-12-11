@@ -56,6 +56,8 @@
 mod activity;
 mod audio;
 mod bwe;
+mod cameras;
+pub use cameras::{camera_devices, camera_devices_now};
 mod capture;
 mod clock;
 mod dave;
@@ -386,11 +388,6 @@ impl Controls {
             .rtc_stats
             .snapshot(self.shared.hub.stream_stats().all())
     }
-}
-
-/// The cameras this machine offers, for [`Controls::set_camera`]. Enumeration opens no device.
-pub fn camera_devices() -> Vec<dc_media::camera::CameraDevice> {
-    dc_media::camera::devices().unwrap_or_default()
 }
 
 /// Handle of one stream connection (see [`connect_stream`]).
