@@ -388,6 +388,7 @@ mod splash;
 pub(crate) mod start_cache;
 mod status_menu;
 mod stream_failed;
+mod stream_viewers;
 mod third_party_promos;
 mod video_pip;
 pub(crate) use gift_embed::GIFT_BOX_KEY;
