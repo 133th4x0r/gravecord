@@ -54,6 +54,9 @@ const BUDGET_NAV_VIEW_MS: f64 = 50.;
 const BUDGET_NAV_MESSAGES_MS: f64 = 500.;
 const BUDGET_CLIP_FIRST_THUMB_MS: f64 = 1000.;
 const BUDGET_WAIT_LATE_PCT: f64 = 5.;
+// A view redrawn from a background thread at a stream's 60 frames a second starts a frame for every result before the
+// next one comes: no result waits longer than the stream's own frame period.
+const BUDGET_PULSE_START_MAX_MS: f64 = 1000. / 60.;
 /// A DM of the replay recording with pages of messages (and so avatars) to show.
 const LATENCY_DM: &str = "1572673030151340243";
 
@@ -474,6 +477,11 @@ fn latency_script(options: &Options, process: &str, clips: Option<&Path>) -> Str
         // A pointer moving fast along the server list, posted once a millisecond: the frames it gets, measured alone.
         steps.push_str(
             "latency reset; native move 36 109; native flood 36 109 300 4000; wait 500; latency report flood; ",
+        );
+        // With the pointer gone and still, a background thread's results redraw the main view 60 times a second (a
+        // stream's frames): each one is to start a frame within a display interval.
+        steps.push_str(
+            "native leave; wait 300; latency reset; pulse 60 3000; wait 200; latency report pulse; ",
         );
     }
     steps.push_str("perf sample end; perf caches end");
@@ -951,6 +959,9 @@ fn latency_budget(name: &str) -> Option<f64> {
     let rest = name.strip_prefix("latency.")?;
     let (_process, measure) = rest.split_once('.')?;
     if let Some(completion) = measure.strip_prefix("wait.") {
+        if completion == "pulse.to_start.max_ms" {
+            return Some(BUDGET_PULSE_START_MAX_MS);
+        }
         return completion
             .ends_with(".late_pct")
             .then_some(BUDGET_WAIT_LATE_PCT);
@@ -1211,6 +1222,11 @@ mod tests {
             Some((BUDGET_WAIT_LATE_PCT, None))
         );
         assert_eq!(budget("latency.cold.image.network.all.p50_ms"), None);
+        assert_eq!(
+            budget("latency.pulse.wait.pulse.to_start.max_ms"),
+            Some((BUDGET_PULSE_START_MAX_MS, None))
+        );
+        assert_eq!(budget("latency.pulse.wait.update.to_start.max_ms"), None);
     }
 
     #[test]
@@ -1226,6 +1242,9 @@ mod tests {
         let warm = latency_script(&options, "warm", None);
         assert!(warm.contains("perf sample idle1") && !warm.contains("clips"));
         assert!(warm.contains("native flood 36 109 300 4000; wait 500; latency report flood; "));
+        assert!(warm.contains(
+            "native leave; wait 300; latency reset; pulse 60 3000; wait 200; latency report pulse; "
+        ));
     }
 
     #[test]

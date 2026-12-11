@@ -229,6 +229,11 @@ pub(super) fn field_is_undrawn(still_focused: bool, drawn_in_window: bool) -> bo
     still_focused && !drawn_in_window
 }
 
+/// Whether the focused composer, not drawn in the last frame, gets a redraw: only the first time for that focus.
+pub(super) fn redraw_undrawn_composer<T: PartialEq>(redrawn: Option<&T>, focused: &T) -> bool {
+    redrawn != Some(focused)
+}
+
 /// Whether the composer is still focused on an undrawn frame during a transient channel switch and
 /// should refresh for one frame rather than losing focus or overriding a deliberate focus change.
 pub(super) fn keep_undrawn_composer_focus(
@@ -402,6 +407,9 @@ pub(in crate::ui) struct State {
     /// The last text field that took focus, with what had focus before it: where focus goes back when the field's
     /// popout or dialog closes without giving it back itself.
     field_return: Option<(FocusHandle, Anchor)>,
+    /// The composer, focused and not drawn, already redrawn once to give it a frame to be drawn in: it is not redrawn
+    /// again until it is drawn or focus moves.
+    undrawn_composer_redrawn: Option<FocusHandle>,
 }
 
 impl Root {
@@ -909,6 +917,7 @@ impl Root {
             let still = window.focused(cx).as_ref() == Some(&focused);
             let drawn = this.focus.contains_focused(window, cx);
             if !field_is_undrawn(still, drawn) {
+                this.keys.undrawn_composer_redrawn = None;
                 return;
             }
             if keep_undrawn_composer_focus(
@@ -918,9 +927,20 @@ impl Root {
                 this.composer_drawn(),
                 this.layer_count(),
             ) {
-                window.refresh();
+                // One redraw for a channel switch that draws the new chat a frame later. Redrawing again each frame
+                // would never stop while the composer stays out of the tree; it keeps focus and the next frame that
+                // draws for another reason checks again.
+                if redraw_undrawn_composer(this.keys.undrawn_composer_redrawn.as_ref(), &focused) {
+                    crate::latency::mark("focus.undrawn_composer.redraw");
+                    this.keys.undrawn_composer_redrawn = Some(focused);
+                    window.refresh();
+                } else {
+                    crate::latency::mark("focus.undrawn_composer.kept");
+                }
                 return;
             }
+            crate::latency::mark("focus.undrawn_field.moved");
+            this.keys.undrawn_composer_redrawn = None;
             let back = this
                 .keys
                 .field_return
@@ -1586,6 +1606,10 @@ mod tests {
 
         // Composer is still focused across a transient channel-switch undrawn frame: keep it.
         assert!(keep_undrawn_composer_focus(true, false, true, true, 0));
+        // It is redrawn once for that focus, not on every frame after.
+        assert!(redraw_undrawn_composer(None, &1));
+        assert!(!redraw_undrawn_composer(Some(&1), &1));
+        assert!(redraw_undrawn_composer(Some(&1), &2));
 
         // Overlay open or composer unreachable (e.g. forum view): let normal fallback run.
         assert!(!keep_undrawn_composer_focus(true, false, true, true, 1));

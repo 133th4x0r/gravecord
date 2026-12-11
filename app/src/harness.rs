@@ -140,6 +140,7 @@ pub async fn run(
         .filter(|step| !step.is_empty())
     {
         let words: Vec<&str> = step.split_whitespace().collect();
+        let step_started = std::time::Instant::now();
         match words.as_slice() {
             ["crawl", rest @ ..] => {
                 let report = crawl::run(rest, window, &root, cx).await;
@@ -211,6 +212,34 @@ pub async fn run(
                     let result =
                         native::flood_pointer(window, position, dy, ms.min(30_000), cx).await;
                     let _ = writeln!(output, "native flood: {result}");
+                }
+            }
+            // `pulse <hz> <ms>`: for `ms` milliseconds a background thread finishes a piece of work `hz` times a second
+            // and each result redraws the main view, as a stream's decoded frames do; each is timed as `wait.pulse`.
+            ["pulse", hz, ms] => {
+                if let (Ok(hz), Ok(ms)) = (hz.parse::<u32>(), ms.parse::<u64>()) {
+                    let period = Duration::from_secs_f64(1. / f64::from(hz.clamp(1, 240)));
+                    let started = std::time::Instant::now();
+                    let end = started + Duration::from_millis(ms.min(30_000));
+                    let mut due = started + period;
+                    let mut pulses = 0u32;
+                    while due < end {
+                        cx.background_executor()
+                            .spawn(async move {
+                                let now = std::time::Instant::now();
+                                if due > now {
+                                    std::thread::sleep(due - now);
+                                }
+                            })
+                            .await;
+                        due += period;
+                        cx.update(|cx| {
+                            crate::latency::pulse();
+                            crate::ui::regions::wake_main(cx);
+                        });
+                        pulses += 1;
+                    }
+                    let _ = writeln!(output, "pulse: {pulses}");
                 }
             }
             ["native", "leave"] => {
@@ -3741,9 +3770,28 @@ pub async fn run(
         }
         let _ = std::fs::write(&log, &output);
         cx.background_executor().timer(STEP_GAP).await;
+        // A step that came back far later than it asked for: a timer answered late, or the script's task waited.
+        let asked = Duration::from_millis(match words.as_slice() {
+            ["wait", ms] | ["pulse", _, ms] | ["native", "flood", _, _, _, ms] => {
+                ms.parse().unwrap_or(0)
+            }
+            _ => 0,
+        }) + STEP_GAP;
+        let overran = step_started.elapsed().saturating_sub(asked);
+        if overran >= SLOW_STEP {
+            let _ = writeln!(
+                output,
+                "slow step: {} came back {} ms late",
+                words.first().unwrap_or(&""),
+                overran.as_millis()
+            );
+        }
     }
     let _ = std::fs::write(log, output);
 }
+
+/// How much later than asked a step may come back before the log says so.
+const SLOW_STEP: Duration = Duration::from_millis(500);
 
 /// Runs the steps of `script` that need only the window: `wait`, `window size`, `window iconic`, `window restore`,
 /// `window minimized-size` and `render`. A capture of the login screen has no main view for the other steps.
