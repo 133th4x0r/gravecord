@@ -629,6 +629,12 @@ fn run(
     state
         .hdr_capable
         .store(capture.hdr_capable(), Ordering::Release);
+    #[cfg(windows)]
+    tracing::info!(
+        method = ?capture.method(),
+        border_required = ?capture.border_required(),
+        "screen capture started"
+    );
     let _ = started.try_send(Ok(()));
 
     let clips_preset = settings.overrides.clips_preset;
