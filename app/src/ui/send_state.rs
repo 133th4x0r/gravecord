@@ -386,7 +386,7 @@ impl Root {
     ) {
         // A channel this account cannot post in takes nothing, however the send was started: the composer takes no
         // input, yet a staged file, a sticker or a plugin may still ask.
-        if self.read_only_in_channel(Some(channel)) {
+        if self.chat_input_for(channel).is_some_and(|input| input.disabled) {
             return;
         }
         let nonce = crate::net::nonce();
@@ -469,7 +469,7 @@ impl Root {
     /// A GIF's page address from the picker, sent with the composer's context (`chat_input`), as
     /// TRAFFIC/gif-send.json records it.
     pub(super) fn start_local_gif(&mut self, channel: Id, content: String) {
-        if self.read_only_in_channel(Some(channel)) {
+        if self.chat_input_for(channel).is_some_and(|input| input.disabled) {
             return;
         }
         let reply = self.take_picker_reply(channel);

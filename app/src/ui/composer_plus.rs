@@ -148,13 +148,19 @@ impl Root {
     /// The open guild channel's or thread's text area (module 989161 `nS`); `None` in a DM, where it is never
     /// disabled.
     pub(super) fn chat_input(&self) -> Option<permissions::ChatInput> {
+        self.chat_input_for(self.channel?)
+    }
+
+    /// The text area of `channel` of the open guild, which its own composer may not show: a plugin or a staged file
+    /// may ask a channel this account cannot post in.
+    pub(super) fn chat_input_for(&self, channel: Id) -> Option<permissions::ChatInput> {
         let guild = self.current_guild()?;
         let me = self.stores.me()?;
         let lurking = self.is_lurking_guild(guild.id);
-        if let Some(channel) = self.current_channel() {
-            return Some(permissions::chat_input(guild, channel, None, me, lurking));
+        if let Some(known) = guild.channels.iter().find(|known| known.id == channel) {
+            return Some(permissions::chat_input(guild, known, None, me, lurking));
         }
-        let thread = self.current_thread()?;
+        let thread = guild.threads.iter().find(|thread| thread.id == channel)?;
         let parent = guild
             .channels
             .iter()
@@ -162,7 +168,7 @@ impl Root {
         Some(permissions::chat_input(
             guild,
             parent,
-            Some(&thread),
+            Some(thread),
             me,
             lurking,
         ))
