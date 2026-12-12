@@ -408,12 +408,19 @@ impl Root {
     /// Returns whether the message was announced: a notification, a sound, a flash or an activity toast.
     pub(super) fn notify_message(&mut self, message: &Value, cx: &mut Context<Self>) -> bool {
         self.speak_incoming(message, cx);
+        // Keep the message, unread tracking and accessibility independent of
+        // the notification. A quiet account also silences plugin toasts and
+        // automatic navigation triggered by a notification.
+        let device = self.notification_device();
+        if device.quiet_mode {
+            return false;
+        }
         let decision = message_decision(
             &self.stores,
             message,
             self.channel,
             self.notification_focused,
-            self.notification_device(),
+            device,
             chrono::Utc::now(),
         );
         // Not in the pinned client: OnePingPerDM's one sound per unread DM (`plugin_hooks.rs`).
@@ -624,9 +631,7 @@ impl Root {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ICON_WAIT).await;
             let _ = this.update(cx, |this, _| {
-                if let Some((notice, _)) = this.notify_icons.remove(&key) {
-                    this.notification_runtime.show(notice);
-                }
+                this.finish_notification(&key, None);
             });
         })
         .detach();
@@ -639,23 +644,47 @@ impl Root {
         bytes: Option<Vec<u8>>,
         cx: &mut Context<Self>,
     ) {
-        let Some((notice, name)) = self.notify_icons.remove(key) else {
-            return;
-        };
         let Some(bytes) = bytes else {
-            self.notification_runtime.show(notice);
+            self.finish_notification(key, None);
             return;
         };
+        let Some((_, name)) = self.notify_icons.get(key) else {
+            return;
+        };
+        // Leave the entry in the map during decoding. Reading the channel,
+        // activating Focus Mode or the three-second timeout can still win.
+        let key = key.to_owned();
+        let name = name.clone();
         cx.spawn(async move |this, cx| {
             let icon = cx
                 .background_executor()
                 .spawn(async move { write_circle_icon(&bytes, &name) })
                 .await;
             let _ = this.update(cx, |this, _| {
-                this.notification_runtime.show_with_icon(notice, icon);
+                this.finish_notification(&key, icon);
             });
         })
         .detach();
+    }
+
+    fn finish_notification(&mut self, key: &str, icon: Option<std::path::PathBuf>) {
+        if let Some((notice, _)) = self.notify_icons.remove(key)
+            && !self.stores.notification_quiet_mode()
+        {
+            self.notification_runtime.show_with_icon(notice, icon);
+        }
+    }
+
+    pub(super) fn clear_channel_notifications(&mut self, channel: Id) {
+        self.notify_icons
+            .retain(|_, (notice, _)| notice.channel != channel);
+        self.notification_runtime.clear(channel);
+    }
+
+    pub(super) fn cancel_pending_notifications(&mut self) {
+        self.notify_icons.clear();
+        self.notification_sounds.cancel_pending();
+        self.notification_runtime.flash(false);
     }
 
     fn should_deliver_desktop(
@@ -716,9 +745,6 @@ impl Root {
             // The own stream's tile held its picture while no window was focused: it takes the newest one now.
             self.video_convert(cx);
             self.notification_runtime.flash(false);
-            if let Some(channel) = self.channel {
-                self.notification_runtime.clear(channel);
-            }
             self.read_current_channel();
         } else if let Some((channel, _)) = self.unread_from
             && Some(channel) == self.channel
@@ -772,7 +798,7 @@ impl Root {
         } else {
             return;
         }
-        self.notification_runtime.clear(channel);
+        self.clear_channel_notifications(channel);
         self.request_images();
         cx.notify();
     }
@@ -781,6 +807,67 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn reading_a_dm_cancels_only_its_loading_toasts_and_focus_mode_cancels_the_rest() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": { "id": "1", "username": "local" },
+                            "user_settings_proto": "",
+                            "private_channels": [
+                                {"id":"41", "type":1, "recipients":[{"id":"4", "username":"a"}]},
+                                {"id":"42", "type":1, "recipients":[{"id":"5", "username":"b"}]}
+                            ]
+                        }),
+                    );
+                    root.select_home(Some(41));
+                    root.notification_focused = false;
+                    let notice = |channel, message| Notice {
+                        channel,
+                        message,
+                        title: "test".to_owned(),
+                        body: String::new(),
+                    };
+                    for (channel, message) in [(41, 400), (41, 401), (42, 402)] {
+                        root.show_with_icon(notice(channel, message), String::new(), cx);
+                    }
+                    assert_eq!(root.notify_icons.len(), 3);
+                    // One icon is decoding, another has not arrived.
+                    let decoding = format!("{ICON_PREFIX}400");
+                    root.notification_icon(&decoding, Some(Vec::new()), cx);
+                    assert!(root.notify_icons.contains_key(&decoding));
+                    root.read_current_channel();
+                    assert_eq!(root.notify_icons.len(), 3);
+                    root.notification_focus_changed(true, cx);
+                    assert_eq!(root.notify_icons.len(), 1);
+                    assert!(root.notify_icons.contains_key(&format!("{ICON_PREFIX}402")));
+                    root.notification_icon(&format!("{ICON_PREFIX}401"), None, cx);
+                    root.finish_notification(&decoding, None);
+                    assert_eq!(root.notify_icons.len(), 1);
+                    root.toggle_focus_mode(cx);
+                    assert!(root.notify_icons.is_empty());
+                    root.notification_icon(&format!("{ICON_PREFIX}402"), None, cx);
+                    assert_eq!(root.channel, Some(41));
+                    assert_eq!(root.stores.read_states.acked(42, 0), 0);
+                });
+                cx.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn a_presence_or_a_typing_notice_leaves_the_badge_alone() {

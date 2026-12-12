@@ -4240,6 +4240,19 @@ impl Stores {
         settings::notification_quiet_mode(&self.settings_raw)
     }
 
+    pub fn focus_mode_until(&self) -> Option<u64> {
+        settings::focus_mode_until(&self.settings_raw)
+    }
+
+    pub fn set_focus_mode(&mut self, until: Option<u64>) -> String {
+        if !self.settings_loaded {
+            return String::new();
+        }
+        let (patch, updated) = settings::set_focus_mode(&self.settings_raw, until);
+        self.settings_raw = updated;
+        patch
+    }
+
     /// `getNewForumThreadsCreated(channel)` (module 543465), with the server's `default_message_notifications` as the
     /// level when nothing is saved for the server.
     pub fn new_forum_threads_created(&self, guild: Id, channel: Id, category: Option<Id>) -> bool {
@@ -7599,6 +7612,25 @@ mod tests {
             &json!({"settings": {"type": 1, "proto": ""}, "partial": false}),
         );
         assert!(!stores.ignore_speedbump_disabled);
+    }
+
+    #[test]
+    fn focus_mode_keeps_presence_and_waits_for_loaded_account_settings() {
+        let mut stores = Stores::default();
+        assert!(stores.set_focus_mode(Some(0)).is_empty());
+        assert_eq!(stores.focus_mode_until(), None);
+        let (status, _) = settings::set_status(&[], "invisible", 0, 10);
+        stores.dispatch("READY", &json!({"user_settings_proto": status}));
+        let patch = stores.set_focus_mode(Some(0));
+        assert!(settings::notification_quiet_mode(&settings::decode(&patch)));
+        assert_eq!(stores.focus_mode_until(), Some(0));
+        assert_eq!(stores.status_at(11), "invisible");
+        stores.set_focus_mode(Some(1000));
+        assert_eq!(stores.focus_mode_until(), Some(1000));
+        assert!(!stores.notification_quiet_mode());
+        stores.set_focus_mode(None);
+        assert_eq!(stores.focus_mode_until(), None);
+        assert_eq!(stores.status_at(15), "invisible");
     }
 
     #[test]

@@ -1753,6 +1753,7 @@ pub struct Root {
     lightbox: Option<lightbox::Lightbox>,
     /// The account popout of the user panel and the status menu hanging off it.
     status_popout: Option<status_menu::StatusPopout>,
+    focus_mode: status_menu::FocusMode,
     /// The "Set your status" modal.
     custom_status: Option<status_menu::CustomStatusModal>,
     plus_menu: bool,
@@ -2532,6 +2533,7 @@ impl Root {
             custom_reminder: None,
             lightbox: None,
             status_popout: None,
+            focus_mode: status_menu::FocusMode::default(),
             custom_status: None,
             plus_menu: false,
             schedule: Default::default(),
@@ -3217,7 +3219,11 @@ impl Root {
                     page_shelf::remove(channel);
                 }
                 self.stores.dispatch(&name, &data);
+                if matches!(name.as_str(), "READY" | "USER_SETTINGS_PROTO_UPDATE") {
+                    self.refresh_focus_mode(cx);
+                }
                 if name == "READY" {
+                    self.cancel_pending_notifications();
                     let account = self.stores.current_user.as_ref().map(|me| me.id);
                     for channel in self.page_tails.ready(page_shelf::kept_channels(account)) {
                         page_shelf::remove(channel);
@@ -3903,6 +3909,10 @@ impl Root {
                 let Some(key) = self.search_response_key(key) else {
                     return;
                 };
+                if let Some(serial) = key.strip_prefix("focus-mode:").and_then(|s| s.parse().ok()) {
+                    self.focus_mode_answered(serial, body["ok"].as_bool() == Some(true), cx);
+                    return;
+                }
                 self.rest_captcha_answered(&key, &body);
                 self.profile_answered(&key, &body);
                 if let Some(orig) = key.strip_prefix("attachment-refresh:") {
