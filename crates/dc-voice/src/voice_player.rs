@@ -20,7 +20,7 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 /// Samples per second of everything the engine renders.
 const RATE: usize = 48_000;
@@ -48,6 +48,16 @@ impl Clip {
         Ok(Self {
             samples: pcm.samples,
         })
+    }
+
+    /// The file of a voice message attachment. It is Ogg Opus when the sender's client recorded it, but some clients
+    /// send other audio under `voice-message.ogg` (an uploaded mp3, a WebM recording); the official player is an
+    /// `<audio>` element that plays whatever the bytes are, so anything [`Self::from_file`] reads is played too.
+    pub fn from_voice_message(bytes: Vec<u8>) -> Result<Self, &'static str> {
+        match Self::from_ogg(&bytes) {
+            Ok(clip) => Ok(clip),
+            Err(ogg) => Self::from_file(bytes).map_err(|_| ogg),
+        }
     }
 
     /// Any audio file (mp3, ogg, wav, flac, m4a): decoded whole, mixed down to mono at 48 kHz.
@@ -631,7 +641,7 @@ impl Worker {
                 match open_sink() {
                     Ok(sink) => self.sink = Some(sink),
                     Err(error) => {
-                        debug!("voice message not played: {error}");
+                        warn!("voice message not played: {error}");
                         self.error = Some(error.to_owned());
                         self.playing = false;
                         return;
@@ -1060,5 +1070,29 @@ mod tests {
         let unheard = unheard_at(40_000_000, 1_000_000_000, 1_015_000_000);
         assert!((unheard - 0.025).abs() < 1e-9, "{unheard}");
         assert_eq!(unheard_at(40_000_000, 1_000_000_000, 2_000_000_000), 0.);
+    }
+
+    /// A voice message muxed by another encoder (libopus through ffmpeg: stereo, 44.1 kHz source, several packets a
+    /// page, its own tags) plays at its own length.
+    #[test]
+    fn a_voice_message_from_another_encoder_plays() {
+        let bytes = include_bytes!("../../../tests/fixtures/voice_message_libopus_stereo.ogg");
+        let clip = Clip::from_ogg(bytes).expect("decodes");
+        assert!((clip.seconds() - 1.5).abs() < 0.01, "{}", clip.seconds());
+        let energy =
+            clip.samples().iter().map(|s| s * s).sum::<f32>() / clip.samples().len() as f32;
+        // ffmpeg's sine is 1/8 of full scale, upmixed to stereo at -3 dB: a mean square of about 0.0039.
+        assert!((0.003..0.005).contains(&energy), "mean square {energy}");
+    }
+
+    /// Audio that is not Ogg Opus sent as a voice message (an uploaded mp3 under `voice-message.ogg`) is refused by
+    /// the Ogg reader and still plays, as the official `<audio>` player plays it.
+    #[test]
+    fn a_voice_message_that_is_not_ogg_opus_still_plays() {
+        let bytes = include_bytes!("../../../tests/fixtures/voice_message_not_ogg.mp3");
+        assert!(Clip::from_ogg(bytes).is_err());
+        let clip = Clip::from_voice_message(bytes.to_vec()).expect("decodes");
+        assert!((clip.seconds() - 1.5).abs() < 0.1, "{}", clip.seconds());
+        assert!(Clip::from_voice_message(b"not audio at all".to_vec()).is_err());
     }
 }
