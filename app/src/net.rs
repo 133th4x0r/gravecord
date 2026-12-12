@@ -115,7 +115,7 @@ pub enum Update {
     /// An event of the voice connection with this number (`Request::VoiceConnect`): a connection that was replaced
     /// still reports its end, and that must not reach the call that replaced it.
     Voice(u64, dc_voice::Event),
-    /// The system-wide push to talk keybind went down or up.
+    /// The system-wide push to talk keybind went down or up (the held state is already set).
     PushToTalk(bool),
     /// A global raw mouse button transition observed for active keybind recording.
     RawMouseButton {
