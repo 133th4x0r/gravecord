@@ -297,7 +297,8 @@ impl Root {
                 }),
             _ => false,
         };
-        let everywhere = dc_state::premium::PremiumType::from_wire(self.premium_wire())
+        let everywhere = self
+            .account_premium()
             .has(dc_state::premium::Feature::SoundboardEverywhere);
         let allowed = can_render(
             store.as_ref().map(|known| known.guild.as_str()),
