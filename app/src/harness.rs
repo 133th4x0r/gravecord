@@ -2772,6 +2772,15 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_content(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // Capture only: `members sim <guild id> <member count>` (see `ui/member_subscriptions.rs`).
+            ["members", rest @ ..] => {
+                let line = root.update(cx, |root, cx| {
+                    let line = root.script_members(rest);
+                    cx.notify();
+                    line
+                });
+                let _ = writeln!(output, "{line}");
+            }
             // Capture only: `jump <message id>`, `jump reply` (the first reply whose original is not loaded),
             // `jump present`, `jump state` (see `ui/jump.rs`).
             ["jump", rest @ ..] => {

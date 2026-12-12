@@ -36,6 +36,7 @@ pub mod interactions;
 pub mod local_activity;
 pub mod location_metadata;
 pub mod member_list;
+pub mod member_list_sim;
 pub mod members;
 pub mod users;
 pub mod message_kinds;
