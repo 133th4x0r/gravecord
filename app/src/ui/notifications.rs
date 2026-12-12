@@ -178,6 +178,12 @@ fn fallback_body_with(message: &Value, text: &dyn Fn(&dc_markdown::Span) -> Stri
         .unwrap_or_default()
 }
 
+/// Whether the gateway event `name` leaves every unread and mention count as it was, so the badge on the taskbar
+/// and the tray icon need no new look: someone's presence, someone typing.
+pub(super) fn event_keeps_counts(name: &str) -> bool {
+    matches!(name, "PRESENCE_UPDATE" | "TYPING_START")
+}
+
 impl Root {
     /// `refresh_notification_badge` at most every `BADGE_EVERY`. It walks every channel of every server, and the client
     /// runs it for each update it gets (a picture, a presence, a typing notice); a refresh asked for inside the interval
@@ -399,7 +405,8 @@ impl Root {
         named.unwrap_or_else(|| span.source().to_owned())
     }
 
-    pub(super) fn notify_message(&mut self, message: &Value, cx: &mut Context<Self>) {
+    /// Returns whether the message was announced: a notification, a sound, a flash or an activity toast.
+    pub(super) fn notify_message(&mut self, message: &Value, cx: &mut Context<Self>) -> bool {
         self.speak_incoming(message, cx);
         let decision = message_decision(
             &self.stores,
@@ -411,6 +418,10 @@ impl Root {
         );
         // Not in the pinned client: OnePingPerDM's one sound per unread DM (`plugin_hooks.rs`).
         let decision = super::plugin_hooks::one_ping_per_dm(&self.stores, message, decision);
+        let announced = decision.desktop
+            || decision.sound.is_some()
+            || decision.flash
+            || dc_overlay::nudge::activity_kind(message).is_some();
         let overlay_handles = self.overlay_handles_text_notifications();
         let msg_id = message["id"].as_str().and_then(|id| id.parse::<Id>().ok());
         let (deliver_desktop, deliver_flash) = Self::should_deliver_desktop(
@@ -445,19 +456,19 @@ impl Root {
             )
             && self.overlay_activity_notice(message, cx);
         if !decision.desktop {
-            return;
+            return announced;
         }
         let Some(channel) = message["channel_id"]
             .as_str()
             .and_then(|id| id.parse::<Id>().ok())
         else {
-            return;
+            return announced;
         };
         let Some(id) = message["id"].as_str().and_then(|id| id.parse::<Id>().ok()) else {
-            return;
+            return announced;
         };
         let Some(author) = dc_state::User::from_value(&message["author"]) else {
-            return;
+            return announced;
         };
         // 411238 `J`: the author's name by channel kind (a server's nickname, a DM's friend nickname), then the
         // channel line of `Q`.
@@ -509,7 +520,7 @@ impl Root {
         // Not in the pinned client: XSOverlay VR notifications (`plugin_hooks/xs_overlay.rs`).
         self.xs_overlay_on_message(message, channel, &author, &title, &body, cx);
         if !deliver_desktop {
-            return;
+            return announced;
         }
         // Module 534765 passes the author's avatar with `isUserAvatar`, and module 119622 waits for it before it shows
         // the notification: the server avatar first, then the account's, then the default one.
@@ -546,6 +557,7 @@ impl Root {
             url,
             cx,
         );
+        announced
     }
 
     /// Module 534765 `THREAD_CREATE`: a post just created in a forum or media channel whose "New Posts Created" is on
@@ -769,6 +781,22 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_presence_or_a_typing_notice_leaves_the_badge_alone() {
+        assert!(event_keeps_counts("PRESENCE_UPDATE"));
+        assert!(event_keeps_counts("TYPING_START"));
+        // Anything that can change what is unread, mentioned or asked of the account counts again.
+        for name in [
+            "MESSAGE_CREATE",
+            "MESSAGE_ACK",
+            "RELATIONSHIP_ADD",
+            "GUILD_DELETE",
+            "READY",
+        ] {
+            assert!(!event_keeps_counts(name), "{name}");
+        }
+    }
     use serde_json::json;
     #[test]
     fn threads_and_posts_are_titled_with_their_parent() {

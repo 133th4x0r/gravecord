@@ -1090,9 +1090,9 @@ impl Root {
             .when(!outgoing, |this| this.cursor_pointer())
             .on_click(cx.listener(move |this, _, _, cx| match relationship {
                 Some(super::friends::RELATIONSHIP_OUTGOING) if cancel => {
-                    this.set_relationship(user, None, cx)
+                    this.set_relationship(user, false, cx)
                 }
-                None | Some(0) => this.set_relationship(user, Some(0), cx),
+                None | Some(0) => this.add_friend(user, super::relationship_write::location::profile(probe), cx),
                 Some(
                     super::friends::RELATIONSHIP_OUTGOING | super::blocked::RELATIONSHIP_BLOCKED,
                 ) => {}

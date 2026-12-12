@@ -827,7 +827,21 @@ pub(crate) struct RemoteVideo {
     /// `max_resolution` and `max_framerate` of the source's stream: the height (`None` for the `source` type) and
     /// the frames per second.
     pub quality: Option<(Option<u32>, u32)>,
+    /// Every stream the announcement listed, in order, for the receive log.
+    pub streams: Vec<AnnouncedStream>,
 }
+
+/// One entry of an op 12 `streams` list: its SSRC and RTX SSRC (0 when absent), quality and whether it is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnnouncedStream {
+    pub ssrc: u32,
+    pub rtx_ssrc: u32,
+    pub quality: u32,
+    pub active: bool,
+}
+
+/// Streams of an op 12 kept for the receive log; the official client sends one per simulcast layer.
+const MAX_ANNOUNCED_STREAMS: usize = 8;
 pub(crate) fn remote_video(data: &Value) -> Result<RemoteVideo, &'static str> {
     let user = id(data, "user_id")?;
     let ssrc = |value: &Value| {
@@ -868,11 +882,30 @@ pub(crate) fn remote_video(data: &Value) -> Result<RemoteVideo, &'static str> {
         };
         Some((height, fps))
     });
+    let streams = data["streams"]
+        .as_array()
+        .map(|streams| {
+            streams
+                .iter()
+                .take(MAX_ANNOUNCED_STREAMS)
+                .map(|stream| AnnouncedStream {
+                    ssrc: ssrc(&stream["ssrc"]).unwrap_or(0),
+                    rtx_ssrc: ssrc(&stream["rtx_ssrc"]).unwrap_or(0),
+                    quality: stream["quality"]
+                        .as_u64()
+                        .and_then(|q| u32::try_from(q).ok())
+                        .unwrap_or(100),
+                    active: stream["active"] != false,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(RemoteVideo {
         user,
         audio_ssrc,
         video,
         quality,
+        streams,
     })
 }
 
@@ -1371,6 +1404,12 @@ mod tests {
                 audio_ssrc: 10,
                 video: Some((11, 12)),
                 quality: None,
+                streams: vec![AnnouncedStream {
+                    ssrc: 11,
+                    rtx_ssrc: 12,
+                    quality: 100,
+                    active: true,
+                }],
             }
         );
         let off = json!({"user_id": "5", "audio_ssrc": 10, "video_ssrc": 0, "streams": []});

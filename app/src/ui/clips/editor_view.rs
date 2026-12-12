@@ -577,18 +577,26 @@ impl Root {
 
         // The strip: thumbnails, the dimmed parts outside the range, the rounded dragBox with concave inner
         // corner fillets, and the red playhead with its top pentagon cap (`wUYaqe`).
-        let (cell_w, _) = thumb_cells(strip_w, editor.aspect());
-        let cells = editor.thumbs.iter().map(|thumb| {
+        // Every cell is drawn from the first frame: one not cut yet shows the nearest cut one, the video frame, or
+        // the clip's still from the library.
+        let (cell_w, count) = thumb_cells(strip_w, editor.aspect());
+        let still = self.clip_picture(&editor.clip, cx);
+        let cells = (0..count).map(|slot| {
             div()
                 .flex_none()
                 .w(px(cell_w as f32))
                 .h(px(STRIP_HEIGHT))
-                .children(thumb.clone().map(|thumb| {
-                    img(thumb)
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element()
-                }))
+                .children(
+                    editor
+                        .cell_picture(slot)
+                        .or_else(|| still.clone())
+                        .map(|thumb| {
+                            img(thumb)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        }),
+                )
         });
         // `timelineCropOverlay_wUYaqe`: `--black-500` at 0.7 over the whole 8 px rounded timeline, border included.
         let dim = |left: f32, width: f32| {

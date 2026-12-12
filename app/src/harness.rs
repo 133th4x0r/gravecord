@@ -27,6 +27,7 @@ mod hitch;
 pub(crate) mod native;
 mod pace;
 mod settle;
+mod stream;
 mod ticks;
 
 const STEP_GAP: Duration = Duration::from_millis(60);
@@ -615,6 +616,18 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_view_as_role(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // Capture only: `friend-request <answer json>` presses Add Friend's Send and answers it locally;
+            // `friend-add <user id> <answer json>` does the same for a context menu's Add Friend. Nothing is sent.
+            ["friend-request", json @ ..] => {
+                let text = json.join(" ");
+                let line = root.update(cx, |root, cx| root.script_friend_request(&text, cx));
+                let _ = writeln!(output, "friend-request: {line}");
+            }
+            ["friend-add", user, json @ ..] => {
+                let text = json.join(" ");
+                let line = root.update(cx, |root, cx| root.script_friend_add(user, &text, cx));
+                let _ = writeln!(output, "friend-add: {line}");
+            }
             // `limited-access`: a request refused for limited access, as `net` reports it (module 218642).
             ["limited-access"] => {
                 cx.update(|cx| {
@@ -704,6 +717,12 @@ pub async fn run(
                 root.update(cx, |root, cx| root.script_frames_announcement(cx));
                 let _ = writeln!(output, "frames-announcement: shown");
             }
+            // Capture only: `invite-join <card|dialog|join-guild|lurker|lurk> <code|guild id> <answer json>`: that place's
+            // join answered locally with the answer (a captcha opens the captcha modal). The join is never sent.
+            ["invite-join", rest @ ..] => {
+                let line = root.update(cx, |root, cx| root.script_invite_join(rest, cx));
+                let _ = writeln!(output, "invite-join: {line}");
+            }
             ["invite-error", code] => {
                 let line = root.update(cx, |root, cx| root.script_invite_error(code, cx));
                 let _ = writeln!(output, "invite-error: {line}");
@@ -715,6 +734,11 @@ pub async fn run(
                     })
                 });
                 let _ = writeln!(output, "{note:?}");
+            }
+            // `inbox state`: the open tab, the account's `inbox.current_tab`, the Mentions list and the page's scroll.
+            ["inbox", "state"] => {
+                let note = cx.update(|cx| root.read(cx).script_inbox_state());
+                let _ = writeln!(output, "{note}");
             }
             // Positive `dy` scrolls the content up, as a wheel turned toward the user does.
             ["scroll", x, y, dy] => {
@@ -1275,6 +1299,11 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_overlay(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // The Voice & Video camera preview: `camera-test synthetic|stop|state`.
+            ["camera-test", arg] => {
+                let line = root.update(cx, |root, cx| root.script_camera_test(arg, cx));
+                let _ = writeln!(output, "camera-test: {line}");
+            }
             // Opens a settings page by its label in lower case with dashes, as the captures are named.
             ["settings", page] => {
                 let page = (*page).to_owned();
@@ -1383,6 +1412,13 @@ pub async fn run(
                     line
                 });
                 let _ = writeln!(output, "ch: {line}");
+            }
+            // Capture only: `fakenitro probe` logs what FakeNitro would send for another server's emoji and sticker in
+            // the open channel; nothing is sent (`ui/plugin_hooks/fake_nitro.rs`).
+            #[cfg(feature = "capture")]
+            ["fakenitro", rest @ ..] => {
+                let line = root.update(cx, |root, _| root.script_fake_nitro(rest));
+                let _ = writeln!(output, "{line}");
             }
             // Capture only: the call, stream and report surveys (`ui::feedback`).
             #[cfg(feature = "capture")]
@@ -2403,7 +2439,7 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| {
                     let line = match rest {
                         ["page", page] => root.script_search_page(page.parse().unwrap_or(1), cx),
-                        _ => root.script_search(rest),
+                        _ => root.script_search(rest, cx),
                     };
                     cx.notify();
                     line
@@ -2743,6 +2779,15 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_content(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // Capture only: `members sim <guild id> <member count>` (see `ui/member_subscriptions.rs`).
+            ["members", rest @ ..] => {
+                let line = root.update(cx, |root, cx| {
+                    let line = root.script_members(rest);
+                    cx.notify();
+                    line
+                });
+                let _ = writeln!(output, "{line}");
+            }
             // Capture only: `jump <message id>`, `jump reply` (the first reply whose original is not loaded),
             // `jump present`, `jump state` (see `ui/jump.rs`).
             ["jump", rest @ ..] => {
@@ -2918,6 +2963,17 @@ pub async fn run(
                     view,
                     &label.join(" "),
                     window,
+                    cx,
+                )
+                .await;
+                let _ = writeln!(output, "{line}");
+            }
+            // `perf stream <ms> <fps> <label>`: a watched stream's pictures from decoder to screen (see `stream.rs`).
+            ["perf", "stream", ms, fps, label @ ..] => {
+                let line = stream::run(
+                    ms.parse().unwrap_or(5000),
+                    fps.parse().unwrap_or(30.),
+                    &label.join(" "),
                     cx,
                 )
                 .await;

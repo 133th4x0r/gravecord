@@ -179,6 +179,19 @@ pub(crate) fn take_full_paint(window_id: u64) -> bool {
     })
 }
 
+/// The bit a region reads presences under (`dc_state::presence::reading`).
+pub(crate) fn reader_bit(kind: Kind) -> u32 {
+    1 << kind as u32
+}
+
+/// The regions whose bits are set in `readers`.
+pub(crate) fn kinds_of(readers: u32) -> Vec<Kind> {
+    ALL.iter()
+        .copied()
+        .filter(|kind| readers & reader_bit(*kind) != 0)
+        .collect()
+}
+
 fn id_of(kind: Kind) -> Option<EntityId> {
     IDS.with(|ids| ids.borrow().1.get(kind as usize).copied())
 }
@@ -221,6 +234,8 @@ pub(crate) fn view_named(name: &str) -> Option<EntityId> {
 /// parent). The main view itself is woken through its pulse, so what it alone draws does not redraw every region.
 #[track_caller]
 pub(crate) fn wake_views(cx: &mut App, views: &[EntityId]) {
+    #[cfg(feature = "capture")]
+    crate::perf::tally_at("wake", std::panic::Location::caller());
     let root = IDS.with(|ids| ids.borrow().0);
     let pulse = PULSE.get();
     for view in views {
@@ -242,6 +257,8 @@ fn wake_target(view: EntityId, root: Option<EntityId>, pulse: Option<EntityId>) 
 /// telling their observers.
 #[track_caller]
 pub(crate) fn wake_main(cx: &mut App) {
+    #[cfg(feature = "capture")]
+    crate::perf::tally_at("wake_main", std::panic::Location::caller());
     match PULSE.get() {
         Some(pulse) => cx.notify(pulse),
         None => notify_root(cx),
@@ -262,6 +279,8 @@ pub(crate) fn wake_shop(cx: &mut App) {
 /// Notifies every region (the main view's observers do the same on its own notify).
 #[track_caller]
 pub(crate) fn notify_all(cx: &mut App) {
+    #[cfg(feature = "capture")]
+    crate::perf::tally_at("wake_all", std::panic::Location::caller());
     let ids = IDS.with(|ids| ids.borrow().1.clone());
     for id in ids {
         cx.notify(id);
@@ -271,6 +290,8 @@ pub(crate) fn notify_all(cx: &mut App) {
 /// Notifies the main view (`Root`) so all observed regions render on the next frame (producing a full paint).
 #[track_caller]
 pub(crate) fn notify_root(cx: &mut App) {
+    #[cfg(feature = "capture")]
+    crate::perf::tally_at("wake_root", std::panic::Location::caller());
     if let Some(root) = IDS.with(|ids| ids.borrow().0) {
         cx.notify(root);
     }
@@ -353,6 +374,8 @@ impl Render for Region {
             motion::leave_view();
         }
         let kind = self.kind;
+        // A presence this area asks for is one it shows: an update of it redraws the area (`presence_readers`).
+        let _reading = dc_state::presence::reading(reader_bit(kind));
         let content = match self.root.upgrade() {
             Some(root) => root.update(cx, |root, cx| {
                 let content = root.render_region(kind, window, cx);
@@ -568,6 +591,8 @@ impl Root {
                         #[cfg(feature = "capture")]
                         let _row = crate::perf::Timer::row();
                         // The rows are built while the list is prepared, after the region's own render ended.
+                        let _reading = enabled(Kind::Messages)
+                            .then(|| dc_state::presence::reading(reader_bit(Kind::Messages)));
                         if enabled(Kind::Messages) {
                             motion::enter_view(window.current_view());
                         }

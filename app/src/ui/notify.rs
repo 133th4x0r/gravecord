@@ -301,7 +301,7 @@ impl Root {
             Some("thread-side-notifications") => self
                 .thread_side
                 .as_ref()
-                .and_then(|side| self.thread_with_guild(side.thread))
+                .and_then(|side| self.thread_with_guild(side.channel))
                 .map(|(_, thread)| thread),
             Some("forum-post-notifications") => self.current_thread(),
             _ => self
