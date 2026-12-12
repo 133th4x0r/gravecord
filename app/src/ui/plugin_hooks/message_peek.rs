@@ -207,6 +207,9 @@ pub(in crate::ui) enum Peek {
 
 struct Attempt {
     tip: Id,
+    // A GET can already see a later message than the gateway snapshot.
+    // This evidence is local to the connection: READY clears the attempts.
+    fetched: Option<Id>,
     failures: u8,
     // No retry for empty DMs and permanent errors until the tip or session changes.
     retry_at: Option<Instant>,
@@ -251,17 +254,42 @@ impl PeekFetchState {
     }
 
     fn retain_current(&mut self, stores: &dc_state::Stores) {
-        self.previews.retain(|channel, message| {
-            stores.private_channels.iter().any(|dm| {
-                dm.id == *channel
-                    && stores
+        let tip = |channel: &Id| {
+            stores
+                .private_channels
+                .iter()
+                .find(|dm| dm.id == *channel)
+                .map(|dm| {
+                    stores
                         .read_states
                         .latest
                         .get(channel)
                         .copied()
                         .unwrap_or(dm.last_message_id)
-                        == message.id
-            })
+                })
+        };
+        for &channel in &self.in_flight {
+            if tip(&channel).is_none() {
+                self.invalidated.insert(channel);
+                self.attempted.remove(&channel);
+            }
+        }
+        self.previews.retain(|channel, message| {
+            let attempt = self.attempted.get(channel);
+            // READY_SUPPLEMENTAL can trail the preview response. Keep a newer
+            // message verified since READY, never one from a prior connection.
+            if tip(channel).is_some_and(|latest| {
+                message.id == latest
+                    || (message.id > latest && attempt.and_then(|a| a.fetched) == Some(message.id))
+            }) {
+                return true;
+            }
+            // Evicting a row must also release its completed request; otherwise
+            // the next draw treats the empty row as permanently up to date.
+            if !self.in_flight.contains(channel) && attempt.is_some_and(|a| a.retry_at.is_none()) {
+                self.attempted.remove(channel);
+            }
+            false
         });
     }
 
@@ -382,6 +410,7 @@ impl PeekFetchState {
                     channel,
                     Attempt {
                         tip,
+                        fetched: None,
                         failures,
                         retry_at: None,
                     },
@@ -421,12 +450,12 @@ impl PeekFetchState {
                     if let Some(item) = items.first() {
                         if let Some(mut message) = Message::from_value(item) {
                             message.channel_id = channel;
-                            if self
-                                .attempted
-                                .get(&channel)
-                                .is_some_and(|a| a.tip > message.id)
-                            {
-                                self.retry(channel, now);
+                            if let Some(attempt) = self.attempted.get_mut(&channel) {
+                                if attempt.tip > message.id {
+                                    self.retry(channel, now);
+                                } else {
+                                    attempt.fetched = Some(message.id);
+                                }
                             }
                             updated = self.cache_newest(message);
                         } else {
@@ -1792,6 +1821,63 @@ mod live_tests {
             root.stores.read_states.latest.insert(42, 502);
             root.message_peek_dispatch("READY", &Value::Null);
             assert!(root.last_message(42).is_none());
+        });
+    }
+
+    #[test]
+    fn a_delayed_supplement_cannot_erase_a_preview_fetched_after_ready() {
+        with_inbox(|root, _| {
+            // The list said 0 when we asked. The GET returned 500. The delayed
+            // supplement still says 0, as if no messages had arrived.
+            let supplement = json!({"lazy_private_channels":[]});
+            root.stores.dispatch("READY_SUPPLEMENTAL", &supplement);
+            root.message_peek_dispatch("READY_SUPPLEMENTAL", &supplement);
+            assert_eq!(root.last_message(42).unwrap().id, 500);
+            assert!(
+                root.preview_candidates_from_visible(&[42], false)
+                    .is_empty()
+            );
+            assert!(!root.stores.messages.contains_key(&42));
+            FETCH_STATE.with(|cell| assert_eq!(cell.borrow().requests_sent.len(), 2));
+
+            // A newer authoritative tip still replaces it. The old successful
+            // request cannot suppress the next GET, even if the tip rolls back.
+            root.stores.read_states.latest.insert(42, 501);
+            root.message_peek_dispatch("READY_SUPPLEMENTAL", &supplement);
+            assert!(root.last_message(42).is_none());
+            root.stores.read_states.latest.insert(42, 0);
+            FETCH_STATE.with(|cell| {
+                let mut state = cell.borrow_mut();
+                let now = Instant::now();
+                state.finish_fetch(43, &json!([]), true, now);
+                assert_eq!(
+                    state.next_batch(&[42], now + BATCH_DELAY, &root.stores.read_states.latest),
+                    [42]
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn supplement_retires_removed_dms_and_ready_drops_unconfirmed_newer_previews() {
+        with_inbox(|root, _| {
+            root.stores.private_channels.retain(|dm| dm.id != 43);
+            root.message_peek_dispatch("READY_SUPPLEMENTAL", &json!({"lazy_private_channels":[]}));
+            FETCH_STATE.with(|cell| {
+                let mut state = cell.borrow_mut();
+                let body = json!([message(43, 503, "no longer listed")]);
+                assert!(!state.finish_fetch(43, &body, true, Instant::now()).0);
+                assert!(!state.attempted.contains_key(&43));
+                assert!(state.in_flight.is_empty());
+            });
+            assert!(root.last_message(43).is_none());
+            assert_eq!(root.last_message(42).unwrap().id, 500);
+            // A real reconnect may have missed a deletion. Revalidate a higher
+            // ID from the previous connection instead of bringing it back.
+            root.stores.read_states.latest.insert(42, 499);
+            root.message_peek_dispatch("READY", &Value::Null);
+            assert!(root.last_message(42).is_none());
+            assert_eq!(root.preview_candidates_from_visible(&[42], false), [42]);
         });
     }
 
