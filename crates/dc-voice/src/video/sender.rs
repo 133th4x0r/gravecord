@@ -133,6 +133,11 @@ pub(crate) struct VideoSender {
     nacks: u64,
     plis: u64,
     last_timestamp: u32,
+    /// The latest accepted picture on this SSRC and its local queue time.
+    last_picture: Option<(u32, Instant)>,
+    /// Add this many ticks to this capture's 90 kHz clock. Recompute it only
+    /// for the first accepted picture after replacing the capture worker.
+    capture_offset: Option<u32>,
     /// What became of the viewers' keyframe requests and repair requests, for the log.
     pub keyframes: KeyframeTally,
     /// The congestion window's pushback, when the source can drop pictures for it.
@@ -292,6 +297,8 @@ impl VideoSender {
             nacks: 0,
             plis: 0,
             last_timestamp: 0,
+            last_picture: None,
+            capture_offset: Some(0),
             keyframes: KeyframeTally::default(),
             cwnd: crate::bwe::CongestionWindow::default(),
             cwnd_enabled: false,
@@ -390,6 +397,7 @@ impl VideoSender {
         self.rate.reconfigure(minimum, maximum);
         self.delay.set_minimum(minimum);
         self.clear();
+        self.capture_offset = None;
         if self.started.is_some() {
             let allocated = self
                 .probes
@@ -652,6 +660,19 @@ impl VideoSender {
         keyframe: bool,
         now: Instant,
     ) -> Result<bool, &'static str> {
+        // Each capture worker timestamps from its own start. A live source
+        // change keeps the SSRC and sequence numbers, so restarting the RTP
+        // timestamp at zero here makes a viewer treat new pictures as old.
+        // Bridge only the switch gap with elapsed time, then keep the new
+        // capture's frame spacing (including gaps and normal u32 rollover).
+        let offset = self.capture_offset.unwrap_or_else(|| {
+            let Some((previous, at)) = self.last_picture else {
+                return 0;
+            };
+            let gap = dc_media::rtp_ticks(now.saturating_duration_since(at)).max(1);
+            previous.wrapping_add(gap).wrapping_sub(timestamp)
+        });
+        let timestamp = timestamp.wrapping_add(offset);
         let mut sequence = self.sequence;
         let packets = packetize_codec(
             self.codec,
@@ -666,6 +687,9 @@ impl VideoSender {
             self.dropped += 1;
             return Ok(false);
         }
+        // A packetization failure or pacer refusal did not start a new timeline.
+        self.capture_offset = Some(offset);
+        self.last_picture = Some((timestamp, now));
         self.sequence = sequence;
         if self.started.is_none() {
             self.start_estimation(now);
@@ -1232,6 +1256,78 @@ mod tests {
         );
         assert_eq!(sender.cwnd.outstanding(), wire.sent.in_flight());
         assert_eq!(sender.cwnd.outstanding(), bytes_sent);
+    }
+
+    /// Return the timestamp from each RTP header that actually left the pacer.
+    fn send_test_picture(
+        sender: &mut VideoSender,
+        wire: &mut Transport,
+        now: Instant,
+        timestamp: u32,
+    ) -> u32 {
+        let data = [0, 0, 0, 1, 0x65, 0x44, 0x55, 0x66];
+        assert!(sender.offer_plain(&data, timestamp, true, now).unwrap());
+        let mut sent = Vec::new();
+        sender
+            .flush(now + Duration::from_millis(2), wire, |packet| {
+                sent.push(u32::from_be_bytes(packet[4..8].try_into().unwrap()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(sent.len(), 1);
+        sent[0]
+    }
+
+    #[test]
+    fn live_source_switch_keeps_the_rtp_clock_and_the_new_capture_cadence() {
+        let mut sender = VideoSender::new(10, 11, 500_000, CALL_START_BITRATE, 9_000_000);
+        sender.set_screen_share(true);
+        sender.set_probing(false);
+        let mut wire = Transport::new(Mode::Aes256GcmRtpSize, &[2; 32]);
+        let start = Instant::now();
+        let last = 280 * 90_000;
+        assert_eq!(send_test_picture(&mut sender, &mut wire, start, last), last);
+
+        // The replacement worker has a new time origin. A 120 ms capture gap
+        // advances the same SSRC by 10,800 ticks, even when its first frame is late.
+        sender.reconfigure_limits(500_000, 9_000_000, 60, start + Duration::from_millis(5));
+        let switched = start + Duration::from_millis(120);
+        let first = send_test_picture(&mut sender, &mut wire, switched, 3600);
+        assert_eq!(first, last + 10_800);
+        // A jittery delivery time must not replace the source's 60 fps clock.
+        let next_at = switched + Duration::from_millis(37);
+        let second = send_test_picture(&mut sender, &mut wire, next_at, 5100);
+        assert_eq!(second.wrapping_sub(first), 1500);
+        // A pacer clear without a new capture must leave the translation intact.
+        sender.clear();
+        let third_at = next_at + Duration::from_millis(80);
+        let third = send_test_picture(&mut sender, &mut wire, third_at, 8100);
+        assert_eq!(third.wrapping_sub(second), 3000);
+        for (index, fps) in [30, 60, 60, 30].into_iter().enumerate() {
+            let at = third_at + Duration::from_millis(80 * (index as u64 + 1));
+            sender.reconfigure_limits(500_000, 9_000_000, fps, at);
+            let stamp = send_test_picture(&mut sender, &mut wire, at, 0);
+            assert_eq!(stamp, third + 7200 * (index as u32 + 1));
+        }
+    }
+
+    #[test]
+    fn live_source_switch_allows_rtp_wrap_and_coalesced_restarts() {
+        let mut sender = VideoSender::new(10, 11, 500_000, CALL_START_BITRATE, 9_000_000);
+        sender.set_screen_share(true);
+        sender.set_probing(false);
+        let mut wire = Transport::new(Mode::Aes256GcmRtpSize, &[2; 32]);
+        let start = Instant::now();
+        sender.reconfigure_limits(500_000, 9_000_000, 60, start);
+        let old = u32::MAX - 899;
+        assert_eq!(send_test_picture(&mut sender, &mut wire, start, old), old);
+        sender.reconfigure_limits(500_000, 9_000_000, 60, start + Duration::from_millis(10));
+        sender.reconfigure_limits(500_000, 9_000_000, 60, start + Duration::from_millis(15));
+        let at = start + Duration::from_millis(20);
+        let first = send_test_picture(&mut sender, &mut wire, at, u32::MAX - 299);
+        assert_eq!(first, 900);
+        let next = send_test_picture(&mut sender, &mut wire, at + Duration::from_millis(16), 1200);
+        assert_eq!(next, 2400);
     }
 
     #[test]

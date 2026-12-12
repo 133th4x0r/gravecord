@@ -606,6 +606,7 @@ const SINK_WANTS_INTERVAL: Duration = Duration::from_secs(5);
 const STREAM_MIN_BITRATE: u32 = screen::BITRATE_MIN;
 /// Encoded pictures the sender keeps while its pacer is busy (a keyframe at a reduced rate takes several frame times).
 const FRAME_QUEUE: usize = 8;
+const AUDIO_QUEUE: usize = 32;
 /// Waiting pictures from which the capture is held.
 const HOLD_AT: usize = 2;
 /// Longest stream audio backlog before the oldest frame goes.
@@ -860,9 +861,9 @@ pub(crate) async fn run(
     // Sender state.
     // Encoded pictures waiting for the pacer. From `HOLD_AT` waiting the capture skips pictures before encoding them;
     // only a full queue drops an encoded one, and that costs a keyframe.
-    let (frame_send, mut frames) = mpsc::channel::<EncodedFrame>(FRAME_QUEUE);
-    let dropped = Arc::new(AtomicBool::new(false));
-    let (audio_send, mut sound) = mpsc::channel::<AudioChunk>(32);
+    let (mut frame_send, mut frames) = mpsc::channel::<EncodedFrame>(FRAME_QUEUE);
+    let mut dropped = Arc::new(AtomicBool::new(false));
+    let (mut audio_send, mut sound) = mpsc::channel::<AudioChunk>(AUDIO_QUEUE);
     let mut capture: Option<Capture> = None;
     let mut capture_task: Option<tokio::task::JoinHandle<Result<Capture, &'static str>>> = None;
     // The clip buffer's tap while this sender runs; dropping it, on any exit, frees the buffer.
@@ -1262,9 +1263,12 @@ pub(crate) async fn run(
                         _clip_guard = None;
                         shown_locally = false;
                         last_preview = None;
-                        while frames.try_recv().is_ok() {}
-                        dropped.store(false, Ordering::Release);
-                        while sound.try_recv().is_ok() {}
+                        // A timed-out capture can finish after its worker is dropped.
+                        // Retire its queues so a late frame cannot anchor the next
+                        // source's clock or mix its audio with the new source.
+                        (frame_send, frames) = mpsc::channel(FRAME_QUEUE);
+                        (audio_send, sound) = mpsc::channel(AUDIO_QUEUE);
+                        dropped = Arc::new(AtomicBool::new(false));
                         pending_audio.clear();
                         if matches!(new_source, StreamSource::Screen(s) if !s.audio) && audio_speaking {
                             if !resuming && ws.is_some() {
