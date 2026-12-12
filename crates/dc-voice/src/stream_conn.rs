@@ -588,8 +588,10 @@ const SOUNDSHARE_DRIFT: u32 = 3 * SOUNDSHARE_FRAME;
 #[derive(Debug)]
 struct SoundshareClock {
     next: u32,
-    /// When the last frame went, and its timestamp.
-    last: Option<(Instant, u32)>,
+    /// Time of the first batch and the RTP timestamp at the end of that batch.
+    /// Re-basing on each packet would hide consecutive sub-threshold gaps.
+    anchor: Option<(Instant, u32)>,
+    last_send: Option<Instant>,
     /// For the stream tally: pauses the clock moved on across, and the longest wait between two sends (a burst after
     /// a late tick shows here) since the tally last read them.
     jumps: u32,
@@ -600,7 +602,8 @@ impl SoundshareClock {
     fn new(start: u32) -> Self {
         Self {
             next: start,
-            last: None,
+            anchor: None,
+            last_send: None,
             jumps: 0,
             longest_wait: Duration::ZERO,
         }
@@ -609,23 +612,29 @@ impl SoundshareClock {
     /// The timestamp of a frame sent at `now` while `waiting` ticks per channel (this frame's included) wait to go:
     /// the frame was captured that long before the newest sound.
     fn stamp(&mut self, now: Instant, waiting: u32) -> u32 {
-        if let Some((at, last)) = self.last {
+        if let Some(at) = self.last_send.replace(now) {
             self.longest_wait = self.longest_wait.max(now.saturating_duration_since(at));
-            let newest = last
-                .wrapping_add(SOUNDSHARE_FRAME)
-                .wrapping_add(ticks(now.saturating_duration_since(at)));
-            let behind = newest.wrapping_sub(waiting).wrapping_sub(self.next);
-            // A wrapped (negative) difference means the clock is ahead of the sound: it never runs backwards.
+        }
+        if let Some(newest) = self.now(now) {
+            let due = newest.wrapping_sub(waiting);
+            let behind = due.wrapping_sub(self.next);
             if behind > SOUNDSHARE_DRIFT && behind < u32::MAX / 2 {
+                // Skip only lost audio. A late tick with all its samples queued
+                // remains contiguous even when several frames go out together.
                 self.next = self
                     .next
                     .wrapping_add(behind / SOUNDSHARE_FRAME * SOUNDSHARE_FRAME);
                 self.jumps += 1;
+            } else if self.next.wrapping_sub(due) > SOUNDSHARE_DRIFT && behind > u32::MAX / 2 {
+                // A faster capture device can get ahead. Move the report clock
+                // forward to match the samples, never rewind a packet timestamp.
+                self.anchor = Some((now, self.next.wrapping_add(waiting)));
             }
+        } else {
+            self.anchor = Some((now, self.next.wrapping_add(waiting)));
         }
         let stamp = self.next;
         self.next = self.next.wrapping_add(SOUNDSHARE_FRAME);
-        self.last = Some((now, stamp));
         stamp
     }
 
@@ -639,11 +648,8 @@ impl SoundshareClock {
 
     /// The RTP time of `now` for a sender report, once a frame went.
     fn now(&self, now: Instant) -> Option<u32> {
-        let (at, last) = self.last?;
-        Some(
-            last.wrapping_add(SOUNDSHARE_FRAME)
-                .wrapping_add(ticks(now.saturating_duration_since(at))),
-        )
+        let (at, end) = self.anchor?;
+        Some(end.wrapping_add(ticks(now.saturating_duration_since(at))))
     }
 }
 
@@ -2844,6 +2850,45 @@ impl SendWatch {
 mod tests {
     use super::*;
 
+    #[test]
+    fn short_audio_gaps_do_not_add_up_to_a_permanent_delay() {
+        let start = Instant::now();
+        let seed = u32::MAX - 3 * SOUNDSHARE_FRAME;
+        let mut clock = SoundshareClock::new(seed);
+        let mut previous = clock.stamp(start, SOUNDSHARE_FRAME);
+        // At 60 ms intervals one more 20 ms chunk is missing. Each
+        // individual slip is below the threshold for adjusting the clock.
+        for i in 1..=200 {
+            let at = start + Duration::from_millis(i * 60);
+            let stamp = clock.stamp(at, SOUNDSHARE_FRAME * 2);
+            assert!(stamp.wrapping_sub(previous) >= SOUNDSHARE_FRAME);
+            previous = clock.stamp(at, SOUNDSHARE_FRAME);
+            assert_eq!(previous.wrapping_sub(stamp), SOUNDSHARE_FRAME);
+            let expected = seed.wrapping_add(ticks(at.duration_since(start)));
+            assert!(
+                expected.wrapping_sub(previous) <= SOUNDSHARE_DRIFT,
+                "accumulated lag at burst {i}: {} ticks",
+                expected.wrapping_sub(previous)
+            );
+        }
+        assert!(clock.take_tally().0 > 0);
+    }
+
+    #[test]
+    fn a_late_audio_batch_keeps_all_samples_in_order_without_drift() {
+        let start = Instant::now();
+        let mut clock = SoundshareClock::new(0);
+        let mut want = 0u32;
+        for group in 0..120 {
+            let now = start + Duration::from_millis(group * 100);
+            for waiting in (1..=5).rev() {
+                assert_eq!(clock.stamp(now, waiting * SOUNDSHARE_FRAME), want);
+                want += SOUNDSHARE_FRAME;
+            }
+        }
+        assert_eq!(clock.take_tally(), (0, 100));
+    }
+
     /// Steady sound, even sent in late bursts, keeps 20 ms steps; a pause moves the clock on by the time it lasted.
     #[test]
     fn the_soundshare_clock_follows_the_wall_clock_across_silence() {
@@ -2861,8 +2906,9 @@ mod tests {
         let resumed = clock.stamp(ms(1070), 960);
         assert_eq!(resumed, 1919 + 960 + 48_000 - 960);
         assert_eq!(resumed % 960, 1919 % 960, "whole frames");
-        // The sender report's RTP time is now's, 100 ms after that frame began.
-        assert_eq!(clock.now(ms(1150)), Some(resumed + 960 + 80 * 48));
+        // A report follows the wall clock, including the 10 ms partial frame
+        // left over from the burst. The packet itself stays on its 20 ms grid.
+        assert_eq!(clock.now(ms(1150)), Some(u32::MAX.wrapping_add(1150 * 48)));
         // A clock ahead of the sound (a burst of backlog) never runs backwards.
         let next = clock.stamp(ms(1150), 960 * 20);
         assert_eq!(next, resumed + 960);
