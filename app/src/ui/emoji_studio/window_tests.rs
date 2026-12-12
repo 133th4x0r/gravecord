@@ -118,7 +118,7 @@ fn exercise_studio() {
     no_studio_writes(&mut queue);
 
     root.update(cx, |root, cx| {
-        // The slot count from a stale list must not disable an existing emoji's hidden guild selector.
+        // A stale slot count must not disable replacement in the original server.
         root.fetched.insert(
             format!("{EMOJIS_PREFIX}7"),
             Value::Array(vec![json!({"animated":false}); 50]),
@@ -192,12 +192,160 @@ fn exercise_studio() {
     });
     cx.run_until_parked();
     finish(cx);
-    let (_, last) = next_request(&mut queue, reqwest::Method::POST, "/guilds/7/emojis");
+    let (request, last) = next_request(&mut queue, reqwest::Method::POST, "/guilds/7/emojis");
     assert_eq!(pixels(&last).get_pixel(115, 64).0, [0, 0, 255, 255]);
+    // A success without a distinct emoji ID is not permission to delete the source.
+    receive(&root, cx, &request, json!({"ok":true,"body":{"id":"82"}}));
+    no_studio_writes(&mut queue);
+    root.update(cx, |root, cx| {
+        assert!(root.emoji_studio.is_none());
+        assert_eq!(root.emoji_originals.get(7, 82).unwrap(), original);
+        root.edit_server_emoji(7, 82, "renamed".into(), false, cx);
+    });
+    cx.run_until_parked();
+    finish(cx);
+    let (request, _) = next_request(&mut queue, reqwest::Method::POST, "/guilds/7/emojis");
+    receive(&root, cx, &request, json!({"ok":true,"body":{"id":"83"}}));
+    let (delete, _) = next_request(&mut queue, reqwest::Method::DELETE, "/guilds/7/emojis/82");
+    receive(
+        &root,
+        cx,
+        &delete,
+        json!({"ok":false,"status":403,"body":{}}),
+    );
+    no_studio_writes(&mut queue);
+    root.update(cx, |root, _| {
+        assert!(root.emoji_studio.is_none());
+        assert_eq!(root.emoji_originals.get(7, 82).unwrap(), original);
+        assert_eq!(root.emoji_originals.get(7, 83).unwrap(), original);
+    });
     root.update(cx, |root, cx| {
         root.end_account_session(cx);
         assert!(root.emoji_studio.is_none());
         assert!(root.emoji_originals.get(7, 82).is_none());
+    });
+    app.update(|cx| cx.quit());
+    app.run_until_parked();
+}
+
+#[test]
+fn switching_servers_in_edit_copies_the_emoji_and_never_deletes_the_source() {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(exercise_copy)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn exercise_copy() {
+    let mut app = TestAppContext::single();
+    let (requests, mut queue) = crate::net::request_channel();
+    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+    let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+    let original = synthetic_source();
+    root.update(cx, |root, cx| {
+        let guild = |id: &str, owner: &str| {
+            json!({
+                "id":id, "properties":{"name":format!("Server {id}"), "owner_id":owner},
+                "channels":[], "roles":[{"id":id,"name":"@everyone","permissions":"0"}]
+            })
+        };
+        root.stores.dispatch(
+            "READY",
+            &json!({
+                "user":{"id":"1","username":"me"},
+                "guilds":[guild("7","1"),guild("8","1"),guild("9","2")],
+                "private_channels":[]
+            }),
+        );
+        root.open_server_settings(7, cx);
+        // Fetching a slot count for a different server must not install its
+        // edit fields under the current server's settings.
+        let other = format!("{EMOJIS_PREFIX}8");
+        root.fetched
+            .insert(other.clone(), json!([{"id":"10","name":"other"}]));
+        root.emojis_fetched(&other, cx);
+        assert!(root.server_settings.as_ref().unwrap().emoji.is_none());
+        root.open_server_settings_at(7, crate::ui::server_settings::Page::Emoji, cx);
+        root.emoji_originals.insert(7, 81, original.clone());
+        root.edit_server_emoji(7, 81, "flower".into(), false, cx);
+    });
+    cx.run_until_parked();
+    let trigger = cx
+        .debug_bounds("emoji-studio-guild-trigger")
+        .expect("Upload to in edit mode");
+    cx.simulate_click(trigger.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("emoji-studio-guild-9").is_none());
+    let row = cx
+        .debug_bounds("emoji-studio-guild-8")
+        .expect("eligible destination");
+    cx.simulate_click(row.center(), Default::default());
+    cx.run_until_parked();
+    root.update(cx, |root, cx| {
+        let studio = root.emoji_studio.as_ref().unwrap();
+        assert_eq!(studio.selected_guild, Some(8));
+        assert!(studio.copying());
+        assert_eq!(studio.replacing_in(8), None);
+        assert_eq!(studio.replacing_in(7), Some(81));
+        // Neither a stale selection without permission nor a full destination
+        // can submit through Enter. Managed and animated slots are independent.
+        root.emoji_studio.as_mut().unwrap().selected_guild = Some(9);
+        root.submit_emoji_studio(cx);
+        assert_eq!(
+            root.emoji_studio.as_ref().unwrap().error,
+            Some(StudioError::NoPermissions)
+        );
+        root.emoji_studio.as_mut().unwrap().selected_guild = Some(8);
+        let key = format!("{EMOJIS_PREFIX}8");
+        let mut list = vec![json!({"animated":false}); 50];
+        root.fetched.insert(key.clone(), Value::Array(list.clone()));
+        root.submit_emoji_studio(cx);
+        assert_eq!(
+            root.emoji_studio.as_ref().unwrap().error,
+            Some(StudioError::TooManyEmoji)
+        );
+        no_studio_writes(&mut queue);
+        list[0] = json!({"managed":true});
+        list.push(json!({"animated":true}));
+        root.fetched.insert(key, Value::Array(list));
+        let destinations = root.emoji_studio_guilds();
+        assert_eq!(
+            destinations.iter().find(|g| g.id == 8).unwrap().slots,
+            Some(1)
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    finish(cx);
+    let (first, body) = next_request(&mut queue, reqwest::Method::POST, "/guilds/8/emojis");
+    assert_eq!(body["name"], "flower");
+    receive(
+        &root,
+        cx,
+        &first,
+        json!({"ok":false,"status":429,"body":{}}),
+    );
+    no_studio_writes(&mut queue);
+    finish(cx);
+    let (retry, repeated) = next_request(&mut queue, reqwest::Method::POST, "/guilds/8/emojis");
+    assert_ne!(first, retry);
+    assert_eq!(body, repeated);
+    let uploaded = json!({"ok":true,"body":{"id":"83","name":"flower"}});
+    receive(&root, cx, &first, uploaded.clone());
+    root.update(cx, |root, _| {
+        assert!(root.emoji_studio.as_ref().unwrap().uploading);
+        assert!(root.emoji_originals.get(8, 83).is_none());
+    });
+    receive(&root, cx, &retry, uploaded);
+    no_studio_writes(&mut queue);
+    root.update(cx, |root, _| {
+        assert!(root.emoji_studio.is_none());
+        assert_eq!(root.emoji_originals.get(7, 81).unwrap(), original);
+        assert_eq!(root.emoji_originals.get(8, 83).unwrap(), original);
+        assert!(root.emoji_originals.get(8, 81).is_none());
+        assert!(root.emoji_originals.get(7, 83).is_none());
     });
     app.update(|cx| cx.quit());
     app.run_until_parked();

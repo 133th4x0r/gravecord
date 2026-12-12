@@ -419,14 +419,67 @@ fn is_avif(bytes: &[u8]) -> bool {
         && (&bytes[8..12] == b"avis" || &bytes[8..12] == b"avif")
 }
 
+/// The source of an edit never follows a change to the upload destination.
+#[derive(Clone, Copy)]
+struct OriginalEmoji {
+    guild: Id,
+    id: Id,
+}
+
+struct StudioGuild {
+    id: Id,
+    name: String,
+    /// Unknown until we have the server's list, which distinguishes managed emoji.
+    slots: Option<usize>,
+}
+
+impl EmojiStudio {
+    fn replacing_in(&self, guild: Id) -> Option<Id> {
+        self.original
+            .filter(|item| item.guild == guild)
+            .map(|item| item.id)
+    }
+
+    fn copying(&self) -> bool {
+        self.original
+            .zip(self.selected_guild)
+            .is_some_and(|(source, destination)| source.guild != destination)
+    }
+
+    fn destination_error(&self, guilds: &[StudioGuild]) -> Option<StudioError> {
+        let Some(destination) = self.selected_guild else {
+            return Some(if guilds.is_empty() {
+                StudioError::NoPermissions
+            } else {
+                StudioError::MissingGuild
+            });
+        };
+        let Some(server) = guilds.iter().find(|g| g.id == destination) else {
+            return Some(StudioError::NoPermissions);
+        };
+        // A stale count must not prevent a same-server replacement.
+        // Other destinations use a new slot and have no replacement step.
+        if server.slots == Some(0) && self.replacing_in(destination).is_none() {
+            let animated = self.source.as_ref().is_some_and(|s| s.kind != Kind::Still)
+                || self.non_editable_animated;
+            return Some(if animated {
+                StudioError::TooManyAnimatedEmoji
+            } else {
+                StudioError::TooManyEmoji
+            });
+        }
+        None
+    }
+}
+
 /// Open Emoji Studio modal state held on `Root`.
 pub(crate) struct EmojiStudio {
     generation: u64,
     crop_generation: u64,
     crop_pending: bool,
     finish_after_crop: bool,
-    /// The original is replaced only after the new image has been accepted.
-    original: Option<Id>,
+    original: Option<OriginalEmoji>,
+    upload_attempt: u64,
     pending_key: Option<String>,
     selected_guild: Option<Id>,
     name: String,
@@ -542,7 +595,7 @@ impl Root {
     }
 
     /// Eligible guilds where the current user holds `CREATE_GUILD_EXPRESSIONS` (`ee` of 894399).
-    fn emoji_studio_guilds(&self) -> Vec<(Id, String, Option<String>, usize)> {
+    fn emoji_studio_guilds(&self) -> Vec<StudioGuild> {
         let Some(me) = self.stores.me() else {
             return Vec::new();
         };
@@ -561,7 +614,7 @@ impl Root {
                     .fetched
                     .get(&format!("{EMOJIS_PREFIX}{}", guild.id))
                     .and_then(|v| v.as_array())
-                    .map_or(0, |list| {
+                    .map(|list| {
                         list.iter()
                             .filter(|e| {
                                 e["animated"].as_bool().unwrap_or(false) == animated
@@ -569,12 +622,11 @@ impl Root {
                             })
                             .count()
                     });
-                (
-                    guild.id,
-                    guild.name.clone(),
-                    guild.icon.clone(),
-                    limit.saturating_sub(used),
-                )
+                StudioGuild {
+                    id: guild.id,
+                    name: guild.name.clone(),
+                    slots: used.map(|count| limit.saturating_sub(count)),
+                }
             })
             .collect()
     }
@@ -665,7 +717,10 @@ impl Root {
     ) {
         self.open_emoji_studio_bytes(Some(guild), filename, bytes, cx);
         if let Some(studio) = &mut self.emoji_studio {
-            studio.original = Some(original);
+            studio.original = Some(OriginalEmoji {
+                guild,
+                id: original,
+            });
         }
     }
 
@@ -729,6 +784,7 @@ impl Root {
             crop_pending: false,
             finish_after_crop: false,
             original: None,
+            upload_attempt: 0,
             pending_key: None,
             selected_guild: default_guild,
             name: initial_name,
@@ -754,7 +810,14 @@ impl Root {
         if let Some(studio) = self.emoji_studio.as_mut()
             && studio.selected_guild.is_none()
         {
-            studio.selected_guild = eligible.first().map(|(id, _, _, _)| *id);
+            studio.selected_guild = eligible.first().map(|g| g.id);
+        }
+        if let Some(selected) = self.emoji_studio.as_ref().and_then(|s| s.selected_guild)
+            && eligible
+                .iter()
+                .any(|g| g.id == selected && g.slots.is_none())
+        {
+            self.request_emojis(selected);
         }
         // Decode off the UI thread.
         let decode_task = cx
@@ -880,13 +943,22 @@ impl Root {
 
     /// `Finish` (`eA` of module 894399): posts `POST /guilds/{guild}/emojis`.
     fn submit_emoji_studio(&mut self, cx: &mut Context<Self>) {
+        // Enter and a pending crop both reach here without clicking Finish.
+        // Check the current permissions and slots again before posting.
+        let eligible = self.emoji_studio_guilds();
         let Some(studio) = self.emoji_studio.as_mut() else {
             return;
         };
         if studio.uploading || studio.name.len() < 2 {
             return;
         }
+        if let Some(error) = studio.destination_error(&eligible) {
+            studio.error = Some(error);
+            cx.notify();
+            return;
+        }
         if studio.crop_pending {
+            studio.guild_menu_open = false;
             studio.finish_after_crop = true;
             cx.notify();
             return;
@@ -908,19 +980,32 @@ impl Root {
         }
         let name = sanitize_emoji_name(&studio.name);
         let data_uri = cropped.data_uri();
-        let key = format!("{STUDIO_UPLOAD_PREFIX}{guild}:{}:{name}", studio.generation);
+        studio.upload_attempt = studio.upload_attempt.wrapping_add(1);
+        let key = format!(
+            "{STUDIO_UPLOAD_PREFIX}{guild}:{}-{}:{name}",
+            studio.generation, studio.upload_attempt
+        );
         studio.pending_key = Some(key.clone());
         studio.uploading = true;
+        studio.guild_menu_open = false;
         studio.error = None;
-        let _ = self.requests.send(Request::Rest {
-            key: Some(key),
-            method: reqwest::Method::POST,
-            route: format!("/guilds/{guild}/emojis"),
-            body: Some(serde_json::json!({
-                "image": data_uri,
-                "name": name,
-            })),
-        });
+        if self
+            .requests
+            .send(Request::Rest {
+                key: Some(key),
+                method: reqwest::Method::POST,
+                route: format!("/guilds/{guild}/emojis"),
+                body: Some(serde_json::json!({
+                    "image": data_uri,
+                    "name": name,
+                })),
+            })
+            .is_err()
+        {
+            studio.pending_key = None;
+            studio.uploading = false;
+            studio.error = Some(StudioError::Unknown);
+        }
         cx.notify();
     }
 
@@ -950,14 +1035,16 @@ impl Root {
             && !fallback_name.starts_with("replace:")
             && let Some(id) = uploaded_id(&answer)
             && let Some(studio) = self.emoji_studio.as_ref()
-            && studio.original != Some(id)
+            && studio.original.is_none_or(|source| source.id != id)
             && let Some(source) = &studio.source
         {
             self.emoji_originals.insert(guild, id, source.bytes.clone());
         }
+        // Only an upload to the source guild can replace the original.
+        // Trust the destination in the current request, never a later UI selection.
         if let Some(guild) = guild_id
             && let Some(studio) = self.emoji_studio.as_mut()
-            && let Some(original) = studio.original
+            && let Some(original) = studio.replacing_in(guild)
         {
             if let Some(name) = fallback_name.strip_prefix("replace:") {
                 if answer["ok"] != true {
@@ -985,12 +1072,19 @@ impl Root {
                 let next =
                     format!("{STUDIO_UPLOAD_PREFIX}{guild}:{generation}:replace:{fallback_name}");
                 studio.pending_key = Some(next.clone());
-                let _ = self.requests.send(Request::Rest {
-                    key: Some(next),
-                    method: reqwest::Method::DELETE,
-                    route: format!("/guilds/{guild}/emojis/{original}"),
-                    body: Some(serde_json::json!({"replaced_by": new_id.to_string()})),
-                });
+                if self
+                    .requests
+                    .send(Request::Rest {
+                        key: Some(next),
+                        method: reqwest::Method::DELETE,
+                        route: format!("/guilds/{guild}/emojis/{original}"),
+                        body: Some(serde_json::json!({"replaced_by": new_id.to_string()})),
+                    })
+                    .is_err()
+                {
+                    self.emoji_studio = None;
+                    self.put_critical_toast("New emoji uploaded, but the original could not be replaced. Check both entries.".to_owned(), cx);
+                }
                 return;
             }
         }
@@ -1104,24 +1198,11 @@ impl Root {
         };
 
         let eligible_guilds = self.emoji_studio_guilds();
-        // On edit the guild selector is absent (894399). Its slot count
-        // can be stale and must not silently disable Finish for existing emoji.
-        let guild_error = if studio.original.is_some() {
-            None
-        } else if eligible_guilds.is_empty() {
-            Some(StudioError::NoPermissions)
-        } else if let Some(sel) = studio.selected_guild {
-            eligible_guilds
-                .iter()
-                .find(|(id, _, _, _)| *id == sel)
-                .and_then(|(_, _, _, slots)| (*slots == 0).then_some(StudioError::TooManyEmoji))
-        } else {
-            None
-        };
-
+        let guild_error = studio.destination_error(&eligible_guilds);
         let selected_guild_row = studio
             .selected_guild
-            .and_then(|sel| eligible_guilds.iter().find(|(id, _, _, _)| *id == sel));
+            .and_then(|sel| eligible_guilds.iter().find(|g| g.id == sel));
+        let copying = studio.copying();
 
         let transform = studio.transform.clone();
         let zoom_val = transform.as_ref().map_or(MIN_ZOOM, |t| t.zoom);
@@ -1755,15 +1836,19 @@ impl Root {
                     }),
             );
 
-        let guild_section = studio.original.is_none().then(|| {
-            let disabled = eligible_guilds.is_empty();
+        // Keep the destination visible on edits too (#257). A different
+        // server creates a copy, clearly labelled on the submit button.
+        let guild_section = {
+            let disabled =
+                eligible_guilds.is_empty() || studio.uploading || studio.finish_after_crop;
             let trigger_text = match selected_guild_row {
-                Some((_, name, _, _)) => name.clone(),
+                Some(server) => server.name.clone(),
                 None if disabled => dc_intl::t("jHpxwo").to_owned(),
                 None => dc_intl::t("4mqeQO").to_owned(),
             };
-            let trigger_slots =
-                selected_guild_row.map(|(_, _, _, slots)| dc_intl::t!("WkK72v", count = *slots));
+            let trigger_slots = selected_guild_row
+                .and_then(|g| g.slots)
+                .map(|slots| dc_intl::t!("WkK72v", count = slots));
 
             let dropdown = studio.guild_menu_open.then(|| {
                 let mut list = div()
@@ -1798,13 +1883,16 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(2.));
-                for (gid, gname, _, slots) in &eligible_guilds {
-                    let gid_copy = *gid;
-                    let selected = studio.selected_guild == Some(*gid);
-                    let slots_text = dc_intl::t!("WkK72v", count = *slots);
+                for server in &eligible_guilds {
+                    let gid = server.id;
+                    let selected = studio.selected_guild == Some(gid);
+                    let slots_text = server
+                        .slots
+                        .map(|slots| dc_intl::t!("WkK72v", count = slots));
                     list = list.child(
                         div()
                             .id(SharedString::from(format!("emoji-studio-guild-{gid}")))
+                            .debug_selector(move || format!("emoji-studio-guild-{gid}"))
                             .flex_none()
                             .px(px(8.))
                             .py(px(6.))
@@ -1816,6 +1904,7 @@ impl Root {
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
+                            .child(self.picker_guild_icon(gid, &server.name, 20.))
                             .child(
                                 div()
                                     .flex_1()
@@ -1826,23 +1915,38 @@ impl Root {
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .text_color(color("--text-strong"))
-                                    .child(gname.clone()),
+                                    .child(server.name.clone()),
                             )
-                            .child(
+                            .children(slots_text.map(|slots| {
                                 div()
                                     .flex_none()
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(color("--text-muted"))
-                                    .child(slots_text),
-                            )
+                                    .child(slots)
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(studio) = this.emoji_studio.as_mut() {
-                                    studio.selected_guild = Some(gid_copy);
+                                if let Some(studio) = this.emoji_studio.as_mut()
+                                    && !studio.uploading
+                                    && !studio.finish_after_crop
+                                {
+                                    studio.selected_guild = Some(gid);
                                     studio.guild_menu_open = false;
+                                    if !matches!(
+                                        studio.error,
+                                        Some(
+                                            StudioError::ImageLoad
+                                                | StudioError::TooBig
+                                                | StudioError::MissingImageData
+                                                | StudioError::AnimatedCropping
+                                                | StudioError::ResizeAnimated
+                                        )
+                                    ) {
+                                        studio.error = None;
+                                    }
+                                    this.request_emojis(gid);
+                                    cx.notify();
                                 }
-                                this.request_emojis(gid_copy);
-                                cx.notify();
                             })),
                     );
                 }
@@ -1859,6 +1963,7 @@ impl Root {
                         .child(
                             div()
                                 .id("emoji-studio-guild-trigger")
+                                .debug_selector(|| "emoji-studio-guild-trigger".to_owned())
                                 .relative()
                                 .h(px(40.))
                                 .px(px(10.))
@@ -1876,6 +1981,9 @@ impl Root {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.))
+                                .children(selected_guild_row.map(|server| {
+                                    self.picker_guild_icon(server.id, &server.name, 20.)
+                                }))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1918,7 +2026,7 @@ impl Root {
                         .text_color(color("--text-feedback-critical"))
                         .child(err.message())
                 }))
-        });
+        };
 
         let can_finish = !studio.uploading
             && !studio.finish_after_crop
@@ -1953,20 +2061,25 @@ impl Root {
                     ),
             )
             .child(name_section)
-            .children(guild_section)
+            .child(guild_section)
             .child(
                 div()
                     .mt_auto()
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .children(studio.error.map(|err| {
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .text_color(color("--text-feedback-critical"))
-                            .child(err.message())
-                    }))
+                    .children(
+                        studio
+                            .error
+                            .filter(|err| Some(*err) != guild_error)
+                            .map(|err| {
+                                div()
+                                    .text_size(px(14.))
+                                    .line_height(px(18.))
+                                    .text_color(color("--text-feedback-critical"))
+                                    .child(err.message())
+                            }),
+                    )
                     .child(
                         div()
                             .id("emoji-studio-finish")
@@ -1990,7 +2103,11 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
                             .text_color(gpui::rgb(0xffffff))
-                            .child(dc_intl::t("Q7UP6F")),
+                            .child(if copying {
+                                dc_intl::t("ad58UB")
+                            } else {
+                                dc_intl::t("Q7UP6F")
+                            }),
                     ),
             );
 

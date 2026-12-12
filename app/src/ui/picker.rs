@@ -1608,7 +1608,7 @@ impl Root {
         cx.notify();
     }
 
-    fn picker_guild_icon(&self, id: Id, name: &str, size: f32) -> AnyElement {
+    pub(super) fn picker_guild_icon(&self, id: Id, name: &str, size: f32) -> AnyElement {
         let picture = self.images.get(&format!("guild:{id}")).cloned();
         let base = div()
             .size(px(size))

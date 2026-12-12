@@ -192,6 +192,19 @@ impl Root {
             cx.notify();
             return;
         }
+        // Studio can fetch another server's slot count while Settings is
+        // still editing the source. Never bind those rows to the source guild.
+        let destination = key
+            .strip_prefix(EMOJIS_PREFIX)
+            .and_then(|id| id.parse::<Id>().ok());
+        if self
+            .server_settings
+            .as_ref()
+            .is_none_or(|open| Some(open.guild) != destination)
+        {
+            cx.notify();
+            return;
+        }
         let list: Vec<Value> = self
             .fetched
             .get(key)
