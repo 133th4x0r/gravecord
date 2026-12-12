@@ -386,14 +386,31 @@ impl Capture {
             Self::Sim(share) => share.source.take_preview(),
         }
     }
-    fn finished(&self) -> Option<String> {
+    fn end_reason(&self) -> Option<DisconnectReason> {
         match self {
-            Self::Screen(worker) => worker
-                .finished()
-                .then(|| worker.error().unwrap_or_else(|| "capture ended".into())),
-            Self::Synthetic(source, ..) => source.finished().then(|| "capture ended".into()),
+            Self::Screen(worker) => worker.finished().then(|| {
+                let closed = worker.source_closed();
+                if closed {
+                    debug!(
+                        captured = worker.captured(),
+                        encoded = worker.encoded(),
+                        "shared window or display closed"
+                    );
+                } else {
+                    warn!(
+                        error = ?worker.error(),
+                        captured = worker.captured(),
+                        encoded = worker.encoded(),
+                        backend = ?worker.backend(),
+                        fallback = worker.fell_back(),
+                        "stream capture stopped unexpectedly"
+                    );
+                }
+                capture_end_reason(closed)
+            }),
+            Self::Synthetic(source, ..) => source.finished().then(|| capture_end_reason(false)),
             #[cfg(feature = "sim")]
-            Self::Sim(share) => share.source.finished().then(|| "capture ended".into()),
+            Self::Sim(share) => share.source.finished().then(|| capture_end_reason(false)),
         }
     }
 }
@@ -429,6 +446,16 @@ fn stream_start_bitrate(max_bitrate: u32) -> u32 {
         2_000_000.min(max_bitrate)
     } else {
         CALL_START_BITRATE.min(max_bitrate)
+    }
+}
+
+// Keep native errors in the debug log. Disconnect reasons leave this
+// thread and must remain static, free of window titles and identifiers.
+fn capture_end_reason(source_closed: bool) -> DisconnectReason {
+    if source_closed {
+        DisconnectReason::Requested
+    } else {
+        DisconnectReason::Failed(SCREEN_CAPTURE_ENDED)
     }
 }
 
@@ -491,7 +518,17 @@ fn start_capture(
                     worker.set_bitrate(start);
                     Capture::Screen(worker)
                 })
-                .map_err(|_| SCREEN_CAPTURE_FAILED)
+                .map_err(|error| {
+                    warn!(
+                        %error,
+                        codec = active_codec.wire_name(),
+                        width = settings.width,
+                        height = settings.height,
+                        fps = settings.fps,
+                        "stream capture could not start"
+                    );
+                    SCREEN_CAPTURE_FAILED
+                })
         }
         StreamSource::Synthetic {
             width,
@@ -1197,7 +1234,10 @@ pub(crate) async fn run(
                 if sending {
                     if capture_task.as_ref().is_some_and(|task| task.is_finished()) {
                         let task = capture_task.take().ok_or("Capture task missing")?;
-                        let started = task.await.map_err(|_| "Capture task failed")??;
+                        let started = task.await.map_err(|error| {
+                            warn!(panicked = error.is_panic(), "stream capture task failed");
+                            SCREEN_CAPTURE_FAILED
+                        })??;
                         started.set_codec(active_outbound_codec);
                         shown_locally = started.show_locally(hub.clone(), owner);
                         last_local_preview = controls.borrow().local_preview;
@@ -1319,12 +1359,12 @@ pub(crate) async fn run(
                             }
                         }
                     }
-                    if let Some(capture) = &capture && let Some(reason) = capture.finished() {
-                        debug!(reason, "stream capture ended");
+                    if let Some(capture) = &capture && let Some(reason) = capture.end_reason() {
+                        debug!(?reason, "stream capture ended");
                         if let Some(sock) = ws.as_mut() {
                             let _ = text(sock, signal::video(ssrc, None)).await;
                         }
-                        return Err(SCREEN_CAPTURE_ENDED);
+                        return Ok(reason);
                     }
                     // Announce the source once, as soon as both ends are ready for it.
                     if !announced && capture.is_some() && ws.is_some() && transport.is_some() && !discovering && !resuming && let Some(source) = source {
@@ -2887,6 +2927,17 @@ mod tests {
             }
         }
         assert_eq!(clock.take_tally(), (0, 100));
+    }
+
+    #[test]
+    fn a_closed_window_stops_quietly_but_failed_capture_is_a_local_error() {
+        assert_eq!(capture_end_reason(true), DisconnectReason::Requested);
+        let failure = capture_end_reason(false);
+        assert_eq!(failure, DisconnectReason::Failed(SCREEN_CAPTURE_ENDED));
+        assert!(ended_locally(&failure));
+        assert!(ended_locally(&DisconnectReason::Failed(
+            SCREEN_CAPTURE_FAILED
+        )));
     }
 
     /// Steady sound, even sent in late bursts, keeps 20 ms steps; a pause moves the clock on by the time it lasted.

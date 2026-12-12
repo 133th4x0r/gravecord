@@ -214,6 +214,9 @@ impl Worker {
     pub fn finished(&self) -> bool {
         true
     }
+    pub fn source_closed(&self) -> bool {
+        false
+    }
     pub fn error(&self) -> Option<String> {
         None
     }

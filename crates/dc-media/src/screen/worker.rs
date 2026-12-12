@@ -334,6 +334,12 @@ impl Worker {
         self.state.finished.load(Ordering::Acquire)
     }
 
+    /// A finished share whose source closed is a normal stop. A worker failure
+    /// leaves the stop flag unset and reports its error separately.
+    pub fn source_closed(&self) -> bool {
+        self.finished() && self.state.stop.load(Ordering::Acquire)
+    }
+
     /// Why the share ended by itself (source closed, capture or encoder failure), if it did.
     pub fn error(&self) -> Option<String> {
         self.state
@@ -928,6 +934,11 @@ fn run(
                 } else if let Some(step) = stale_step(last_fresh.elapsed(), stale_taken) {
                     tracing::debug!(?step, "screen share source is stale");
                     if !capture.refresh(step) {
+                        if capture.is_source_alive() {
+                            return Err(Error::unavailable(
+                                "screen capture could not refresh a live source",
+                            ));
+                        }
                         *state.error.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some("The shared window or display was closed".into());
                         state.stop.store(true, Ordering::Release);

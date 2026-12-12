@@ -260,6 +260,23 @@ fn allows_multiple(forced: bool, others_watched: usize) -> bool {
     forced || others_watched >= 2
 }
 
+/// Watchers have an error on their video tile. A failed sender loses that
+/// tile, so surface the error after removing it. A stopped share stays quiet.
+fn share_error_message(
+    role: Role,
+    previous: StreamStatus,
+    ended: EndReason,
+) -> Option<&'static str> {
+    if role != Role::Send || ended != EndReason::Failed {
+        return None;
+    }
+    match previous {
+        StreamStatus::Starting | StreamStatus::Connecting => Some(dc_intl::t("0jrNET")),
+        StreamStatus::Live | StreamStatus::Paused => Some(dc_intl::t("GFr0GR")),
+        StreamStatus::Ended(_) => None,
+    }
+}
+
 /// One stream this client sends or watches.
 struct Live {
     generation: u64,
@@ -3187,6 +3204,10 @@ impl Root {
                     self.video.ended_failed = true;
                 }
                 live.controls.stop();
+                if let Some(message) = share_error_message(live.last.role, live.last.status, reason)
+                {
+                    self.put_critical_toast(message.to_owned(), cx);
+                }
                 if tell_gateway && reason != EndReason::StreamFull {
                     let _ = self.requests.send(Request::StreamOp {
                         op: Op::StreamDelete,
@@ -3220,6 +3241,95 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sender_failures_are_visible_without_warning_on_normal_stops_or_watched_streams() {
+        for status in [
+            StreamStatus::Starting,
+            StreamStatus::Connecting,
+            StreamStatus::Live,
+            StreamStatus::Paused,
+        ] {
+            assert!(share_error_message(Role::Send, status, EndReason::Failed).is_some());
+            assert!(share_error_message(Role::Watch, status, EndReason::Failed).is_none());
+            assert!(share_error_message(Role::Send, status, EndReason::UserRequested).is_none());
+        }
+        assert_eq!(
+            share_error_message(Role::Send, StreamStatus::Connecting, EndReason::Failed),
+            Some(dc_intl::t("0jrNET"))
+        );
+        assert_eq!(
+            share_error_message(Role::Send, StreamStatus::Live, EndReason::Failed),
+            Some(dc_intl::t("GFr0GR"))
+        );
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_failed_local_share_reports_once_and_a_stale_failure_does_not_stop_its_replacement() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    let key = StreamKey::Call {
+                        channel: 7,
+                        owner: 9,
+                    };
+                    let failure = || StreamEvent::Ended {
+                        reason: dc_voice::DisconnectReason::Failed(
+                            "Screen capture could not start",
+                        ),
+                    };
+                    for generation in [1, 2] {
+                        let tracker =
+                            Tracker::new(key, Role::Send, 9, "session".into(), Instant::now());
+                        root.video.streams.insert(
+                            key,
+                            Live {
+                                generation,
+                                last: tracker.current(),
+                                tracker,
+                                controls: StreamControls::new(),
+                                source: None,
+                                connected: false,
+                                retry: stream_backoff(),
+                                started: None,
+                                remote_quality: None,
+                                privacy_code: None,
+                                video_known: false,
+                            },
+                        );
+                        root.on_stream_event(generation - 1, key, failure(), cx);
+                        assert!(root.video.streams.contains_key(&key));
+                        assert!(root.app_toast.is_none());
+                        if generation == 1 {
+                            root.on_stream_event(generation, key, failure(), cx);
+                            let toast = root.app_toast.take().expect("sender failure");
+                            assert!(toast.critical);
+                            assert_eq!(toast.message, dc_intl::t("0jrNET"));
+                            root.on_stream_event(generation, key, failure(), cx);
+                        } else {
+                            let stopped = StreamEvent::Ended {
+                                reason: dc_voice::DisconnectReason::Requested,
+                            };
+                            root.on_stream_event(generation, key, stopped, cx);
+                        }
+                        assert!(!root.video.streams.contains_key(&key));
+                        assert!(root.app_toast.is_none());
+                    }
+                });
+                cx.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn a_third_stream_joins_the_two_already_watched() {
         assert!(!super::allows_multiple(false, 0));
