@@ -489,6 +489,7 @@ mod tag_badges_extra;
 mod thread_embed;
 mod thread_side;
 mod threads;
+mod timeout_banner;
 mod tooltip;
 mod transfer_ownership;
 mod tutorial_tips;
@@ -1035,6 +1036,12 @@ pub struct Root {
     reapply_after_remove: Option<Id>,
     slowmode: dc_state::slowmode::SlowmodeStore,
     slowmode_ticking: bool,
+    /// Servers whose timeout notice was dismissed (`timeout_banner.rs`), read from storage on first use.
+    timeout_dismissed: Option<std::collections::HashSet<Id>>,
+    /// The timeout banner's countdown is ticking.
+    timeout_ticking: bool,
+    /// The composer's text area had focus when the frame started (`.channelTextArea_2x8-Qn:focus-within`).
+    composer_focus: std::cell::Cell<bool>,
     /// The typing state the chat's bottom fade was last drawn for (`messages_typing_gradient`).
     chat_fade_typing: std::cell::Cell<bool>,
     presence_ticking: bool,
@@ -2044,6 +2051,9 @@ impl Root {
             reapply_after_remove: None,
             slowmode: Default::default(),
             slowmode_ticking: false,
+            timeout_dismissed: None,
+            timeout_ticking: false,
+            composer_focus: std::cell::Cell::new(false),
             chat_fade_typing: std::cell::Cell::new(false),
             presence_ticking: false,
             nameplates: Default::default(),
@@ -17780,8 +17790,14 @@ impl Root {
                     .when(settings::client_theme::active().is_none(), |composer| {
                         composer.bg(color("--chat-background-default"))
                     })
+                    // `.channelTextArea_2x8-Qn`: `--border-muted`, `--border-subtle` while the text area has focus
+                    // (`:focus-within`, measured in the channel DOM dumps); a disabled one never takes it.
                     .border_1()
-                    .border_color(color("--background-mod-subtle"))
+                    .border_color(color(if self.composer_focus.get() && !disabled {
+                        "--border-subtle"
+                    } else {
+                        "--border-muted"
+                    }))
                     .flex()
                     .flex_col()
                     .children(self.file_upload_progress_bar(cx))
@@ -18583,6 +18599,11 @@ impl Render for Root {
             self.hovered = None;
         }
         self.interaction_modal_frame(window, cx);
+        self.sync_timeout_banner(cx);
+        self.composer_focus
+            .set(self.composer.read(cx).focus_handle(cx).is_focused(window));
+        let timeout_until = self.timeout_banner_until();
+        let timeout_notice = self.timeout_notice(cx);
         self.ensure_billing_address_editors(cx);
         self.location_frame();
         self.home_link_frame();
@@ -20482,6 +20503,7 @@ impl Render for Root {
                                                         regions::Kind::Messages,
                                                         regions::style_of(regions::Kind::Messages),
                                                     ))
+                                                    .children(timeout_notice)
                                                     .child(match self.chat_blocker() {
                                                         // `wrapper_ST_Y69` sits where the composer's form does: 8px in
                                                         // and over the list's last 16px.
@@ -20500,6 +20522,11 @@ impl Render for Root {
                                                                 }
                                                             })
                                                             .into_any_element(),
+                                                        // Module 699344 `renderMessageBanner`: a timeout replaces
+                                                        // the whole form, ahead of the gates inside it.
+                                                        None if let Some(until) = timeout_until => {
+                                                            self.timeout_composer(until, cx)
+                                                        }
                                                         // Module 678655's order: the Follow bar, an account
                                                         // that is not claimed, rules screening, then the
                                                         // server's other verification reasons.
