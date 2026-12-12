@@ -32,7 +32,7 @@ impl Root {
     /// nor a voice state is sent from here. Every sound of the session stops with it; after this the view rings no
     /// more, whatever reaches it.
     pub fn end_account_session(&mut self, cx: &mut Context<Self>) {
-        self.pending_dm = None;
+        self.pending_dms.clear();
         self.emoji_studio = None;
         self.emoji_originals = Default::default();
         self.ring_audio.end();

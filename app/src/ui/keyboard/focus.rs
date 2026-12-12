@@ -2281,11 +2281,11 @@ mod root_tests {
             assert_ne!(first, second);
             dm_response(&root, cx, first, 521, 21);
             root.update(cx, |root, cx| {
-                assert!(root.pending_dm.is_some());
+                assert_eq!(root.pending_dms.len(), 1);
                 assert!(root.call.is_none());
                 assert_eq!(root.channel, Some(DM));
                 assert!(root.friends_fetched(&second, &json!({"ok":false}), cx));
-                assert!(root.pending_dm.is_none());
+                assert!(root.pending_dms.is_empty());
                 assert!(root.call.is_none());
             });
         });
@@ -2303,11 +2303,11 @@ mod root_tests {
             dm_response(&root, cx, key, 522, 22);
             root.update(cx, |root, cx| {
                 assert_eq!(root.channel, Some(DM));
-                assert!(root.pending_dm.is_none());
+                assert!(root.pending_dms.is_empty());
                 assert!(root.dm_channel_for_user(22).is_none());
                 root.open_dm_with(23, cx);
                 root.end_account_session(cx);
-                assert!(root.pending_dm.is_none());
+                assert!(root.pending_dms.is_empty());
             });
             let after_logout = pending_dm_request(&mut queue, 23);
             dm_response(&root, cx, after_logout, 523, 23);
@@ -2438,6 +2438,212 @@ mod root_tests {
                 assert!(!root.notification_focused);
                 assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
                 root.mentions_filter_open = false;
+            });
+        });
+    }
+
+    // The normal outbound queue runs one request at a time across all DMs.
+    // Drive each successful response before expecting the next queued send.
+    fn accept_first_dm_send(
+        root: &Entity<Root>,
+        queue: &mut RequestQueue,
+        cx: &mut VisualTestContext,
+        recipient_channel: u64,
+        expected: &str,
+    ) {
+        let (channel, nonce, content) = std::iter::from_fn(|| queue.try_recv())
+            .find_map(|request| match request {
+                Request::SendLocal {
+                    channel,
+                    nonce,
+                    content,
+                    ..
+                } => Some((channel, nonce, content)),
+                _ => None,
+            })
+            .expect("first DM send");
+        assert_eq!((channel, content.as_str()), (recipient_channel, expected));
+        assert!(
+            sent(queue).is_empty(),
+            "another send started before the acknowledgement"
+        );
+        let message = json!({
+            "id":crate::net::nonce(),"channel_id":channel.to_string(),"nonce":nonce,
+            "author":{"id":ME.to_string(),"username":"me"},"content":content,
+            "timestamp":"2026-11-01T12:00:00Z","type":0
+        });
+        root.update(cx, |root, cx| {
+            root.update(
+                crate::net::Update::SendResult {
+                    channel,
+                    nonce,
+                    outcome: crate::send_policy::Outcome::Sent(message),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    fn from_profile(root: &Entity<Root>, cx: &mut VisualTestContext, user: u64, message: &str) {
+        let field = root.update(cx, |root, cx| root.popout_message(user, cx));
+        field.editor.update(cx, |editor, cx| {
+            editor.insert(message, cx);
+            editor.submit(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_parallel_invite_cannot_steal_the_profile_message_destination() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, _| root.select_home(Some(DM)));
+            from_profile(&root, cx, 21, "private");
+            let profile = pending_dm_request(&mut queue, 21);
+            root.update(cx, |root, _| root.send_link_to_dm(22, "invite".into()));
+            let invite = pending_dm_request(&mut queue, 22);
+            dm_response(&root, cx, invite, 522, 22);
+            accept_first_dm_send(&root, &mut queue, cx, 522, "invite");
+            root.update(cx, |root, _| assert_eq!(root.channel, Some(DM)));
+            dm_response(&root, cx, profile, 521, 21);
+            assert_eq!(sent(&mut queue), vec![(521, "private".into())]);
+            root.update(cx, |root, _| assert_eq!(root.channel, Some(521)));
+            assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+        });
+    }
+
+    #[test]
+    fn navigating_away_keeps_a_submitted_profile_message_but_cancels_its_jump() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            from_profile(&root, cx, 21, "already submitted");
+            let profile = pending_dm_request(&mut queue, 21);
+            root.update(cx, |root, cx| {
+                root.select(GUILD, Some(CHAT));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("a b");
+            dm_response(&root, cx, profile, 521, 21);
+            assert_eq!(sent(&mut queue), vec![(521, "already submitted".into())]);
+            root.update(cx, |root, _| assert_eq!(root.channel, Some(CHAT)));
+            assert_eq!(composer_text(&root, cx), "ab");
+        });
+    }
+
+    #[test]
+    fn a_profile_message_never_uses_a_group_or_an_unrelated_rest_response() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, _| {
+                root.select_home(Some(DM));
+                root.stores.add_private_channel(&json!({
+                    "id":"521", "type":3, "recipients":[{"id":"21","username":"peer"}]
+                }));
+            });
+            from_profile(&root, cx, 21, "private");
+            let key = pending_dm_request(&mut queue, 21);
+            dm_response(&root, cx, key, 522, 22);
+            assert!(sent(&mut queue).is_empty());
+            root.update(cx, |root, _| {
+                assert_eq!(root.channel, Some(DM));
+                assert!(root.dm_channel_for_user(22).is_none());
+                assert_eq!(
+                    root.app_toast.as_ref().unwrap().message,
+                    dc_intl::t("jo5Vbl")
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn two_submissions_for_a_new_dm_leave_the_queue_in_order_once() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            from_profile(&root, cx, 21, "first");
+            let key = pending_dm_request(&mut queue, 21);
+            from_profile(&root, cx, 21, "second");
+            dm_response(&root, cx, key.clone(), 521, 21);
+            dm_response(&root, cx, key, 521, 21);
+            accept_first_dm_send(&root, &mut queue, cx, 521, "first");
+            assert_eq!(sent(&mut queue), vec![(521, "second".into())]);
+        });
+    }
+
+    #[test]
+    fn sidebar_creation_uses_the_rest_envelope_and_the_latest_recipient() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.select_home(Some(DM));
+                root.sidebar_chat_open_user(21, false, cx);
+                root.sidebar_chat_open_user(22, false, cx);
+            });
+            let old = pending_dm_request(&mut queue, 21);
+            let current = pending_dm_request(&mut queue, 22);
+            dm_response(&root, cx, old, 521, 21);
+            dm_response(&root, cx, current, 522, 22);
+            root.update(cx, |root, _| {
+                assert!(root.dm_channel_for_user(21).is_none());
+                assert_eq!(root.dm_channel_for_user(22), Some(522));
+                assert_eq!(root.channel, Some(DM));
+            });
+        });
+    }
+
+    #[test]
+    fn a_channel_create_before_the_reply_keeps_submits_ordered_and_the_newer_dm_tip() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            from_profile(&root, cx, 21, "first");
+            let key = pending_dm_request(&mut queue, 21);
+            root.update(cx, |root, _| {
+                root.stores.add_private_channel(&json!({
+                    "id":"521", "type":1, "recipient_ids":["21"], "last_message_id":"801"
+                }));
+            });
+            from_profile(&root, cx, 21, "second");
+            dm_response(&root, cx, key, 521, 21);
+            accept_first_dm_send(&root, &mut queue, cx, 521, "first");
+            assert_eq!(sent(&mut queue), vec![(521, "second".into())]);
+            root.update(cx, |root, _| {
+                assert_eq!(root.channel, Some(521));
+                assert_eq!(
+                    root.stores
+                        .private_channels
+                        .iter()
+                        .filter(|dm| dm.id == 521)
+                        .count(),
+                    1
+                );
+                assert!(
+                    root.stores
+                        .read_states
+                        .latest
+                        .get(&521)
+                        .is_some_and(|id| *id >= 801)
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn logout_discards_submitted_text_and_pending_sidebar_actions() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            from_profile(&root, cx, 21, "private");
+            let key = pending_dm_request(&mut queue, 21);
+            root.update(cx, |root, cx| {
+                root.sidebar_chat_open_user(21, false, cx);
+                assert_eq!(root.pending_dms.len(), 1);
+                root.end_account_session(cx);
+                assert!(root.pending_dms.is_empty());
+            });
+            dm_response(&root, cx, key, 521, 21);
+            assert!(sent(&mut queue).is_empty());
+            root.update(cx, |root, _| {
+                assert!(root.dm_channel_for_user(21).is_none())
             });
         });
     }

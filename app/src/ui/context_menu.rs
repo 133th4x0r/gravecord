@@ -11038,12 +11038,7 @@ impl super::Root {
                         Act::PluginSidebarChatOpen,
                         "Open Sidebar Chat",
                     )));
-                    let existing_dm = self
-                        .stores
-                        .private_channels
-                        .iter()
-                        .find(|dm| dm.recipients == [user])
-                        .map(|dm| dm.id);
+                    let existing_dm = self.dm_channel_for_user(user);
                     let open =
                         existing_dm.is_some_and(super::plugin_hooks::sidebar_chat::has_popout_open);
                     items.push(Entry::Row(Row::new(

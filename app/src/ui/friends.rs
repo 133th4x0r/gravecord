@@ -24,12 +24,21 @@ const NOTE_LIMIT: usize = 120;
 pub(super) const FRIEND_REQUEST_KEY: &str = "friend-request:";
 const OPEN_DM_PREFIX: &str = "open-dm:";
 
-/// The recipient, route and optional call belong to a single asynchronous DM open.
+/// Only direct, single-recipient channels can carry a person's messages.
+/// An outstanding creation can serve several submissions to that recipient.
 pub(super) struct PendingDm {
     key: String,
     account: Id,
     recipient: Id,
-    video: Option<bool>,
+    main: Option<DmRoute>,
+    sidebar_popout: Option<bool>,
+    messages: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum DmRoute {
+    Chat,
+    Call { video: bool },
 }
 
 impl PendingDm {
@@ -316,20 +325,31 @@ impl Root {
     ) -> bool {
         let ok = report["ok"].as_bool().unwrap_or(false);
         if key.starts_with(OPEN_DM_PREFIX) {
-            // An older success or failure can arrive after selecting a different
-            // chat. It must neither move focus nor consume the newer call intent.
-            let Some(pending) = self.pending_dm.take_if(|dm| dm.key == key) else {
+            // Only a matching account, request and recipient may consume the
+            // queue. The user may already have navigated somewhere else.
+            let Some(index) = self.pending_dms.iter().position(|dm| dm.key == key) else {
                 return true;
             };
-            if ok
-                && self.stores.current_user.as_ref().map(|me| me.id) == Some(pending.account)
-                && let Some(channel) = pending.channel_id(&report["body"])
-            {
+            let pending = self.pending_dms.swap_remove(index);
+            if self.stores.current_user.as_ref().map(|me| me.id) != Some(pending.account) {
+                return true;
+            }
+            if ok && let Some(channel) = pending.channel_id(&report["body"]) {
                 // CHANNEL_CREATE may already have delivered a newer copy.
                 if self.dm_channel_for_user(pending.recipient) != Some(channel) {
                     self.stores.add_private_channel(&report["body"]);
                 }
-                self.enter_person_dm(channel, pending.video, cx);
+                for content in pending.messages {
+                    self.start_local_text(channel, content);
+                }
+                if let Some(route) = pending.main {
+                    self.enter_person_dm(channel, route, cx);
+                }
+                if let Some(as_popout) = pending.sidebar_popout {
+                    self.open_sidebar_dm(channel, as_popout, cx);
+                }
+            } else if !pending.messages.is_empty() {
+                self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
             }
             cx.notify();
             return true;
@@ -380,36 +400,100 @@ impl Root {
 
     /// The DM with `user`, opened; created first when there is none.
     pub(super) fn open_dm_with(&mut self, user: Id, cx: &mut Context<Self>) {
-        self.open_person_dm(user, None, cx);
+        self.open_person_dm(user, DmRoute::Chat, cx);
     }
 
-    fn open_person_dm(&mut self, user: Id, video: Option<bool>, cx: &mut Context<Self>) {
+    /// A route change only cancels the jump or the call. Text the user
+    /// already submitted and a separate SidebarChat request still belong to
+    /// their original recipient.
+    pub(super) fn cancel_pending_dm_navigation(&mut self) {
+        self.pending_dms.retain_mut(|dm| {
+            dm.main = None;
+            dm.sidebar_popout.is_some() || !dm.messages.is_empty()
+        });
+    }
+
+    pub(super) fn cancel_pending_sidebar_dm(&mut self) {
+        self.pending_dms.retain_mut(|dm| {
+            dm.sidebar_popout = None;
+            dm.main.is_some() || !dm.messages.is_empty()
+        });
+    }
+
+    fn pending_dm_index(&self, recipient: Id) -> Option<usize> {
+        let account = self.stores.current_user.as_ref()?.id;
+        self.pending_dms
+            .iter()
+            .position(|dm| dm.account == account && dm.recipient == recipient)
+    }
+
+    fn request_person_dm(&mut self, recipient: Id) -> Option<&mut PendingDm> {
+        let account = self.stores.current_user.as_ref()?.id;
+        if let Some(index) = self.pending_dm_index(recipient) {
+            return self.pending_dms.get_mut(index);
+        }
+        let key = format!("{OPEN_DM_PREFIX}{}", crate::net::nonce());
+        self.requests
+            .send(Request::Rest {
+                key: Some(key.clone()),
+                method: reqwest::Method::POST,
+                route: "/users/@me/channels".to_owned(),
+                body: Some(json!({"recipients": [recipient.to_string()]})),
+            })
+            .ok()?;
+        self.pending_dms.push(PendingDm {
+            key,
+            account,
+            recipient,
+            main: None,
+            sidebar_popout: None,
+            messages: Vec::new(),
+        });
+        self.pending_dms.last_mut()
+    }
+
+    pub(super) fn request_sidebar_dm(&mut self, user: Id, as_popout: bool) {
+        if let Some(pending) = self.request_person_dm(user) {
+            pending.sidebar_popout = Some(as_popout);
+        }
+    }
+
+    /// Sending from a profile opens the chat. Invites use the same DM,
+    /// but should never take over a pending profile's destination.
+    pub(super) fn send_person_dm(&mut self, user: Id, content: String, open: bool) {
+        if open {
+            self.cancel_pending_dm_navigation();
+        }
+        // A gateway CHANNEL_CREATE can precede the POST reply. Do not
+        // overtake messages already waiting for that reply.
+        if self.pending_dm_index(user).is_none()
+            && let Some(channel) = self.dm_channel_for_user(user)
+        {
+            self.start_local_text(channel, content);
+            if open {
+                self.select_home(Some(channel));
+            }
+        } else if let Some(pending) = self.request_person_dm(user) {
+            pending.messages.push(content);
+            if open {
+                pending.main = Some(DmRoute::Chat);
+            }
+        }
+    }
+
+    fn open_person_dm(&mut self, user: Id, route: DmRoute, cx: &mut Context<Self>) {
+        self.cancel_pending_dm_navigation();
         if let Some(channel) = self.dm_channel_for_user(user) {
-            self.enter_person_dm(channel, video, cx);
-        } else if let Some(account) = self.stores.current_user.as_ref().map(|me| me.id) {
-            let key = format!("{OPEN_DM_PREFIX}{}", crate::net::nonce());
-            self.pending_dm = self
-                .requests
-                .send(Request::Rest {
-                    key: Some(key.clone()),
-                    method: reqwest::Method::POST,
-                    route: "/users/@me/channels".to_owned(),
-                    body: Some(json!({"recipients": [user.to_string()]})),
-                })
-                .ok()
-                .map(|_| PendingDm {
-                    key,
-                    account,
-                    recipient: user,
-                    video,
-                });
+            self.enter_person_dm(channel, route, cx);
+        } else if let Some(pending) = self.request_person_dm(user) {
+            pending.main = Some(route);
         }
         cx.notify();
     }
 
-    fn enter_person_dm(&mut self, channel: Id, video: Option<bool>, cx: &mut Context<Self>) {
+    fn enter_person_dm(&mut self, channel: Id, route: DmRoute, cx: &mut Context<Self>) {
         self.select_home(Some(channel));
-        if let Some(video) = video {
+        if let DmRoute::Call { video } = route {
             let active = self.stores.calls.is_call_active(channel, None);
             self.start_call(channel, video, !active, cx);
         }
@@ -1593,7 +1677,7 @@ impl Root {
     /// Start Voice Call / Start Video Call of a person: their DM opens (created first when there is none) and the
     /// call starts in it.
     pub(super) fn start_dm_call_with(&mut self, user: Id, video: bool, cx: &mut Context<Self>) {
-        self.open_person_dm(user, Some(video), cx);
+        self.open_person_dm(user, DmRoute::Call { video }, cx);
     }
 
     /// "Remove 'name'" (`fPLvZd`, `l5FFq6`).

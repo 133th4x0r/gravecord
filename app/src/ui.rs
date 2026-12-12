@@ -1556,7 +1556,6 @@ pub struct Root {
     stream_zoom: stream_zoom::State,
     invite: Option<invite::Invite>,
     invite_codes: HashMap<Id, String>,
-    pending_invite_links: HashMap<Id, String>,
     guild_notifications: Option<Id>,
     raid_alerts_off: HashSet<(Id, u8)>,
     create_channel: Option<create_channel::CreateChannel>,
@@ -1730,8 +1729,6 @@ pub struct Root {
     voice_demo_seconds: f64,
     /// A server joined from an invite card, opened once its GUILD_CREATE arrives.
     pending_join: Option<Id>,
-    /// A message sent from a popout to someone without a DM yet: open the DM once it exists.
-    open_dm_after_send: bool,
     mention_filter: inbox::MentionFilter,
     channel_settings: Option<channel_settings::ChannelSettings>,
     server_settings: Option<server_settings::ServerSettings>,
@@ -1842,8 +1839,8 @@ pub struct Root {
     profile: Option<profile::Popout>,
     /// The voice call, from joining until leaving.
     call: Option<voice::Call>,
-    /// Only the most recently requested DM may change the route or start a call.
-    pending_dm: Option<friends::PendingDm>,
+    /// A DM creation belongs to a single account and recipient, even if another route opens first.
+    pending_dms: Vec<friends::PendingDm>,
     dmc: dm_call_view::State,
     ring_audio: incoming_call::RingAudio,
     video: voice_video::Video,
@@ -2398,7 +2395,6 @@ impl Root {
             stream_zoom: stream_zoom::State::default(),
             invite: None,
             invite_codes: HashMap::new(),
-            pending_invite_links: HashMap::new(),
             guild_notifications: None,
             raid_alerts_off: HashSet::new(),
             create_channel: None,
@@ -2517,7 +2513,6 @@ impl Root {
             #[cfg(feature = "capture")]
             voice_demo_seconds: 0.,
             pending_join: None,
-            open_dm_after_send: false,
             mention_filter: inbox::MentionFilter::stored(),
             channel_settings: None,
             server_settings: None,
@@ -2590,7 +2585,7 @@ impl Root {
             search_highlight_words: RefCell::new(Vec::new()),
             profile: None,
             call: None,
-            pending_dm: None,
+            pending_dms: Vec::new(),
             dmc: Default::default(),
             ring_audio: Default::default(),
             video: Default::default(),
@@ -4089,7 +4084,6 @@ impl Root {
                     || self.more_stickers_fetched(&key, &body, cx)
                     || self.fake_nitro_fetched(&key, &body, cx)
                     || self.music_controls_fetched(&key, &body, cx)
-                    || self.sidebar_chat_dm_created(&key, &body, cx)
                     || self.login_with_qr_fetched(&key, &body, cx)
                     || self.sekai_stickers_fetched(&key, &body, cx)
                     || self.song_spotlight_fetched(&key, &body, cx)
@@ -4869,10 +4863,6 @@ impl Root {
                 }
                 if key == invite::CREATE_KEY {
                     self.invite_created(&body, cx);
-                    return;
-                }
-                if let Some(rest) = key.strip_prefix(invite::DM_KEY) {
-                    self.invite_dm_opened(rest.parse::<Id>().ok(), &body);
                     return;
                 }
                 if key == threads::CREATE_KEY {
@@ -5655,8 +5645,7 @@ impl Root {
     }
 
     pub(in crate::ui) fn clear_navigation_overlays(&mut self) {
-        // Navigation supersedes an unfinished POST /users/@me/channels.
-        self.pending_dm = None;
+        self.cancel_pending_dm_navigation();
         self.member_view = None;
         self.profile_menu = None;
         self.thread_modal = false;
