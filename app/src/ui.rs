@@ -1842,8 +1842,8 @@ pub struct Root {
     profile: Option<profile::Popout>,
     /// The voice call, from joining until leaving.
     call: Option<voice::Call>,
-    /// A call asked for with a person whose DM did not exist yet: (video), started when the DM opens.
-    pending_call: Option<bool>,
+    /// Only the most recently requested DM may change the route or start a call.
+    pending_dm: Option<friends::PendingDm>,
     dmc: dm_call_view::State,
     ring_audio: incoming_call::RingAudio,
     video: voice_video::Video,
@@ -2590,7 +2590,7 @@ impl Root {
             search_highlight_words: RefCell::new(Vec::new()),
             profile: None,
             call: None,
-            pending_call: None,
+            pending_dm: None,
             dmc: Default::default(),
             ring_audio: Default::default(),
             video: Default::default(),
@@ -5655,6 +5655,8 @@ impl Root {
     }
 
     pub(in crate::ui) fn clear_navigation_overlays(&mut self) {
+        // Navigation supersedes an unfinished POST /users/@me/channels.
+        self.pending_dm = None;
         self.member_view = None;
         self.profile_menu = None;
         self.thread_modal = false;
@@ -19384,6 +19386,7 @@ impl Render for Root {
             ))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
+                this.confirm_chat_input(window, cx);
                 this.keyboard_sounds_on_key(keys, event.is_held);
                 this.fast_delete_key_down(keys, cx);
                 if !event.is_held && plugin_hooks::toggle_video_bind::should_toggle_camera(keys) {

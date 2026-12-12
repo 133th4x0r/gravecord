@@ -1147,6 +1147,28 @@ impl Root {
         true
     }
 
+    /// A MESSAGE_CREATE can sample a transient foreground loss between two
+    /// native activation events. A key delivered to the visible main chat can
+    /// repair that stale sample, without inventing a channel selection.
+    pub(in crate::ui) fn confirm_chat_input(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.notification_focused
+            || !self
+                .notification_runtime
+                .foreground(window.is_window_active())
+            || !self.composer_reachable()
+            || self.layer_count() != 0
+            || matches!(self.anchor_now(window, cx), Anchor::Other(field) if is_field(&field))
+        {
+            return;
+        }
+        self.notification_focused = true;
+        self.resume_foreground_updates(cx);
+        if self.is_at_bottom() {
+            self.read_current_channel_live();
+        }
+        cx.notify();
+    }
+
     /// The dispatch path is already built when the key arrives. If the focused field
     /// disappeared, the window listener would miss the first shortcut before focus repair.
     pub(in crate::ui) fn watch_server_shortcuts(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1169,6 +1191,7 @@ impl Root {
                     return;
                 }
                 window.focus(&this.focus, cx);
+                this.confirm_chat_input(window, cx);
                 let down = KeyDownEvent {
                     keystroke: key.clone(),
                     is_held: false,
@@ -2127,6 +2150,296 @@ mod root_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    fn pending_dm_request(queue: &mut RequestQueue, recipient: u64) -> String {
+        while let Some(request) = queue.try_recv() {
+            if let Request::Rest {
+                key: Some(key),
+                method,
+                route,
+                body,
+            } = request
+                && route == "/users/@me/channels"
+            {
+                assert_eq!(method, reqwest::Method::POST);
+                assert_eq!(body.unwrap()["recipients"], json!([recipient.to_string()]));
+                return key;
+            }
+        }
+        panic!("missing DM creation for {recipient}");
+    }
+
+    fn dm_response(
+        root: &Entity<Root>,
+        cx: &mut VisualTestContext,
+        key: String,
+        channel: u64,
+        recipient: u64,
+    ) {
+        root.update(cx, |root, cx| {
+            let body = json!({
+                "ok":true, "body":{
+                    "id":channel.to_string(), "type":1,
+                    "recipients":[{"id":recipient.to_string(),"username":"peer"}]
+                }
+            });
+            root.update(crate::net::Update::Fetched { key, body }, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn opening_two_new_chats_never_redirects_the_draft_to_a_late_response() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.open_dm_with(21, cx);
+                root.open_dm_with(22, cx);
+            });
+            let first = pending_dm_request(&mut queue, 21);
+            let second = pending_dm_request(&mut queue, 22);
+            dm_response(&root, cx, second, 522, 22);
+            assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+            cx.simulate_keystrokes("h i");
+            assert_eq!(composer_text(&root, cx), "hi");
+            dm_response(&root, cx, first, 521, 21);
+            root.update(cx, |root, _| assert_eq!(root.channel, Some(522)));
+            assert_eq!(composer_text(&root, cx), "hi");
+            assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+            cx.simulate_keystrokes("enter");
+            assert_eq!(sent(&mut queue), vec![(522, "hi".to_owned())]);
+        });
+    }
+
+    #[test]
+    fn leaving_a_pending_dm_for_a_server_keeps_the_server_composer() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update_in(cx, |root, window, cx| {
+                root.watch_server_shortcuts(window, cx);
+                root.select(GUILD, Some(CHAT));
+                root.select_home(Some(DM));
+                root.open_dm_with(21, cx);
+            });
+            cx.run_until_parked();
+            let first = pending_dm_request(&mut queue, 21);
+            cx.simulate_keystrokes("ctrl-2");
+            cx.run_until_parked();
+            root.update(cx, |root, cx| {
+                assert_eq!((root.guild, root.channel), (Some(GUILD), Some(CHAT)));
+                root.notification_focused = true;
+                root.update(crate::net::Update::Dispatch {
+                    name: "MESSAGE_CREATE".into(),
+                    data: json!({
+                        "id":"1400000000000000001","guild_id":GUILD.to_string(),"channel_id":CHAT.to_string(),
+                        "author":{"id":OTHER.to_string(),"username":"other"},"content":"opened",
+                        "timestamp":"2026-11-01T12:00:00Z","type":0
+                    }),
+                }, cx);
+                assert_eq!(root.stores.read_states.acked(CHAT, 0), 1400000000000000001);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("y e s");
+            dm_response(&root, cx, first, 521, 21);
+            root.update(cx, |root, _| {
+                assert_eq!((root.guild, root.channel), (Some(GUILD), Some(CHAT)));
+            });
+            assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+            assert_eq!(composer_text(&root, cx), "yes");
+        });
+    }
+
+    #[test]
+    fn opening_a_person_does_not_reuse_a_group_with_one_remaining_peer() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.stores.add_private_channel(&json!({
+                    "id":"524", "type":3, "recipients":[{"id":"24","username":"peer"}]
+                }));
+                root.open_dm_with(24, cx);
+            });
+            let key = pending_dm_request(&mut queue, 24);
+            dm_response(&root, cx, key, 525, 24);
+            root.update(cx, |root, _| assert_eq!(root.channel, Some(525)));
+            assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+        });
+    }
+
+    #[test]
+    fn a_late_dm_result_cannot_consume_a_call_for_another_recipient() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.select_home(Some(DM));
+                root.open_dm_with(21, cx);
+                root.start_dm_call_with(22, true, cx);
+            });
+            let first = pending_dm_request(&mut queue, 21);
+            let second = pending_dm_request(&mut queue, 22);
+            assert_ne!(first, second);
+            dm_response(&root, cx, first, 521, 21);
+            root.update(cx, |root, cx| {
+                assert!(root.pending_dm.is_some());
+                assert!(root.call.is_none());
+                assert_eq!(root.channel, Some(DM));
+                assert!(root.friends_fetched(&second, &json!({"ok":false}), cx));
+                assert!(root.pending_dm.is_none());
+                assert!(root.call.is_none());
+            });
+        });
+    }
+
+    #[test]
+    fn a_closed_account_or_mismatched_recipient_cannot_open_a_new_chat() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.select_home(Some(DM));
+                root.open_dm_with(21, cx);
+            });
+            let key = pending_dm_request(&mut queue, 21);
+            dm_response(&root, cx, key, 522, 22);
+            root.update(cx, |root, cx| {
+                assert_eq!(root.channel, Some(DM));
+                assert!(root.pending_dm.is_none());
+                assert!(root.dm_channel_for_user(22).is_none());
+                root.open_dm_with(23, cx);
+                root.end_account_session(cx);
+                assert!(root.pending_dm.is_none());
+            });
+            let after_logout = pending_dm_request(&mut queue, 23);
+            dm_response(&root, cx, after_logout, 523, 23);
+            root.update(cx, |root, _| {
+                assert_ne!(root.channel, Some(523));
+                assert!(root.dm_channel_for_user(23).is_none());
+            });
+        });
+    }
+
+    const ARRIVAL: u64 = 1400000000000000001;
+
+    // A transient foreground change can land between GPUI activation events.
+    // Simulate the native focus sample taken when the message arrived.
+    fn missed_live_arrival(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        assert!(composer_focused(root, cx), "{}", state(root, cx));
+        root.update(cx, |root, cx| {
+            root.notification_focused = false;
+            root.update(
+                crate::net::Update::Dispatch {
+                    name: "MESSAGE_CREATE".into(),
+                    data: json!({
+                        "id":ARRIVAL.to_string(), "channel_id":DM.to_string(),
+                        "author":{"id":OTHER.to_string(),"username":"other"}, "content":"hello",
+                        "timestamp":"2026-11-01T12:00:00Z","type":0
+                    }),
+                },
+                cx,
+            );
+            assert!(!root.notification_focused);
+            assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
+        });
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn chat_input_repairs_a_stale_foreground_sample_without_a_new_divider() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            missed_live_arrival(&root, cx);
+            cx.simulate_keystrokes("ctrl-left h i");
+            cx.run_until_parked();
+            root.update(cx, |root, _| {
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL);
+                assert!(root.notification_focused);
+                assert!(root.unread_from.is_none());
+            });
+            let mut acks = 0;
+            while let Some(request) = queue.try_recv() {
+                if let Request::Ack {
+                    channel: DM,
+                    message: ARRIVAL,
+                    manual: false,
+                    ..
+                } = request
+                {
+                    acks += 1;
+                }
+            }
+            assert_eq!(acks, 1);
+            assert_eq!(composer_text(&root, cx), "hi");
+        });
+    }
+
+    #[test]
+    fn recovering_chat_input_respects_detached_history_and_mark_unread() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            missed_live_arrival(&root, cx);
+            root.update(cx, |root, _| {
+                root.stores.windows.entry(DM).or_default().has_more_after = true;
+            });
+            cx.simulate_keystrokes("ctrl-left");
+            root.update(cx, |root, _| {
+                assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
+                root.stores.windows.get_mut(&DM).unwrap().has_more_after = false;
+                root.mark_unread(DM, ARRIVAL);
+                root.notification_focused = false;
+            });
+            cx.simulate_keystrokes("ctrl-right");
+            root.update(cx, |root, _| {
+                assert!(root.stores.read_states.states[&DM].manual);
+                assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
+            });
+        });
+    }
+
+    #[test]
+    fn the_first_server_shortcut_from_a_missing_field_also_repairs_chat_input() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            root.update_in(cx, |root, window, cx| {
+                root.watch_server_shortcuts(window, cx);
+                root.select(GUILD, Some(CHAT));
+            });
+            missed_live_arrival(&root, cx);
+            let _gone = cx.update(|window, cx| {
+                let field = cx.focus_handle();
+                window.focus(&field, cx);
+                field
+            });
+            cx.simulate_keystrokes("ctrl-2");
+            cx.run_until_parked();
+            root.update(cx, |root, _| {
+                assert_eq!((root.guild, root.channel), (Some(GUILD), Some(CHAT)));
+                assert!(root.notification_focused);
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL);
+            });
+            assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+        });
+    }
+
+    #[test]
+    fn foreground_keys_in_a_menu_do_not_read_the_chat_behind_it() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            missed_live_arrival(&root, cx);
+            root.update_in(cx, |root, window, cx| {
+                root.mentions_filter_open = true;
+                root.confirm_chat_input(window, cx);
+                assert!(!root.notification_focused);
+                assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
+                root.mentions_filter_open = false;
+            });
+        });
     }
 
     #[test]

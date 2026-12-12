@@ -739,12 +739,16 @@ impl Root {
         .detach();
     }
 
+    pub(super) fn resume_foreground_updates(&mut self, cx: &mut Context<Self>) {
+        // A local stream holds its preview while the main window is in the background.
+        self.video_convert(cx);
+        self.notification_runtime.flash(false);
+    }
+
     pub(super) fn notification_focus_changed(&mut self, focused: bool, cx: &mut Context<Self>) {
         self.notification_focused = focused;
         if focused {
-            // The own stream's tile held its picture while no window was focused: it takes the newest one now.
-            self.video_convert(cx);
-            self.notification_runtime.flash(false);
+            self.resume_foreground_updates(cx);
             self.read_current_channel();
         } else if let Some((channel, _)) = self.unread_from
             && Some(channel) == self.channel

@@ -22,7 +22,36 @@ pub(super) const RELATIONSHIP_INCOMING: u64 = 3;
 pub(super) const RELATIONSHIP_OUTGOING: u64 = 4;
 const NOTE_LIMIT: usize = 120;
 pub(super) const FRIEND_REQUEST_KEY: &str = "friend-request:";
-pub(super) const OPEN_DM_KEY: &str = "open-dm";
+const OPEN_DM_PREFIX: &str = "open-dm:";
+
+/// The recipient, route and optional call belong to a single asynchronous DM open.
+pub(super) struct PendingDm {
+    key: String,
+    account: Id,
+    recipient: Id,
+    video: Option<bool>,
+}
+
+impl PendingDm {
+    /// REST normally returns user objects. A channel with only recipient ids is
+    /// also valid, but a one-peer group or a different user must not be cached.
+    fn channel_id(&self, body: &serde_json::Value) -> Option<Id> {
+        let recipient = if let Some(ids) = body["recipient_ids"].as_array() {
+            let [id] = ids.as_slice() else { return None };
+            id
+        } else {
+            let [user] = body["recipients"].as_array()?.as_slice() else {
+                return None;
+            };
+            &user["id"]
+        };
+        if body["type"] != 1 || recipient.as_str()?.parse::<Id>().ok()? != self.recipient {
+            return None;
+        }
+        body["id"].as_str()?.parse().ok()
+    }
+}
+
 const WUMPUS: &str = "https://discordapp.com/assets/25c27c1328c986f6.svg";
 
 /// `getRelationshipCounts` of the four kinds `Az` reads: friends, incoming and outgoing requests, and blocked.
@@ -286,20 +315,22 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> bool {
         let ok = report["ok"].as_bool().unwrap_or(false);
-        if key == OPEN_DM_KEY {
-            if ok {
-                self.stores.add_private_channel(&report["body"]);
-                if let Some(channel) = report["body"]["id"]
-                    .as_str()
-                    .and_then(|id| id.parse::<Id>().ok())
-                {
-                    self.select_home(Some(channel));
-                    if let Some(video) = self.pending_call.take() {
-                        self.start_call(channel, video, true, cx);
-                    }
+        if key.starts_with(OPEN_DM_PREFIX) {
+            // An older success or failure can arrive after selecting a different
+            // chat. It must neither move focus nor consume the newer call intent.
+            let Some(pending) = self.pending_dm.take_if(|dm| dm.key == key) else {
+                return true;
+            };
+            if ok
+                && self.stores.current_user.as_ref().map(|me| me.id) == Some(pending.account)
+                && let Some(channel) = pending.channel_id(&report["body"])
+            {
+                // CHANNEL_CREATE may already have delivered a newer copy.
+                if self.dm_channel_for_user(pending.recipient) != Some(channel) {
+                    self.stores.add_private_channel(&report["body"]);
                 }
+                self.enter_person_dm(channel, pending.video, cx);
             }
-            self.pending_call = None;
             cx.notify();
             return true;
         }
@@ -349,24 +380,39 @@ impl Root {
 
     /// The DM with `user`, opened; created first when there is none.
     pub(super) fn open_dm_with(&mut self, user: Id, cx: &mut Context<Self>) {
-        let existing = self
-            .stores
-            .private_channels
-            .iter()
-            .find(|channel| channel.recipients == [user])
-            .map(|channel| channel.id);
-        match existing {
-            Some(channel) => self.select_home(Some(channel)),
-            None => {
-                let _ = self.requests.send(Request::Rest {
-                    key: Some(OPEN_DM_KEY.to_owned()),
+        self.open_person_dm(user, None, cx);
+    }
+
+    fn open_person_dm(&mut self, user: Id, video: Option<bool>, cx: &mut Context<Self>) {
+        if let Some(channel) = self.dm_channel_for_user(user) {
+            self.enter_person_dm(channel, video, cx);
+        } else if let Some(account) = self.stores.current_user.as_ref().map(|me| me.id) {
+            let key = format!("{OPEN_DM_PREFIX}{}", crate::net::nonce());
+            self.pending_dm = self
+                .requests
+                .send(Request::Rest {
+                    key: Some(key.clone()),
                     method: reqwest::Method::POST,
                     route: "/users/@me/channels".to_owned(),
                     body: Some(json!({"recipients": [user.to_string()]})),
+                })
+                .ok()
+                .map(|_| PendingDm {
+                    key,
+                    account,
+                    recipient: user,
+                    video,
                 });
-            }
         }
         cx.notify();
+    }
+
+    fn enter_person_dm(&mut self, channel: Id, video: Option<bool>, cx: &mut Context<Self>) {
+        self.select_home(Some(channel));
+        if let Some(video) = video {
+            let active = self.stores.calls.is_call_active(channel, None);
+            self.start_call(channel, video, !active, cx);
+        }
     }
 
     /// `blockUser` / `removeRelationship` of module 49229: `PUT /users/@me/relationships/{id}` with `{type: 2}` to
@@ -1544,27 +1590,10 @@ impl Root {
         )
     }
 
-    /// A call from the friends list: the DM opens and the call starts there.
     /// Start Voice Call / Start Video Call of a person: their DM opens (created first when there is none) and the
     /// call starts in it.
     pub(super) fn start_dm_call_with(&mut self, user: Id, video: bool, cx: &mut Context<Self>) {
-        let existing = self
-            .stores
-            .private_channels
-            .iter()
-            .find(|channel| channel.recipients == [user])
-            .map(|channel| channel.id);
-        match existing {
-            Some(channel) => {
-                self.select_home(Some(channel));
-                let active = self.stores.calls.is_call_active(channel, None);
-                self.start_call(channel, video, !active, cx);
-            }
-            None => {
-                self.pending_call = Some(video);
-                self.open_dm_with(user, cx);
-            }
-        }
+        self.open_person_dm(user, Some(video), cx);
     }
 
     /// "Remove 'name'" (`fPLvZd`, `l5FFq6`).
