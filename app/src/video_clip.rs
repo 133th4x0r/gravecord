@@ -42,7 +42,26 @@ fn picture_to_rgba(picture: &Picture) -> Option<RgbaImage> {
     RgbaImage::from_raw(picture.width, picture.height, rgba)
 }
 
+#[cfg(test)]
 pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
+    decode_while(bytes, maximum, || true)
+}
+
+/// A clip can leave the viewport while a worker is busy. Check before
+/// allocating the decoder, reading another sample, or scaling a picture.
+pub(crate) fn decode_while(
+    bytes: &[u8],
+    maximum: (u32, u32),
+    live: impl Fn() -> bool,
+) -> Result<Clip, String> {
+    let check = || {
+        if live() {
+            Ok(())
+        } else {
+            Err("clip no longer visible")
+        }
+    };
+    check()?;
     if bytes.len() > MAX_ENCODED {
         return Err("encoded clip exceeds budget".into());
     }
@@ -53,6 +72,7 @@ pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
     let durations = track.durations().ok_or("invalid clip timing")?;
     let dims = track.dimensions();
     let transform = track.transform();
+    check()?;
     let mut decoder = VodDecoder::new(VodConfig {
         codec: track.codec(),
         width: dims.map(|(w, _)| w),
@@ -66,6 +86,7 @@ pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
     let mut frames = Vec::new();
     let mut total = 0usize;
     let mut keep = |picture: &Picture| -> Result<(), String> {
+        check()?;
         let pixels = (picture.width as usize)
             .checked_mul(picture.height as usize)
             .ok_or("frame size overflow")?;
@@ -97,6 +118,7 @@ pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
     };
 
     for sample in samples {
+        check()?;
         let unit = track.vod_sample(sample.index)?;
         let decoded = decoder
             .decode(&unit, sample.pts_100ns, sample.is_sync)
@@ -105,6 +127,7 @@ pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
             keep(&picture)?;
         }
     }
+    check()?;
     for (_, picture) in decoder.finish().map_err(|error| error.to_string())? {
         keep(&picture)?;
     }
@@ -179,6 +202,20 @@ mod tests {
         let (width, height) = fitted(3840, 2160, 600, (3840, 2160)).unwrap();
         assert!((width as usize * height as usize * 4 * 600) <= MAX_DECODED);
         assert!(decode(b"not an MP4", (400, 300)).is_err());
+    }
+
+    #[test]
+    fn a_cancelled_preview_stops_before_and_during_decode() {
+        let sample = include_bytes!("../../tests/fixtures/gifv_high_bframes.mp4");
+        for limit in [0, 4, 10] {
+            let calls = std::cell::Cell::new(0);
+            let result = decode_while(sample, (64, 48), || {
+                calls.set(calls.get() + 1);
+                calls.get() <= limit
+            });
+            assert_eq!(result.err().as_deref(), Some("clip no longer visible"));
+            assert_eq!(calls.get(), limit + 1);
+        }
     }
 
     /// A High-profile clip with B-frames (Klipy's, Tenor's and Giphy's GIFVs are encoded so): every picture comes

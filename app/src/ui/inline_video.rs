@@ -12,7 +12,7 @@ use gpui::{
 use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Instant,
 };
 
@@ -23,7 +23,20 @@ const DECODE_RESERVE: usize = crate::video_clip::MAX_DECODED;
 /// A download that fails is tried once more the next time its embed comes into view.
 const FETCH_ATTEMPTS: u8 = 2;
 type PaintedFrame = (Arc<RenderImage>, Option<Arc<RenderImage>>);
-type DecodeJob = (String, Arc<Vec<u8>>, (u32, u32));
+struct DecodeJob {
+    key: String,
+    bytes: Arc<Vec<u8>>,
+    size: (u32, u32),
+    ticket: Weak<()>,
+}
+
+fn decode_inline(
+    bytes: &[u8],
+    size: (u32, u32),
+    ticket: &Weak<()>,
+) -> Result<crate::video_clip::Clip, String> {
+    crate::video_clip::decode_while(bytes, size, || ticket.strong_count() != 0)
+}
 
 struct Entry {
     url: String,
@@ -31,7 +44,7 @@ struct Entry {
     epoch: u64,
     fetched: bool,
     encoded: Option<Arc<Vec<u8>>>,
-    decoding: bool,
+    decoding: Option<Arc<()>>,
     failed: bool,
     /// Downloads that failed, and whether the next view may try again.
     fetch_failures: u8,
@@ -59,6 +72,8 @@ pub(super) struct Cache {
     hovered: Option<String>,
     deadline: Option<Instant>,
     generation: u64,
+    /// Includes jobs cancelled by scrolling away until their workers return.
+    in_flight: usize,
     retired: u64,
     /// Encoded or decoded memory was released since the last `prepare`.
     room: bool,
@@ -76,6 +91,7 @@ impl Default for Cache {
             hovered: None,
             deadline: None,
             generation: 0,
+            in_flight: 0,
             retired: 0,
             room: false,
         }
@@ -117,7 +133,7 @@ impl Cache {
                     entry.encoded.is_some(),
                     entry.failed,
                     entry.fetch_failures,
-                    entry.decoding,
+                    entry.decoding.is_some(),
                     entry.clip.as_ref().map_or(0, |clip| clip.frames.len()),
                     entry.clock.playing,
                 )
@@ -171,7 +187,7 @@ impl Cache {
             .filter(|(key, entry)| {
                 key.as_str() != keep
                     && entry.encoded.is_some()
-                    && !entry.decoding
+                    && entry.decoding.is_none()
                     && !self.playing(key)
             })
             .map(|(key, _)| key.clone())
@@ -283,7 +299,7 @@ impl Cache {
             epoch: self.epoch,
             fetched: reused.is_some(),
             encoded: reused,
-            decoding: false,
+            decoding: None,
             failed: false,
             fetch_failures: 0,
             retry_on_view: false,
@@ -298,7 +314,13 @@ impl Cache {
         entry.epoch = self.epoch;
         entry.always_play = always_play;
         entry.view = view;
-        if entry.size != size && !entry.decoding {
+        if entry.size != size {
+            entry.decoding = None;
+            // Keep the last picture while the new size loads, then replace it
+            // even if playback is still at the same index.
+            if let Some((index, _)) = &mut entry.frame {
+                *index = usize::MAX;
+            }
             entry.size = size;
             entry.clip = None;
             entry.bytes = 0;
@@ -358,13 +380,12 @@ impl Cache {
                 entry.waiting = false;
             }
         }
-        let mut decoding = self.entries.values().filter(|entry| entry.decoding).count();
         let mut reserved = self
             .entries
             .values()
             .map(|entry| entry.bytes)
             .sum::<usize>()
-            + decoding * DECODE_RESERVE;
+            + self.in_flight * DECODE_RESERVE;
         let now = self.start.elapsed();
         for (key, entry) in &mut self.entries {
             let visible = self.visible.get(key);
@@ -374,6 +395,9 @@ impl Cache {
                 autoplay || entry.always_play,
                 self.hovered.as_ref() == Some(key),
             );
+            if !play {
+                entry.decoding = None;
+            }
             if let Some(clip) = &entry.clip {
                 entry.clock.tick(now, play, true, clip.duration);
                 if entry.clock.playing {
@@ -411,21 +435,60 @@ impl Cache {
                     out.fetch.push((key.clone(), entry.url.clone()));
                 }
                 if entry.clip.is_none()
-                    && !entry.decoding
+                    && entry.decoding.is_none()
                     && !entry.waiting
-                    && decoding < 2
+                    && self.in_flight < 2
                     && reserved + DECODE_RESERVE <= TOTAL_DECODED
                     && let Some(encoded) = &entry.encoded
                 {
-                    entry.decoding = true;
-                    decoding += 1;
+                    let ticket = Arc::new(());
+                    out.decode.push(DecodeJob {
+                        key: key.clone(),
+                        bytes: encoded.clone(),
+                        size: entry.size,
+                        ticket: Arc::downgrade(&ticket),
+                    });
+                    entry.decoding = Some(ticket);
+                    self.in_flight += 1;
                     reserved += DECODE_RESERVE;
-                    out.decode.push((key.clone(), encoded.clone(), entry.size));
                 }
             }
         }
         self.retired += out.retired.len() as u64;
         out
+    }
+
+    /// A short switch keeps the loop hot. Once the window has stayed hidden,
+    /// keep the last painted frame and the download for an immediate return.
+    pub(super) fn suspend(&mut self) {
+        self.encoded_cache.clear();
+        self.room = true;
+        self.deadline = None;
+        self.generation += 1;
+        for entry in self.entries.values_mut() {
+            entry.decoding = None;
+            entry.clock.suspend();
+            entry.clip = None;
+            entry.bytes = 0;
+        }
+    }
+
+    /// A worker holds only a weak ticket. Leaving the channel, resizing or
+    /// pausing revokes it, but the slot remains occupied until the decoder
+    /// actually exits. A later visit to the same URL gets a different ticket.
+    fn finish_decode(
+        &mut self,
+        key: &str,
+        ticket: &Weak<()>,
+        decoded: Result<crate::video_clip::Clip, String>,
+    ) -> (Vec<Arc<RenderImage>>, Option<EntityId>) {
+        self.in_flight -= 1;
+        if ticket.strong_count() == 0 {
+            // The old view may be gone. Give any newly visible clips a turn.
+            return (Vec::new(), None);
+        }
+        let retired = self.decoded(key, decoded);
+        (retired, self.view_of(key).flatten())
     }
 
     /// A finished decode. Clips that are not on screen make room first; a clip that still does not fit waits for
@@ -439,7 +502,7 @@ impl Cache {
         let Some(entry) = self.entries.get_mut(key) else {
             return retired;
         };
-        entry.decoding = false;
+        entry.decoding = None;
         match decoded {
             Ok(clip) if clip.bytes <= TOTAL_DECODED => {
                 retired = self.evict_clips(key, clip.bytes);
@@ -483,7 +546,10 @@ impl Cache {
 
     fn frame(&mut self, key: &str) -> Option<PaintedFrame> {
         let entry = self.entries.get_mut(key)?;
-        let clip = entry.clip.as_ref()?;
+        let Some(clip) = &entry.clip else {
+            let (_, frame) = entry.frame.as_ref()?;
+            return Some((frame.clone(), None));
+        };
         if !entry.clock.started {
             return None;
         }
@@ -548,26 +614,33 @@ impl Root {
         for (key, url) in work.fetch {
             let _ = self.requests.send(Request::Image { key, url });
         }
-        for (key, bytes, size) in work.decode {
+        for DecodeJob {
+            key,
+            bytes,
+            size,
+            ticket,
+        } in work.decode
+        {
             cx.spawn(async move |this, cx| {
-                let decoded = cx
+                let (ticket, decoded) = cx
                     .background_executor()
-                    .spawn(async move { crate::video_clip::decode(&bytes, size) })
+                    .spawn(async move {
+                        let decoded = decode_inline(&bytes, size, &ticket);
+                        (ticket, decoded)
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    let (retired, view) = {
-                        let mut cache = this.inline_videos.borrow_mut();
-                        let retired = cache.decoded(&key, decoded);
-                        (retired, cache.view_of(&key))
-                    };
+                    let (retired, view) = this
+                        .inline_videos
+                        .borrow_mut()
+                        .finish_decode(&key, &ticket, decoded);
                     for image in retired {
                         cx.drop_image(image, None);
                     }
-                    // Only the view the clip is drawn in shows its first frame.
+                    // A cancelled completion can make room for a different view.
                     match view {
-                        Some(Some(view)) => super::regions::wake_views(cx, &[view]),
-                        Some(None) => cx.notify(),
-                        None => {}
+                        Some(view) => super::regions::wake_views(cx, &[view]),
+                        None => cx.notify(),
                     }
                 });
             })
@@ -1012,6 +1085,76 @@ mod tests {
         assert!(cache.entries.is_empty());
     }
 
+    fn begin(cache: &mut Cache, key: &str, side: u32) -> Preparation {
+        cache.register(key, "https://example.com/loop.mp4", (side, side));
+        let entry = cache.entries.get_mut(key).unwrap();
+        entry.fetched = true;
+        entry.encoded.get_or_insert_with(|| Arc::new(vec![1, 2, 3]));
+        cache.seen.insert(key.into(), true);
+        cache.prepare(true, true)
+    }
+
+    #[test]
+    fn rapid_channel_changes_keep_both_decoder_slots_reserved_until_exit() {
+        let mut cache = Cache::default();
+        let first = begin(&mut cache, "same", 2).decode.pop().unwrap();
+        let second = begin(&mut cache, "different", 2).decode.pop().unwrap();
+        assert_eq!(first.ticket.strong_count(), 0);
+        assert!(begin(&mut cache, "same", 2).decode.is_empty());
+        assert_eq!(second.ticket.strong_count(), 0);
+        for i in 0..50 {
+            assert!(begin(&mut cache, &i.to_string(), 2).decode.is_empty());
+        }
+        assert_eq!(cache.in_flight, 2);
+        assert!(
+            cache
+                .finish_decode("different", &second.ticket, Ok(clip()))
+                .1
+                .is_none()
+        );
+        let third = begin(&mut cache, "same", 2).decode.pop().unwrap();
+        assert_eq!(cache.in_flight, 2);
+        cache.finish_decode("same", &first.ticket, Err("obsolete".into()));
+        assert_eq!(cache.in_flight, 1);
+        assert_eq!(third.ticket.strong_count(), 1);
+        assert!(!cache.entries["same"].failed);
+        cache.finish_decode("same", &third.ticket, Ok(clip()));
+        assert_eq!(cache.in_flight, 0);
+        assert!(cache.entries["same"].clip.is_some());
+    }
+
+    #[test]
+    fn resize_and_pause_discard_stale_success_and_resume_without_a_download() {
+        let mut cache = Cache::default();
+        let small = begin(&mut cache, "a", 2).decode.pop().unwrap();
+        let large = begin(&mut cache, "a", 4).decode.pop().unwrap();
+        assert_eq!(large.size, (4, 4));
+        cache.finish_decode("a", &small.ticket, Ok(clip()));
+        assert!(cache.entries["a"].clip.is_none());
+        cache.register("a", "https://example.com/loop.mp4", (4, 4));
+        cache.seen.insert("a".into(), true);
+        cache.prepare(false, true);
+        assert_eq!(large.ticket.strong_count(), 0);
+        cache.finish_decode("a", &large.ticket, Ok(clip()));
+        assert!(cache.entries["a"].clip.is_none());
+        let next = begin(&mut cache, "a", 4).decode.pop().unwrap();
+        cache.finish_decode("a", &next.ticket, Ok(clip()));
+        assert!(begin(&mut cache, "a", 4).decode.is_empty());
+        let (painted, _) = cache.frame("a").unwrap();
+        assert_eq!(cache.decoded_used(), 16);
+        cache.suspend();
+        assert_eq!(cache.decoded_used(), 0);
+        assert!(!cache.entries["a"].clock.playing);
+        assert!(Arc::ptr_eq(&painted, &cache.frame("a").unwrap().0));
+        let work = begin(&mut cache, "a", 4);
+        assert!(work.fetch.is_empty());
+        assert_eq!(work.decode.len(), 1);
+        cache.finish_decode("a", &work.decode[0].ticket, Ok(clip()));
+        begin(&mut cache, "a", 4);
+        assert!(cache.entries["a"].clock.playing);
+        assert!(Arc::ptr_eq(&painted, &cache.frame("a").unwrap().0));
+    }
+
     #[test]
     fn gifv_decode_jobs_and_total_frame_memory_are_bounded() {
         let mut cache = Cache::default();
@@ -1063,8 +1206,11 @@ mod tests {
         assert_eq!(work.decode.len(), 2);
         assert!(cache.entries["held"].clip.is_none());
         // A finished decode that overflows evicts clips that are off screen instead of failing.
-        cache.entries.get_mut("a").unwrap().decoding = false;
-        cache.entries.get_mut("b").unwrap().decoding = false;
+        for job in work.decode {
+            cache.entries.get_mut(&job.key).unwrap().decoding = None;
+            cache.finish_decode(&job.key, &job.ticket, Err("cancelled".into()));
+        }
+        assert_eq!(cache.in_flight, 0);
         let mut first = clip();
         first.bytes = TOTAL_DECODED - 4;
         cache.decoded("a", Ok(first));
