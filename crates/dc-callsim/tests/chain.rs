@@ -104,6 +104,70 @@ fn camera_preferences_follow_joins_and_keep_other_receivers_independent() {
 #[test]
 #[ignore = "real-time two-camera bandwidth replay (~18s)"]
 fn constrained_camera_grid_keeps_audio_and_both_pictures_moving() {
+    constrained_grid(false);
+}
+
+#[test]
+#[ignore = "real-time two-camera full-quality peers (~22s)"]
+fn constrained_camera_grid_recovers_when_other_receivers_need_full_size() {
+    constrained_grid(true);
+}
+
+#[test]
+#[ignore = "real-time two-camera sustained bottleneck and recovery (~130s)"]
+fn full_size_camera_grid_retains_audio_during_rate_recovery() {
+    let sim = camera_room(true);
+    let duration = Duration::from_secs(10);
+    std::thread::sleep(duration);
+    let mut prev = sim.conn_report("listener", false).unwrap();
+    let mut healthy = true;
+    let mut final_kbps = 0;
+    for i in 0..12 {
+        if i == 6 {
+            sim.set_link(
+                "listener",
+                dc_callsim::Shape {
+                    capacity_bps: Some(9_500_000),
+                    delay_ms: 26,
+                    jitter_ms: 5,
+                    queue_ms: 160,
+                    ..Default::default()
+                },
+            );
+        }
+        std::thread::sleep(duration);
+        let now = sim.conn_report("listener", false).unwrap();
+        let packets = now.audio_down.0 - prev.audio_down.0;
+        let drops = now.audio_down.2 - prev.audio_down.2;
+        let cameras = ["red", "blue"].map(|name| {
+            let view = sim
+                .peer_summary("listener", name, "camera", duration)
+                .unwrap_or_default();
+            (view.fps, view.longest_gap_ms)
+        });
+        let bytes: u64 = now.series.video_out.iter().rev().skip(1).take(9).sum();
+        final_kbps = bytes * 8 / 9_000;
+        eprintln!(
+            "step {i} video {final_kbps} kbps, cameras {cameras:?}, audio {packets} drops {drops}, keyframes {}, nacks {}",
+            now.plis_from - prev.plis_from,
+            now.nacks_from - prev.nacks_from
+        );
+        healthy &= packets > 300
+            && drops * 100 < packets
+            && cameras.iter().all(|&(fps, gap)| fps >= 15. && gap < 1000);
+        prev = now;
+    }
+    for name in ["red", "blue", "listener"] {
+        sim.peer_leave(name);
+    }
+    assert!(healthy, "camera adaptation interrupted the call");
+    assert!(
+        final_kbps > 3_600,
+        "the camera budget must rise again on the clear path"
+    );
+}
+
+fn camera_room(other_viewers: bool) -> Sim {
     let sim = Sim::start(
         Setup {
             me: 5300,
@@ -124,8 +188,11 @@ fn constrained_camera_grid_keeps_audio_and_both_pictures_moving() {
     });
     let red = sim.peer_user("red").unwrap();
     let blue = sim.peer_user("blue").unwrap();
-    sim.peer_disabled_cameras("red", &[blue]);
-    sim.peer_disabled_cameras("blue", &[red]);
+    if !other_viewers {
+        sim.peer_disabled_cameras("red", &[blue]);
+        sim.peer_disabled_cameras("blue", &[red]);
+    }
+    let level = if other_viewers { 100 } else { 90 };
     sim.set_link(
         "listener",
         dc_callsim::Shape {
@@ -140,17 +207,23 @@ fn constrained_camera_grid_keeps_audio_and_both_pictures_moving() {
     std::thread::sleep(Duration::from_millis(460));
     sim.peer_camera("blue", true);
     wait(
-        "both publishers see the grid limit",
+        "both publishers see the highest requested level",
         Duration::from_secs(15),
         || {
             ["red", "blue"].iter().all(|name| {
                 sim.conn_report(name, false)
-                    .is_some_and(|c| c.requested_level == Some(90))
+                    .is_some_and(|c| c.requested_level == Some(level))
             })
         },
     );
+    sim
+}
+
+fn constrained_grid(other_viewers: bool) {
+    let sim = camera_room(other_viewers);
+    let names = ["red", "blue", "listener"];
     // Exclude the initial camera starts and observe the settled stream.
-    std::thread::sleep(Duration::from_secs(6));
+    std::thread::sleep(Duration::from_secs(if other_viewers { 10 } else { 6 }));
     let before = sim.conn_report("listener", false).unwrap();
     let duration = Duration::from_secs(10);
     std::thread::sleep(duration);
