@@ -9,7 +9,7 @@ repository.workspace = true
 [features]
 # Offscreen frame capture for the parity harness. Pulls in gpui's test support, so it stays out of normal builds.
 # The call simulator (`callsim` harness steps, app/src/ui/callsim.rs) comes with it.
-capture = ["gpui/test-support", "gpui_platform/test-support", "dep:dc-callsim"]
+capture = ["gpui/test-support", "gpui_platform/test-support", "dep:dc-callsim", "windows/Win32_UI_Input_KeyboardAndMouse"]
 
 [dependencies]
 anyhow.workspace = true

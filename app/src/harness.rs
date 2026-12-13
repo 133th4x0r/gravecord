@@ -243,6 +243,16 @@ pub async fn run(
                     let _ = writeln!(output, "pulse: {pulses}");
                 }
             }
+            // Native channel navigation in a headless replay. Wait for the
+            // new frame/focus before sending `native route release`.
+            #[cfg(windows)]
+            ["native", "route", key] => {
+                let result = window
+                    .update(cx, |_, window, _| native::route_shortcut(window, key))
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
+                let _ = writeln!(output, "native route {key}: {result:?}");
+            }
             ["native", "leave"] => {
                 let result = native::leave(window, cx).await;
                 let _ = writeln!(output, "native leave: {result}");

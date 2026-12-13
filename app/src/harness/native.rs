@@ -123,6 +123,79 @@ pub(crate) fn close(window: &mut gpui::Window, cx: &mut gpui::App) -> Result<(),
     }
 }
 
+/// Queue a control shortcut through the Windows message pump used by this
+/// isolated replay. The harness yields to the pump before asking for
+/// "release". SetKeyboardState only affects the calling thread's table.
+/// Never place input in the desktop queue or change the foreground window.
+#[cfg(windows)]
+pub(crate) fn route_shortcut(window: &gpui::Window, key: &str) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::{
+            Input::KeyboardAndMouse::{
+                MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState, VIRTUAL_KEY, VK_CONTROL,
+                VK_LCONTROL, VK_LSHIFT, VK_SHIFT, VK_TAB,
+            },
+            WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP},
+        },
+    };
+    let hwnd = owned_hidden_window(window)?;
+    if !std::env::var("GRAVECORD_REPLAY").is_ok_and(|url| url.starts_with("http://127.0.0.1:"))
+        || std::env::var("GRAVECORD_INERT").as_deref() != Ok("1")
+        || std::env::var("GRAVECORD_NO_SETTINGS_WRITE").as_deref() != Ok("1")
+    {
+        return Err("requires an inert local replay".into());
+    }
+    let (stroke, reverse) = match key.as_bytes() {
+        b"next" => (Some(VK_TAB), false),
+        b"previous" => (Some(VK_TAB), true),
+        [digit @ b'1'..=b'9'] => (Some(VIRTUAL_KEY(u16::from(*digit))), false),
+        b"release" => (None, false),
+        _ => return Err("expected next, previous, 1..9, or release".into()),
+    };
+    let mut state = [0u8; 256];
+    if stroke.is_some() {
+        for modifier in [VK_CONTROL, VK_LCONTROL] {
+            state[usize::from(modifier.0)] = 0x80;
+        }
+        if reverse {
+            for modifier in [VK_SHIFT, VK_LSHIFT] {
+                state[usize::from(modifier.0)] = 0x80;
+            }
+        }
+    }
+    // SAFETY: this UI thread owns hwnd on the hidden test desktop. The
+    // keyboard table lives through the call, and the messages contain
+    // only integer key codes and flags for this window.
+    unsafe { SetKeyboardState(&state) }.map_err(|e| e.to_string())?;
+    let post = |code: VIRTUAL_KEY, up: bool| {
+        let scan = unsafe { MapVirtualKeyW(u32::from(code.0), MAPVK_VK_TO_VSC) };
+        let flags = 1 | ((scan & 0xff) << 16) | if up { 0xc0000000 } else { 0 };
+        let message = if up { WM_KEYUP } else { WM_KEYDOWN };
+        unsafe {
+            PostMessageW(
+                Some(hwnd),
+                message,
+                WPARAM(code.0.into()),
+                LPARAM(flags as isize),
+            )
+        }
+        .map_err(|e| e.to_string())
+    };
+    if let Some(code) = stroke {
+        post(VK_CONTROL, false)?;
+        if reverse {
+            post(VK_SHIFT, false)?;
+        }
+        post(code, false)?;
+        post(code, true)?;
+    } else {
+        post(VK_SHIFT, true)?;
+        post(VK_CONTROL, true)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn activate(window: &gpui::Window, active: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
