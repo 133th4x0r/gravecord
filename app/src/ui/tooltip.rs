@@ -568,7 +568,16 @@ fn caret_colored(side: Side, fill: &'static str, stroke: Option<&'static str>) -
         // The fill matches the body's plain `background-color`, opaque under a colour theme.
         .child(layer(
             "icons/tooltip_caret_fill.svg",
-            super::settings::client_theme::solid(fill),
+            if fill == "--background-surface-high" {
+                super::theme_interactions::Popup::Tooltip
+                    .surface()
+                    .map_or_else(
+                        || super::settings::client_theme::solid(fill),
+                        |surface| surface.fill,
+                    )
+            } else {
+                super::settings::client_theme::solid(fill)
+            },
         ))
         .children(stroke.map(|s| layer("icons/tooltip_caret_stroke.svg", color(s))))
 }
@@ -587,6 +596,10 @@ fn frame_unbounded() -> gpui::Div {
         .bg(super::settings::client_theme::solid(
             "--background-surface-high",
         ))
+        .when_some(
+            super::theme_interactions::Popup::Tooltip.surface(),
+            |panel, surface| surface.paint(panel),
+        )
         .shadow(vec![super::shadow_high()])
         .font_family(SANS)
         .font_features(kerning())
@@ -1125,6 +1138,10 @@ impl Root {
                     .bg(super::settings::client_theme::solid(
                         "--background-surface-high",
                     ))
+                    .when_some(
+                        super::theme_interactions::Popup::Tooltip.surface(),
+                        |panel, surface| surface.paint(panel),
+                    )
                     .shadow(vec![super::shadow_high()])
                     .font_family(SANS)
                     .font_features(kerning())
@@ -1389,6 +1406,10 @@ impl Root {
                     .bg(super::settings::client_theme::solid(
                         "--background-surface-high",
                     ))
+                    .when_some(
+                        super::theme_interactions::Popup::Tooltip.surface(),
+                        |panel, surface| surface.paint(panel),
+                    )
                     .shadow(vec![super::shadow_border(), super::shadow_high()])
                     .font_family(SANS)
                     .font_features(kerning())

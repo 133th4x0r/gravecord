@@ -2606,6 +2606,10 @@ impl Root {
                         .max_h(px(max_height))
                         .rounded(px(8.))
                         .bg(color("--background-surface-higher"))
+                        .when_some(
+                            super::theme_interactions::Popup::Menu.surface(),
+                            |menu, surface| surface.paint(menu),
+                        )
                         .border_1()
                         .border_color(color(super::settings::client_theme::menu_border()))
                         .shadow(vec![super::shadow_high()])
@@ -2748,6 +2752,10 @@ impl Root {
                 .border_1()
                 .border_color(color(super::settings::client_theme::menu_border()))
                 .bg(color("--background-surface-higher"))
+                .when_some(
+                    super::theme_interactions::Popup::Menu.surface(),
+                    |menu, surface| surface.paint(menu),
+                )
                 .shadow(vec![super::shadow_high()])
                 .p(px(8.))
                 .flex()

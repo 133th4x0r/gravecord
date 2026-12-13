@@ -119,8 +119,18 @@ pub struct ResolvedTheme {
     pub diagnostics: ThemeDiagnostics,
 }
 
+/// A property declared on the body or the app overrides an inherited
+/// value before specificity or importance are compared on that element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum VariableScope {
+    Root,
+    Body,
+    App,
+}
+
 #[derive(Clone, Debug)]
 struct RawDecl {
+    scope: VariableScope,
     name: String,
     value: String,
     important: bool,
@@ -343,6 +353,7 @@ fn parse_rule_list(
                             let order = state.order_seq;
                             if name.starts_with("--") {
                                 let d = RawDecl {
+                                    scope: scope.target,
                                     name,
                                     value,
                                     important,
@@ -358,6 +369,7 @@ fn parse_rule_list(
                                 && matches!(name.as_str(), "background" | "background-image")
                             {
                                 let d = RawDecl {
+                                    scope: VariableScope::Root,
                                     name,
                                     value,
                                     important,
@@ -371,6 +383,7 @@ fn parse_rule_list(
                                 }
                             } else if scope.allow_font && name == "font-family" {
                                 let d = RawDecl {
+                                    scope: VariableScope::Root,
                                     name,
                                     value,
                                     important,
@@ -393,10 +406,31 @@ fn parse_rule_list(
                             for (longhand, side) in expand_box_shorthand(&name, &value) {
                                 for &(panel, specificity) in &panels {
                                     state.order_seq += 1;
+                                    // The shorthand in Midnight's popup rules is a solid fill.
+                                    // Put it on the same cascade as background-color, leaving
+                                    // panel images and gradients to the regular background code.
+                                    let name = if longhand == "background" {
+                                        if !matches!(
+                                            panel,
+                                            Panel::Menu
+                                                | Panel::Tooltip
+                                                | Panel::Picker
+                                                | Panel::Autocomplete
+                                                | Panel::Inbox
+                                                | Panel::Toolbar
+                                                | Panel::Suggestions
+                                        ) {
+                                            continue;
+                                        }
+                                        "background-color".to_owned()
+                                    } else {
+                                        longhand.clone()
+                                    };
                                     let d = PanelDecl {
                                         panel,
                                         decl: RawDecl {
-                                            name: longhand.clone(),
+                                            scope: VariableScope::Root,
+                                            name,
                                             value: side.clone(),
                                             important,
                                             specificity,
@@ -416,7 +450,7 @@ fn parse_rule_list(
                         if state.unsupported_samples.len() < 12 && !selector.is_empty() {
                             let compact = selector.split_whitespace().collect::<Vec<_>>().join(" ");
                             let clipped = if compact.len() > 72 {
-                                format!("{}...", &compact[..69])
+                                format!("{}...", &compact[..compact.floor_char_boundary(69)])
                             } else {
                                 compact
                             };
@@ -492,6 +526,7 @@ fn parse_at_rule(
                 for (prop, value, _) in parse_declaration_block(nested) {
                     if prop == "initial-value" && name.starts_with("--") {
                         state.var_decls.push(RawDecl {
+                            scope: VariableScope::Root,
                             name: name.clone(),
                             value,
                             important: false,
@@ -682,6 +717,7 @@ fn strip_important(s: &str) -> (&str, bool) {
 
 #[derive(Clone, Copy)]
 struct ScopeMatch {
+    target: VariableScope,
     specificity: u16,
     allow_bg: bool,
     allow_font: bool,
@@ -711,7 +747,10 @@ fn match_selector_scope(selector_list: &str, base_theme: Theme) -> Option<ScopeM
         if let Some(m) = match_single_selector(raw_sel.trim(), base_theme) {
             best = Some(match best {
                 Some(prev) => ScopeMatch {
-                    specificity: prev.specificity.max(m.specificity),
+                    target: prev.target.max(m.target),
+                    specificity: (prev.target, prev.specificity)
+                        .max((m.target, m.specificity))
+                        .1,
                     allow_bg: prev.allow_bg || m.allow_bg,
                     allow_font: prev.allow_font || m.allow_font,
                 },
@@ -720,6 +759,36 @@ fn match_selector_scope(selector_list: &str, base_theme: Theme) -> Option<ScopeM
         }
     }
     best
+}
+
+/// Recognize only these relationships, leaving unrelated ancestors to
+/// the unsupported-selector diagnostics. Root scopes are checked below.
+fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
+    let hover = match parts {
+        [.., ".wrapper_TNyK-N:hover", ".link_TNyK-N"] => (Panel::ChannelHover, 2),
+        [.., ".wrapper_TNyK-N:hover", ".unread_TNyK-N"] => (Panel::UnreadDotHover, 2),
+        [.., ".typeThread_TNyK-N", ".unread_TNyK-N"] => (Panel::ThreadDot, 2),
+        [
+            ..,
+            ".wrapper_TNyK-N.typeThread_TNyK-N:hover",
+            ".unread_TNyK-N",
+        ] => (Panel::ThreadDotHover, 2),
+        [.., ".side_6zZYhF", ".item_6zZYhF:hover"] => (Panel::SettingsHover, 2),
+        [
+            ..,
+            ".vc-switch-container",
+            ".vc-switch-slider",
+            "rect[fill='white']" | "rect[fill=\"white\"]",
+        ] => (Panel::PluginThumbOff, 3),
+        [
+            ..,
+            ".vc-switch-container.vc-switch-checked",
+            ".vc-switch-slider",
+            "rect[fill='white']" | "rect[fill=\"white\"]",
+        ] => (Panel::PluginThumbOn, 3),
+        _ => return None,
+    };
+    Some(hover)
 }
 
 /// The main-window panels a selector list styles (`layout::Panel`), each with its specificity: a selector counts when
@@ -732,13 +801,22 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
             .split(|c: char| c.is_ascii_whitespace() || c == '>')
             .filter(|s| !s.is_empty())
             .collect();
-        let Some((last, scopes)) = segments.split_last() else {
-            continue;
-        };
-        let Some(panel) = last.strip_prefix('.').and_then(panel_of_class) else {
-            continue;
-        };
-        let mut specificity: u16 = 10;
+        let (panel, scopes, mut specificity) =
+            if let Some((panel, count)) = interaction_selector(&segments) {
+                (
+                    panel,
+                    &segments[..segments.len() - count],
+                    10u16 * count as u16,
+                )
+            } else {
+                let Some((last, scopes)) = segments.split_last() else {
+                    continue;
+                };
+                let Some(panel) = last.strip_prefix('.').and_then(panel_of_class) else {
+                    continue;
+                };
+                (panel, scopes, 10u16)
+            };
         let mut scoped = true;
         for seg in scopes {
             match match_single_selector(seg, base_theme) {
@@ -779,6 +857,7 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
         return None;
     }
 
+    let mut scope = VariableScope::Root;
     let mut specificity: u16 = 0;
     let mut allow_bg = false;
     let mut allow_font = false;
@@ -818,6 +897,7 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
                 continue;
             }
             if let Some(rest) = cursor.strip_prefix("body") {
+                scope = scope.max(VariableScope::Body);
                 saw_root_or_theme = true;
                 allow_bg = true;
                 allow_font = true;
@@ -831,6 +911,7 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
                 continue;
             }
             if let Some(rest) = cursor.strip_prefix("#app-mount") {
+                scope = VariableScope::App;
                 saw_root_or_theme = true;
                 allow_bg = true;
                 specificity = specificity.saturating_add(100);
@@ -933,6 +1014,7 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
     }
 
     saw_root_or_theme.then_some(ScopeMatch {
+        target: scope,
         specificity,
         allow_bg,
         allow_font,
@@ -988,7 +1070,8 @@ fn apply_decl_cascade(decls: &[RawDecl]) -> HashMap<String, String> {
         let replace = match best.get(d.name.as_str()) {
             None => true,
             Some(prev) => {
-                (d.important, d.specificity, d.order) >= (prev.important, prev.specificity, prev.order)
+                (d.scope, d.important, d.specificity, d.order)
+                    >= (prev.scope, prev.important, prev.specificity, prev.order)
             }
         };
         if replace {
@@ -1823,6 +1906,198 @@ body {
             (unsupported.home_color, unsupported.home_selected),
             (None, None)
         );
+    }
+
+    #[test]
+    fn an_explicit_body_variable_takes_precedence_over_an_inherited_root_value() {
+        let preset = ":root { --border-hover: #333 !important; --gap: 14px; }";
+        let body = "body { --border-hover: #ff1155; --gap: 8px; }";
+        let parse = |extra: &str| {
+            compile_stylesheets(&[PANELS_CSS, body, preset, extra], Theme::Darker)
+                .layout
+                .unwrap()
+        };
+        let layout = parse("");
+        assert_eq!(layout.gap, 8.);
+        assert_eq!(layout.shell.border_hover, Some(0xff1155ff));
+        assert_eq!(
+            parse("body.theme-dark {--border-hover:#123;} body {--border-hover:#abc;}")
+                .shell
+                .border_hover,
+            Some(0x112233ff)
+        );
+        assert_eq!(
+            parse("body.theme-dark {--border-hover:#123;} body {--border-hover:#abc!important;}")
+                .shell
+                .border_hover,
+            Some(0xaabbccff)
+        );
+        assert_eq!(
+            parse("body {--border-hover:#123!important;} #app-mount {--border-hover:#def;}")
+                .shell
+                .border_hover,
+            Some(0xddeeffff)
+        );
+        assert_eq!(
+            parse(":root,body {--border-hover:#123;} body {--border-hover:#abc;}")
+                .shell
+                .border_hover,
+            Some(0xaabbccff)
+        );
+    }
+
+    #[test]
+    fn rows_follow_scoped_hover_margins_and_the_animation_setting() {
+        let rules = r#"
+        body {
+            --animations: on;
+            --list-item-transition: .18s ease-in;
+            --border-hover-transition: 120ms linear;
+            --edge: #abc;
+            --border-hover: var(--edge);
+        }
+        @container body style(--animations: on) {
+            .wrapper_TNyK-N:hover .link_TNyK-N,
+            .side_6zZYhF .item_6zZYhF:hover { margin-left: var(--gap); }
+            .container_J1Adu_:hover, .channel_zln_tS:hover { margin-left: 18px; }
+            .unread_TNyK-N { margin-left: -4px; }
+            .wrapper_TNyK-N:hover .unread_TNyK-N { margin-left: 4px; }
+            .typeThread_TNyK-N .unread_TNyK-N { margin-left: -8px; }
+            .wrapper_TNyK-N.typeThread_TNyK-N:hover .unread_TNyK-N { margin-left: 0px; }
+        }
+        .unrelated .wrapper_TNyK-N:hover .link_TNyK-N { margin-left: 30px !important; }
+        .other .channel_zln_tS:hover { margin-left: 25px; }
+        "#;
+        let load = |extra: &str| {
+            compile_stylesheets(&[PANELS_CSS, rules, extra], Theme::Darker)
+                .layout
+                .unwrap()
+                .shell
+        };
+        let enabled = load("");
+        assert_eq!(enabled.border_hover, Some(0xaabbccff));
+        assert_eq!(enabled.border_transition.ms, 120.);
+        let hover = enabled.list_hover.unwrap();
+        assert_eq!(hover.transition.ms, 180.);
+        assert_eq!(hover.channel, Some(10.));
+        assert_eq!(hover.setting, Some(10.));
+        assert_eq!(hover.member, Some(18.));
+        assert_eq!(hover.dm, Some(18.));
+        assert_eq!(hover.unread, Some([-4., 4.]));
+        assert_eq!(hover.thread_unread, Some([-8., 0.]));
+        assert!(load("body { --animations: off; }").list_hover.is_none());
+        assert_eq!(
+            load(".channel_zln_tS:hover { margin-left: 20px; }")
+                .list_hover
+                .unwrap()
+                .dm,
+            Some(20.)
+        );
+        assert!(
+            compile_stylesheets(&[rules], Theme::Darker)
+                .layout
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn plugin_switches_need_both_active_track_and_thumb_rules() {
+        let css = r#"
+        :root { --colors: on; --accent-2: #ffaacc; }
+        @container root style(--colors: on) {
+            .vc-switch-container { background-color: #333 !important; }
+            .vc-switch-container.vc-switch-checked { background-color: var(--accent-2) !important; }
+            .vc-switch-container .vc-switch-slider > svg > path { fill: #555; }
+            .vc-switch-container .vc-switch-slider rect[fill='white'] { fill: #ddd; }
+            .vc-switch-container.vc-switch-checked .vc-switch-slider rect[fill="white"] { fill: #111; }
+        }
+        "#;
+        let palette = |extra: &str| {
+            compile_stylesheets(&[PANELS_CSS, css, extra], Theme::Darker)
+                .layout
+                .unwrap()
+                .shell
+                .plugin_switch
+        };
+        let switch = palette("").unwrap();
+        assert_eq!(switch.track, [0x333333ff, 0xffaaccff]);
+        assert_eq!(switch.thumb, [0xddddddff, 0x111111ff]);
+        assert!(palette(":root { --colors: off; }").is_none());
+        let one_rule = ".vc-switch-container { background-color: #333; }";
+        assert!(
+            compile_stylesheets(&[PANELS_CSS, one_rule], Theme::Darker)
+                .layout
+                .unwrap()
+                .shell
+                .plugin_switch
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn panel_blur_uses_only_selected_popups_and_preserves_the_alpha() {
+        let rules = r#"
+        body { --panel-blur:on; --blur-amount:12px; --bg-floating:#12345688; }
+        @container body style(--panel-blur: on) {
+            .menu_M3qk4j, .tooltip_3_v8qp, .contentWrapper_58b0l2, .autocomplete_rg6La1,
+            .messagesPopoutWrap_6bgemo, .container_cbVzxY, .popover_DpHsW6.popover_DpHsW6 { background:var(--bg-floating); }
+            .menu_M3qk4j { background-color:#18233088; }
+            .other .tooltip_3_v8qp { background:#999 !important; }
+        }
+        .embedFull_XyW1ZT { border-radius: var(--radius-md); }
+        "#;
+        let load = |extra: &str| {
+            compile_stylesheets(&[PANELS_CSS, rules, extra], Theme::Darker)
+                .layout
+                .unwrap()
+                .shell
+        };
+        let shell = load("");
+        let surfaces = shell.popups.unwrap();
+        assert_eq!(surfaces.blur_px, 12.);
+        assert_eq!(surfaces.menu, Some(0x18233088));
+        for actual in [
+            surfaces.picker,
+            surfaces.tooltip,
+            surfaces.autocomplete,
+            surfaces.inbox,
+            surfaces.toolbar,
+            surfaces.suggestions,
+        ] {
+            assert_eq!(actual, Some(0x12345688));
+        }
+        assert_eq!(shell.embed_radius, Some(12.));
+        assert!(load("body { --panel-blur:off; }").popups.is_none());
+        assert_eq!(
+            load("body { --blur-amount:10000px; }")
+                .popups
+                .unwrap()
+                .blur_px,
+            64.
+        );
+        assert_eq!(
+            load("body { --blur-amount:0px; }").popups.unwrap().blur_px,
+            0.
+        );
+        assert_eq!(
+            load(".menu_M3qk4j { background: #111 !important; }")
+                .popups
+                .unwrap()
+                .menu,
+            Some(0x111111ff)
+        );
+        assert!(
+            compile_stylesheets(&[rules], Theme::Darker)
+                .layout
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_selector_sample_never_splits_a_multibyte_name() {
+        let sheet = format!(".{}üğüşiçö {{ margin-left: 18px; }}", "a".repeat(67));
+        let parsed = compile_stylesheets(&[&sheet], Theme::Darker);
+        assert!(parsed.diagnostics.unsupported_samples[0].ends_with("..."));
     }
 
     #[test]

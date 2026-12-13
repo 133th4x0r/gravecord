@@ -489,6 +489,7 @@ mod subscription_pause;
 mod suspended_safety_hub;
 mod tag_badges;
 mod tag_badges_extra;
+mod theme_interactions;
 mod thread_embed;
 mod thread_side;
 mod threads;
@@ -765,22 +766,30 @@ fn message_edge(tint: gpui::Rgba, thickness: Option<f32>) -> gpui::Div {
 
 /// One panel of a floating-panel theme around `content`: the theme's fill and corner radius, its border drawn over
 /// the edge so the content keeps its size.
-pub(crate) fn theme_panel(layout: dc_themes::ThemeLayout, content: impl IntoElement) -> gpui::Div {
+fn theme_panel(
+    id: &'static str,
+    layout: dc_themes::ThemeLayout,
+    content: impl IntoElement,
+) -> gpui::Div {
     div()
         .relative()
         .rounded(px(layout.radius))
         .bg(theme_panel_fill(layout))
         .child(content)
-        .children(theme_panel_border(layout))
+        .children(theme_panel_border(id, layout))
 }
 
 /// Search and DM profiles have their own fixed widths. A floating-panel
 /// theme adds a gutter outside the panel, leaving its contents full size.
-fn theme_side_panel(layout: Option<dc_themes::ThemeLayout>, content: AnyElement) -> AnyElement {
+fn theme_side_panel(
+    id: &'static str,
+    layout: Option<dc_themes::ThemeLayout>,
+    content: AnyElement,
+) -> AnyElement {
     let Some(layout) = layout else {
         return content;
     };
-    theme_panel(layout, content)
+    theme_panel(id, layout, content)
         .flex_none()
         .flex()
         .flex_col()
@@ -807,9 +816,10 @@ pub(crate) fn theme_panel_fill(layout: dc_themes::ThemeLayout) -> Rgba {
 }
 
 /// The border of a floating-panel theme's panel, laid over the panel's edge as its last child.
-pub(crate) fn theme_panel_border(layout: dc_themes::ThemeLayout) -> Option<gpui::Div> {
+fn theme_panel_border(id: &'static str, layout: dc_themes::ThemeLayout) -> Option<AnyElement> {
     (layout.border_width > 0.).then(|| {
-        div()
+        let edge = div()
+            .id(id)
             .absolute()
             .inset_0()
             .rounded(px(layout.radius))
@@ -819,7 +829,8 @@ pub(crate) fn theme_panel_border(layout: dc_themes::ThemeLayout) -> Option<gpui:
                     .border_color
                     .map(rgba)
                     .unwrap_or_else(|| color("--border-subtle")),
-            )
+            );
+        theme_interactions::border(edge, layout.shell).into_any_element()
     })
 }
 
@@ -7210,6 +7221,7 @@ impl Root {
                         cx,
                     );
                     let member_user = user.id;
+                    let slide = theme_interactions::slide(theme_interactions::Row::Member, member_user);
                     let member_row_group =
                         SharedString::from(format!("member-row-grp-{member_user}"));
                     let custom_member_color = self.guild_author_color_opt(user.id, true);
@@ -7226,7 +7238,7 @@ impl Root {
                         .relative()
                         .h(px(height))
                         .w(px(248.))
-                        .pl(px(8.))
+                        .pl(px(8. + slide.offset))
                         .pr(px(if has_nameplate { 32. } else { 8. }))
                         .rounded(px(8.))
                         .flex()
@@ -7513,6 +7525,8 @@ impl Root {
                     div()
                         .flex_none()
                         .h(px(height + 2.))
+                        .relative()
+                        .children(slide.probe())
                         .pt(px(1.))
                         .pl(px(8.))
                         .child(self.profile_trigger_side(
@@ -9428,7 +9442,7 @@ impl Root {
         } else {
             header
         };
-        theme_panel(layout, content)
+        theme_panel("panel-frame-header", layout, content)
             .flex_none()
             .flex()
             .flex_col()
@@ -10238,9 +10252,11 @@ impl Root {
                 .into_any_element(),
             None => glyph.into_any_element(),
         };
+        let slide = theme_interactions::slide(theme_interactions::Row::Channel, target);
         div()
             .flex_none()
             .relative()
+            .children(slide.probe())
             .h(px(if two_line {
                 50.
             } else {
@@ -10248,18 +10264,7 @@ impl Root {
             }))
             .pt(px(1.))
             .pl(px(8.))
-            .when(unread, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left(px(1.))
-                        .top(px(13.))
-                        .w(px(4.))
-                        .h(px(8.))
-                        .rounded_r(px(4.))
-                        .bg(color("--interactive-text-active")),
-                )
-            })
+            .when(unread, |this| this.child(slide.unread_dot()))
             .child(
                 self.group_stop_hollow(
                     div().id(SharedString::from(format!("channel-row-{}", channel.id))),
@@ -10330,8 +10335,10 @@ impl Root {
                 } else {
                     32. + self.name_line_extra()
                 }))
+                // Move the label and icon inside the link. Shifting the link itself
+                // makes its leading edge open the server menu instead of this channel.
                 .w(px(self.sidebar_row_width()))
-                .pl(px(8.))
+                .pl(px(8. + slide.offset))
                 .pr(px(8.))
                 .rounded(px(8.))
                 .when(two_line, |this| this.pt(px(4.)))
@@ -12125,6 +12132,7 @@ impl Root {
         // `panels_pog62O`: one bordered box; while in voice the call panel sits above the user row.
         div()
             .parity_with_border("user-panel", 1.)
+            .id("panel-frame-account")
             .absolute()
             // The channel list runs behind this box: presses here must not reach its rows.
             .occlude()
@@ -12156,7 +12164,7 @@ impl Root {
                 } else {
                     (layout.gap, (rail_w + side_w).max(180.))
                 };
-                panel
+                theme_interactions::border(panel, layout.shell)
                     .left(px(left))
                     .bottom(px(layout.gap))
                     .w(px(width))
@@ -17041,6 +17049,10 @@ impl Root {
             .p(px(2.))
             .rounded(px(8.))
             .bg(color("--background-surface-high"))
+            .when_some(
+                theme_interactions::Popup::Toolbar.surface(),
+                |bar, surface| surface.paint(bar),
+            )
             .border_1()
             .border_color(color(if motion::hovered(popover) {
                 "--border-subtle"
@@ -18122,12 +18134,19 @@ impl Root {
                         "--border-muted"
                     }))
                     .when_some(detached, |input, layout| {
-                        input
+                        theme_interactions::border(input, layout.shell)
                             .bg(theme_panel_fill(layout))
                             .rounded(px(layout.radius))
                             .border(px(layout.border_width))
-                            .border_color(layout.border_color.map(rgba).unwrap_or_else(|| color("--border-subtle")))
-                            .hover(|style| style.border_color(color("--border-hover")))
+                            .border_color(
+                                layout
+                                    .border_color
+                                    .map(rgba)
+                                    .unwrap_or_else(|| color("--border-subtle")),
+                            )
+                            .when(layout.shell.border_hover.is_none(), |input| {
+                                input.hover(|style| style.border_color(color("--border-hover")))
+                            })
                     })
                     .flex()
                     .flex_col()
@@ -18310,6 +18329,7 @@ impl Root {
                             .into_any_element(),
                     });
                 plugin_hooks::dragify::attach_drop_handlers(composer_box, cx)
+                    .id("panel-frame-input")
             })
     }
 }
@@ -20730,8 +20750,8 @@ impl Render for Root {
                             } else {
                                 self.user_panel_height.map_or(0., f32::from) + layout.gap
                             };
-                            let column = |content: AnyElement, bottom: f32| {
-                                theme_panel(layout, content)
+                            let column = |id: &'static str, content: AnyElement, bottom: f32| {
+                                theme_panel(id, layout, content)
                                     .flex_none()
                                     .flex()
                                     .flex_col()
@@ -20741,8 +20761,8 @@ impl Render for Root {
                                     .into_any_element()
                             };
                             (
-                                column(rail, if layout.rail_full_height { 0. } else { above_panel }),
-                                column(sidebar, above_panel),
+                                column("panel-frame-rail", rail, if layout.rail_full_height { 0. } else { above_panel }),
+                                column("panel-frame-channels", sidebar, above_panel),
                             )
                         }
                         None => (rail, sidebar),
@@ -20986,12 +21006,12 @@ impl Render for Root {
                                                             .flex_1()
                                                             .min_w(px(0.))
                                                             .h_full()
-                                                            .child(messages.children(layout.and_then(theme_panel_border)))
+                                                            .child(messages.children(layout.and_then(|layout| theme_panel_border("panel-frame-messages", layout))))
                                                             .child(composer)
                                                     } else {
                                                         messages
                                                             .child(composer)
-                                                            .children(layout.and_then(theme_panel_border))
+                                                            .children(layout.and_then(|layout| theme_panel_border("panel-frame-messages", layout)))
                                                     };
                                                     this.child(messages)
                                                 })
@@ -21049,7 +21069,7 @@ impl Render for Root {
                                                             )
                                                             // A floating-panel theme's member list is a panel.
                                                             .child(match layout {
-                                                                Some(layout) => theme_panel(layout, members)
+                                                                Some(layout) => theme_panel("panel-frame-members", layout, members)
                                                                     .flex_none()
                                                                     .flex()
                                                                     .flex_col()
@@ -21078,7 +21098,7 @@ impl Render for Root {
                                                         );
                                                         frame.and_then(|frame| {
                                                             self.search_panel(cx)
-                                                                .map(|panel| (frame, theme_side_panel(layout, panel)))
+                                                                .map(|panel| (frame, theme_side_panel("panel-frame-search", layout, panel)))
                                                         })
                                                     },
                                                     |this, (frame, panel)| {
@@ -21124,7 +21144,7 @@ impl Render for Root {
                                                                 frame.full_width - layout.map_or(0., |l| l.gap),
                                                             ),
                                                         );
-                                                        let panel = theme_side_panel(layout, panel);
+                                                        let panel = theme_side_panel("panel-frame-profile", layout, panel);
                                                         this.child(motion::side_panel::wrap(
                                                             frame, panel,
                                                         ))
@@ -21280,7 +21300,7 @@ impl Render for Root {
                             let content = if chat_page {
                                 content
                             } else {
-                                theme_panel(layout, content)
+                                theme_panel("panel-frame-page", layout, content)
                                     .flex()
                                     .flex_1()
                                     .min_w(px(0.))

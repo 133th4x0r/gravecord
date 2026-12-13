@@ -585,6 +585,7 @@ impl Root {
                 .stores
                 .typing_users(id, std::time::Instant::now())
                 .contains(&recipient.id);
+        let slide = super::theme_interactions::slide(super::theme_interactions::Row::Dm, id);
         let group = SharedString::from(format!("dm-row-{id}"));
         // `Pinned` (flag 2048 of the "@me" channel override, `xl` of module 816662).
         let pinned = self.stores.guild_settings.channel(0, id).flags & 2048 != 0;
@@ -646,6 +647,7 @@ impl Root {
                 .flex_none()
                 .relative()
                 .h(px(44.))
+                .children(slide.probe())
                 .pt(px(1.))
                 .pl(px(9.))
                 .cursor_pointer()
@@ -667,7 +669,7 @@ impl Root {
                         .children(peek_time)
                         .h(px(42.))
                         .w(px(self.sidebar_row_width()))
-                        .pl(px(8.))
+                        .pl(px(8. + slide.offset))
                         .pr(px(8.))
                         .rounded(px(8.))
                         .flex()

@@ -1146,6 +1146,10 @@ impl Root {
                 .occlude()
                 .rounded(px(5.))
                 .bg(color("--background-surface-high"))
+                .when_some(
+                    super::theme_interactions::Popup::Autocomplete.surface(),
+                    |panel, surface| surface.paint(panel),
+                )
                 .shadow(vec![
                     gpui::BoxShadow {
                         color: gpui::hsla(0., 0., 1., 0.08),
