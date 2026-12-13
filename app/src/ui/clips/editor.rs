@@ -118,6 +118,7 @@ pub(in crate::ui) struct Editor {
     pub audio_clip: Option<Arc<dc_voice::voice_player::Clip>>,
     /// The waveform's bars and the row width (in whole pixels) they were computed for.
     pub waveform: Option<(u32, Arc<Vec<f32>>)>,
+    waveform_pending: bool,
     _title_events: Subscription,
 }
 
@@ -212,6 +213,7 @@ impl Editor {
             refocus: Cell::new(true),
             audio_clip: None,
             waveform: None,
+            waveform_pending: false,
             _title_events: events,
         }
     }
@@ -563,25 +565,51 @@ impl Editor {
                 request: self.thumbs_request,
             });
         }
-        // The waveform is computed once audio tracks finish decoding (or when the row width changes).
+        // At most one mix runs while resizing. Keep using the previous bars
+        // until it finishes. The next poll will pick up the latest width.
         let row = layout.strip.floor() as u32;
-        if self.audio_loaded && self.waveform.as_ref().is_none_or(|(width, _)| *width != row) {
-            let voice: Vec<&[f32]> = self
+        if self.audio_loaded
+            && !self.waveform_pending
+            && self
+                .waveform
+                .as_ref()
+                .is_none_or(|(width, _)| *width != row)
+        {
+            let voice: Vec<_> = self
                 .player
                 .shared
                 .audio_tracks
                 .get()
-                .map(|tracks| {
-                    tracks
-                        .iter()
-                        .filter(|(name, _)| waveform::is_voice(name))
-                        .map(|(_, clip)| clip.samples())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let found = waveform::bars(&voice, layout.strip);
-            self.waveform = Some((row, Arc::new(found)));
-            return true;
+                .into_iter()
+                .flatten()
+                .filter(|(name, _)| waveform::is_voice(name))
+                .map(|(_, clip)| Arc::clone(clip))
+                .collect();
+            if voice.is_empty() {
+                self.waveform = Some((row, Arc::new(Vec::new())));
+                return true;
+            }
+            self.waveform_pending = true;
+            let generation = self.generation;
+            cx.spawn(async move |this, cx| {
+                let bars = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let sources: Vec<_> = voice.iter().map(|clip| clip.samples()).collect();
+                        waveform::bars(&sources, row as f32)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(editor) = this.clips_editor_mut()
+                        && editor.generation == generation
+                    {
+                        editor.waveform_pending = false;
+                        editor.waveform = Some((row, Arc::new(bars)));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         false
     }
