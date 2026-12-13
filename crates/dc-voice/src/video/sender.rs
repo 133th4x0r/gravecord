@@ -96,8 +96,10 @@ impl CameraRepairs {
         // further reduction.
         if let Some(limit) = self.ceiling
             && self.retry_at.is_some_and(|deadline| now >= deadline)
-            && requested >= 4
-            && requested > packets / 20
+            && elapsed <= Duration::from_secs(3)
+            && packets > 0
+            && requested >= 2
+            && requested > packets / 40
         {
             self.previous = Some((now, sent, nacks, plis));
             self.lower(now, limit - limit / 5);
@@ -134,10 +136,11 @@ impl CameraRepairs {
             && requested == 0
             && refresh == 0
         {
-            // Advance slowly enough for the queue to report pressure.
-            let next = ceiling.saturating_add((ceiling / 25).max(10_000));
+            // Smaller steps let the viewer signal congestion before all
+            // senders sharing its downlink make another large increase.
+            let next = ceiling.saturating_add((ceiling / 50).max(5_000));
             self.ceiling = (next < budget).then_some(next);
-            self.grow_at = Some(now + Duration::from_secs(2));
+            self.grow_at = Some(now + Duration::from_secs(1));
         }
     }
 
@@ -1011,6 +1014,11 @@ impl VideoSender {
         self.rembs += u64::from(feedback.bitrate.is_some());
         self.plis += u64::from(feedback.keyframe);
         self.nacks += feedback.nacks.len() as u64;
+        // A viewer behind a congested link has already waited a round trip
+        // for these repairs. Apply a new pacing limit before sending them.
+        if !feedback.nacks.is_empty() && self.camera_repairs.ceiling.is_some() {
+            self.update_camera_repairs(now);
+        }
         self.rate.observe(feedback.loss, feedback.bitrate);
         for packets in transport_packets {
             if let Some(newest) = packets
@@ -1239,11 +1247,31 @@ mod tests {
         for t in 2..=21 {
             control.observe(now + Duration::from_secs(t), t * 250, 180, 4, 2_500_000);
         }
-        assert_eq!(control.ceiling, Some(1_300_000));
+        assert_eq!(control.ceiling, Some(1_275_000));
         control.observe(now + Duration::from_millis(21_100), 5275, 188, 4, 2_500_000);
-        assert_eq!(control.ceiling, Some(1_040_000));
+        assert_eq!(control.ceiling, Some(1_020_000));
         control.observe(now + Duration::from_millis(21_150), 5290, 201, 4, 2_500_000);
-        assert_eq!(control.ceiling, Some(1_040_000));
+        assert_eq!(control.ceiling, Some(1_020_000));
+    }
+
+    #[test]
+    fn recurring_camera_losses_reduce_pacing_before_the_next_encoder_tick() {
+        let now = Instant::now();
+        let mut sender = VideoSender::new(8, 9, 150_000, 2_500_000, 2_500_000);
+        sender.set_camera_limit(2_500_000);
+        sender.camera_repairs.lower(now, 1_250_000);
+        let ready = now + Duration::from_secs(3);
+        sender.update_camera_repairs(ready);
+        sender.packets_sent += 40;
+        for (i, budget) in [1_250_000, 1_000_000, 1_000_000].into_iter().enumerate() {
+            let nack = Feedback {
+                nacks: vec![i as u16],
+                ..Feedback::default()
+            };
+            sender.feedback_resolved(&nack, &[], ready + Duration::from_millis(10 * i as u64));
+            assert_eq!(sender.media_rate(), budget);
+            assert_eq!(sender.bitrate(), 2_500_000);
+        }
     }
 
     #[test]
