@@ -328,6 +328,8 @@ impl Root {
             .as_ref()
             .and_then(super::video_tiles::render_image);
         let started = super::voice_video::Started {
+            #[cfg(target_os = "linux")]
+            _pick: None,
             name: game.name.clone(),
             info: source,
             quality: (resolution_used, fps_used),

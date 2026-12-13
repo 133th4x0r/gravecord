@@ -319,6 +319,9 @@ fn stream_backoff() -> dc_gateway::backoff::Backoff {
 /// What a stream we send was started with.
 #[derive(Clone, Debug)]
 pub(super) struct Started {
+    /// The last owner releases the desktop portal, including on a server-side stop.
+    #[cfg(target_os = "linux")]
+    pub _pick: Option<Arc<dc_media::screen::StreamPick>>,
     pub name: String,
     pub info: dc_media::screen::Source,
     pub quality: (dc_media::screen::Resolution, u32),
@@ -2443,6 +2446,8 @@ impl Root {
                 bitrate,
             },
             Started {
+                #[cfg(target_os = "linux")]
+                _pick: None,
                 name: "Synthetic".to_owned(),
                 info: dc_media::screen::Source {
                     id: dc_media::screen::SourceId::Display(1),
@@ -2484,6 +2489,9 @@ impl Root {
 
     /// The call is left: every stream watched or sent in it ends, and no watch waits for it any more.
     pub(crate) fn streams_stop_all(&mut self, cx: &mut Context<Self>) {
+        if dc_media::screen::DESKTOP_PICKS && self.go_live.is_some() {
+            self.close_go_live(cx);
+        }
         self.video.pending_watch = None;
         self.video.pending_restart = None;
         self.video.ended_focus = None;
@@ -2546,8 +2554,6 @@ impl Root {
         for key in own {
             self.stream_stop_key(key, cx);
         }
-        // What the desktop's picker gave ends with the stream, and the desktop stops showing it as shared.
-        dc_media::screen::forget_pick();
         // `stopStream` (`D` of module 401843) closes the stream with `canShowFeedback` (module 220162, STREAM_CLOSE).
         if stopped {
             self.possibly_show_feedback(super::feedback::Kind::Stream { streamer: true }, cx);
