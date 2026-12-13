@@ -3,7 +3,7 @@ use super::Root;
 use crate::notifications::Notice;
 use dc_state::{
     Id,
-    notifications::{DeviceSettings, message_decision},
+    notifications::{DeviceSettings, message_decision, overlay_text_notifies},
 };
 use gpui::Context;
 use serde_json::Value;
@@ -415,13 +415,14 @@ impl Root {
         if device.quiet_mode {
             return false;
         }
+        let now = chrono::Utc::now();
         let decision = message_decision(
             &self.stores,
             message,
             self.channel,
             self.notification_focused,
             device,
-            chrono::Utc::now(),
+            now,
         );
         // Not in the pinned client: OnePingPerDM's one sound per unread DM (`plugin_hooks.rs`).
         let decision = super::plugin_hooks::one_ping_per_dm(&self.stores, message, decision);
@@ -462,9 +463,13 @@ impl Root {
                 chrono::Utc::now(),
             )
             && self.overlay_activity_notice(message, cx);
-        if !decision.desktop {
+        let show_in_game = overlay_handles
+            && !activity_toast
+            && (decision.desktop || overlay_text_notifies(&self.stores, message, device, now));
+        if !decision.desktop && !show_in_game {
             return announced;
         }
+        let announced = announced || show_in_game;
         let Some(channel) = message["channel_id"]
             .as_str()
             .and_then(|id| id.parse::<Id>().ok())
@@ -520,9 +525,11 @@ impl Root {
         };
         let body = self.notification_body(message);
         // The game overlay's text toast (module 348639 `MESSAGE_CREATE`), when the overlay is up.
-        if !activity_toast {
-            let id = message["id"].as_str().and_then(|id| id.parse().ok());
-            self.overlay_text_notice(channel, id, &author, title.clone(), body.clone(), cx);
+        if show_in_game {
+            self.overlay_text_notice(channel, Some(id), &author, title.clone(), body.clone(), cx);
+        }
+        if !decision.desktop {
+            return announced;
         }
         // Not in the pinned client: XSOverlay VR notifications (`plugin_hooks/xs_overlay.rs`).
         self.xs_overlay_on_message(message, channel, &author, &title, &body, cx);

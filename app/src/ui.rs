@@ -5697,6 +5697,7 @@ impl Root {
         self.data_revision += 1;
         if let Some(channel) = channel {
             self.remember_channel(channel);
+            self.overlay_channel_selected(channel);
             self.note_channel_selected(guild, channel);
             self.forum_reopened(channel);
         }
