@@ -207,6 +207,16 @@ impl Sim {
         self.inner.peer_camera(name, on)
     }
 
+    /// Use a local camera preference on a simulated participant.
+    pub fn peer_disabled_cameras(&self, name: &str, hidden: &[u64]) -> String {
+        let world = self.inner.lock();
+        let Some(peer) = world.peers.get(name) else {
+            return format!("no participant {name}");
+        };
+        peer.controls.set_disabled_cameras(hidden.iter().copied());
+        format!("{name}: hiding {} cameras", hidden.len())
+    }
+
     /// `content` is motion, static or text.
     pub fn peer_stream_start(
         &self,
@@ -1695,7 +1705,7 @@ impl Inner {
                 line(
                     &mut out,
                     format!(
-                        "  {} ({}): video in kb/s {:?} out {:?}; plis from {} to {}; nacks from {} to {}; twcc to {} from {}; rr to {}; remb to {} last {} kb/s; up {:?} down {:?}",
+                        "  {} ({}): video in kb/s {:?} out {:?}; plis from {} to {}; nacks from {} to {}; twcc to {} from {}; rr to {}; remb to {} last {} kb/s; up {:?} down {:?}; audio down {:?}; camera request {:?}",
                         report.label,
                         if report.stream { "stream" } else { "call" },
                         kbps(&report.series.video_in),
@@ -1710,7 +1720,9 @@ impl Inner {
                         report.rembs_to,
                         report.last_remb_bps / 1000,
                         report.up,
-                        report.down
+                        report.down,
+                        report.audio_down,
+                        report.requested_level
                     ),
                 );
             }

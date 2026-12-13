@@ -340,6 +340,33 @@ impl Root {
                 self.voice_camera_clicked(cx);
                 "the camera button".to_owned()
             }
+            ["camera-background"] => {
+                self.open_camera_preview(cx);
+                "video background dialog".to_owned()
+            }
+            ["camera-preview-state"] => {
+                use dc_media::background::{self, Background};
+                let effect = match background::background() {
+                    Background::None => "none",
+                    Background::Blur => "blur",
+                    Background::Image(_) => "image",
+                    Background::Animated(_) => "animated",
+                };
+                format!(
+                    "camera={} preview={} effect={effect} models={}",
+                    self.call.as_ref().is_some_and(|call| call.camera),
+                    self.camera_test_image().is_some(),
+                    background::model_paths().len(),
+                )
+            }
+            ["user-video", name, mode @ ("on" | "off")] => match user_of(name) {
+                Some(user) => {
+                    self.set_video_disabled(user, *mode == "off");
+                    cx.notify();
+                    format!("receiving {name}'s camera: {}", !super::call_menus::video_disabled(user))
+                }
+                None => format!("no peer named {name}"),
+            },
             ["volume", name, percent] => match (user_of(name), percent.parse::<f32>()) {
                 (Some(owner), Ok(percent)) => {
                     super::stream_volume::set_percent(owner, percent);
@@ -383,6 +410,11 @@ impl Root {
             ["peer", "add", name, "same-account"] => sim.peer_add(name, true),
             ["peer", name, "camera", "on"] => sim.peer_camera(name, true),
             ["peer", name, "camera", "off"] => sim.peer_camera(name, false),
+            ["peer", name, "hide-camera", "none"] => sim.peer_disabled_cameras(name, &[]),
+            ["peer", name, "hide-camera", source] => match user_of(source) {
+                Some(user) => sim.peer_disabled_cameras(name, &[user]),
+                None => format!("no peer named {source}"),
+            },
             ["peer", name, "stream", "start", quality_text, content] => {
                 match (quality(quality_text), dc_media::sim::Content::parse(content)) {
                     (Some((width, height, fps)), Some(content)) => {
