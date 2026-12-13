@@ -74,6 +74,10 @@ struct Source {
     payload_type: u8,
     assembler: Assembler,
     window: Window,
+    /// A locally hidden camera must not request retransmissions or keyframes.
+    hidden: bool,
+    /// Alternative renditions belong to the same camera, never the Go Live path.
+    layers: Vec<crate::signal::AnnouncedStream>,
     /// The decoder or the depacketizer lost the reference chain; only a keyframe restarts the picture.
     awaiting: bool,
     /// Keyframe requests and freeze resyncs are held while frames cannot be decrypted by DAVE.
@@ -108,6 +112,8 @@ impl Source {
             payload_type: rtp::H264_PAYLOAD_TYPE,
             assembler: Assembler::default(),
             window: Window::default(),
+            hidden: false,
+            layers: Vec::new(),
             // A decoder cannot start from a delta picture.
             awaiting: true,
             decrypt_held: false,
@@ -553,6 +559,97 @@ impl Receivers {
         Ok(())
     }
 
+    /// Keep all active camera renditions for the next preference change.
+    /// Only one is bound to the receiver. Repeated announcements for a
+    /// working layer must not reset its reorder window or decoder.
+    pub(crate) fn announce_camera(
+        &mut self,
+        remote: &crate::signal::RemoteVideo,
+        mut forget: impl FnMut(u64),
+    ) -> Result<(), &'static str> {
+        use crate::signal::AnnouncedStream;
+        let user = remote.user;
+        let mut layers = Vec::<AnnouncedStream>::new();
+        for mut layer in remote
+            .streams
+            .iter()
+            .copied()
+            .filter(|l| l.active && l.ssrc != 0)
+        {
+            if layer.rtx_ssrc == 0 {
+                layer.rtx_ssrc = layer.ssrc.wrapping_add(1);
+            }
+            layers.push(layer);
+        }
+        if remote.streams.is_empty()
+            && let Some((ssrc, rtx_ssrc)) = remote.video
+        {
+            layers.push(AnnouncedStream {
+                ssrc,
+                rtx_ssrc,
+                quality: 100,
+                active: true,
+            });
+        }
+        let Some(largest) = layers.iter().max_by_key(|l| l.quality).copied() else {
+            self.remove(user);
+            forget(user);
+            return Ok(());
+        };
+
+        // Validate the entire offer, including alternate renditions, before
+        // replacing any state. Otherwise switching focus could rebind a
+        // different participant's video packets to this camera.
+        for (i, layer) in layers.iter().enumerate() {
+            let claims = |id| id == layer.ssrc || id == layer.rtx_ssrc;
+            let overlap = |l: &AnnouncedStream| claims(l.ssrc) || claims(l.rtx_ssrc);
+            if layer.rtx_ssrc == 0
+                || layer.ssrc == layer.rtx_ssrc
+                || claims(remote.audio_ssrc)
+                || layers[..i].iter().any(overlap)
+                || self.sources.iter().any(|s| {
+                    s.user != user
+                        && (claims(s.ssrc) || claims(s.rtx) || s.layers.iter().any(overlap))
+                })
+            {
+                return Err("Invalid camera layer assignment");
+            }
+        }
+        let current = self.source_of(user).map(|s| s.0);
+        let initial = layers
+            .iter()
+            .copied()
+            .find(|l| Some(l.ssrc) == current)
+            .unwrap_or(largest);
+        self.announce(user, initial.ssrc, initial.rtx_ssrc)?;
+        if current.is_some_and(|old| old != initial.ssrc) {
+            forget(user);
+        }
+        let source = self
+            .sources
+            .iter_mut()
+            .find(|s| s.user == user)
+            .expect("camera just announced");
+        source.layers = if layers.len() > 1 { layers } else { Vec::new() };
+        Ok(())
+    }
+
+    pub(crate) fn camera_wants(
+        &self,
+        prefs: &super::camera_wants::Preferences,
+    ) -> super::camera_wants::Wants {
+        let mut wants = prefs.wants(self.camera_sources());
+        for source in &self.sources {
+            wants.select_layer(source.ssrc, &source.layers);
+        }
+        wants
+    }
+
+    /// One accepted source per user, excluding audio and RTX.
+    pub(crate) fn camera_sources(&self) -> impl Iterator<Item = (u64, u32)> + Clone + '_ {
+        self.sources.iter().map(|s| (s.user, s.ssrc))
+    }
+
     /// The video and RTX SSRC bound to `user`, with the codec and media payload type its packets last came with.
     pub fn source_of(&self, user: u64) -> Option<(u32, u32, Option<VideoCodec>, u8)> {
         self.sources
@@ -615,6 +712,9 @@ impl Receivers {
             }
             return;
         };
+        if source.hidden {
+            return;
+        }
         if source.codec.is_some_and(|known| known != codec) && source.window.is_behind(sequence) {
             // A straggler of the codec the sender switched away from (the sequence carries on across a switch):
             // switching back for it would throw the new codec's window away.
@@ -771,6 +871,31 @@ impl Receivers {
         }
     }
 
+    /// A deliberate gap in the camera subscription is not packet loss.
+    /// On resume start a fresh reorder window and request a keyframe at
+    /// once. Preserve the SSRC binding and every other user's playout.
+    pub(crate) fn apply_camera_wants(
+        &mut self,
+        wants: &super::camera_wants::Wants,
+        mut forget: impl FnMut(u64),
+    ) {
+        for source in &mut self.sources {
+            let selected = source.layers.iter().find(|l| wants.level(l.ssrc) != 0);
+            let (ssrc, rtx) = selected.map_or((source.ssrc, source.rtx), |l| (l.ssrc, l.rtx_ssrc));
+            let hidden = wants.level(ssrc) == 0;
+            let switched = ssrc != source.ssrc;
+            if switched || source.hidden != hidden {
+                let layers = std::mem::take(&mut source.layers);
+                *source = Source::new(ssrc, rtx, source.user);
+                source.layers = layers;
+                source.hidden = hidden;
+                if hidden || switched {
+                    forget(source.user);
+                }
+            }
+        }
+    }
+
     /// A dropped or undecodable picture invalidates every later prediction until an IDR.
     pub fn require_keyframe(&mut self, user: u64) {
         for source in self.sources.iter_mut().filter(|s| s.user == user) {
@@ -844,6 +969,9 @@ impl Receivers {
     pub fn feedback(&mut self, own_ssrc: u32, now: Instant) -> Vec<([u8; 8], Vec<u8>)> {
         let mut out = Vec::new();
         for source in &mut self.sources {
+            if source.hidden {
+                continue;
+            }
             if source.decrypt_held
                 && source
                     .last_undecryptable
@@ -1512,6 +1640,154 @@ mod tests {
         receivers.require_keyframe(5);
         assert!(!receivers.accept(5, false));
         assert!(!receivers.accept(6, true), "unknown user");
+    }
+
+    fn camera_announcement(
+        user: u64,
+        layers: &[(u32, u32, u32, bool)],
+    ) -> crate::signal::RemoteVideo {
+        let streams = layers
+            .iter()
+            .map(|&(ssrc, rtx, quality, active)| {
+                serde_json::json!({
+                    "ssrc":ssrc, "rtx_ssrc":rtx, "quality":quality, "active":active
+                })
+            })
+            .collect::<Vec<_>>();
+        crate::signal::remote_video(&serde_json::json!({
+            "user_id": user.to_string(), "audio_ssrc": 410, "streams":streams
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_camera_uses_one_matching_layer_and_can_move_between_grid_focus_and_hidden() {
+        let mut receivers = Receivers::default();
+        let announced = camera_announcement(42, &[(130, 134, 50, true), (150, 152, 100, true)]);
+        let mut prefs = super::super::camera_wants::Preferences::default();
+        receivers
+            .announce_camera(&announced, |_| panic!("unexpected reset"))
+            .unwrap();
+        let wants = receivers.camera_wants(&prefs);
+        assert_eq!(wants.any, 100);
+        assert_eq!(
+            wants.overrides,
+            std::collections::BTreeMap::from([(130, 0)])
+        );
+        assert_eq!(receivers.source_of(42).unwrap().0, 150);
+        receivers.announce(43, 180, 181).unwrap();
+        let wants = receivers.camera_wants(&prefs);
+        assert_eq!(wants.any, 90);
+        assert_eq!(
+            wants.overrides,
+            std::collections::BTreeMap::from([(150, 0)])
+        );
+        let mut resets = Vec::new();
+        receivers.apply_camera_wants(&wants, |id| resets.push(id));
+        assert_eq!(resets, [42]);
+        let (ssrc, rtx, ..) = receivers.source_of(42).unwrap();
+        assert_eq!((ssrc, rtx), (130, 134));
+        assert!(receivers.accept(42, true));
+        receivers
+            .announce_camera(&announced, |_| panic!("refresh reset"))
+            .unwrap();
+        let again = receivers.camera_wants(&prefs);
+        assert_eq!(again, wants);
+        receivers.apply_camera_wants(&again, |_| panic!("unchanged layer"));
+        assert!(receivers.accept(42, false));
+        prefs.focus = Some(42);
+        let wants = receivers.camera_wants(&prefs);
+        assert_eq!(
+            wants.overrides,
+            std::collections::BTreeMap::from([(130, 0), (150, 100)])
+        );
+        receivers.apply_camera_wants(&wants, |id| resets.push(id));
+        assert_eq!(resets, [42, 42]);
+        let (ssrc, rtx, ..) = receivers.source_of(42).unwrap();
+        assert_eq!((ssrc, rtx), (150, 152));
+        assert!(!receivers.accept(42, false));
+        prefs.disabled.insert(42);
+        let wants = receivers.camera_wants(&prefs);
+        assert_eq!(
+            wants.overrides,
+            std::collections::BTreeMap::from([(130, 0), (150, 0)])
+        );
+        receivers.apply_camera_wants(&wants, |id| resets.push(id));
+        assert_eq!(resets, [42, 42, 42]);
+        assert_eq!(wants.level(180), 100);
+        assert!(!wants.overrides.contains_key(&410));
+        assert!(!wants.overrides.contains_key(&134));
+        assert!(!wants.overrides.contains_key(&152));
+        let low = camera_announcement(42, &[(130, 134, 50, true), (150, 152, 100, false)]);
+        receivers
+            .announce_camera(&low, |id| resets.push(id))
+            .unwrap();
+        assert_eq!(receivers.source_of(42).unwrap().0, 130);
+        assert_eq!(receivers.camera_wants(&prefs).level(130), 0);
+        let stopped = camera_announcement(42, &[(130, 134, 50, false)]);
+        receivers
+            .announce_camera(&stopped, |id| resets.push(id))
+            .unwrap();
+        assert!(receivers.source_of(42).is_none());
+        assert!(receivers.camera_wants(&prefs).overrides.is_empty());
+    }
+
+    #[test]
+    fn a_bad_alternate_cannot_replace_or_steal_an_existing_camera() {
+        let mut receivers = Receivers::default();
+        let camera = camera_announcement(42, &[(130, 134, 50, true), (150, 152, 100, true)]);
+        receivers.announce_camera(&camera, |_| {}).unwrap();
+        receivers.announce(43, 180, 181).unwrap();
+        for bad in [
+            camera_announcement(42, &[(130, 134, 50, true), (180, 190, 100, true)]),
+            camera_announcement(43, &[(185, 134, 50, true), (170, 171, 100, true)]),
+            camera_announcement(42, &[(130, 134, 50, true), (134, 135, 100, true)]),
+            camera_announcement(42, &[(410, 412, 100, true)]),
+        ] {
+            assert!(
+                receivers
+                    .announce_camera(&bad, |_| panic!("invalid assignment"))
+                    .is_err()
+            );
+            assert_eq!(receivers.source_of(42).unwrap().0, 150);
+            assert_eq!(receivers.source_of(43).unwrap().0, 180);
+        }
+    }
+
+    #[test]
+    fn a_hidden_camera_is_quiet_until_requested_again() {
+        let start = Instant::now();
+        let mut receivers = Receivers::default();
+        receivers.announce(5, 100, 101).unwrap();
+        receivers.announce(6, 110, 111).unwrap();
+        let mut disabled = super::super::camera_wants::Preferences::default();
+        disabled.disabled.insert(5);
+        let wants = disabled.wants(receivers.camera_sources());
+        let mut hidden = Vec::new();
+        receivers.apply_camera_wants(&wants, |user| hidden.push(user));
+        receivers.apply_camera_wants(&wants, |user| hidden.push(user));
+        assert_eq!(hidden, [5]);
+        let keyframes = |data: Vec<([u8; 8], Vec<u8>)>| {
+            data.into_iter()
+                .filter(|(header, _)| header[1] == 206 && header[0] & 31 == 1)
+                .count()
+        };
+        assert_eq!(keyframes(receivers.feedback(7, start)), 1);
+        assert!(receivers.accept(6, true));
+        assert_eq!(
+            keyframes(receivers.feedback(7, start + Duration::from_secs(1))),
+            0
+        );
+        disabled.disabled.clear();
+        let wants = disabled.wants(receivers.camera_sources());
+        receivers.apply_camera_wants(&wants, |_| panic!("neither camera is hidden"));
+        assert_eq!(
+            keyframes(receivers.feedback(7, start + Duration::from_secs(1))),
+            1
+        );
+        assert!(!receivers.accept(5, false));
+        assert!(receivers.accept(5, true));
+        assert!(receivers.accept(6, false));
     }
 
     #[test]
