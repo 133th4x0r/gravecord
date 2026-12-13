@@ -3969,6 +3969,33 @@ impl Stores {
         patch
     }
 
+    pub fn collapsed_sections(
+        &self,
+        picker: settings::PickerSections,
+    ) -> std::collections::HashSet<String> {
+        settings::collapsed_sections(&self.settings_raw, picker)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A PATCH replaces the text and images settings together. Until READY
+    /// supplies them a header toggle only affects the open picker.
+    pub fn set_section_collapsed(
+        &mut self,
+        picker: settings::PickerSections,
+        section: &str,
+        collapsed: bool,
+    ) -> String {
+        if self.settings_loaded
+            && let Some((patch, updated)) =
+                settings::set_section_collapsed(&self.settings_raw, picker, section, collapsed)
+        {
+            self.settings_raw = updated;
+            return patch;
+        }
+        String::new()
+    }
+
     /// `voiceAndVideo.videoBackgroundFilterDesktop` as the account holds it, `None` when no member is set.
     pub fn video_background(&self) -> Option<settings::VideoBackgroundFilter> {
         settings::video_background_in(&self.settings_raw)
@@ -4324,7 +4351,9 @@ impl Stores {
         self.set_consents(&data["consents"]);
         if let Some(proto) = data["user_settings_proto"].as_str() {
             self.settings_raw = settings::decode(proto);
-            self.settings_loaded = true;
+            // Empty is a valid default account. A failed base64 decode must
+            // not authorize a replacement of the original settings.
+            self.settings_loaded = proto.is_empty() || !self.settings_raw.is_empty();
             self.read_prefs(proto, false);
         }
         self.session_id = text(&data["session_id"]);
@@ -6841,7 +6870,14 @@ mod tests {
 
     #[test]
     fn settings_are_not_written_before_they_have_arrived() {
+        use settings::PickerSections::{Emoji, Sticker};
         let mut stores = Stores::default();
+        assert!(
+            stores
+                .set_section_collapsed(Emoji, "RECENT", true)
+                .is_empty()
+        );
+        assert!(stores.collapsed_sections(Emoji).is_empty());
         // Nothing loaded: a patch would replace the whole message on the server.
         assert_eq!(stores.dismiss_content(133), "");
         assert_eq!(stores.set_pref(&settings::THEME, 2), "");
@@ -6851,10 +6887,37 @@ mod tests {
         // READY without the settings field leaves it so.
         stores.dispatch("READY", &json!({"users": []}));
         assert_eq!(stores.dismiss_content(133), "");
+        stores.dispatch(
+            "READY",
+            &json!({"users": [], "user_settings_proto": "invalid!"}),
+        );
+        assert!(
+            stores
+                .set_section_collapsed(Emoji, "RECENT", true)
+                .is_empty()
+        );
         // An account whose settings are empty has still sent them.
         stores.dispatch("READY", &json!({"users": [], "user_settings_proto": ""}));
         assert_ne!(stores.dismiss_content(133), "");
         assert!(stores.content_dismissed(133));
+        assert!(
+            !stores
+                .set_section_collapsed(Emoji, "RECENT", true)
+                .is_empty()
+        );
+        assert!(stores.collapsed_sections(Emoji).contains("RECENT"));
+        assert!(stores.collapsed_sections(Sticker).is_empty());
+        assert!(
+            stores
+                .set_section_collapsed(Emoji, "RECENT", true)
+                .is_empty()
+        );
+        assert!(
+            !stores
+                .set_section_collapsed(Emoji, "RECENT", false)
+                .is_empty()
+        );
+        assert!(stores.collapsed_sections(Emoji).is_empty());
     }
 
     #[test]

@@ -483,6 +483,70 @@ pub fn set_diversity_surrogate(current: &[u8], surrogate: &str) -> (String, Vec<
     whole_message_patch(updated, TEXT_AND_IMAGES)
 }
 
+/// Repeated string fields in PreloadedUserSettings.TextAndImages
+/// (modules 873298 and 253932). Emoji and sticker favorites have different IDs.
+#[derive(Clone, Copy)]
+pub enum PickerSections {
+    Emoji = 5,
+    Sticker = 6,
+}
+
+pub fn collapsed_sections(settings: &[u8], picker: PickerSections) -> impl Iterator<Item = &str> {
+    fields(settings)
+        .filter(|(number, _)| *number == TEXT_AND_IMAGES)
+        .flat_map(|(_, message)| fields(message))
+        .filter(move |(number, _)| *number == picker as u64)
+        .filter_map(|(_, value)| std::str::from_utf8(value).ok())
+}
+
+/// Change only the selected section. Other entries can include servers or
+/// packs which are not visible in the current channel or picker.
+pub fn set_section_collapsed(
+    settings: &[u8],
+    picker: PickerSections,
+    section: &str,
+    collapsed: bool,
+) -> Option<(String, Vec<u8>)> {
+    if section.is_empty() {
+        return None;
+    }
+    // A settings PATCH replaces the entire parent. Do not rewrite a
+    // partial or ambiguous message if our decoder cannot read it all.
+    let mut root = Reader { bytes: settings };
+    let mut text = None;
+    while !root.bytes.is_empty() {
+        let (number, value) = root.field()?;
+        if number == TEXT_AND_IMAGES && text.replace(value?).is_some() {
+            return None;
+        }
+    }
+    let field = picker as u64;
+    let mut encoded = Vec::new();
+    let mut found = false;
+    let mut reader = Reader {
+        bytes: text.unwrap_or_default(),
+    };
+    while !reader.bytes.is_empty() {
+        let (number, value) = reader.field()?;
+        if number == field {
+            let id = std::str::from_utf8(value?).ok()?;
+            if id == section {
+                found = true;
+            } else {
+                push_bytes_field(&mut encoded, field, id.as_bytes());
+            }
+        }
+    }
+    if found == collapsed {
+        return None;
+    }
+    if collapsed {
+        push_bytes_field(&mut encoded, field, section.as_bytes());
+    }
+    let updated = with_encoded(settings, &[TEXT_AND_IMAGES], field, &encoded);
+    Some(whole_message_patch(updated, TEXT_AND_IMAGES))
+}
+
 /// The fields of `bytes` as (number, the field's own bytes, tag included), in order. Stops at a malformed one.
 fn raw_fields(bytes: &[u8]) -> Vec<(u64, &[u8])> {
     let mut out = Vec::new();
@@ -2158,6 +2222,64 @@ mod tests {
         assert_eq!(theme(&STANDARD.encode(&updated)), Some(3));
         let (_, back) = set_pref(&updated, spoilers, 2);
         assert_eq!(pref_value(&STANDARD.encode(&back), spoilers), Some(2));
+    }
+
+    #[test]
+    fn picker_section_changes_keep_the_other_picker_and_unknown_settings() {
+        use PickerSections::{Emoji, Sticker};
+        // A future option in text_and_images and an unrelated top-level message.
+        let base = [0x32, 0x03, 0xa0, 0x06, 0x01, 0x6a, 0x00];
+        let (_, data) = set_diversity_surrogate(&base, DIVERSITY_SURROGATES[3]);
+        let (_, data) = set_section_collapsed(&data, Sticker, "FAVORITE", true).unwrap();
+        let (_, data) = set_section_collapsed(&data, Emoji, "RECENT", true).unwrap();
+        let (_, data) = set_section_collapsed(&data, Emoji, "pack:mint", true).unwrap();
+        let (patch, data) = set_section_collapsed(&data, Emoji, "12345", true).unwrap();
+        assert!(data.windows(2).any(|part| part == [0x6a, 0]));
+        assert!(set_section_collapsed(&data, Emoji, "12345", true).is_none());
+        assert!(set_section_collapsed(&data, Sticker, "12345", false).is_none());
+        let sent = decode(&patch);
+        assert_eq!(fields(&sent).map(|(key, _)| key).collect::<Vec<_>>(), [6]);
+        assert_eq!(
+            collapsed_sections(&sent, Emoji).collect::<Vec<_>>(),
+            ["RECENT", "pack:mint", "12345"]
+        );
+        assert_eq!(
+            collapsed_sections(&sent, Sticker).collect::<Vec<_>>(),
+            ["FAVORITE"]
+        );
+        assert_eq!(diversity_surrogate_in(&sent), Some(DIVERSITY_SURROGATES[3]));
+        assert!(sent.windows(3).any(|part| part == [0xa0, 0x06, 1]));
+        let (_, data) = set_section_collapsed(&data, Emoji, "RECENT", false).unwrap();
+        assert_eq!(
+            collapsed_sections(&data, Emoji).collect::<Vec<_>>(),
+            ["pack:mint", "12345"]
+        );
+        let (patch, _) = set_section_collapsed(&data, Sticker, "FAVORITE", false).unwrap();
+        assert_eq!(collapsed_sections(&decode(&patch), Sticker).count(), 0);
+    }
+
+    #[test]
+    fn expanding_the_last_section_still_sends_the_parent_message() {
+        use PickerSections::Emoji;
+        let (_, updated) = set_section_collapsed(&[], Emoji, "people", true).unwrap();
+        assert_eq!(updated, b"\x32\x08\x2a\x06people");
+        let (patch, clean) = set_section_collapsed(&updated, Emoji, "people", false).unwrap();
+        assert_eq!(clean, [0x32, 0]);
+        assert_eq!(decode(&patch), clean);
+    }
+
+    #[test]
+    fn a_section_click_does_not_overwrite_unreadable_settings() {
+        use PickerSections::Emoji;
+        for data in [
+            &[0x32, 5, 0x2a][..],      // truncated text_and_images
+            &[0x32, 2, 0x2a, 5],       // truncated section id
+            &[0x32, 3, 0x2a, 1, 0xff], // invalid UTF-8
+            &[0x32, 0, 0x32, 0],       // duplicate parents
+            &[0x32, 0, 0x80],          // truncated following field
+        ] {
+            assert!(set_section_collapsed(data, Emoji, "people", true).is_none());
+        }
     }
 
     #[test]
