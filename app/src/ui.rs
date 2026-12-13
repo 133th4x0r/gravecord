@@ -2773,7 +2773,9 @@ impl Root {
         self.sidebar_width() - 17.
     }
 
-    pub(in crate::ui) fn user_panel_width(&self) -> f32 {
+    /// Navigation actually drawn alongside the page. The persisted resize
+    /// value covers the normal rail and channels, never a folder flyout.
+    fn navigation_width(&self) -> f32 {
         let rail_w = if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
             0.
         } else {
@@ -2784,7 +2786,15 @@ impl Root {
         } else {
             self.sidebar_width()
         };
-        (rail_w + side_w - 16.).max(180.)
+        rail_w + side_w
+    }
+
+    fn page_width_for(&self, window_width: f32) -> f32 {
+        (window_width - self.theme_layout_inset() - self.navigation_width()).max(0.)
+    }
+
+    pub(in crate::ui) fn user_panel_width(&self) -> f32 {
+        (self.navigation_width() - 16.).max(180.)
     }
 
     /// Width the gaps of a floating-panel theme take from the page: before the server list, after it and after the
@@ -2804,15 +2814,7 @@ impl Root {
     }
 
     fn chat_column_width(&self, include_dm_profile: bool, extra_right: f32) -> f32 {
-        let left_w = (if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
-            0.
-        } else {
-            72. + Self::better_folders_width()
-        }) + (if plugin_hooks::collapsible_ui::channel_list_collapsed() {
-            0.
-        } else {
-            self.sidebar_width()
-        });
+        let left_w = self.navigation_width();
         let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
         let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
         let search_w = if search_open { side_panel_width(419.) } else { 0. };
@@ -2851,9 +2853,7 @@ impl Root {
             self.thread_side
                 .as_ref()
                 .map(|s| s.width)
-                .filter(|&w| {
-                    !thread_side::floating(self.viewport.0 - self.combined_sidebar_width(), w)
-                })
+                .filter(|&w| !thread_side::floating(self.page_width_for(self.viewport.0), w))
                 .unwrap_or(0.)
         };
         let mod_view = if self.mod_view.is_some() { 480. } else { 0. };
@@ -2872,15 +2872,7 @@ impl Root {
         if self.voice_view_open() || self.stage_view_open() {
             // Voice and Stage views take the full main column beside the left sidebar (and optional
             // SidebarChat): they never mount a guild member list, search panel, thread panel, or Mod View.
-            let left_w = (if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
-                0.
-            } else {
-                72. + Self::better_folders_width()
-            }) + (if plugin_hooks::collapsible_ui::channel_list_collapsed() {
-                0.
-            } else {
-                self.sidebar_width()
-            });
+            let left_w = self.navigation_width();
             let sidebar_chat_w = if plugin_hooks::sidebar_chat::active_sidebar_channel().is_some() {
                 crate::plugins::sidebar_chat::current_width()
             } else {
@@ -19139,6 +19131,7 @@ impl Render for Root {
         self.rail_folders_frame(cx);
         // Not in the pinned client: BetterFolders' folder rules (`plugin_hooks/better_folders.rs`).
         self.better_folders_frame(cx);
+        self.measure_better_folders();
         self.music_rich_presence_frame(cx);
         self.channel_drag_frame(cx);
         self.voice_drag_frame(cx);
@@ -19376,18 +19369,14 @@ impl Render for Root {
         } else {
             0.
         };
-        let left_w = (if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
-            0.
+        let left_w = self.navigation_width();
+        let forum_split = self.forum_post_layout(self.viewport.0);
+        let chat_width = if let Some(split) = forum_split {
+            split.panel - 1. // inside the left border
         } else {
-            72. + Self::better_folders_width()
-        }) + (if plugin_hooks::collapsible_ui::channel_list_collapsed() {
-            0.
-        } else {
-            self.sidebar_width()
-        });
-        self.content_width =
-            (self.viewport.0 - self.theme_layout_inset() - left_w - members - sidebar_chat_w - 112.)
-                .max(200.);
+            self.viewport.0 - self.theme_layout_inset() - left_w - members - sidebar_chat_w
+        };
+        self.content_width = (chat_width - 112.).max(200.);
         crate::net::SHOP_SCALE.store(
             (window.scale_factor().max(1.) * 100.).round() as u32,
             std::sync::atomic::Ordering::Relaxed,
@@ -20860,8 +20849,8 @@ impl Render for Root {
                             self.channel_browser_view(window, cx, rows.into_any_element())
                         } else if self.current_channel().is_some_and(Channel::is_forum) {
                             self.forum_view_in(window, cx)
-                        } else if self.forum_post_in_split(window) {
-                            self.forum_split_view(window, cx)
+                        } else if let Some(split) = forum_split {
+                            self.forum_split_view(split, window, cx)
                                 .unwrap_or_else(|| div().into_any_element())
                         } else if self.guild.is_some() && self.channel.is_none() {
                             self.no_text_channels_view()
@@ -21274,7 +21263,7 @@ impl Render for Root {
                                 .when_some(
                                     {
                                         let width = self.thread_side.as_ref().map(|s| s.width);
-                                        let page = self.viewport.0 - self.combined_sidebar_width();
+                                        let page = self.page_width_for(self.viewport.0);
                                         let docked = width
                                             .is_some_and(|w| !thread_side::floating(page, w));
                                         if let Some(w) = width {
