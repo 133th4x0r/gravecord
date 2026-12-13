@@ -235,13 +235,15 @@ mod tests {
         let first = decode_track_mono(1, 0, &packets);
         for skip in [0, 312, 960, 1009, 4096] {
             let expected: Vec<f32> = stereo
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .skip(usize::from(skip))
                 .map(|s| (s[0] + s[1]) * 0.5)
                 .collect();
             assert_eq!(decode_track_mono(2, skip, &packets), expected);
             let mono = decode_track_stereo(1, skip, &packets);
-            assert!(mono.chunks_exact(2).all(|s| s[0] == s[1]));
+            assert!(mono.as_chunks::<2>().0.iter().all(|s| s[0] == s[1]));
             assert_eq!(
                 mono.len(),
                 2 * first.len().saturating_sub(usize::from(skip))
