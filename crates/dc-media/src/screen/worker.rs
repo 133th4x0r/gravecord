@@ -348,24 +348,45 @@ impl Worker {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-}
 
-impl Drop for Worker {
-    fn drop(&mut self) {
+    /// A new capture on the same stream can start only once the old device
+    /// and encoder have actually shut down. Run this off the transport loop.
+    pub fn stop_for_replacement(mut self, timeout: Duration) -> bool {
+        self.shutdown(timeout)
+    }
+
+    fn shutdown(&mut self, timeout: Duration) -> bool {
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        let started = Instant::now();
         self.state.stop.store(true, Ordering::Release);
         // Audio first: its thread calls back into user code.
         self._audio = None;
         self._app_audio = None;
-        if let Some(thread) = self.thread.take()
-            && !join_within(thread, STOP_TIMEOUT)
-        {
+        let audio_ms = started.elapsed().as_millis() as u64;
+        let stopped = join_within(thread, timeout);
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if stopped {
+            tracing::debug!(audio_ms, elapsed_ms, "screen capture stopped");
+        } else {
             tracing::warn!(
-                "screen capture thread did not stop within {STOP_TIMEOUT:?}; left to finish on its own"
+                audio_ms,
+                elapsed_ms,
+                ?timeout,
+                "screen capture shutdown not confirmed"
             );
         }
         *self.state.preview.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.state.local.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::trim_scratch();
+        stopped
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.shutdown(STOP_TIMEOUT);
     }
 }
 
@@ -375,7 +396,7 @@ impl Drop for Worker {
 /// whole window. A thread that has not stopped by then is left to finish on its own.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Joins `thread` if it ends within `timeout`; otherwise lets it go (detached) and returns `false`.
+/// Only a successful join authorizes a replacement. Detach a thread that misses its deadline.
 fn join_within(thread: JoinHandle<()>, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while !thread.is_finished() {
@@ -384,8 +405,7 @@ fn join_within(thread: JoinHandle<()>, timeout: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    let _ = thread.join();
-    true
+    thread.join().is_ok()
 }
 
 /// Whose sound a share sends: for a shared window, only its process tree (the official `soundshareId`, the pid of
@@ -1544,9 +1564,12 @@ fn run(
         }
     }
     // Always release the encoder and any pooled GPU frame before tearing down capture's D3D11 device & manager.
+    tracing::debug!("screen capture releasing encoder");
     drop(encoder);
     drop(last_frame);
+    tracing::debug!("screen capture closing device");
     drop(capture);
+    tracing::debug!("screen capture device closed");
     if let Some(error) = state
         .error
         .lock()
@@ -1892,6 +1915,9 @@ mod tests {
 
         let quick = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(10)));
         assert!(join_within(quick, Duration::from_secs(2)));
+
+        let failed = std::thread::spawn(|| panic!("capture teardown failed"));
+        assert!(!join_within(failed, Duration::from_secs(2)));
     }
 
     #[test]

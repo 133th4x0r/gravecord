@@ -71,6 +71,8 @@ fn a_stream_flows_end_to_end_and_survives_feedback_changes() {
     let before = sim.conn_report("b", true).unwrap();
     assert_eq!(before.video_timestamp_rewinds, Some(0));
     for (width, height, fps) in [(384, 216, 60), (320, 180, 30)] {
+        // The last choice must win even if an intermediate source is opening or closing.
+        assert!(sim.peer_stream_reconfigure("b", 480, 270, 30));
         assert!(sim.peer_stream_reconfigure("b", width, height, fps));
         wait(
             "viewer draws the new source",
