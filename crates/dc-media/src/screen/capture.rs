@@ -6192,16 +6192,27 @@ mod tests {
     #[test]
     #[ignore = "exercises separate capture/encode ID3D11Devices, shared NT NV12 slots, and dual fences on real GPU"]
     fn separate_capture_and_encode_devices_share_nt_nv12_with_dual_fences() {
-        exercise_shared_nv12(false);
+        exercise_shared_nv12(false, (640, 360));
     }
 
     #[test]
     #[ignore = "requires hardware H.264, HEVC and two D3D11 devices, uses only synthetic textures"]
     fn codec_switches_and_converter_recovery_preserve_gpu_input() {
-        exercise_shared_nv12(true);
+        exercise_shared_nv12(true, (1920, 1044));
     }
 
-    fn exercise_shared_nv12(switch_codecs: bool) {
+    #[test]
+    #[ignore = "requires hardware H.264 at 2560x1420 and two D3D11 devices, uses only synthetic textures"]
+    fn changing_quality_releases_and_reopens_the_encoder_on_a_fresh_thread() {
+        // Actual dimensions from #251, including the source and its rounded 1080p fit.
+        for size in [(1920, 1064), (2560, 1420), (1920, 1064)] {
+            std::thread::spawn(move || exercise_shared_nv12(false, size))
+                .join()
+                .expect("capture thread shut down");
+        }
+    }
+
+    fn exercise_shared_nv12(switch_codecs: bool, (w, h): (u32, u32)) {
         let (cap_device, cap_context) = create_device().expect("capture create_device");
         let cap_dxgi: IDXGIDevice = cap_device.cast().expect("IDXGIDevice");
         let (adapter_luid, adapter_vendor) = adapter_identity(&cap_dxgi);
@@ -6233,11 +6244,6 @@ mod tests {
         };
         let manager_raw = manager.as_raw() as usize;
 
-        let (w, h) = if switch_codecs {
-            (1920u32, 1044u32)
-        } else {
-            (640u32, 360u32)
-        };
         let mut red_bgra = vec![0u8; (w * h * 4) as usize];
         let mut blue_bgra = vec![0u8; (w * h * 4) as usize];
         for px in red_bgra.chunks_exact_mut(4) {
@@ -6478,21 +6484,27 @@ mod tests {
         );
         let mut decoder = crate::decode::Decoder::new().expect("decoder");
         let mut decoded = Vec::new();
+        let (red_y, blue_y) = if crate::picture::is_hd_bt709(h) {
+            (63, 32)
+        } else {
+            (82, 41)
+        };
         for (ui, u) in units.iter().enumerate() {
             let pic = decoder
                 .decode(&u.data)
                 .expect("decode unit")
                 .expect("decoded frame");
+            assert_eq!((pic.width, pic.height), (w, h));
             let yuv = sample_decoded_yuv(&pic, w / 2, h / 2);
             if ui < 8 {
                 assert!(
-                    yuv.0.abs_diff(82) <= 12 && yuv.2 > 215,
-                    "frame {ui} expected BT.601 red, got {yuv:?} (cross-device fence race!)"
+                    yuv.0.abs_diff(red_y) <= 12 && yuv.2 > 215,
+                    "frame {ui} expected red, got {yuv:?} (cross-device fence race!)"
                 );
             } else {
                 assert!(
-                    yuv.0.abs_diff(41) <= 12 && yuv.1 > 215,
-                    "frame {ui} expected BT.601 blue, got {yuv:?} (cross-device fence race!)"
+                    yuv.0.abs_diff(blue_y) <= 12 && yuv.1 > 215,
+                    "frame {ui} expected blue, got {yuv:?} (cross-device fence race!)"
                 );
             }
             decoded.push(yuv);
@@ -6500,7 +6512,7 @@ mod tests {
         let red_yuv = decoded[0];
         let blue_yuv = decoded[15];
         println!(
-            "SEPARATE_DEVICE_SHARED_NT_OK cap_prio={prio} enc_prio={enc_prio} shared_slots={} local_slots={} reused_cycles={reused_cycles} units={} keyframes={} red={red_yuv:?} blue={blue_yuv:?} ready_done={} release_done={}",
+            "SEPARATE_DEVICE_SHARED_NT_OK size={w}x{h} cap_prio={prio} enc_prio={enc_prio} shared_slots={} local_slots={} reused_cycles={reused_cycles} units={} keyframes={} red={red_yuv:?} blue={blue_yuv:?} ready_done={} release_done={}",
             pipeline.slots.len(),
             bridge.local_pool.len(),
             units.len(),

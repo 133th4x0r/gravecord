@@ -235,7 +235,64 @@ fn start_simulated_capture(
     }))
 }
 
+/// The capture service and the audio driver can block on close. Keep servicing
+/// the socket and the media clock, but never open another encoder over a
+/// session whose shutdown we could not confirm.
+struct CaptureStop {
+    started: Instant,
+    done: tokio::sync::oneshot::Receiver<bool>,
+}
+
+impl CaptureStop {
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    fn start(stop: impl FnOnce() -> bool + Send + 'static) -> Result<Self, &'static str> {
+        let started = Instant::now();
+        let (send, done) = tokio::sync::oneshot::channel();
+        // A stuck audio driver must not hold up shutdown of the Tokio runtime.
+        std::thread::Builder::new()
+            .name("dc-voice-stop-capture".into())
+            .spawn(move || {
+                let _ = send.send(stop());
+            })
+            .map_err(|_| {
+                warn!("could not start screen capture shutdown");
+                SCREEN_CAPTURE_FAILED
+            })?;
+        Ok(Self { started, done })
+    }
+
+    fn finished(&mut self, now: Instant) -> Result<bool, &'static str> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let elapsed = now.saturating_duration_since(self.started);
+        match self.done.try_recv() {
+            Ok(true) => {
+                debug!(?elapsed, "previous stream capture released");
+                Ok(true)
+            }
+            Err(TryRecvError::Empty) if elapsed < Self::LIMIT => Ok(false),
+            outcome => {
+                warn!(
+                    ?elapsed,
+                    ?outcome,
+                    "ending share without opening a second capture"
+                );
+                Err(SCREEN_CAPTURE_FAILED)
+            }
+        }
+    }
+}
+
 impl Capture {
+    fn stop_for_replacement(self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Self::Screen(worker) = self {
+            return worker.stop_for_replacement(CaptureStop::LIMIT);
+        }
+        drop(self);
+        true
+    }
+
     fn force_keyframe(&self) {
         match self {
             Self::Screen(worker) => worker.force_keyframe(),
@@ -865,6 +922,7 @@ pub(crate) async fn run(
     let mut dropped = Arc::new(AtomicBool::new(false));
     let (mut audio_send, mut sound) = mpsc::channel::<AudioChunk>(AUDIO_QUEUE);
     let mut capture: Option<Capture> = None;
+    let mut capture_stop: Option<CaptureStop> = None;
     let mut capture_task: Option<tokio::task::JoinHandle<Result<Capture, &'static str>>> = None;
     // The clip buffer's tap while this sender runs; dropping it, on any exit, frees the buffer.
     let mut _clip_guard: Option<dc_clips::TapGuard> = None;
@@ -1245,8 +1303,11 @@ pub(crate) async fn run(
                         started.set_local_preview_enabled(last_local_preview);
                         capture = Some(started);
                     }
-                    // Apply any live source / quality / audio switch once no capture open is in flight, coalescing
-                    // rapid clicks and releasing the old encoder session before spawning its replacement.
+                    if let Some(stop) = &mut capture_stop && stop.finished(now)? {
+                        capture_stop = None;
+                    }
+                    // Keep just the latest settings while the old capture drains. Replace
+                    // the queues immediately so no old picture or audio reaches the new source.
                     if capture_task.is_none()
                         && let Some((seq, new_source)) = controls.borrow().reconfigure
                         && seq != last_reconfigure_seq
@@ -1259,13 +1320,13 @@ pub(crate) async fn run(
                         }
                         let limits = new_source.limits();
                         sent_dims = Some((limits.width, limits.height));
-                        capture = None;
+                        if let Some(old) = capture.take() {
+                            old.set_local_preview_enabled(false);
+                            capture_stop = Some(CaptureStop::start(move || old.stop_for_replacement())?);
+                        }
                         _clip_guard = None;
                         shown_locally = false;
                         last_preview = None;
-                        // A timed-out capture can finish after its worker is dropped.
-                        // Retire its queues so a late frame cannot anchor the next
-                        // source's clock or mix its audio with the new source.
                         (frame_send, frames) = mpsc::channel(FRAME_QUEUE);
                         (audio_send, sound) = mpsc::channel(AUDIO_QUEUE);
                         dropped = Arc::new(AtomicBool::new(false));
@@ -1305,12 +1366,14 @@ pub(crate) async fn run(
                             "stream source reconfigured in place"
                         );
                     }
-                    if announce_update_pending && announced && ws.is_some() && !discovering && !resuming && let Some(source) = source {
+                    if capture_stop.is_none() && announce_update_pending && announced && ws.is_some() && !discovering && !resuming && let Some(source) = source {
                         text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::video(ssrc, Some((video_ssrc, rtx_ssrc, Context::Stream, Some(source.limits()))))).await?;
                         announce_update_pending = false;
                     }
                     // Capture starts once the connection is secured or waiting; the blocking start runs off the loop.
-                    if (enabled || waiting) && capture.is_none() && capture_task.is_none() && let Some(source) = source {
+                    if (enabled || waiting) && capture.is_none() && capture_task.is_none()
+                        && capture_stop.is_none() && let Some(source) = source
+                    {
                         let (frames, audio, dropped) = (frame_send.clone(), audio_send.clone(), dropped.clone());
                         let initial_bitrate = pending_capture_bitrate.take();
                         let initial_codec = active_outbound_codec;
@@ -2893,6 +2956,58 @@ impl SendWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_shutdown_keeps_the_transport_thread_free_to_tick() {
+        let (release, blocked) = std::sync::mpsc::channel();
+        let mut stop =
+            CaptureStop::start(move || blocked.recv_timeout(Duration::from_secs(5)).is_ok())
+                .unwrap();
+        let started = stop.started;
+        assert_eq!(stop.finished(started + Duration::from_secs(3)), Ok(false));
+        release.send(()).unwrap();
+        while !stop.finished(Instant::now()).unwrap() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_stalled_capture_cannot_authorize_a_replacement() {
+        let started = Instant::now();
+        let (send, done) = tokio::sync::oneshot::channel();
+        let mut stop = CaptureStop { started, done };
+        for tick in 0..500 {
+            assert_eq!(
+                stop.finished(started + Duration::from_millis(10 * tick)),
+                Ok(false)
+            );
+        }
+        let error = stop.finished(started + CaptureStop::LIMIT).unwrap_err();
+        assert!(ended_locally(&DisconnectReason::Failed(error)));
+        drop(stop);
+        assert!(send.send(true).is_err());
+    }
+
+    #[test]
+    fn only_confirmed_shutdown_can_start_the_next_capture() {
+        let started = Instant::now();
+        for outcome in [Some(true), Some(false), None] {
+            let (send, done) = tokio::sync::oneshot::channel();
+            let mut stop = CaptureStop { started, done };
+            assert_eq!(stop.finished(started), Ok(false));
+            if let Some(result) = outcome {
+                send.send(result).unwrap();
+            } else {
+                drop(send);
+            }
+            let expected = if outcome == Some(true) {
+                Ok(true)
+            } else {
+                Err(SCREEN_CAPTURE_FAILED)
+            };
+            assert_eq!(stop.finished(started + Duration::from_secs(3)), expected);
+        }
+    }
 
     #[test]
     fn short_audio_gaps_do_not_add_up_to_a_permanent_delay() {

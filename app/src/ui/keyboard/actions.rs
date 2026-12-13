@@ -539,13 +539,12 @@ impl Root {
     }
 
     fn home_stops(&self) -> Vec<HomeStop> {
+        let links = self.home_links();
         build_home_stops(
-            self.stores.message_requests_entry_visible(),
-            !super::super::plugin_hooks::declutter::hides_home_link("shop"),
-            self.family_center_row_shown()
-                && !super::super::plugin_hooks::declutter::hides_home_link("family-center"),
-            !super::super::plugin_hooks::declutter::hides_home_link("quests")
-                && !super::super::plugin_hooks::questify::hides_home_quests_tab(),
+            links.requests,
+            links.shop,
+            links.family_center,
+            links.quests,
             &self.sidebar_dm_ids(),
         )
     }

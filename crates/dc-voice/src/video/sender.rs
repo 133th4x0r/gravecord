@@ -331,13 +331,11 @@ impl VideoSender {
         self.alr.set_target(start);
     }
 
-    /// No transport-wide feedback in time: as before the estimator, the target goes to the top and only the
-    /// loss-based control (receiver reports, REMB) moves it.
-    fn enter_fallback(&mut self) {
+    /// Without transport-wide feedback, receiver reports and REMB still apply.
+    fn enter_fallback(&mut self, now: Instant) {
         tracing::debug!("no transport-wide feedback; loss-based control only");
         self.fallback = true;
-        self.rate.clear_delay_based();
-        self.rate.set_start(self.maximum);
+        self.rate.enter_fallback(now);
         self.prober = Prober::default();
     }
 
@@ -934,7 +932,7 @@ impl VideoSender {
             }
             if let Some(estimate) = update.estimate {
                 if update.probe {
-                    self.rate.set_send_bitrate(estimate);
+                    self.rate.set_send_bitrate(estimate, now);
                 } else {
                     self.rate.delay_based(estimate);
                 }
@@ -1005,7 +1003,7 @@ impl VideoSender {
                 .started
                 .is_some_and(|started| now.saturating_duration_since(started) >= FEEDBACK_WAIT)
         {
-            self.enter_fallback();
+            self.enter_fallback(now);
         }
         let moved = self.rate.tick(now).is_some();
         if self.probing && self.started.is_some() {
@@ -1189,6 +1187,26 @@ mod tests {
         // Nor for a round trip and a margin after it left; later, a request is a new loss.
         assert!(!sender.feedback(&pli, &mut wire, left + Duration::from_millis(300)));
         assert!(sender.feedback(&pli, &mut wire, left + Duration::from_millis(600)));
+    }
+
+    #[test]
+    fn loss_only_fallback_respects_a_receiver_limit_between_rate_ticks() {
+        let mut wire = Transport::new(Mode::Aes256GcmRtpSize, &[5u8; 32]);
+        let mut sender = VideoSender::new(10, 11, 500_000, CALL_START_BITRATE, 9_000_000);
+        sender.set_screen_share(true);
+        let first = Instant::now();
+        sender
+            .offer_plain(&[0, 0, 0, 1, 0x65, 1, 2, 3], 0, true, first)
+            .unwrap();
+        sender.tick_rate(first + Duration::from_millis(1900));
+        let report = Feedback {
+            bitrate: Some(4_200_000),
+            ..Feedback::default()
+        };
+        sender.feedback(&report, &mut wire, first + Duration::from_millis(1950));
+        sender.tick_rate(first + FEEDBACK_WAIT);
+        assert!(sender.estimation(None).fallback);
+        assert_eq!(sender.bitrate(), 3_780_000);
     }
 
     /// No transport-wide feedback two seconds after the first picture: the target goes to the top, and feedback that

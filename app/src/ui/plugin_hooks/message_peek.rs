@@ -7,7 +7,7 @@
 //! (`GET /channels/{id}/messages?limit=1`) in batches of five spaced by three seconds for up to 25 visible
 //! DMs per minute. The preview does not mark `ChannelWindow` ready, so opening a DM still loads the full history.
 
-use super::super::{Root, color, icon};
+use super::super::{Root, color, home::HomeLinks, icon};
 use crate::plugins::State;
 use dc_state::{Id, Message, PrivateChannel, User};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
@@ -615,27 +615,12 @@ impl Root {
         (view_h, scroll_y)
     }
 
-    fn visible_dm_ids(&self, view_h: f32, scroll_y: f32) -> Vec<Id> {
+    fn visible_dm_ids(&self, view_h: f32, scroll_y: f32, links: HomeLinks) -> Vec<Id> {
         if view_h <= 0. {
             return Vec::new();
         }
-        let mut y = 8.0_f32;
-        // Friends + Nitro are always present; optional links match `home_sidebar`.
-        y += 40.;
-        if self.stores.message_requests_entry_visible() {
-            y += 40.;
-        }
-        y += 40.;
-        if !super::declutter::hides_home_link("shop") {
-            y += 40.;
-        }
-        if self.family_center_row_shown() && !super::declutter::hides_home_link("family-center") {
-            y += 40.;
-        }
-        if !super::declutter::hides_home_link("quests") {
-            y += 40.;
-        }
-        y += 13.;
+        // Top inset, the actual Home links and the separator above PinDMs.
+        let mut y = 8. + links.height() + 13.;
 
         let mut visible = Vec::new();
         let viewport_bottom = scroll_y + view_h;
@@ -729,7 +714,7 @@ impl Root {
             return;
         }
         let (view_h, scroll_y) = self.home_sidebar_scroll_window();
-        let mut visible = self.visible_dm_ids(view_h, scroll_y);
+        let mut visible = self.visible_dm_ids(view_h, scroll_y, self.home_links());
         visible.truncate(MAX_PREVIEWS);
         let candidates =
             self.preview_candidates_from_visible(&visible, hide_muted.unwrap_or_default());
@@ -741,10 +726,13 @@ impl Root {
             let batch = st.next_batch(&candidates, now, latest);
             for channel in batch {
                 let key = format!("{FETCH_KEY_PREFIX}{}:{channel}", st.timer_gen);
-                let route = format!("/channels/{channel}/messages?limit=1");
                 if self
                     .requests
-                    .send(crate::net::Request::Fetch { key, route })
+                    .send(crate::net::Request::MessagePreview {
+                        key,
+                        channel,
+                        deadline: now + FETCH_TIMEOUT,
+                    })
                     .is_err()
                 {
                     st.finish_fetch(channel, &Value::Null, true, now);
@@ -1759,6 +1747,30 @@ mod live_tests {
     }
 
     #[test]
+    fn hiding_quests_admits_the_bottom_visible_dm_without_scrolling() {
+        with_inbox(|root, _| {
+            root.stores
+                .private_channels
+                .extend((100..112).map(|i| dm_channel(i, 2, i << 22)));
+            let mut links = HomeLinks {
+                shop: true,
+                quests: true,
+                ..Default::default()
+            };
+            let before = root.visible_dm_ids(600., 0., links);
+            links.quests = false;
+            let after = root.visible_dm_ids(600., 0., links);
+            assert_eq!(before.len(), 9);
+            assert_eq!(after.len(), 10);
+            assert!(after.starts_with(&before));
+            // At the same physical position, advancing the scroll by one link
+            // produces the same visible set as removing that link.
+            links.quests = true;
+            assert_eq!(after, root.visible_dm_ids(600., 40., links));
+        });
+    }
+
+    #[test]
     fn visible_pins_and_scrolled_dms_are_eligible_even_below_the_first_25() {
         with_inbox(|root, _| {
             root.stores
@@ -1770,7 +1782,7 @@ mod live_tests {
                 root.preview_candidates_from_visible(&[100, 139, 100, 107], false),
                 [100, 139, 107]
             );
-            let bottom = root.visible_dm_ids(600., 1600.);
+            let bottom = root.visible_dm_ids(600., 1600., root.home_links());
             assert!(bottom.contains(&100));
             assert!(
                 root.preview_candidates_from_visible(&bottom, false)
