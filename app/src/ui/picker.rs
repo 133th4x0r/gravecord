@@ -469,6 +469,7 @@ pub(crate) struct Picker {
     collapsed: HashSet<String>,
     /// A position, not an emoji id. The same emoji may also be in Favorites and Frequently Used.
     hovered: Option<(usize, usize)>,
+    mouse_cell: Option<(usize, usize)>,
     rail: gpui::ScrollHandle,
     last_rail_section: std::cell::Cell<Option<usize>>,
     /// Super Reactions on: reactions go out as bursts (`type=1`).
@@ -512,7 +513,47 @@ pub(crate) fn classify_emoji_picker_upsell(
     }
 }
 
+fn search_placeholder(target: Target) -> String {
+    match target {
+        Target::Reaction { .. } | Target::InventoryReply(_) => dc_intl::t("6any2A"),
+        _ => dc_intl::t("KgK5qg"),
+    }
+    .to_owned()
+}
+
 impl Picker {
+    /// Inspecting a cell changes the hint, never the search text or the
+    /// selection. Ignore a late leave when a new cell is already active.
+    fn inspect_cell(&mut self, position: (usize, usize), inside: bool, cx: &mut Context<Root>) {
+        if !inside {
+            if self.mouse_cell == Some(position) {
+                self.clear_hint(cx);
+            }
+            return;
+        }
+        self.hovered = Some(position);
+        if self.search.read(cx).text().is_empty()
+            && let Some(item) = self.highlighted()
+        {
+            let name = item.all_names();
+            self.mouse_cell = Some(position);
+            self.search.update(cx, |editor, cx| {
+                editor.set_placeholder(name);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn clear_hint(&mut self, cx: &mut Context<Root>) {
+        if self.mouse_cell.take().is_some() {
+            self.search.update(cx, |editor, cx| {
+                editor.set_placeholder(search_placeholder(self.target));
+                cx.notify();
+            });
+        }
+    }
+
     fn show_section(&mut self, section: usize) {
         let Some(row) = self
             .rows
@@ -644,6 +685,17 @@ fn unicode_matches(query: &str) -> impl Iterator<Item = (u8, u16)> + '_ {
         })
 }
 
+/// Section keys in textAndImages.emojiPickerCollapsedSections (modules
+/// 484333, 732139). The rail distinguishes guilds with a local prefix.
+fn emoji_section_id(key: &str) -> &str {
+    match key {
+        "favorites" => "FAVORITES",
+        "recent" => "RECENT",
+        "top_guild_emoji" => "TOP_GUILD_EMOJI",
+        _ => key.strip_prefix("guild:").unwrap_or(key),
+    }
+}
+
 fn rows_of(
     sections: &[Section],
     collapsed: &HashSet<String>,
@@ -658,7 +710,7 @@ fn rows_of(
         if headings {
             rows.push(Row::Heading(section));
         }
-        if collapsed.contains(&entry.key) {
+        if headings && collapsed.contains(emoji_section_id(&entry.key)) {
             continue;
         }
         let count = entry.grid_len(columns).div_ceil(columns);
@@ -1180,30 +1232,16 @@ impl Root {
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
             editor.set_reports_all_edits(true);
-            editor.set_placeholder(
-                match target {
-                    Target::Composer
-                    | Target::ForwardNote
-                    | Target::Field
-                    | Target::Trait(_)
-                    | Target::StatusEmoji
-                    | Target::SoundEmoji
-                    | Target::StickerEmoji
-                    | Target::OnboardingEmoji
-                    | Target::GiftConfetti
-                    | Target::ForumTagEmoji
-                    | Target::ReasonEmoji(_)
-                    | Target::PollAnswer(_) => dc_intl::t("KgK5qg"),
-                    Target::Reaction { .. } | Target::InventoryReply(_) => dc_intl::t("6any2A"),
-                }
-                .to_owned(),
-            );
+            editor.set_placeholder(search_placeholder(target));
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
             match event {
                 EditorEvent::Edited => {
                     let query = editor.read(cx).text().to_owned();
+                    if let Some(picker) = this.picker.as_mut() {
+                        picker.clear_hint(cx);
+                    }
                     this.refresh_picker(&query);
                 }
                 EditorEvent::Submit(_) => this.pick_highlighted_emoji(Default::default(), cx),
@@ -1222,7 +1260,9 @@ impl Root {
             PickerSort::Default
         };
         let sections = self.picker_sections_for(target, "", sort);
-        let collapsed = HashSet::new();
+        let collapsed = self
+            .stores
+            .collapsed_sections(dc_proto::settings::PickerSections::Emoji);
         let rows = rows_of(&sections, &collapsed, true, COLUMNS);
         let list = ListState::new(rows.len(), ListAlignment::Top, px(400.));
         {
@@ -1258,6 +1298,7 @@ impl Root {
             list,
             collapsed,
             hovered,
+            mouse_cell: None,
             rail: gpui::ScrollHandle::new(),
             last_rail_section: std::cell::Cell::new(None),
             burst,
@@ -1291,6 +1332,16 @@ impl Root {
         }
         self.open_picker(Target::Composer, anchor, window, cx);
         self.set_picker_tab(tab, window, cx);
+    }
+
+    pub(super) fn picker_input(&self) -> Option<Entity<Editor>> {
+        let picker = self.picker.as_ref()?;
+        match picker.tab {
+            Tab::Emoji if !picker.show_emoji_packs => Some(picker.search.clone()),
+            Tab::Stickers => self.sticker_ui.search(),
+            Tab::Gifs => self.gif_picker_input(),
+            _ => None,
+        }
     }
 
     pub(super) fn set_picker_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1348,12 +1399,28 @@ impl Root {
         picker.list.reset(picker.rows.len());
     }
 
+    pub(super) fn save_picker_section(
+        &mut self,
+        picker: dc_proto::settings::PickerSections,
+        section: &str,
+        collapsed: bool,
+    ) {
+        let patch = self
+            .stores
+            .set_section_collapsed(picker, section, collapsed);
+        if !crate::storage::settings_writes_blocked() {
+            self.send_proto_patch(patch);
+        }
+    }
+
     fn toggle_section(&mut self, key: &str) {
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
-        if !picker.collapsed.remove(key) {
-            picker.collapsed.insert(key.to_owned());
+        let id = emoji_section_id(key);
+        let collapsed = !picker.collapsed.remove(id);
+        if collapsed {
+            picker.collapsed.insert(id.to_owned());
         }
         let top = picker.list.logical_scroll_top();
         picker.rows = rows_of(&picker.sections, &picker.collapsed, true, picker.columns);
@@ -1375,6 +1442,7 @@ impl Root {
                 }
             });
         }
+        self.save_picker_section(dc_proto::settings::PickerSections::Emoji, id, collapsed);
     }
 
     fn jump_to_section(&mut self, section: usize, cx: &mut Context<Self>) {
@@ -1392,13 +1460,19 @@ impl Root {
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
-        if let Some(entry) = picker.sections.get(section)
-            && picker.collapsed.remove(&entry.key)
-        {
+        let expanded = picker.sections.get(section).and_then(|entry| {
+            let id = emoji_section_id(&entry.key);
+            picker.collapsed.remove(id).then(|| id.to_owned())
+        });
+        if expanded.is_some() {
             picker.rows = rows_of(&picker.sections, &picker.collapsed, true, picker.columns);
             picker.list.reset(picker.rows.len());
         }
+        picker.clear_hint(cx);
         picker.show_section(section);
+        if let Some(id) = expanded {
+            self.save_picker_section(dc_proto::settings::PickerSections::Emoji, &id, false);
+        }
     }
 
     /// The grid passes the original Enter event through to its selection
@@ -1679,7 +1753,7 @@ impl Root {
             return div().into_any_element();
         };
         let entry = &picker.sections[section];
-        let collapsed = picker.collapsed.contains(&entry.key);
+        let collapsed = picker.collapsed.contains(emoji_section_id(&entry.key));
         let key = entry.key.clone();
         let sticky_tag = if sticky { "sticky" } else { "row" };
         let pack_remove = match &entry.icon {
@@ -1852,9 +1926,8 @@ impl Root {
                                 ))
                             })
                             .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                                if *inside && let Some(picker) = this.picker.as_mut() {
-                                    picker.hovered = Some(position);
-                                    cx.notify();
+                                if let Some(picker) = this.picker.as_mut() {
+                                    picker.inspect_cell(position, *inside, cx);
                                 }
                             }))
                             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -2725,7 +2798,8 @@ impl Root {
                                 .hover(|style| style.bg(color("--interactive-background-hover")))
                                 .child(super::icon("close", 16., "--interactive-text-default"))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(picker) = &this.picker {
+                                    if let Some(picker) = this.picker.as_mut() {
+                                        picker.clear_hint(cx);
                                         picker.search.update(cx, |editor, _| editor.set_text(""));
                                         window.focus(&picker.search.read(cx).focus_handle(cx), cx);
                                     }
@@ -2959,6 +3033,8 @@ impl Root {
                     .top_0()
                     .left_0()
                     .right(px(8.))
+                    .block_mouse_except_scroll()
+                    .debug_selector(|| "picker-sticky-heading".into())
                     .child(self.picker_heading(section, true, cx))
             }));
         let panel = if viewing_packs {

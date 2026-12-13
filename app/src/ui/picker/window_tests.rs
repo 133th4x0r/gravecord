@@ -28,9 +28,13 @@ fn fixture(cx: &mut TestAppContext) -> (gpui::Entity<Root>, &mut VisualTestConte
     root.update(cx, |root,cx| {
         root.stores.dispatch("READY",&json!({
             "user":{"id":"1", "username":"me", "premium_type":2},
+            "user_settings_proto":"",
             "guilds":guilds,
             "private_channels":[{"id":DM.to_string(),"type":1,"recipients":[{"id":"3","username":"peer"}]}]
         }));
+        // Root::new reads process-wide storage. Several independent test
+        // windows use the same synthetic channel with different drafts.
+        root.stores.drafts = Default::default();
         let order: Vec<_> = ids.iter().rev().copied().collect();
         root.stores.folders.rebuild(&[], &order, &ids, &[]);
         root.emoji_favorites = Some(vec!["grinning".to_owned()]);
@@ -208,6 +212,275 @@ fn sorting_keeps_the_picker_open_and_custom_images_load_on_demand() {
         cx.run_until_parked();
         root.read_with(cx, |root, _| {
             assert!(root.requested.contains("custom:1000"))
+        });
+    });
+}
+
+#[test]
+fn a_sticky_heading_owns_one_click_above_a_row_or_another_heading() {
+    with_window(|app| {
+        use dc_proto::settings::PickerSections::Emoji;
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+            let picker = root.picker.as_ref().unwrap();
+            assert_eq!(picker.sections[0].key, "favorites");
+            picker.list.scroll_to(gpui::ListOffset {
+                item_ix: 1,
+                offset_in_item: px(17.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(
+                root.picker
+                    .as_ref()
+                    .unwrap()
+                    .list
+                    .logical_scroll_top()
+                    .item_ix,
+                1
+            );
+        });
+        let header = cx.debug_bounds("picker-sticky-heading").expect("sticky");
+        // At this offset the favorite is directly beneath the title.
+        cx.simulate_click(
+            point(header.left() + px(22.), header.top() + px(14.)),
+            Default::default(),
+        );
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| {
+            let picker = root.picker.as_ref().expect("click must not pick an emoji");
+            assert!(root.composer.read(cx).text().is_empty());
+            assert!(picker.collapsed.contains("FAVORITES"));
+            assert!(root.stores.collapsed_sections(Emoji).contains("FAVORITES"));
+            root.picker = None;
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+            let picker = root.picker.as_ref().unwrap();
+            assert!(matches!(picker.rows[0], super::Row::Heading(0)));
+            assert!(matches!(picker.rows[1], super::Row::Heading(1)));
+        });
+        cx.run_until_parked();
+        let header = cx.debug_bounds("picker-sticky-heading").unwrap();
+        cx.simulate_click(header.center(), Default::default());
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            assert!(root.stores.collapsed_sections(Emoji).is_empty());
+            let picker = root.picker.as_ref().unwrap();
+            assert!(matches!(
+                picker.rows[1],
+                super::Row::Cells { section: 0, .. }
+            ));
+            assert!(root.composer.read(cx).text().is_empty());
+        });
+    });
+}
+
+#[test]
+fn folding_a_guild_keeps_it_searchable_and_the_rail_reopens_it() {
+    with_window(|app| {
+        use dc_proto::settings::PickerSections::{Emoji, Sticker};
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+            root.toggle_section("guild:106");
+            root.toggle_section("people");
+            let ids = root.stores.collapsed_sections(Emoji);
+            assert!(ids.contains("106") && ids.contains("people"));
+            assert!(root.stores.collapsed_sections(Sticker).is_empty());
+            root.picker = None;
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("alpha");
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            let picker = root.picker.as_ref().unwrap();
+            assert!(picker.searching());
+            assert_eq!(picker.highlighted().unwrap().name(), "alpha");
+            let guild = picker
+                .all
+                .iter()
+                .position(|section| section.key == "guild:106")
+                .unwrap();
+            root.jump_to_section(guild, cx);
+            let picker = root.picker.as_ref().unwrap();
+            assert!(picker.search.read(cx).text().is_empty());
+            assert_eq!(picker.hovered, Some((guild, 0)));
+            assert!(!picker.collapsed.contains("106"));
+            let ids = root.stores.collapsed_sections(Emoji);
+            assert!(!ids.contains("106") && ids.contains("people"));
+        });
+    });
+}
+
+#[test]
+fn sticky_sticker_clicks_only_change_sticker_preferences() {
+    with_window(|app| {
+        use dc_proto::settings::PickerSections::{Emoji, Sticker};
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.composer
+                .update(cx, |editor, _| editor.set_text("draft"));
+            // A loaded (empty) pack catalogue shows the guild list instead of the spinner.
+            root.stores
+                .stickers
+                .set_packs(&json!({"sticker_packs": []}));
+            root.stores.stickers.set_guild_stickers(
+                ACTIVE,
+                &json!([{
+                    "id": "54321", "name": "squash", "guild_id": "106", "type": 2, "format_type": 1
+                }]),
+            );
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+            root.set_picker_tab(super::Tab::Stickers, window, cx);
+        });
+        cx.run_until_parked();
+        for closed in [true, false] {
+            let header = cx
+                .debug_bounds("sticker-sticky-heading")
+                .expect("sticker header");
+            if closed {
+                cx.simulate_mouse_move(
+                    point(header.left() + px(44.), header.bottom() + px(42.)),
+                    None,
+                    Default::default(),
+                );
+                cx.run_until_parked();
+            }
+            cx.simulate_click(header.center(), Default::default());
+            cx.run_until_parked();
+            if closed {
+                // Keyboard selection cannot send the sticker we just hid.
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                root.read_with(cx, |root, cx| {
+                    assert!(root.picker.is_some());
+                    assert!(!root.sticker_ui.has_staged());
+                    assert_eq!(root.composer.read(cx).text(), "draft");
+                });
+            }
+            root.update_in(cx, |root, window, cx| {
+                assert_eq!(
+                    root.stores.collapsed_sections(Sticker).contains("106"),
+                    closed
+                );
+                assert!(root.stores.collapsed_sections(Emoji).is_empty());
+                root.set_picker_tab(super::Tab::Emoji, window, cx);
+                root.set_picker_tab(super::Tab::Stickers, window, cx);
+            });
+            cx.run_until_parked();
+        }
+    });
+}
+
+#[test]
+fn the_first_sticker_fetch_keeps_typing_in_the_search_box() {
+    with_window(|app| {
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.composer
+                .update(cx, |editor, _| editor.set_text("keep this"));
+            root.stores.stickers.set_guild_stickers(
+                ACTIVE,
+                &json!([{
+                    "id": "54321", "name": "squash", "guild_id": "106", "type": 2, "format_type": 1
+                }]),
+            );
+            root.open_picker_tab(super::Tab::Stickers, point(px(750.), px(620.)), window, cx);
+        });
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| {
+            assert!(!root.stores.stickers.has_loaded_packs());
+            let field = root.sticker_ui.search().unwrap();
+            assert!(field.read(cx).focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_input("squash");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert!(root.picker.is_some());
+            assert!(!root.sticker_ui.has_staged());
+            assert_eq!(root.composer.read(cx).text(), "keep this");
+            root.stores
+                .stickers
+                .set_packs(&json!({"sticker_packs": []}));
+            root.sticker_packs_fetched(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| {
+            let field = root.sticker_ui.search().unwrap();
+            assert!(field.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(field.read(cx).text(), "squash");
+            assert_eq!(root.composer.read(cx).text(), "keep this");
+        });
+    });
+}
+
+#[test]
+fn a_picker_with_lost_focus_never_types_into_or_submits_the_chat() {
+    with_window(|app| {
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.composer
+                .update(cx, |editor, _| editor.set_text("unfinished"));
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&root.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("a");
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| {
+            let picker = root.picker.as_ref().unwrap();
+            assert_eq!(picker.search.read(cx).text(), "a");
+            assert!(picker.search_handle(cx).is_focused(window));
+            assert_eq!(root.composer.read(cx).text(), "unfinished");
+            root.set_picker_tab(super::Tab::Gifs, window, cx);
+            root.favorite_gifs = Some(Vec::new());
+            root.gifs.as_mut().unwrap().view = super::super::gifs::GifView::Favorites;
+            window.focus(&root.focus, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter a space backspace");
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            assert!(root.picker.is_some());
+            assert_eq!(root.composer.read(cx).text(), "unfinished");
+        });
+    });
+}
+
+#[test]
+fn inspecting_a_cell_leaves_the_search_and_the_draft_alone() {
+    with_window(|app| {
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+        });
+        cx.run_until_parked();
+        let cell = cx
+            .debug_bounds("picker-highlighted-cell")
+            .expect("first emoji");
+        cx.simulate_mouse_move(cell.center(), None, Default::default());
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| {
+            let picker = root.picker.as_ref().unwrap();
+            assert_eq!(picker.mouse_cell, Some((0, 0)));
+            assert!(picker.search.read(cx).text().is_empty());
+            assert!(picker.search_handle(cx).is_focused(window));
+            assert!(root.composer.read(cx).text().is_empty());
+        });
+        cx.simulate_input("watermelon");
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            let picker = root.picker.as_ref().unwrap();
+            assert!(picker.mouse_cell.is_none());
+            assert_eq!(picker.search.read(cx).text(), "watermelon");
+            assert_eq!(picker.highlighted().unwrap().name(), "watermelon");
+            assert!(root.composer.read(cx).text().is_empty());
         });
     });
 }

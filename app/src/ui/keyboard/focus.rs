@@ -1384,6 +1384,22 @@ impl Root {
                 if !type_to_focus_allowed(keystroke, on_control, self.keys.keyboard_modality) {
                     return false;
                 }
+                // A picker can briefly have no focused editor, or no
+                // field at all (e.g. empty GIF favorites). Never let an
+                // unhandled Enter submit the conversation underneath it.
+                if self.picker.is_some() {
+                    if let Some(field) = self.picker_input() {
+                        window.focus(&field.read(cx).focus_handle(cx), cx);
+                        if keystroke.key != "enter"
+                            && let Some(text) = typed_text(keystroke)
+                        {
+                            field.update(cx, |editor, cx| editor.insert(&text, cx));
+                        }
+                        cx.notify();
+                        window.refresh();
+                    }
+                    return true;
+                }
                 self.type_to_composer(keystroke, window, cx)
             }
             Route::Typing | Route::Overlay | Route::Input | Route::Pass => false,
