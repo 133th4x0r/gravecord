@@ -130,6 +130,125 @@ fn a_cut_window_is_written_read_back_and_decoded() {
     recorder.configure(false, 5_000);
 }
 
+fn save_metadata() -> ClipMetadata {
+    ClipMetadata::new_manual(
+        "00000000-0000-4000-8000-000000000074".into(),
+        1_700_000_000_000,
+        "Pattern".into(),
+        vec!["1".into()],
+    )
+}
+
+#[test]
+fn overlapping_saves_reuse_only_persisted_samples_and_keep_the_output_identical() {
+    let recorder = standalone();
+    let end = feed(recorder, 10_000, 8);
+    let dir = scratch("overlap");
+    let path = dir.join("first.mp4");
+    let initial = recorder.held();
+    let mut meta = save_metadata();
+    let expected = {
+        let whole = recorder.snapshot_at(end).unwrap();
+        meta.length = whole.duration_ms;
+        let mut bytes = Vec::new();
+        mp4::write(
+            &mut bytes,
+            &whole.video,
+            &whole.audio,
+            meta.to_json().as_bytes(),
+        )
+        .unwrap();
+        bytes
+    };
+    let earlier = recorder.snapshot_at(end - 3_000).unwrap();
+    earlier.write(&path, &mut meta).unwrap();
+    drop(earlier);
+    let partial = recorder.held();
+    assert!(partial.0 < initial.0 && partial.0 > 0);
+    assert_eq!((initial.1, initial.2), (partial.1, partial.2));
+
+    // A rename or an edit replacing the file at its original path cannot
+    // change the old samples that a subsequent, longer window still needs.
+    let moved = dir.join("renamed.mp4");
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, b"different content").unwrap();
+    let second = dir.join("second.mp4");
+    let next = recorder.snapshot_at(end).unwrap();
+    assert!(dc_media::h264::is_keyframe(&next.first_keyframe));
+    next.write(&second, &mut meta).unwrap();
+    drop(next);
+    assert_eq!(fs::read(&second).unwrap(), expected);
+    assert!(recorder.held().0 < partial.0);
+    fs::remove_file(&moved).unwrap();
+    fs::remove_file(&path).unwrap();
+    // A saved snapshot still owns its handles even if the original path
+    // is removed and the live buffer has been turned off.
+    let pending = recorder.snapshot_at(end).unwrap();
+    recorder.configure(false, 10_000);
+    assert_eq!(recorder.held(), (0, 0, 0));
+    fs::remove_file(second).unwrap();
+    pending.write(&path, &mut meta).unwrap();
+    drop(pending);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn a_late_or_failed_save_cannot_evict_the_new_recording() {
+    let recorder = standalone();
+    let end = feed(recorder, 10_000, 3);
+    let first = recorder.snapshot_at(end).unwrap();
+    let dir = scratch("stale");
+    let before = recorder.held();
+    let mut meta = save_metadata();
+    let file = dir.join("occupied");
+    fs::write(&file, b"not a directory").unwrap();
+    assert!(first.write(&file.join("failed.mp4"), &mut meta).is_err());
+    assert_eq!(recorder.held(), before);
+    // Exact same timestamps and picture contents on a fresh capture.
+    recorder.configure(false, 10_000);
+    feed(recorder, 10_000, 3);
+    let fresh = recorder.held();
+    let path = dir.join("old.mp4");
+    first.write(&path, &mut meta).unwrap();
+    assert_eq!(recorder.held(), fresh);
+    recorder.configure(false, 10_000);
+    fs::remove_file(path).unwrap();
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn external_changes_cannot_silently_corrupt_an_overlapping_clip() {
+    let recorder = standalone();
+    let end = feed(recorder, 10_000, 3);
+    let dir = scratch("in-place-change");
+    let path = dir.join("source.mp4");
+    let mut meta = save_metadata();
+    recorder
+        .snapshot_at(end)
+        .unwrap()
+        .write(&path, &mut meta)
+        .unwrap();
+    let index = mp4::read_video_index(&mut fs::File::open(&path).unwrap()).unwrap();
+    let delta = index
+        .samples
+        .iter()
+        .find(|s| !s.sync && s.size > 0)
+        .unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[delta.offset as usize] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    let copy = dir.join("next.mp4");
+    let result = recorder.snapshot_at(end).unwrap().write(&copy, &mut meta);
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    assert!(!copy.exists() && !copy.with_extension("mp4.part").exists());
+    recorder.configure(false, 10_000);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
 #[test]
 fn the_buffer_never_holds_much_more_than_the_clip_length() {
     let recorder = standalone();

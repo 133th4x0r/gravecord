@@ -28,20 +28,37 @@ fn is_metadata_uuid(user: &[u8; 16]) -> bool {
 const CHUNK_TICKS: u64 = VIDEO_TIMESCALE as u64;
 const CHUNK_PACKETS: usize = 50;
 
-pub struct VideoSample {
+/// Bytes for one H.264 access unit. A recorder can source a unit from an
+/// existing clip, while editing a loaded file still uses in-memory samples.
+pub trait SampleBytes {
+    fn size_bytes(&self) -> usize;
+    fn write_sample(&self, out: &mut impl Write, scratch: &mut Vec<u8>) -> io::Result<()>;
+}
+
+impl SampleBytes for Arc<[u8]> {
+    fn size_bytes(&self) -> usize {
+        self.len()
+    }
+
+    fn write_sample(&self, out: &mut impl Write, _: &mut Vec<u8>) -> io::Result<()> {
+        out.write_all(self)
+    }
+}
+
+pub struct VideoSample<D = Arc<[u8]>> {
     /// Length-prefixed NAL units (four byte lengths), without parameter sets and access unit delimiters.
     /// Shared by the rolling buffer, overlapping saves and non-destructive trims.
-    pub data: Arc<[u8]>,
+    pub data: D,
     /// Duration in `VIDEO_TIMESCALE` ticks.
     pub duration: u32,
     pub sync: bool,
 }
 
-pub struct VideoInput {
+pub struct VideoInput<D = Arc<[u8]>> {
     pub sps: Vec<u8>,
     pub pps: Vec<u8>,
     pub info: SpsInfo,
-    pub samples: Vec<VideoSample>,
+    pub samples: Vec<VideoSample<D>>,
 }
 
 pub struct AudioInput {
@@ -127,7 +144,7 @@ struct Table {
     timescale: u32,
 }
 
-fn video_table(video: &VideoInput) -> Table {
+fn video_table(video: &VideoInput<impl SampleBytes>) -> Table {
     let mut table = Table {
         sizes: Vec::new(),
         deltas: Vec::new(),
@@ -145,7 +162,7 @@ fn video_table(video: &VideoInput) -> Table {
                 .chunk_start_ms
                 .push(table.duration * 1000 / u64::from(VIDEO_TIMESCALE));
         }
-        table.sizes.push(sample.data.len() as u32);
+        table.sizes.push(sample.data.size_bytes() as u32);
         match table.deltas.last_mut() {
             Some((count, delta)) if *delta == sample.duration => *count += 1,
             _ => table.deltas.push((1, sample.duration)),
@@ -244,7 +261,7 @@ fn sample_tables(table: &Table, entry: Vec<u8>, offsets: &[u32]) -> Vec<u8> {
     bx(b"stbl", &stbl)
 }
 
-fn avc1_entry(video: &VideoInput) -> Vec<u8> {
+fn avc1_entry<D>(video: &VideoInput<D>) -> Vec<u8> {
     let info = &video.info;
     let mut avcc = vec![1, info.profile, info.compatibility, info.level, 0xFF, 0xE1];
     avcc.u16(video.sps.len() as u16)
@@ -390,9 +407,21 @@ fn build_moov(plans: &[TrackPlan], offsets: &[Vec<u32>]) -> Vec<u8> {
 /// Writes the clip. Returns the file's size in bytes. The video is the first track, then one track per audio input.
 pub fn write(
     out: &mut impl Write,
-    video: &VideoInput,
+    video: &VideoInput<impl SampleBytes>,
     audio: &[AudioInput],
     metadata: &[u8],
+) -> io::Result<u64> {
+    write_indexed(out, video, audio, metadata, |_| {})
+}
+
+/// Report each video sample's absolute file offset as it is written. A saved
+/// recording can then refer to its own bytes without parsing or reopening it.
+pub(crate) fn write_indexed(
+    out: &mut impl Write,
+    video: &VideoInput<impl SampleBytes>,
+    audio: &[AudioInput],
+    metadata: &[u8],
+    mut record_offset: impl FnMut(u64),
 ) -> io::Result<u64> {
     let mut plans = vec![TrackPlan {
         id: 1,
@@ -466,6 +495,7 @@ pub fn write(
     out.write_all(&moov)?;
     out.write_all(&(mdat_size as u32).to_be_bytes())?;
     out.write_all(b"mdat")?;
+    let mut scratch = Vec::new();
     let mut video_at = 0usize;
     let mut audio_at = vec![0usize; audio.len()];
     let mut next_chunk = vec![0usize; plans.len()];
@@ -474,8 +504,11 @@ pub fn write(
         next_chunk[*track] += 1;
         let count = plans[*track].table.chunks[*chunk] as usize;
         if *track == 0 {
+            let mut at = u64::from(offsets[*track][*chunk]);
             for sample in &video.samples[video_at..video_at + count] {
-                out.write_all(&sample.data)?;
+                sample.data.write_sample(out, &mut scratch)?;
+                record_offset(at);
+                at += sample.data.size_bytes() as u64;
             }
             video_at += count;
         } else {
