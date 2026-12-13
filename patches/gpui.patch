@@ -12549,7 +12549,7 @@ index 0000000..9f5b447
 +    }
 +}
 diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index 4cf4b6b..f962c64 100644
+index 4cf4b6b..7279235 100644
 --- a/crates/gpui_windows/src/platform.rs
 +++ b/crates/gpui_windows/src/platform.rs
 @@ -28,7 +28,9 @@ use windows::{
@@ -12829,7 +12829,33 @@ index 4cf4b6b..f962c64 100644
  
          Ok(Box::new(window))
      }
-@@ -1217,7 +1355,25 @@ impl WindowsPlatformInner {
+@@ -1152,6 +1290,24 @@ impl Platform for WindowsPlatform {
+     }
+ }
+-
++
++// TranslateMessage posts text separately from the input that produced it.
++// The foreground pump's PM_QS_INPUT filter skips those posts. Yield to the
++// outer GetMessageW loop before a later Enter, shortcut or click changes the
++// target of that text. Leave the post (and any WM_QUIT) in normal queue order.
++fn posted_key_waiting() -> bool {
++    let mut pending = MSG::default();
++    unsafe {
++        PeekMessageW(
++            &mut pending,
++            None,
++            WM_KEYFIRST,
++            WM_IME_COMPOSITION,
++            PM_NOREMOVE | PM_QS_POSTMESSAGE,
++        )
++        .as_bool()
++    }
++}
++
+ impl WindowsPlatformInner {
+     fn new(context: &mut PlatformWindowCreateContext) -> Result<Rc<Self>> {
+         let state = WindowsPlatformState::new(context.directx_devices.take());
+@@ -1217,7 +1373,25 @@ impl WindowsPlatformInner {
              | WM_GPUI_DISPLAYS_CHANGED
              | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
              WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
@@ -12856,7 +12882,16 @@ index 4cf4b6b..f962c64 100644
              WM_QUERYENDSESSION => Some(1),
              WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
              _ => None,
-@@ -1401,12 +1557,20 @@ impl WindowsPlatformInner {
+@@ -1331,7 +1505,7 @@ impl WindowsPlatformInner {
+                     if peek_msg(&mut msg, PM_QS_PAINT) {
+                         process_message(&msg);
+                     }
+-                    while peek_msg(&mut msg, PM_QS_INPUT) {
++                    while !posted_key_waiting() && peek_msg(&mut msg, PM_QS_INPUT) {
+                         process_message(&msg);
+                     }
+                     // Allow the main loop to process other gpui events before going back into `run_foreground_task`
+@@ -1401,12 +1575,20 @@ impl WindowsPlatformInner {
      fn handle_power_broadcast(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
          match wparam.0 as u32 {
              PBT_APMSUSPEND => {
@@ -12877,7 +12912,7 @@ index 4cf4b6b..f962c64 100644
                  if let Some(enabled) = unsafe { power_saving_status(lparam) } {
                      if self.state.low_power_mode_enabled.replace(enabled) != enabled {
                          self.with_callback(
-@@ -1434,6 +1598,65 @@ impl WindowsPlatformInner {
+@@ -1434,6 +1616,65 @@ impl WindowsPlatformInner {
      }
  }
  
@@ -12943,7 +12978,7 @@ index 4cf4b6b..f962c64 100644
  unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
      let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref()? };
      if setting.PowerSetting != GUID_POWER_SAVING_STATUS || setting.DataLength != 4 {
-@@ -1464,6 +1687,11 @@ impl Drop for WindowsPlatform {
+@@ -1464,6 +1705,11 @@ impl Drop for WindowsPlatform {
              if let Some(notification) = self.power_saving_notification.borrow_mut().take() {
                  UnregisterPowerSettingNotification(notification).log_err();
              }
@@ -12955,7 +12990,7 @@ index 4cf4b6b..f962c64 100644
              DestroyWindow(self.handle)
                  .context("Destroying platform window")
                  .log_err();
-@@ -1705,6 +1933,45 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
+@@ -1705,6 +1951,45 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
      Ok(ui_settings.AutoHideScrollBars()?)
  }
  
@@ -13001,7 +13036,7 @@ index 4cf4b6b..f962c64 100644
  fn check_device_lost(device: &ID3D11Device) -> bool {
      let device_state = unsafe { device.GetDeviceRemovedReason() };
      match device_state {
-@@ -1784,22 +2051,31 @@ fn handle_gpu_device_lost(
+@@ -1784,22 +2069,31 @@ fn handle_gpu_device_lost(
          );
      }
  
@@ -13039,7 +13074,7 @@ index 4cf4b6b..f962c64 100644
                      WM_GPUI_FORCE_UPDATE_WINDOW,
                      Some(WPARAM(validation_number)),
                      None,
-@@ -1807,6 +2083,10 @@ fn handle_gpu_device_lost(
+@@ -1807,6 +2101,10 @@ fn handle_gpu_device_lost(
              }
          }
      }
@@ -13050,10 +13085,40 @@ index 4cf4b6b..f962c64 100644
      Ok(())
  }
  
-@@ -1921,6 +2201,17 @@ mod tests {
+@@ -1921,6 +2219,47 @@ mod tests {
  
      use crate::{read_from_clipboard, write_to_clipboard};
      use gpui::ClipboardItem;
++
++    #[test]
++    fn foreground_input_yields_to_posted_text_without_consuming_it() {
++        use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
++
++        // Own the queue. No window, keyboard layout or actual keystrokes involved.
++        std::thread::spawn(|| unsafe {
++            let mut msg = MSG::default();
++            assert!(!super::posted_key_waiting());
++            PostMessageW(None, WM_APP, WPARAM(0), LPARAM(0)).unwrap();
++            assert!(!super::posted_key_waiting());
++            for kind in [
++                WM_CHAR,
++                WM_DEADCHAR,
++                WM_SYSCHAR,
++                WM_SYSDEADCHAR,
++                WM_IME_COMPOSITION,
++            ] {
++                PostMessageW(None, kind, WPARAM(65), LPARAM(0)).unwrap();
++                assert!(super::posted_key_waiting());
++                assert!(PeekMessageW(&mut msg, None, kind, kind, PM_REMOVE).as_bool());
++                assert_eq!((msg.message, msg.wParam.0), (kind, 65));
++            }
++            assert!(!super::posted_key_waiting());
++            assert!(PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool());
++            assert_eq!(msg.message, WM_APP);
++        })
++        .join()
++        .unwrap();
++    }
 +
 +    #[test]
 +    fn device_recovery_backs_off_and_resets() {
