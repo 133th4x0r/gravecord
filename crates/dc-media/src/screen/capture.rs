@@ -1334,8 +1334,6 @@ impl Drop for Frame {
 
 /// `E_ACCESSDENIED`; Windows 11's "Screenshots and screen recording" privacy setting returns it.
 const ACCESS_DENIED: u32 = 0x8007_0005;
-/// Windows 11 blocks programmatic capture for applications the user has not allowed.
-const DENIED: &str = "Windows blocked screen capture for this app; allow it in Settings, Privacy & security, Screenshots and screen recording";
 /// How often a pending consent wait checks whether the share was cancelled.
 const CONSENT_POLL: Duration = Duration::from_millis(50);
 /// A consent prompt nobody answers must not hold a share forever.
@@ -4141,7 +4139,7 @@ fn create_item(source: SourceId) -> Result<GraphicsCaptureItem> {
                 .CreateForMonitor::<GraphicsCaptureItem>(HMONITOR(handle as usize as _))
                 .map_err(|e| {
                     if e.code().0 as u32 == ACCESS_DENIED {
-                        Error::unavailable(DENIED)
+                        Error::WindowsCaptureDenied
                     } else {
                         Error::unavailable("Selected display is no longer available")
                     }
@@ -4150,7 +4148,7 @@ fn create_item(source: SourceId) -> Result<GraphicsCaptureItem> {
                 .CreateForWindow::<GraphicsCaptureItem>(HWND(handle as usize as _))
                 .map_err(|e| {
                     if e.code().0 as u32 == ACCESS_DENIED {
-                        Error::unavailable(DENIED)
+                        Error::WindowsCaptureDenied
                     } else {
                         Error::unavailable(
                             "Selected window is no longer available or cannot be captured",
@@ -4885,7 +4883,7 @@ fn request_access(cancel: &AtomicBool, borderless: bool) -> Result<()> {
             if status == AppCapabilityAccessStatus::DeniedByUser
                 || status == AppCapabilityAccessStatus::DeniedBySystem =>
         {
-            return Err(Error::unavailable(DENIED));
+            return Err(Error::WindowsCaptureDenied);
         }
         _ => {}
     }
@@ -4916,7 +4914,7 @@ fn request_access(cancel: &AtomicBool, borderless: bool) -> Result<()> {
 
 fn refusal(error: &windows::core::Error) -> Error {
     if error.code().0 as u32 == ACCESS_DENIED {
-        Error::unavailable(DENIED)
+        Error::WindowsCaptureDenied
     } else {
         Error::unavailable(format!("Screen capture could not be started: {error}"))
     }
@@ -4939,6 +4937,15 @@ fn min_update_interval_100ns(fps: u32) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_denial_is_distinct_from_an_unavailable_source() {
+        use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
+        let denied = windows::core::Error::from_hresult(E_ACCESSDENIED);
+        let failed = windows::core::Error::from_hresult(E_FAIL);
+        assert!(matches!(refusal(&denied), Error::WindowsCaptureDenied));
+        assert!(matches!(refusal(&failed), Error::Unavailable(_)));
+    }
 
     #[test]
     fn a_window_capture_never_turns_cursor_capture_off() {

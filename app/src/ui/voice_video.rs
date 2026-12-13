@@ -3236,7 +3236,13 @@ impl Root {
                     self.video.ended_failed = true;
                 }
                 live.controls.stop();
-                if let Some(message) = share_error_message(live.last.role, live.last.status, reason)
+                if reason == EndReason::CaptureDenied
+                    && live.last.role == Role::Send
+                    && !matches!(live.last.status, StreamStatus::Ended(_))
+                {
+                    self.screen_capture_denied(cx);
+                } else if let Some(message) =
+                    share_error_message(live.last.role, live.last.status, reason)
                 {
                     self.put_critical_toast(message.to_owned(), cx);
                 }
@@ -3360,6 +3366,25 @@ mod tests {
                         assert!(!root.video.streams.contains_key(&key));
                         assert!(root.app_toast.is_none());
                     }
+                    let denied = || StreamEvent::Ended {
+                        reason: dc_voice::DisconnectReason::Failed(
+                            "Windows denied screen capture access",
+                        ),
+                    };
+                    root.video.streams.insert(key, test_stream(key, 11, Role::Send));
+                    root.on_stream_event(10, key, denied(), cx);
+                    assert!(root.voice_alert.is_none());
+                    root.on_stream_event(11, key, denied(), cx);
+                    assert!(!root.video.streams.contains_key(&key));
+                    assert!(matches!(root.voice_alert.take(), Some(crate::ui::voice_alerts::VoiceAlert::CaptureDenied)));
+                    assert!(root.app_toast.is_none());
+                    root.on_stream_event(11, key, denied(), cx);
+                    assert!(root.voice_alert.is_none());
+                    root.video.streams.insert(key, test_stream(key, 12, Role::Send));
+                    root.voice_alert = Some(crate::ui::voice_alerts::VoiceAlert::ChannelFull);
+                    root.on_stream_event(12, key, denied(), cx);
+                    assert!(matches!(root.voice_alert.take(), Some(crate::ui::voice_alerts::VoiceAlert::ChannelFull)));
+                    assert!(root.app_toast.take().unwrap().critical);
                     for (reason, title) in [
                         ("unauthorized", Some("uQn9B8")),
                         ("safety_guild_rate_limited", Some("kJwpBW")),

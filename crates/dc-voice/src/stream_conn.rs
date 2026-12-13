@@ -57,6 +57,16 @@ use zeroize::Zeroizing;
 
 const SCREEN_CAPTURE_ENDED: &str = "Screen capture ended";
 const SCREEN_CAPTURE_FAILED: &str = "Screen capture could not start";
+pub(crate) const SCREEN_CAPTURE_DENIED: &str = "Windows denied screen capture access";
+
+fn capture_start_error(error: &dc_media::Error) -> &'static str {
+    if matches!(error, dc_media::Error::WindowsCaptureDenied) {
+        SCREEN_CAPTURE_DENIED
+    } else {
+        SCREEN_CAPTURE_FAILED
+    }
+}
+
 const NO_SOURCE: &str = "A stream sender needs a source";
 const PACER_STOPPED: &str = "Pacer clock stopped";
 const MEDIA_CLOCK_STOPPED: &str = "Media clock stopped";
@@ -72,6 +82,7 @@ pub fn ended_locally(reason: &DisconnectReason) -> bool {
         DisconnectReason::Failed(text) => [
             SCREEN_CAPTURE_ENDED,
             SCREEN_CAPTURE_FAILED,
+            SCREEN_CAPTURE_DENIED,
             NO_SOURCE,
             PACER_STOPPED,
             MEDIA_CLOCK_STOPPED,
@@ -584,7 +595,7 @@ fn start_capture(
                         fps = settings.fps,
                         "stream capture could not start"
                     );
-                    SCREEN_CAPTURE_FAILED
+                    capture_start_error(&error)
                 })
         }
         StreamSource::Synthetic {
@@ -3046,6 +3057,19 @@ mod tests {
             }
         }
         assert_eq!(clock.take_tally(), (0, 100));
+    }
+
+    #[test]
+    fn windows_permission_errors_survive_the_capture_task_boundary() {
+        assert_eq!(
+            capture_start_error(&dc_media::Error::WindowsCaptureDenied),
+            SCREEN_CAPTURE_DENIED
+        );
+        let unavailable = dc_media::Error::Unavailable("source unavailable".into());
+        assert_eq!(capture_start_error(&unavailable), SCREEN_CAPTURE_FAILED);
+        assert!(ended_locally(&DisconnectReason::Failed(
+            SCREEN_CAPTURE_DENIED
+        )));
     }
 
     #[test]
