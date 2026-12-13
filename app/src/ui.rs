@@ -706,6 +706,21 @@ pub(crate) fn theme_layout() -> Option<dc_themes::ThemeLayout> {
     crate::themes::active_layout(theme())
 }
 
+/// The highlight is inset by the small radius and half that at the left
+/// edge. Without a theme override it spans the original message row.
+fn message_edge(tint: gpui::Rgba, thickness: Option<f32>) -> gpui::Div {
+    let edge = div().absolute().bg(tint);
+    if let Some(width) = thickness {
+        edge.left(px(4.))
+            .top(px(8.))
+            .bottom(px(8.))
+            .w(px(width))
+            .rounded(px(width))
+    } else {
+        edge.left_0().top_0().bottom_0().w(px(2.))
+    }
+}
+
 /// One panel of a floating-panel theme around `content`: the theme's fill and corner radius, its border drawn over
 /// the edge so the content keeps its size.
 pub(crate) fn theme_panel(layout: dc_themes::ThemeLayout, content: impl IntoElement) -> gpui::Div {
@@ -9373,6 +9388,10 @@ impl Root {
     }
 
     fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use dc_themes::layout::TitlePosition;
+        let layout = theme_layout().unwrap_or_default();
+        let left = layout.shell.title_position == TitlePosition::Left;
+        let subtle = layout.shell.subtle_title;
         let title = match (self.current_guild(), self.channel) {
             _ if self.in_favorites() => dc_intl::tr("Favorites").to_owned(),
             // The title bar of /message-requests carries no title (golden message-requests/requests-empty), with a
@@ -9428,53 +9447,68 @@ impl Root {
             .h(px(32.))
             .w_full()
             .window_control_area(WindowControlArea::Drag)
-            .child(self.history_button(true, cx))
-            .child(self.history_button(false, cx))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        // `title_LnjVAX`: `display: inline-flex; gap: 8px; max-width: 50vw`, the title in a
-                        // `lineClamp: 1` text (`lineClamp1_MMUIw6`: one line, an ellipsis).
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .min_w(px(0.))
-                            .max_w(gpui::relative(0.5))
-                            .child(if let Some(guild_icon) = guild_icon {
-                                guild_icon
-                            } else if in_dm {
-                                icon("title_direct_messages", 18., "--text-default")
-                                    .into_any_element()
-                            } else if self.discover_active() {
-                                icon("discover", 18., "--text-default").into_any_element()
-                            } else if self.nitro_open {
-                                icon("home_nitro", 16., "--text-default").into_any_element()
-                            } else if self.quests_active() {
-                                icon("home_quests", 18., "--text-default").into_any_element()
-                            } else if self.shop_active() {
-                                icon("home_shop", 18., "--text-default").into_any_element()
-                            } else if self.message_requests_active() || self.library_active() {
-                                div().into_any_element()
-                            } else {
-                                icon("home_friends", 16., "--text-default").into_any_element()
-                            })
-                            .child(
-                                div()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--text-default"))
-                                    .child(title),
-                            ),
-                    ),
+            .when(!left, |bar| {
+                bar.child(self.history_button(true, cx))
+                    .child(self.history_button(false, cx))
+            })
+            .children(
+                (layout.shell.title_position != TitlePosition::Hidden).then(|| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .when(left, |title| title.pl(px(layout.gap)))
+                        .when(!left, |title| title.justify_center())
+                        .child(
+                            // `title_LnjVAX`: `display: inline-flex; gap: 8px; max-width: 50vw`, the title in a
+                            // `lineClamp: 1` text (`lineClamp1_MMUIw6`: one line, an ellipsis).
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(if left { 4. } else { 8. }))
+                                .min_w(px(0.))
+                                .max_w(gpui::relative(0.5))
+                                .children((!subtle).then(|| {
+                                    if let Some(guild_icon) = guild_icon {
+                                        guild_icon
+                                    } else if in_dm {
+                                        icon("title_direct_messages", 18., "--text-default")
+                                            .into_any_element()
+                                    } else if self.discover_active() {
+                                        icon("discover", 18., "--text-default").into_any_element()
+                                    } else if self.nitro_open {
+                                        icon("home_nitro", 16., "--text-default").into_any_element()
+                                    } else if self.quests_active() {
+                                        icon("home_quests", 18., "--text-default")
+                                            .into_any_element()
+                                    } else if self.shop_active() {
+                                        icon("home_shop", 18., "--text-default").into_any_element()
+                                    } else if self.message_requests_active()
+                                        || self.library_active()
+                                    {
+                                        div().into_any_element()
+                                    } else {
+                                        icon("home_friends", 16., "--text-default")
+                                            .into_any_element()
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .line_height(px(if subtle { 12.6 } else { 18. }))
+                                        .font_weight(FontWeight(if subtle { 700. } else { 500. }))
+                                        .text_color(color(if subtle {
+                                            "--text-muted"
+                                        } else {
+                                            "--text-default"
+                                        }))
+                                        .child(title),
+                                ),
+                        )
+                }),
             )
             .child(self.titlebar_actions(false, cx))
     }
@@ -15573,29 +15607,36 @@ impl Root {
                 self.dm_welcome(cx)
             }
             .unwrap_or_else(|| div().into_any_element()),
-            Row::Divider(date) => div()
-                .pt(px(24.))
-                .pl(px(16.))
-                .pr(px(30.))
-                .child(
-                    div()
-                        .h(px(1.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(color("--background-mod-subtle"))
-                        .child(
-                            div()
-                                .px(px(4.))
-                                .bg(color("--background-base-lower"))
-                                .text_size(px(12.))
-                                .line_height(px(13.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--text-muted"))
-                                .child(date.clone()),
-                        ),
-                )
-                .into_any_element(),
+            Row::Divider(date) => {
+                let width = theme_layout()
+                    .and_then(|layout| layout.shell.divider_thickness)
+                    .unwrap_or(1.);
+                // Keep the existing row height when widening the date separator.
+                div()
+                    .pt(px(25. - width))
+                    .pl(px(16.))
+                    .pr(px(30.))
+                    .child(
+                        div()
+                            .h(px(width))
+                            .when(width > 1., |line| line.rounded(px(width)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(color("--background-mod-subtle"))
+                            .child(
+                                div()
+                                    .px(px(4.))
+                                    .bg(color("--background-base-lower"))
+                                    .text_size(px(12.))
+                                    .line_height(px(13.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-muted"))
+                                    .child(date.clone()),
+                            ),
+                    )
+                    .into_any_element()
+            }
             Row::Message { index, head } => {
                 let channel = self.channel.unwrap_or_default();
                 let Some(message) = self
@@ -15732,13 +15773,10 @@ impl Root {
                     })
                     .when(selected, |this| this.bg(over))
                     .children(bar.map(|token| {
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(px(2.))
-                            .bg(color(token))
+                        message_edge(
+                            color(token),
+                            theme_layout().and_then(|layout| layout.shell.divider_thickness),
+                        )
                     }))
                     .pl(px(72.))
                     .pr(px(24.))

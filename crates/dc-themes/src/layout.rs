@@ -105,6 +105,11 @@ pub struct ThemeShell {
     /// Move the trailing window buttons into a chat header where it fits.
     pub chat_header_bar: bool,
     pub top_gap: Option<f32>,
+    pub title_position: TitlePosition,
+    pub subtle_title: bool,
+    /// Only floating panels that explicitly specify a width restyle the
+    /// unread divider, mention bars and jump highlights.
+    pub divider_thickness: Option<f32>,
     pub control_size: Option<f32>,
     pub control_colors: [Option<u32>; 3],
     pub home_icon: HomeIcon,
@@ -113,6 +118,14 @@ pub struct ThemeShell {
     pub home_selected: Option<u32>,
     pub input_height: Option<f32>,
     pub separate_input: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitlePosition {
+    #[default]
+    Center,
+    Left,
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,6 +163,13 @@ impl ThemeShell {
         Self {
             chat_header_bar: get("--top-bar-button-position") == "titlebar",
             top_gap: length("--top-bar-height", 8., 48.),
+            title_position: match get("--top-bar-title-position") {
+                "left" => TitlePosition::Left,
+                "hide" => TitlePosition::Hidden,
+                _ => TitlePosition::Center,
+            },
+            subtle_title: get("--subtle-top-bar-title") == "on",
+            divider_thickness: length("--divider-thickness", 1., 8.),
             control_size: controls
                 .then(|| length("--window-control-size", 10., 20.).unwrap_or(14.)),
             control_colors: ["--idle", "--online", "--dnd"].map(|key| parse_color(get(key))),

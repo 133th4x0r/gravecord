@@ -1658,6 +1658,46 @@ body {
     }
 
     #[test]
+    fn panel_title_and_divider_options_use_resolved_values_and_safe_defaults() {
+        use crate::layout::TitlePosition;
+
+        let options = r#"
+            body {
+                --location: left;
+                --top-bar-button-position: off;
+                --top-bar-title-position: var(--location);
+                --subtle-top-bar-title: on;
+                --divider-thickness: calc(var(--gap) - 6px);
+            }
+        "#;
+        let shell = |css: &str| {
+            compile_stylesheets(&[PANELS_CSS, options, css], Theme::Darker)
+                .layout
+                .unwrap()
+                .shell
+        };
+        let left = shell("");
+        assert!(!left.chat_header_bar);
+        assert_eq!(left.title_position, TitlePosition::Left);
+        assert!(left.subtle_title);
+        assert_eq!(left.divider_thickness, Some(4.));
+        let hidden = shell("body { --top-bar-title-position: hide; --divider-thickness: 100px; }");
+        assert_eq!(hidden.title_position, TitlePosition::Hidden);
+        assert_eq!(hidden.divider_thickness, Some(8.));
+        let reset = shell(
+            "body { --top-bar-title-position: off; --subtle-top-bar-title: off; --divider-thickness: 50%; }",
+        );
+        assert_eq!(reset.title_position, TitlePosition::Center);
+        assert!(!reset.subtle_title);
+        assert_eq!(reset.divider_thickness, None);
+        assert!(
+            compile_stylesheets(&[options], Theme::Darker)
+                .layout
+                .is_none()
+        );
+    }
+
+    #[test]
     fn panel_options_follow_the_cascade_and_ignore_unknown_masks() {
         let options = r#"
             body {

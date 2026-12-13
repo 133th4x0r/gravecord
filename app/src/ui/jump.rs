@@ -1001,6 +1001,7 @@ impl Root {
         edge.a *= overlay;
         let mut brand = color("--text-brand");
         brand.a *= overlay;
+        let thickness = super::theme_layout().and_then(|layout| layout.shell.divider_thickness);
         vec![
             div()
                 .absolute()
@@ -1012,9 +1013,11 @@ impl Root {
                 .absolute()
                 .inset_0()
                 .rounded_r(px(4.))
-                .border_l(px(2.))
-                .border_color(brand)
+                .when(thickness.is_none(), |bar| {
+                    bar.border_l(px(2.)).border_color(brand)
+                })
                 .bg(edge)
+                .children(thickness.map(|width| super::message_edge(brand, Some(width))))
                 .into_any_element(),
         ]
     }

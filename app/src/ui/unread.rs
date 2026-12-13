@@ -231,22 +231,28 @@ impl Root {
     /// from the right, 8px into the gap above the group, with the NEW pill at its end.
     pub(super) fn new_divider(&self) -> AnyElement {
         let red = color("--background-feedback-notification");
+        let width = super::theme_layout()
+            .and_then(|layout| layout.shell.divider_thickness)
+            .unwrap_or(1.);
+        // Keep the centre of the 13px NEW pill at the original row position.
+        let center = (width - 1.) * 0.5;
         div()
             .relative()
             .h(px(0.))
             .child(
                 div()
                     .absolute()
-                    .top(px(8.))
+                    .top(px(8. - center))
                     .left(px(16.))
                     .right(px(14.))
-                    .h(px(1.))
+                    .h(px(width))
+                    .when(width > 1., |line| line.rounded(px(width)))
                     .bg(red)
                     .child(
                         div()
                             .absolute()
                             .right(px(0.))
-                            .top(px(-6.))
+                            .top(px(-6. + center))
                             .h(px(13.))
                             .flex()
                             .child(
