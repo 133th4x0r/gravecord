@@ -27,7 +27,7 @@ pub(super) const ANIMATION_PREFIX: &str = "nameplate-animation:";
 /// until one leaves the screen. Sized so HiDPI and multi-plate `AlwaysAnimate` views stay resident instead of
 /// self-evicting into `over_budget`.
 const CLIP_BUDGET: usize = 24 * 1024 * 1024;
-/// Maximum total bytes of composed animated `RenderImage` frames kept resident across playing plates.
+/// Bound the size of the GPU tiles even when they no longer have a CPU copy.
 const COMPOSED_BUDGET: usize = 8 * 1024 * 1024;
 
 /// The user slot ID reserved for the bottom-left account panel nameplate so its animation and
@@ -83,6 +83,10 @@ pub(super) struct Cache {
     deadline: Option<Instant>,
     generation: u64,
     retired_frames: u64,
+    #[cfg(feature = "capture")]
+    refilled: u64,
+    #[cfg(feature = "capture")]
+    unrecovered: u64,
     /// The users whose plate was painted on screen since the last `prepare`.
     seen: HashSet<Id>,
     /// Those of the frame before: the plates on screen, which alone may play (a row out of view, or in a member
@@ -120,6 +124,10 @@ impl Default for Cache {
             deadline: None,
             generation: 0,
             retired_frames: 0,
+            #[cfg(feature = "capture")]
+            refilled: 0,
+            #[cfg(feature = "capture")]
+            unrecovered: 0,
             seen: HashSet::new(),
             visible: HashSet::new(),
             over_budget: HashSet::new(),
@@ -425,6 +433,75 @@ impl Cache {
         (!views.is_empty()).then_some(views)
     }
 
+    /// A plate is composed at its physical size. Keep the tile id and the
+    /// source frame that produced it, without pinning a second copy of the
+    /// whole tinted row in system memory for each position in the loop.
+    fn paint_frame(
+        &mut self,
+        user: Id,
+        image: Arc<RenderImage>,
+        mut paint: impl FnMut(Arc<RenderImage>) -> bool,
+    ) {
+        if !image.is_transient() {
+            paint(image);
+            return;
+        }
+        if image.has_pixels() {
+            if paint(image.clone())
+                && let Some(plate) = self.composed.get_mut(&user)
+                && let Some(index) = plate.painted
+                && let Some(cached) = plate.frames.get_mut(&index)
+                && Arc::ptr_eq(cached, &image)
+            {
+                *cached = Arc::new(image.without_pixels());
+            }
+        } else if !paint(image.clone()) {
+            // The atlas was reset or another window is drawing this frame.
+            // Complete the upload in this paint so the row never goes blank.
+            let restored = self
+                .refill_frame(user, &image)
+                .is_some_and(|full| paint(Arc::new(full)));
+            #[cfg(feature = "capture")]
+            if restored {
+                self.refilled += 1;
+            } else {
+                self.unrecovered += 1;
+            }
+            #[cfg(not(feature = "capture"))]
+            let _ = restored;
+        }
+    }
+
+    fn refill_frame(&self, user: Id, image: &RenderImage) -> Option<RenderImage> {
+        let (sku, index, source) = self.frozen.get(&user)?;
+        let spec = if let Some(plate) = self.composed.get(&user)
+            && plate.sku == *sku
+            && plate.painted == Some(*index)
+            && plate
+                .frames
+                .get(index)
+                .is_some_and(|held| held.id == image.id)
+        {
+            plate.spec
+        } else {
+            // Suspending a covered window moves its last painted tile here.
+            let last = self.frames.get(&user)?;
+            if last.sku != *sku || last.index != Some(*index) || last.image.id != image.id {
+                return None;
+            }
+            last.spec
+        };
+        let pixels = source.pixels()?;
+        let scaled;
+        let picture = if source.height() == spec.height {
+            pixels.as_ref()
+        } else {
+            scaled = scale_to_height(&pixels, spec.height);
+            &scaled
+        };
+        image.with_pixels_from(plate_image(picture, spec))
+    }
+
     fn frame(&mut self, user: Id, sku: Id, encoded: &[u8], spec: Spec) -> Option<Frame> {
         self.frame_at(user, sku, encoded, spec, Instant::now())
     }
@@ -516,15 +593,12 @@ impl Cache {
                 .as_ref()
                 .map(|source| Cow::Owned(scale_to_height(source, spec.height)))?
         };
-        let mut buffer = compose_scaled(&picture, spec);
-        for pixel in buffer.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        let frame_bytes = buffer.as_raw().len();
-        let frame = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+        let rendered = plate_image(&picture, spec);
+        let frame_bytes = crate::mem_size::render_bytes(&rendered);
         if let Some(idx) = composed_index
             && self.composed_bytes() + frame_bytes <= COMPOSED_BUDGET
         {
+            let frame = Arc::new(rendered.transient());
             let retired = self.frames.remove(&user).map(|old| old.image);
             self.retired_frames += u64::from(retired.is_some());
             let plate = self.composed.entry(user).or_insert_with(|| ComposedPlate {
@@ -544,6 +618,7 @@ impl Cache {
                 newly_seen,
             });
         }
+        let frame = Arc::new(rendered);
         // Replace the previous geometry/state for this user instead of accumulating every hover frame.
         if let Some(plate) = self.composed.get_mut(&user) {
             plate.painted = None;
@@ -647,6 +722,14 @@ fn scale_to_height(source: &RgbaImage, height: u32) -> RgbaImage {
 #[cfg(test)]
 fn compose(source: &RgbaImage, spec: Spec) -> RgbaImage {
     compose_scaled(&scale_to_height(source, spec.height), spec)
+}
+
+fn plate_image(picture: &RgbaImage, spec: Spec) -> RenderImage {
+    let mut buffer = compose_scaled(picture, spec);
+    for pixel in buffer.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    RenderImage::new(vec![image::Frame::new(buffer)])
 }
 
 /// The plate from a picture already at the plate's height: placed at the right, masked and over its tint.
@@ -1039,6 +1122,35 @@ impl Root {
         }
     }
 
+    /// Rehearse atlas loss on an inert capture window without restarting
+    /// the graphics device or touching the source animation.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_nameplate_atlas(&self, evict: bool, cx: &mut Context<Self>) -> String {
+        let cache = self.nameplates.borrow();
+        let mut uploaded = 0;
+        for image in cache
+            .composed
+            .values()
+            .flat_map(|p| p.frames.values())
+            .chain(cache.frames.values().map(|f| &f.image))
+            .filter(|image| !image.has_pixels())
+        {
+            if evict {
+                cx.drop_image(image.clone(), None);
+            }
+            uploaded += 1;
+        }
+        if evict {
+            cx.notify();
+        }
+        format!(
+            "uploaded={uploaded} budget={} refilled={} missed={}",
+            cache.composed_bytes(),
+            cache.refilled,
+            cache.unrecovered
+        )
+    }
+
     #[cfg(feature = "capture")]
     pub(super) fn nameplate_status(&self) -> String {
         let cache = self.nameplates.borrow();
@@ -1223,14 +1335,18 @@ impl Root {
                                 if frame.newly_seen {
                                     super::regions::notify_root_next_frame(window);
                                 }
-                                let _ = window.paint_image(
-                                    bounds,
-                                    bounds,
-                                    corners,
-                                    frame.image,
-                                    0,
-                                    false,
-                                );
+                                cache
+                                    .borrow_mut()
+                                    .paint_frame(cache_id, frame.image, |image| {
+                                        // A transient image has only its native-size tile. GPUI
+                                        // records a stand-in synchronously when that tile is
+                                        // missing, even if there is no substitute to draw.
+                                        let before = gpui::image_stand_ins();
+                                        window
+                                            .paint_image(bounds, bounds, corners, image, 0, false)
+                                            .is_ok()
+                                            && gpui::image_stand_ins() == before
+                                    });
                             }
                         },
                     )
@@ -1252,11 +1368,11 @@ impl Cache {
             size.add(1, image.as_raw().len());
         }
         for frame in self.frames.values() {
-            size.add(1, crate::mem_size::render_bytes(&frame.image));
+            size.add(1, frame.image.as_bytes(0).map_or(0, <[u8]>::len));
         }
         for plate in self.composed.values() {
             for image in plate.frames.values() {
-                size.add(1, crate::mem_size::render_bytes(image));
+                size.add(1, image.as_bytes(0).map_or(0, <[u8]>::len));
             }
         }
         for bytes in self.encoded.values() {
@@ -1612,6 +1728,91 @@ mod tests {
             selected: true,
             placement: Placement::Channel,
         }
+    }
+
+    #[test]
+    fn an_uploaded_loop_keeps_its_atlas_budget_and_refills_the_exact_tile_on_loss() {
+        let spec = channel_spec();
+        check_tile_recovery(spec, spec.height);
+        // An unscaled clip can serve several heights. A clip pre-scaled
+        // for another height would be invalidated by the next prepare.
+        check_tile_recovery(
+            Spec {
+                width: 48,
+                height: 24,
+                ..spec
+            },
+            0,
+        );
+    }
+
+    fn check_tile_recovery(spec: Spec, decoded_height: u32) {
+        use std::time::Duration;
+        let start = Instant::now();
+        let mut cache = Cache::with_epoch(start);
+        let bytes = Arc::new(animated_gif());
+        cache.encoded.insert(10, bytes.clone());
+        cache.finish_decode(10, &bytes, decoded_height);
+        let active = [(1, 10, true)];
+        let mut originals = Vec::new();
+        let frame_size = spec.width as usize * spec.height as usize * 4;
+        for ms in [0, 80, 160] {
+            let at = start + Duration::from_millis(ms);
+            cache.seen.insert(1);
+            let work = cache.prepare_at(&active, &[(1, 10)], &HashSet::new(), at);
+            cache.deadline = work.deadline;
+            let frame = cache.frame_at(1, 10, &[], spec, at).unwrap().image;
+            let before = cache.perf_size().bytes;
+            assert!(frame.has_pixels() && frame.is_transient());
+            cache.paint_frame(1, frame.clone(), |_| false);
+            assert_eq!(
+                cache.perf_size().bytes,
+                before,
+                "a failed upload keeps its pixels"
+            );
+            cache.paint_frame(1, frame.clone(), |_| true);
+            assert_eq!(cache.perf_size().bytes + frame_size, before);
+            originals.push(frame);
+            assert_eq!(cache.composed_bytes(), frame_size * originals.len());
+        }
+        for (index, ms) in [240, 320, 400].into_iter().enumerate() {
+            let at = start + Duration::from_millis(ms);
+            cache.seen.insert(1);
+            let work = cache.prepare_at(&active, &[(1, 10)], &HashSet::new(), at);
+            cache.deadline = work.deadline;
+            let frame = cache.frame_at(1, 10, &[], spec, at).unwrap().image;
+            assert!(!frame.has_pixels());
+            assert_eq!(frame.id, originals[index].id);
+            let mut calls = 0;
+            cache.paint_frame(1, frame.clone(), |tile| {
+                calls += 1;
+                assert!(!tile.has_pixels());
+                true
+            });
+            assert_eq!(calls, 1);
+            let mut restored = false;
+            cache.paint_frame(1, frame, |tile| {
+                assert_eq!(tile.id, originals[index].id);
+                if !tile.has_pixels() {
+                    return false;
+                }
+                assert_eq!(tile.as_bytes(0), originals[index].as_bytes(0));
+                restored = true;
+                true
+            });
+            assert!(restored);
+        }
+        let late = start + Duration::from_secs(36);
+        let retired = cache.suspend_if_idle(late);
+        assert_eq!(retired.len(), 2);
+        assert_eq!(cache.composed_bytes(), 0);
+        assert!(cache.refill_frame(1, &retired[0]).is_none());
+        let last = &cache.frames[&1].image;
+        assert!(!last.has_pixels());
+        let restored = cache.refill_frame(1, last).unwrap();
+        assert_eq!(restored.id, originals[2].id);
+        assert_eq!(restored.as_bytes(0), originals[2].as_bytes(0));
+        assert!(cache.refill_frame(2, last).is_none());
     }
 
     #[test]

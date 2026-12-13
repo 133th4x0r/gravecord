@@ -2679,6 +2679,25 @@ pub async fn run(
                 };
                 let _ = writeln!(output, "{line}");
             }
+            // Snapshot only the current scene. The normal capture path forces a
+            // draw first, which can obscure a stalled animation or stale tile.
+            ["perf", "scene", path] => {
+                let path = PathBuf::from(path);
+                let result = cx.update(|cx| {
+                    window.update(cx, |_, window, _| {
+                        let image = window.render_to_image()?;
+                        crate::save_frame(&image, &path)
+                    })
+                });
+                match result {
+                    Ok(Ok(())) => {
+                        let _ = writeln!(output, "presented: {}", path.display());
+                    }
+                    Ok(Err(error)) | Err(error) => {
+                        let _ = writeln!(output, "scene read failed: {error}");
+                    }
+                }
+            }
             // `shot <png>`: the main window as it is now, so one run can keep several frames (one sign-in for many
             // checks).
             ["shot", path] => {
@@ -2936,6 +2955,13 @@ pub async fn run(
                     crate::perf::watch_end()
                 );
             }
+            // Inert mode also serves the UI crawler, which records each line
+            // that was painted. Long replays can discard that trace between
+            // actions without enabling input or clearing any application cache.
+            ["perf", "clear-crawl-text"] => {
+                gpui::inert_text_clear();
+                let _ = writeln!(output, "perf cleared crawler text");
+            }
             ["perf", "sample", label @ ..] => {
                 let renders = crate::perf::RENDERS.load(std::sync::atomic::Ordering::Relaxed);
                 let (working, private, private_peak) = crate::perf::memory();
@@ -2954,6 +2980,12 @@ pub async fn run(
             }
             // `perf release <reason>`: what the window leaving sight or memory pressure releases
             // (`ui::memory_release`), as if that had happened.
+            ["perf", "nameplate-atlas", mode @ ("evict" | "stats")] => {
+                let result = root.update(cx, |root, cx| {
+                    root.script_nameplate_atlas(*mode == "evict", cx)
+                });
+                let _ = writeln!(output, "nameplate atlas {mode}: {result}");
+            }
             ["perf", "release", reason] => {
                 let reason = match *reason {
                     "unfocused" => Some(crate::ui::memory_release::Reason::Unfocused),
