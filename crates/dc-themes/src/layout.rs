@@ -29,6 +29,8 @@ pub(crate) enum Panel {
     ChatHeader,
     /// `.chatContent_z_gUBg`: the messages and the composer.
     ChatContent,
+    /// `.messagesWrapper_8AE1Qq`: the message list when the input is a separate panel.
+    Messages,
     /// `.container_86es0b`: the member list.
     Members,
 }
@@ -42,6 +44,7 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "page_pog62O" => Panel::Page,
         "subtitleContainer_z_gUBg" => Panel::ChatHeader,
         "chatContent_z_gUBg" => Panel::ChatContent,
+        "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" => Panel::Members,
         _ => return None,
     })
@@ -95,6 +98,71 @@ pub(crate) fn expand_box_shorthand(name: &str, value: &str) -> Vec<(String, Stri
     }
 }
 
+/// Overrides for native controls in floating-panel themes. A missing variable
+/// leaves the corresponding control in its standard layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeShell {
+    /// Move the trailing window buttons into a chat header where it fits.
+    pub chat_header_bar: bool,
+    pub top_gap: Option<f32>,
+    pub control_size: Option<f32>,
+    pub control_colors: [Option<u32>; 3],
+    pub home_icon: HomeIcon,
+    pub home_size: Option<f32>,
+    pub home_color: Option<u32>,
+    pub home_selected: Option<u32>,
+    pub input_height: Option<f32>,
+    pub separate_input: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HomeIcon {
+    #[default]
+    Standard,
+    Hidden,
+    Moon,
+}
+
+impl ThemeShell {
+    pub(crate) fn from_vars(vars: &HashMap<String, String>) -> Self {
+        let get = |key: &str| vars.get(key).map_or("", |s| s.trim());
+        let length =
+            |key: &str, min: f32, max: f32| eval_length(get(key)).map(|n| n.clamp(min, max));
+        let moon = get("--dms-icon-svg-url")
+            .strip_prefix("url(")
+            .and_then(|url| url.strip_suffix(')'))
+            .map(|url| url.trim().trim_matches(['\'', '"']))
+            .is_some_and(|url| url.rsplit('/').next() == Some("Font_Awesome_5_solid_moon.svg"));
+        // No CSS file can make the rail fetch an arbitrary external SVG. The
+        // default crescent has a bundled icon. Unknown masks retain Home.
+        let home_icon = match get("--custom-dms-icon") {
+            "custom" if moon => HomeIcon::Moon,
+            "hide" => HomeIcon::Hidden,
+            _ => HomeIcon::Standard,
+        };
+        let home_size = get("--dms-icon-svg-size")
+            .strip_suffix('%')
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|size| size.is_finite())
+            .map(|size| (26. * size / 100.).clamp(8., 36.))
+            .or_else(|| length("--dms-icon-svg-size", 8., 36.));
+        let controls = get("--custom-window-controls") == "on";
+        Self {
+            chat_header_bar: get("--top-bar-button-position") == "titlebar",
+            top_gap: length("--top-bar-height", 8., 48.),
+            control_size: controls
+                .then(|| length("--window-control-size", 10., 20.).unwrap_or(14.)),
+            control_colors: ["--idle", "--online", "--dnd"].map(|key| parse_color(get(key))),
+            home_icon,
+            home_size,
+            home_color: parse_color(get("--dms-icon-color-before")),
+            home_selected: parse_color(get("--dms-icon-color-after")),
+            input_height: length("--chatbar-height", 36., 80.),
+            separate_input: get("--custom-chatbar") == "separated",
+        }
+    }
+}
+
 /// Floating-panel geometry for the main window, present when a theme puts space between the panels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ThemeLayout {
@@ -111,6 +179,7 @@ pub struct ThemeLayout {
     /// The server list runs the full height and the user panel sits under the channel list only (Midnight's
     /// `--small-user-panel: on`, which drops the server list's bottom margin to 0).
     pub rail_full_height: bool,
+    pub shell: ThemeShell,
 }
 
 /// One length (`12px`, `0`, `calc(0 + 12px)`), already free of `var()`. Percentages and unknown units are `None`.
@@ -126,7 +195,10 @@ pub(crate) fn eval_length(value: &str) -> Option<f32> {
 }
 
 /// Reads the layout out of each panel's cascaded, `var()`-expanded properties.
-pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<ThemeLayout> {
+pub(crate) fn derive_layout(
+    props: &HashMap<(Panel, String), String>,
+    shell: ThemeShell,
+) -> Option<ThemeLayout> {
     let get = |panel: Panel, prop: &str| props.get(&(panel, prop.to_owned())).map(String::as_str);
     let len = |panel: Panel, prop: &str| get(panel, prop).and_then(eval_length);
 
@@ -140,13 +212,19 @@ pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<
     .flatten()
     .find(|g| *g > 0.)?;
 
-    const BORDERED: [Panel; 4] = [
-        Panel::ChatContent,
+    // In separated mode the outer chat box deliberately resets its border
+    // and radius to zero. The message list now carries the panel style.
+    let bordered = [
+        if shell.separate_input {
+            Panel::Messages
+        } else {
+            Panel::ChatContent
+        },
         Panel::SidebarList,
         Panel::Guilds,
         Panel::Members,
     ];
-    let radius = BORDERED
+    let radius = bordered
         .iter()
         .find_map(|p| {
             get(*p, "border-radius")
@@ -158,7 +236,7 @@ pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<
 
     let mut border_width = None;
     let mut border_color = None;
-    for panel in BORDERED {
+    for panel in bordered {
         if let Some(border) = get(panel, "border") {
             let (w, c) = parse_border_shorthand(border);
             border_width = border_width.or(w);
@@ -171,7 +249,7 @@ pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<
         }
     }
 
-    let background = BORDERED
+    let background = bordered
         .iter()
         .find_map(|p| get(*p, "background-color").and_then(parse_color));
 
@@ -182,6 +260,7 @@ pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<
         border_color,
         background,
         rail_full_height: len(Panel::Guilds, "margin-bottom") == Some(0.),
+        shell,
     })
 }
 
@@ -328,29 +407,38 @@ mod tests {
 
     #[test]
     fn no_gap_means_no_layout() {
-        assert_eq!(derive_layout(&HashMap::new()), None);
+        assert_eq!(derive_layout(&HashMap::new(), ThemeShell::default()), None);
         assert_eq!(
-            derive_layout(&props(&[
-                (Panel::Guilds, "margin-right", "0"),
-                (Panel::ChatContent, "border-radius", "8px"),
-            ])),
+            derive_layout(
+                &props(&[
+                    (Panel::Guilds, "margin-right", "0"),
+                    (Panel::ChatContent, "border-radius", "8px"),
+                ]),
+                ThemeShell::default()
+            ),
             None
         );
         assert_eq!(
-            derive_layout(&props(&[(Panel::Guilds, "margin-right", "10%")])),
+            derive_layout(
+                &props(&[(Panel::Guilds, "margin-right", "10%")]),
+                ThemeShell::default()
+            ),
             None
         );
     }
 
     #[test]
     fn floating_panels_are_read_from_panel_rules() {
-        let layout = derive_layout(&props(&[
-            (Panel::Guilds, "margin-right", "8px"),
-            (Panel::Guilds, "margin-bottom", "0"),
-            (Panel::ChatContent, "border-radius", "10px 10px 0 0"),
-            (Panel::SidebarList, "border", "1px solid #ffffff"),
-            (Panel::Members, "background-color", "#000000"),
-        ]))
+        let layout = derive_layout(
+            &props(&[
+                (Panel::Guilds, "margin-right", "8px"),
+                (Panel::Guilds, "margin-bottom", "0"),
+                (Panel::ChatContent, "border-radius", "10px 10px 0 0"),
+                (Panel::SidebarList, "border", "1px solid #ffffff"),
+                (Panel::Members, "background-color", "#000000"),
+            ]),
+            ThemeShell::default(),
+        )
         .expect("a gap makes a layout");
         assert_eq!(
             layout,
@@ -361,13 +449,17 @@ mod tests {
                 border_color: Some(0xffffffff),
                 background: Some(0x000000ff),
                 rail_full_height: true,
+                shell: ThemeShell::default(),
             }
         );
 
-        let none = derive_layout(&props(&[
-            (Panel::Page, "padding-right", "6px"),
-            (Panel::ChatContent, "border", "none"),
-        ]))
+        let none = derive_layout(
+            &props(&[
+                (Panel::Page, "padding-right", "6px"),
+                (Panel::ChatContent, "border", "none"),
+            ]),
+            ThemeShell::default(),
+        )
         .expect("a gap makes a layout");
         assert_eq!(none.gap, 6.);
         assert_eq!(none.border_width, 0.);

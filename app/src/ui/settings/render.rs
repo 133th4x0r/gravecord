@@ -242,6 +242,20 @@ fn label_block_capped(
     label_block_with(label, badge, description, cap, None)
 }
 
+fn toggle_switch(this: &mut Root, key: &'static str, on: bool, cx: &mut Context<Root>) {
+    if key == "focus_mode" {
+        this.toggle_focus_mode(cx);
+        return;
+    }
+    this.setting_choices.insert(key, Choice::On(!on));
+    this.voice_setting_changed(key);
+    #[cfg(windows)]
+    if super::clips::is_clips_setting(key) {
+        this.clips_sync_capture(cx);
+    }
+    cx.notify();
+}
+
 /// A switch's title line is the `<label for>` of its checkbox (`label_VhFsFg`, `cursor: pointer` in
 /// voice-video-darker-cozy): a press on the line, as wide as the label column, flips the switch. The description
 /// under it is not part of the label.
@@ -258,13 +272,7 @@ fn label_block_toggling(
         .id(SharedString::from(format!("switch-label-{key}")))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.setting_choices.insert(key, Choice::On(!on));
-            this.voice_setting_changed(key);
-            #[cfg(windows)]
-            if super::clips::is_clips_setting(key) {
-                this.clips_sync_capture(cx);
-            }
-            cx.notify();
+            toggle_switch(this, key, on, cx);
         }));
     label_block_with(label, badge, description, cap, Some(title))
 }
@@ -341,13 +349,7 @@ fn switch(
         .when(!disabled, |this| {
             this.cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.setting_choices.insert(key, Choice::On(!on));
-                    this.voice_setting_changed(key);
-                    #[cfg(windows)]
-                    if super::clips::is_clips_setting(key) {
-                        this.clips_sync_capture(cx);
-                    }
-                    cx.notify();
+                    toggle_switch(this, key, on, cx);
                 }))
         })
         .child(

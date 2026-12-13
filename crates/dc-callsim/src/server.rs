@@ -20,7 +20,7 @@ use crate::mls::{self, Group};
 use crate::wire::{self, Crypto, Mode, Opened, Rtcp, SourceStats};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -107,6 +107,8 @@ pub struct ConnReport {
     pub audio_ssrc: u32,
     pub video: bool,
     pub wants_video: bool,
+    /// Backwards timestamps on in-order video packets, once a video source is present.
+    pub video_timestamp_rewinds: Option<u64>,
     pub series: Series,
     /// Keyframe requests and NACKs this connection sent, and those relayed to it (about its own sources).
     pub plis_from: u64,
@@ -211,6 +213,10 @@ struct State {
     started: Instant,
     /// Datagrams that matched no connection or did not open.
     strays: u64,
+    /// Client addresses whose datagrams no longer reach the server, while the server still sends to them.
+    deaf: HashSet<SocketAddr>,
+    /// Connections whose media no longer reaches the server from any socket.
+    muted: HashSet<u64>,
     udp_port: u16,
 }
 
@@ -313,6 +319,8 @@ impl VoiceServer {
                 log: Vec::new(),
                 started: Instant::now(),
                 strays: 0,
+                deaf: HashSet::new(),
+                muted: HashSet::new(),
                 udp_port,
             }),
             network,
@@ -333,6 +341,9 @@ impl VoiceServer {
                             let bytes = &buffer[..length];
                             let shaped = {
                                 let mut state = shared.lock();
+                                if state.deaf.contains(&from) {
+                                    continue;
+                                }
                                 let id = state.by_addr.get(&from).copied();
                                 match id.and_then(|id| state.conns.get_mut(&id)) {
                                     Some(conn) if conn.up.shape != Shape::default() => {
@@ -531,6 +542,37 @@ impl VoiceServer {
         Some(alias)
     }
 
+    /// From now on nothing `label`'s current stream (or call) socket sends reaches the server, while everything the
+    /// server sends to it still arrives: the outbound half of the path is gone, as when a NAT mapping or a socket
+    /// stops passing our datagrams. A new local socket is heard again. Returns how many sockets went deaf.
+    pub fn deafen_uplink(&self, label: &str, stream: bool) -> usize {
+        let mut state = self.shared.lock();
+        let addrs: Vec<SocketAddr> = state
+            .conns
+            .values()
+            .filter(|conn| conn.label == label && conn.stream == stream)
+            .filter_map(|conn| conn.addr)
+            .collect();
+        state.deaf.extend(addrs.iter().copied());
+        state.note(format!("{label}: {} uplink(s) went deaf", addrs.len()));
+        addrs.len()
+    }
+
+    /// Like [`Self::deafen_uplink`], but no socket of `label`'s current connection is heard any more, a fresh one
+    /// included: a path that only a new connection gets past. Returns how many connections went deaf.
+    pub fn deafen_connection(&self, label: &str, stream: bool) -> usize {
+        let mut state = self.shared.lock();
+        let ids: Vec<u64> = state
+            .conns
+            .iter()
+            .filter(|(_, conn)| conn.label == label && conn.stream == stream)
+            .map(|(id, _)| *id)
+            .collect();
+        state.muted.extend(ids.iter().copied());
+        state.note(format!("{label}: {} connection(s) went deaf", ids.len()));
+        ids.len()
+    }
+
     /// Every connection that is up, by label.
     pub fn reports(&self) -> Vec<ConnReport> {
         let state = self.shared.lock();
@@ -544,6 +586,10 @@ impl VoiceServer {
                 report.connected_for_ms = conn.since.elapsed().as_millis() as u64;
                 report.wants_video = conn.wants_video;
                 report.video = conn.video.is_some();
+                report.video_timestamp_rewinds = conn
+                    .sources
+                    .get(&conn.video_ssrc)
+                    .map(|stats| stats.timestamp_rewinds);
                 report
             })
             .collect();
@@ -1147,6 +1193,9 @@ fn media(shared: &Shared, from: SocketAddr, bytes: &[u8]) {
         state.strays += 1;
         return;
     };
+    if state.muted.contains(&sender_id) {
+        return;
+    }
     let now = Instant::now();
     if wire::is_rtcp(bytes) {
         rtcp(shared, &mut state, sender_id, bytes, now);

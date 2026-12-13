@@ -298,6 +298,7 @@ impl Root {
         // Hovered, the tile takes the selected colors and a 20px pill, as the rail's guild tiles do.
         let row_key = "home";
         // `nd` (module 396655): the chosen in-app icon instead of Clyde, once it is not the default one.
+        let shell = super::theme_layout().map(|layout| layout.shell).unwrap_or_default();
         let glyph: AnyElement = match self.rail_app_icon() {
             Some(picture) => {
                 let source = RailIconSource(picture);
@@ -308,6 +309,22 @@ impl Root {
                 .rounded(px(12.))
                 .flex_none()
                 .into_any_element()
+            }
+            None if shell.home_icon == dc_themes::layout::HomeIcon::Hidden => {
+                div().into_any_element()
+            }
+            None if shell.home_icon == dc_themes::layout::HomeIcon::Moon => {
+                let tint = if selected || motion::hovered(motion::rail::hover_key(row_key)) {
+                    shell.home_selected.unwrap_or_else(|| super::theme().color("--white"))
+                } else {
+                    shell.home_color.unwrap_or_else(|| super::theme().color("--icon-subtle"))
+                };
+                svg()
+                    .path("icons/theme_editor_moon.svg")
+                    .size(px(shell.home_size.unwrap_or(23.4)))
+                    .flex_none()
+                    .text_color(gpui::rgba(tint))
+                    .into_any_element()
             }
             None => svg()
                 .path(crate::branding::home_path())

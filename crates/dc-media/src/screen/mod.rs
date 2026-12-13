@@ -13,6 +13,8 @@ pub mod audio;
 #[cfg(target_os = "linux")]
 mod audio_linux;
 mod settings;
+#[cfg(windows)]
+mod soundshare;
 mod sources;
 
 #[cfg(windows)]
@@ -211,6 +213,9 @@ impl Worker {
     }
     pub fn finished(&self) -> bool {
         true
+    }
+    pub fn source_closed(&self) -> bool {
+        false
     }
     pub fn error(&self) -> Option<String> {
         None

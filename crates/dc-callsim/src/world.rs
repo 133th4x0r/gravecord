@@ -49,6 +49,15 @@ struct StreamRecord {
     full: bool,
 }
 
+/// The ceiling of the pinned build: 9 Mb/s above 720p30, 3.5 Mb/s at or below.
+fn stream_bitrate(height: u32, fps: u32) -> u32 {
+    if height <= 720 && fps <= 30 {
+        3_500_000
+    } else {
+        9_000_000
+    }
+}
+
 /// One headless participant.
 struct Peer {
     user: u64,
@@ -210,6 +219,26 @@ impl Sim {
         Inner::peer_stream_start(&self.inner, name, width, height, fps, content)
     }
 
+    /// Replace the capture on an existing share without moving the viewer or the RTP stream.
+    pub fn peer_stream_reconfigure(&self, name: &str, width: u32, height: u32, fps: u32) -> bool {
+        let controls = self
+            .inner
+            .lock()
+            .peers
+            .get(name)
+            .and_then(|peer| peer.own.as_ref().map(|(_, controls)| controls.clone()));
+        let Some(controls) = controls else {
+            return false;
+        };
+        controls.reconfigure(dc_voice::StreamSource::Synthetic {
+            width,
+            height,
+            fps,
+            bitrate: stream_bitrate(height, fps),
+        });
+        true
+    }
+
     pub fn peer_stream_stop(&self, name: &str) -> String {
         self.inner.peer_stream_stop(name)
     }
@@ -350,6 +379,20 @@ impl Sim {
             Some(ssrc) => format!("{name}'s retransmissions moved to {ssrc}"),
             None => format!("{name} sends no stream video"),
         }
+    }
+
+    /// Nothing `name`'s Go Live socket sends reaches the stream server any more, while the server's reports still reach
+    /// it (`VoiceServer::deafen_uplink`).
+    pub fn stream_deafen_uplink(&self, name: &str) -> String {
+        let count = self.inner.stream_server.deafen_uplink(name, true);
+        format!("{count} stream uplink(s) of {name} went deaf")
+    }
+
+    /// No socket of `name`'s current Go Live connection is heard any more, a fresh one included
+    /// (`VoiceServer::deafen_connection`).
+    pub fn stream_deafen_connection(&self, name: &str) -> String {
+        let count = self.inner.stream_server.deafen_connection(name, true);
+        format!("{count} stream connection(s) of {name} went deaf")
     }
 
     /// The stream server drops our connections to its streams with `code`, and nothing is dispatched: a transient
@@ -1255,12 +1298,7 @@ impl Inner {
             channel_id: rtc - 1,
             label: name.to_owned(),
         });
-        // The ceiling of the pinned build: 9 Mb/s above 720p30, 3.5 Mb/s at or below.
-        let bitrate = if height <= 720 && fps <= 30 {
-            3_500_000
-        } else {
-            9_000_000
-        };
+        let bitrate = stream_bitrate(height, fps);
         let join = StreamJoin {
             key,
             role: Role::Send,

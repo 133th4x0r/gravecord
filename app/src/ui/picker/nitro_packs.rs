@@ -17,6 +17,7 @@ use gpui::{
     img, linear_color_stop, linear_gradient, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 pub(super) const FETCH_KEY: &str = "emoji-packs";
@@ -45,7 +46,12 @@ pub(super) fn experiment_enabled(root: &Root) -> bool {
 pub(super) fn intention_allows_packs(target: Target) -> bool {
     !matches!(
         target,
-        Target::GiftConfetti | Target::SoundEmoji | Target::StickerEmoji
+        Target::GiftConfetti
+            | Target::SoundEmoji
+            | Target::StickerEmoji
+            | Target::OnboardingEmoji
+            | Target::ForumTagEmoji
+            | Target::ReasonEmoji(_)
     )
 }
 
@@ -339,6 +345,15 @@ pub(super) fn parse_emoji_id(id: &str) -> Option<Id> {
     id.parse::<Id>().ok()
 }
 
+fn pack_emoji_ids(store: &EmojiPackStore) -> HashSet<Id> {
+    store
+        .packs
+        .iter()
+        .flat_map(|pack| &pack.emojis)
+        .filter_map(|emoji| parse_emoji_id(&emoji.id))
+        .collect()
+}
+
 pub(super) fn pack_item(emoji: &PackEmoji) -> Option<Item> {
     Some(Item::Custom {
         id: parse_emoji_id(&emoji.id)?,
@@ -374,6 +389,7 @@ pub(super) fn pinned_pack_sections(store: &EmojiPackStore) -> Vec<Section> {
                 return None;
             }
             Some(Section {
+                availability: Default::default(),
                 key: format!("pack:{}", pack.id),
                 label: pack.name.clone(),
                 icon: SectionIcon::Pack {
@@ -590,15 +606,13 @@ impl Root {
     fn picker_lock(
         target: super::Target,
         bypass: bool,
-        packs: Option<&EmojiPackStore>,
+        packs: Option<&HashSet<Id>>,
         tier: PremiumType,
         id: Id,
         animated: bool,
         custom_locked: impl FnOnce() -> bool,
     ) -> bool {
-        if let Some(packs) = packs
-            && packs.pack_for_emoji(&id.to_string()).is_some()
-        {
+        if packs.is_some_and(|ids| ids.contains(&id)) {
             return tier != PremiumType::Nitro;
         }
         if matches!(target, super::Target::StatusEmoji) {
@@ -613,21 +627,70 @@ impl Root {
 
     /// Whether a custom emoji in the picker is locked for the active target (pack emojis require Tier 2;
     /// status emojis require Nitro `EmojisEverywhere` even for current-guild emojis).
-    pub(super) fn picker_item_locked(&self, id: Id, animated: bool) -> bool {
+    pub(in crate::ui) fn picker_item_locked(&self, id: Id, animated: bool) -> bool {
         let target = self
             .picker
             .as_ref()
             .map_or(super::Target::Composer, |picker| picker.target);
-        let packs = self.nitro_packs_active().then(|| self.resolved_emoji_packs());
-        Self::picker_lock(
-            target,
-            super::super::plugin_hooks::fake_nitro::emoji_bypass(),
-            packs.as_ref(),
-            self.account_premium(),
-            id,
-            animated,
-            || self.custom_emoji_locked(id, animated),
-        )
+        let packs = (experiment_enabled(self) && intention_allows_packs(target))
+            .then(|| self.resolved_emoji_packs());
+        self.picker_locks(target, packs.as_ref())(id, animated)
+    }
+
+    /// Resolve permissions once for the destination. A reaction may belong to a
+    /// different channel than the composer, including a thread of that channel.
+    pub(super) fn picker_locks(
+        &self,
+        target: Target,
+        packs: Option<&EmojiPackStore>,
+    ) -> impl Fn(Id, bool) -> bool + use<> {
+        let guild = self
+            .picker_guild(target)
+            .and_then(|id| self.stores.guild(id));
+        let channel = match target {
+            Target::Reaction { channel, .. } => Some(channel),
+            _ => self.channel,
+        };
+        let external = guild.zip(channel).is_none_or(|(guild, id)| {
+            let parent = guild
+                .threads
+                .iter()
+                .find(|t| t.id == id)
+                .map_or(id, |t| t.parent_id);
+            guild
+                .channels
+                .iter()
+                .find(|ch| ch.id == parent)
+                .is_none_or(|ch| {
+                    self.stores.me().is_some_and(|me| {
+                        dc_state::permissions::can_in_channel(
+                            guild,
+                            ch,
+                            me,
+                            dc_state::permissions::USE_EXTERNAL_EMOJIS,
+                        )
+                    })
+                })
+        });
+        let own: HashSet<_> = guild
+            .into_iter()
+            .flat_map(|g| &g.emojis)
+            .map(|e| e.id)
+            .collect();
+        let pack_ids = packs.map(pack_emoji_ids);
+        let tier = self.account_premium();
+        let bypass = super::super::plugin_hooks::fake_nitro::emoji_bypass();
+        move |id, animated| {
+            Self::picker_lock(
+                target,
+                bypass,
+                pack_ids.as_ref(),
+                tier,
+                id,
+                animated,
+                || crate::ui::nitro::custom_lock(tier, own.contains(&id), external, animated),
+            )
+        }
     }
 
     /// `"View Nitro Emojis"` gradient trigger at the top of the category rail (`to` in `920134.js`, `861973`).
@@ -687,6 +750,7 @@ impl Root {
             });
         div()
             .w_full()
+            .flex_none()
             .flex()
             .justify_center()
             .pb(px(8.))
@@ -1097,7 +1161,7 @@ mod tests {
             Root::picker_lock(
                 Target::Composer,
                 bypass,
-                Some(&store),
+                Some(&pack_emoji_ids(&store)),
                 tier,
                 id,
                 false,
@@ -1124,7 +1188,7 @@ mod tests {
             Root::picker_lock(
                 Target::StatusEmoji,
                 true,
-                Some(&store),
+                Some(&pack_emoji_ids(&store)),
                 PremiumType::None,
                 guild,
                 false,
@@ -1159,7 +1223,7 @@ mod tests {
                     Root::picker_lock(
                         Target::Composer,
                         fake_nitro,
-                        Some(&store),
+                        Some(&pack_emoji_ids(&store)),
                         PremiumType::from_wire(real),
                         pack,
                         false,
@@ -1169,6 +1233,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The composer picker's lock of another server's emoji, with FakeNitro off and on, over the account's own tier.
+    /// On, the `CHAT` intention unlocks every emoji the channel holds (`preSend` links the ones the account may not
+    /// use); reactions and statuses keep the pinned client's lock. A Nitro account sees no change.
+    #[test]
+    fn fake_nitro_unlocks_other_servers_emojis_in_the_composer_picker_only() {
+        use super::super::Target;
+        use crate::plugins::State;
+        let reaction = Target::Reaction {
+            channel: 1,
+            message: 2,
+        };
+        let other_guild = "900".parse::<Id>().unwrap();
+        for fake_nitro in [false, true] {
+            let mut state = State::default();
+            state.set_enabled("FakeNitro", fake_nitro);
+            let bypass = crate::ui::plugin_hooks::fake_nitro::emoji_bypass_in(&state);
+            assert_eq!(bypass, fake_nitro);
+            for wire in [None, Some(1), Some(2), Some(3)] {
+                let tier = PremiumType::from_wire(wire);
+                for animated in [false, true] {
+                    for external in [false, true] {
+                        let official =
+                            crate::ui::nitro::custom_lock(tier, false, external, animated);
+                        for target in [Target::Composer, reaction] {
+                            let locked = Root::picker_lock(
+                                target,
+                                bypass,
+                                None,
+                                tier,
+                                other_guild,
+                                animated,
+                                || official,
+                            );
+                            let expected = if fake_nitro && target == Target::Composer {
+                                false
+                            } else {
+                                official
+                            };
+                            assert_eq!(
+                                locked, expected,
+                                "{fake_nitro} {wire:?} animated={animated} external={external} {target:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Free account, plugin off: another server's emoji is locked as the pinned client has it (the report's
+        // lock icon); Nitro with external emojis allowed is open either way.
+        assert!(crate::ui::nitro::custom_lock(
+            PremiumType::None,
+            false,
+            true,
+            false
+        ));
+        assert!(!crate::ui::nitro::custom_lock(
+            PremiumType::Nitro,
+            false,
+            true,
+            true
+        ));
+        assert!(!crate::ui::nitro::custom_lock(
+            PremiumType::None,
+            true,
+            false,
+            false
+        ));
     }
 
     /// FakeNitro stops the lock for the composer only: the other targets send an emoji raw.

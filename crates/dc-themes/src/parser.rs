@@ -197,7 +197,10 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let background = extract_background(&resolved_vars, &extra_bg);
 
     // Floating-panel geometry from the rules aimed at the main window's panels.
-    let layout = derive_layout(&panel_props(&extra_panel, &resolved_vars, base_theme));
+    let layout = derive_layout(
+        &panel_props(&extra_panel, &resolved_vars, base_theme),
+        crate::layout::ThemeShell::from_vars(&resolved_vars),
+    );
 
     let custom_vars_count = resolved_vars.len();
     let resolved_tokens = tokens.len();
@@ -1623,6 +1626,87 @@ body {
             cv_res.background.blur_px,
             cv_res.background.shading,
             cv_res.tokens.get("--brand-500"),
+        );
+    }
+
+    #[test]
+    fn separated_input_reads_the_border_from_the_message_list() {
+        let css = r#"
+            body { --custom-chatbar: separated; }
+            @container body style(--custom-chatbar: separated) {
+                .chatContent_z_gUBg { border-radius: 0; border: none; }
+                .messagesWrapper_8AE1Qq {
+                    border-radius: 13px;
+                    border: 1px solid #224466;
+                    background-color: #112233;
+                }
+            }
+        "#;
+        let layout = compile_stylesheets(&[PANELS_CSS, css], Theme::Darker)
+            .layout
+            .unwrap();
+        assert_eq!(layout.radius, 13.);
+        assert_eq!(layout.border_width, 1.);
+        assert_eq!(layout.border_color, Some(0x224466ff));
+        assert_eq!(layout.background, Some(0x112233ff));
+        let normal = "body { --custom-chatbar: off; }";
+        let layout = compile_stylesheets(&[PANELS_CSS, css, normal], Theme::Darker)
+            .layout
+            .unwrap();
+        assert_eq!(layout.radius, 16.);
+        assert_eq!(layout.border_width, 2.);
+    }
+
+    #[test]
+    fn panel_options_follow_the_cascade_and_ignore_unknown_masks() {
+        let options = r#"
+            body {
+                --custom-window-controls: on;
+                --window-control-size: 14px;
+                --idle: #ffaa00;
+                --online: #00dd44;
+                --dnd: #cc3344;
+                --top-bar-height: var(--gap);
+                --top-bar-button-position: titlebar;
+                --custom-chatbar: separated;
+                --chatbar-height: 47px;
+                --custom-dms-icon: custom;
+                --dms-icon-svg-url: url('https://refact0r.github.io/midnight-discord/assets/Font_Awesome_5_solid_moon.svg');
+                --dms-icon-svg-size: 90%;
+                --dms-icon-color-before: var(--online);
+            }
+        "#;
+        let resolved = compile_stylesheets(&[PANELS_CSS, options], Theme::Darker);
+        let shell = resolved.layout.unwrap().shell;
+        assert!(shell.chat_header_bar);
+        assert_eq!(shell.top_gap, Some(10.));
+        assert_eq!(shell.control_size, Some(14.));
+        assert_eq!(
+            shell.control_colors,
+            [Some(0xffaa00ff), Some(0x00dd44ff), Some(0xcc3344ff)]
+        );
+        assert_eq!(shell.home_icon, crate::layout::HomeIcon::Moon);
+        assert_eq!(shell.home_color, Some(0x00dd44ff));
+        assert!((shell.home_size.unwrap() - 23.4).abs() < 0.01);
+        assert!(shell.separate_input);
+        assert_eq!(shell.input_height, Some(47.));
+        let override_css = r#"body {
+            --custom-window-controls: off;
+            --custom-chatbar: off;
+            --chatbar-height: 4000px;
+            --dms-icon-svg-url: url(unknown.svg);
+            --top-bar-button-position: off;
+        }"#;
+        let resolved = compile_stylesheets(&[PANELS_CSS, options, override_css], Theme::Darker);
+        let shell = resolved.layout.unwrap().shell;
+        assert!(!shell.chat_header_bar && !shell.separate_input);
+        assert!(shell.control_size.is_none());
+        assert_eq!(shell.input_height, Some(80.));
+        assert_eq!(shell.home_icon, crate::layout::HomeIcon::Standard);
+        assert!(
+            compile_stylesheets(&[options], Theme::Darker)
+                .layout
+                .is_none()
         );
     }
 

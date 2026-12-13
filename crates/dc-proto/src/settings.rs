@@ -359,18 +359,28 @@ pub fn notification_quiet_mode(settings: &[u8]) -> bool {
 
 /// [`notification_quiet_mode`] evaluated at `now_ms` (milliseconds since the Unix epoch).
 pub fn notification_quiet_mode_at(settings: &[u8], now_ms: u64) -> bool {
-    let Some((_, notifications)) = fields(settings).find(|(number, _)| *number == 7) else {
-        return false;
-    };
+    focus_mode_until(settings).is_some_and(|until| until == 0 || until > now_ms)
+}
+
+/// The account's Focus Mode deadline (modules 253932 and 873298).
+/// None is disabled, 0 stays on until the user turns it off.
+pub fn focus_mode_until(settings: &[u8]) -> Option<u64> {
+    let (_, notifications) = fields(settings).find(|(number, _)| *number == 7)?;
     let quiet = fields(notifications)
         .find(|(number, _)| *number == 5)
         .and_then(|(_, wrapper)| varint_of(wrapper, 1))
         .is_some_and(|value| value != 0);
-    if !quiet {
-        return false;
-    }
-    let expires_at_ms = fixed64_of(notifications, 6).unwrap_or(0);
-    expires_at_ms == 0 || expires_at_ms > now_ms
+    quiet.then(|| fixed64_of(notifications, 6).unwrap_or(0))
+}
+
+/// Module 970931 writes the quiet-mode wrapper and its fixed64 deadline in
+/// one notification settings patch. Preserve every other notification field.
+pub fn set_focus_mode(current: &[u8], until: Option<u64>) -> (String, Vec<u8>) {
+    let updated = with_varint(current, &[7, 5], 1, u64::from(until.is_some()));
+    let mut expiry = Vec::new();
+    push_fixed64_field(&mut expiry, 6, until.unwrap_or(0));
+    let updated = with_encoded(&updated, &[7], 6, &expiry);
+    whole_message_patch(updated, 7)
 }
 
 /// The varint at `field` of the message found by following `path` from the top: `None` when a message on the way is
@@ -2779,6 +2789,42 @@ mod focus_mode_tests {
         let mut settings = Vec::new();
         push_bytes_field(&mut settings, 7, &notifications);
         settings
+    }
+
+    #[test]
+    fn focus_mode_patch_carries_the_whole_notification_message_and_only_that_message() {
+        let mut notification = Vec::new();
+        push_bytes_field(&mut notification, 2, &[8, 1]);
+        push_bytes_field(&mut notification, 5, &[8, 0, 16, 9]);
+        push_fixed64_field(&mut notification, 6, 45);
+        push_bytes_field(&mut notification, 17, &[8, 3]);
+        let mut settings = Vec::new();
+        push_bytes_field(&mut settings, 7, &notification);
+        push_bytes_field(&mut settings, 13, &[8, 3]);
+        for until in [Some(86_400_123), Some(0), None] {
+            let (patch, updated) = set_focus_mode(&settings, until);
+            let partial = decode(&patch);
+            assert_eq!(raw_fields(&partial).len(), 1);
+            assert_eq!(raw_fields(&partial)[0].0, 7);
+            assert_eq!(varint_at(&patch, &[7, 2], 1), Some(1));
+            assert_eq!(varint_at(&patch, &[7, 17], 1), Some(3));
+            assert_eq!(varint_at(&patch, &[7, 5], 2), Some(9));
+            assert_eq!(
+                varint_at(&patch, &[7, 5], 1),
+                Some(u64::from(until.is_some()))
+            );
+            let (_, bytes) = fields(&partial).next().unwrap();
+            assert_eq!(fixed64_of(bytes, 6), Some(until.unwrap_or(0)));
+            assert_eq!(focus_mode_until(&partial), until);
+            assert_eq!(focus_mode_until(&updated), until);
+            assert_eq!(varint_at(&encode(&updated), &[13], 1), Some(3));
+            assert_eq!(
+                notification_quiet_mode_at(&updated, 86_400_123),
+                until == Some(0)
+            );
+            merge_update(&mut settings, &partial, true);
+            assert_eq!(focus_mode_until(&settings), until);
+        }
     }
 
     #[test]

@@ -60,6 +60,8 @@ const SCREEN_CAPTURE_FAILED: &str = "Screen capture could not start";
 const NO_SOURCE: &str = "A stream sender needs a source";
 const PACER_STOPPED: &str = "Pacer clock stopped";
 const MEDIA_CLOCK_STOPPED: &str = "Media clock stopped";
+/// The server stopped hearing the stream's media and fresh sockets did not bring it back: NO_ROUTE.
+const NO_FEEDBACK_ROUTE: &str = "Discord voice found no route to the server; reconnecting";
 
 /// Whether a stream connection ended for a reason of this machine (its capture, its clocks, a stop asked for) rather
 /// than of its socket. Module 921747 `_handleDisconnect` reconnects after a socket disconnect; a sender whose capture
@@ -384,14 +386,31 @@ impl Capture {
             Self::Sim(share) => share.source.take_preview(),
         }
     }
-    fn finished(&self) -> Option<String> {
+    fn end_reason(&self) -> Option<DisconnectReason> {
         match self {
-            Self::Screen(worker) => worker
-                .finished()
-                .then(|| worker.error().unwrap_or_else(|| "capture ended".into())),
-            Self::Synthetic(source, ..) => source.finished().then(|| "capture ended".into()),
+            Self::Screen(worker) => worker.finished().then(|| {
+                let closed = worker.source_closed();
+                if closed {
+                    debug!(
+                        captured = worker.captured(),
+                        encoded = worker.encoded(),
+                        "shared window or display closed"
+                    );
+                } else {
+                    warn!(
+                        error = ?worker.error(),
+                        captured = worker.captured(),
+                        encoded = worker.encoded(),
+                        backend = ?worker.backend(),
+                        fallback = worker.fell_back(),
+                        "stream capture stopped unexpectedly"
+                    );
+                }
+                capture_end_reason(closed)
+            }),
+            Self::Synthetic(source, ..) => source.finished().then(|| capture_end_reason(false)),
             #[cfg(feature = "sim")]
-            Self::Sim(share) => share.source.finished().then(|| "capture ended".into()),
+            Self::Sim(share) => share.source.finished().then(|| capture_end_reason(false)),
         }
     }
 }
@@ -427,6 +446,16 @@ fn stream_start_bitrate(max_bitrate: u32) -> u32 {
         2_000_000.min(max_bitrate)
     } else {
         CALL_START_BITRATE.min(max_bitrate)
+    }
+}
+
+// Keep native errors in the debug log. Disconnect reasons leave this
+// thread and must remain static, free of window titles and identifiers.
+fn capture_end_reason(source_closed: bool) -> DisconnectReason {
+    if source_closed {
+        DisconnectReason::Requested
+    } else {
+        DisconnectReason::Failed(SCREEN_CAPTURE_ENDED)
     }
 }
 
@@ -489,7 +518,17 @@ fn start_capture(
                     worker.set_bitrate(start);
                     Capture::Screen(worker)
                 })
-                .map_err(|_| SCREEN_CAPTURE_FAILED)
+                .map_err(|error| {
+                    warn!(
+                        %error,
+                        codec = active_codec.wire_name(),
+                        width = settings.width,
+                        height = settings.height,
+                        fps = settings.fps,
+                        "stream capture could not start"
+                    );
+                    SCREEN_CAPTURE_FAILED
+                })
         }
         StreamSource::Synthetic {
             width,
@@ -567,10 +606,95 @@ const SINK_WANTS_INTERVAL: Duration = Duration::from_secs(5);
 const STREAM_MIN_BITRATE: u32 = screen::BITRATE_MIN;
 /// Encoded pictures the sender keeps while its pacer is busy (a keyframe at a reduced rate takes several frame times).
 const FRAME_QUEUE: usize = 8;
+const AUDIO_QUEUE: usize = 32;
 /// Waiting pictures from which the capture is held.
 const HOLD_AT: usize = 2;
 /// Longest stream audio backlog before the oldest frame goes.
 const AUDIO_BACKLOG: usize = 1920 * 6;
+/// A soundshare frame's 48 kHz ticks per channel (20 ms).
+const SOUNDSHARE_FRAME: u32 = rtp::FRAME_SAMPLES;
+/// How far behind the wall clock the soundshare's RTP clock may fall before it moves on: three frames, more than a
+/// late tick and the capture's packet size together.
+const SOUNDSHARE_DRIFT: u32 = 3 * SOUNDSHARE_FRAME;
+
+/// The soundshare's RTP clock. Counting only the frames sent leaves every frame after a stretch of audio that never
+/// went out (a backlog trimmed after a late tick, chunks dropped on a full channel, a capture that stopped and opened
+/// again) stamped as older than it is, which a watcher's jitter buffer reads as network delay. RTP timestamps follow
+/// the sampling instant (RFC 3550 section 5.1): once the sound is further behind the wall clock than a late tick
+/// explains, the clock moves on by the time that passed, in whole frames, and the sender report pairs its wall time
+/// with the RTP time of now rather than of the last packet.
+#[derive(Debug)]
+struct SoundshareClock {
+    next: u32,
+    /// Time of the first batch and the RTP timestamp at the end of that batch.
+    /// Re-basing on each packet would hide consecutive sub-threshold gaps.
+    anchor: Option<(Instant, u32)>,
+    last_send: Option<Instant>,
+    /// For the stream tally: pauses the clock moved on across, and the longest wait between two sends (a burst after
+    /// a late tick shows here) since the tally last read them.
+    jumps: u32,
+    longest_wait: Duration,
+}
+
+impl SoundshareClock {
+    fn new(start: u32) -> Self {
+        Self {
+            next: start,
+            anchor: None,
+            last_send: None,
+            jumps: 0,
+            longest_wait: Duration::ZERO,
+        }
+    }
+
+    /// The timestamp of a frame sent at `now` while `waiting` ticks per channel (this frame's included) wait to go:
+    /// the frame was captured that long before the newest sound.
+    fn stamp(&mut self, now: Instant, waiting: u32) -> u32 {
+        if let Some(at) = self.last_send.replace(now) {
+            self.longest_wait = self.longest_wait.max(now.saturating_duration_since(at));
+        }
+        if let Some(newest) = self.now(now) {
+            let due = newest.wrapping_sub(waiting);
+            let behind = due.wrapping_sub(self.next);
+            if behind > SOUNDSHARE_DRIFT && behind < u32::MAX / 2 {
+                // Skip only lost audio. A late tick with all its samples queued
+                // remains contiguous even when several frames go out together.
+                self.next = self
+                    .next
+                    .wrapping_add(behind / SOUNDSHARE_FRAME * SOUNDSHARE_FRAME);
+                self.jumps += 1;
+            } else if self.next.wrapping_sub(due) > SOUNDSHARE_DRIFT && behind > u32::MAX / 2 {
+                // A faster capture device can get ahead. Move the report clock
+                // forward to match the samples, never rewind a packet timestamp.
+                self.anchor = Some((now, self.next.wrapping_add(waiting)));
+            }
+        } else {
+            self.anchor = Some((now, self.next.wrapping_add(waiting)));
+        }
+        let stamp = self.next;
+        self.next = self.next.wrapping_add(SOUNDSHARE_FRAME);
+        stamp
+    }
+
+    /// Pauses moved across and the longest wait between sends, in milliseconds, since the last call.
+    fn take_tally(&mut self) -> (u32, u64) {
+        let tally = (self.jumps, self.longest_wait.as_millis() as u64);
+        self.jumps = 0;
+        self.longest_wait = Duration::ZERO;
+        tally
+    }
+
+    /// The RTP time of `now` for a sender report, once a frame went.
+    fn now(&self, now: Instant) -> Option<u32> {
+        let (at, end) = self.anchor?;
+        Some(end.wrapping_add(ticks(now.saturating_duration_since(at))))
+    }
+}
+
+/// 48 kHz ticks in `elapsed`.
+fn ticks(elapsed: Duration) -> u32 {
+    (elapsed.as_micros() * 48 / 1000) as u32
+}
 
 /// Drops a watched stream's audio queue, playout slot, and stream telemetry when its connection ends.
 struct ForgetAudio {
@@ -737,9 +861,9 @@ pub(crate) async fn run(
     // Sender state.
     // Encoded pictures waiting for the pacer. From `HOLD_AT` waiting the capture skips pictures before encoding them;
     // only a full queue drops an encoded one, and that costs a keyframe.
-    let (frame_send, mut frames) = mpsc::channel::<EncodedFrame>(FRAME_QUEUE);
-    let dropped = Arc::new(AtomicBool::new(false));
-    let (audio_send, mut sound) = mpsc::channel::<AudioChunk>(32);
+    let (mut frame_send, mut frames) = mpsc::channel::<EncodedFrame>(FRAME_QUEUE);
+    let mut dropped = Arc::new(AtomicBool::new(false));
+    let (mut audio_send, mut sound) = mpsc::channel::<AudioChunk>(AUDIO_QUEUE);
     let mut capture: Option<Capture> = None;
     let mut capture_task: Option<tokio::task::JoinHandle<Result<Capture, &'static str>>> = None;
     // The clip buffer's tap while this sender runs; dropping it, on any exit, frees the buffer.
@@ -776,7 +900,9 @@ pub(crate) async fn run(
         false => None,
     };
     let mut audio_sequence: u16 = rand::random();
-    let mut audio_timestamp: u32 = rand::random();
+    let mut audio_clock_out = SoundshareClock::new(rand::random());
+    // The loudest soundshare sample sent since the tally last read it: a capture that runs but hears nothing shows 0.
+    let mut soundshare_peak = 0.0f32;
     let mut audio_speaking = false;
     let mut encoded = [0u8; 1275];
     let mut preview_at = Instant::now() + PREVIEW_FIRST;
@@ -828,6 +954,8 @@ pub(crate) async fn run(
     let mut stream_audio_packets = 0u64;
     let mut stream_audio_bytes = 0u64;
     let mut decryption_failures = 0u64;
+    let mut outbound_watch = crate::outbound_watch::OutboundWatch::default();
+    let mut keepalive_echoes = 0u64;
     let mut video_packets_lost = 0u64;
     let mut outbound_loss_rate: Option<f32> = None;
     let mut loss_tracker = crate::outbound_loss::OutboundLossTracker::default();
@@ -1107,7 +1235,10 @@ pub(crate) async fn run(
                 if sending {
                     if capture_task.as_ref().is_some_and(|task| task.is_finished()) {
                         let task = capture_task.take().ok_or("Capture task missing")?;
-                        let started = task.await.map_err(|_| "Capture task failed")??;
+                        let started = task.await.map_err(|error| {
+                            warn!(panicked = error.is_panic(), "stream capture task failed");
+                            SCREEN_CAPTURE_FAILED
+                        })??;
                         started.set_codec(active_outbound_codec);
                         shown_locally = started.show_locally(hub.clone(), owner);
                         last_local_preview = controls.borrow().local_preview;
@@ -1132,9 +1263,12 @@ pub(crate) async fn run(
                         _clip_guard = None;
                         shown_locally = false;
                         last_preview = None;
-                        while frames.try_recv().is_ok() {}
-                        dropped.store(false, Ordering::Release);
-                        while sound.try_recv().is_ok() {}
+                        // A timed-out capture can finish after its worker is dropped.
+                        // Retire its queues so a late frame cannot anchor the next
+                        // source's clock or mix its audio with the new source.
+                        (frame_send, frames) = mpsc::channel(FRAME_QUEUE);
+                        (audio_send, sound) = mpsc::channel(AUDIO_QUEUE);
+                        dropped = Arc::new(AtomicBool::new(false));
                         pending_audio.clear();
                         if matches!(new_source, StreamSource::Screen(s) if !s.audio) && audio_speaking {
                             if !resuming && ws.is_some() {
@@ -1229,12 +1363,12 @@ pub(crate) async fn run(
                             }
                         }
                     }
-                    if let Some(capture) = &capture && let Some(reason) = capture.finished() {
-                        debug!(reason, "stream capture ended");
+                    if let Some(capture) = &capture && let Some(reason) = capture.end_reason() {
+                        debug!(?reason, "stream capture ended");
                         if let Some(sock) = ws.as_mut() {
                             let _ = text(sock, signal::video(ssrc, None)).await;
                         }
-                        return Err(SCREEN_CAPTURE_ENDED);
+                        return Ok(reason);
                     }
                     // Announce the source once, as soon as both ends are ready for it.
                     if !announced && capture.is_some() && ws.is_some() && transport.is_some() && !discovering && !resuming && let Some(source) = source {
@@ -1316,6 +1450,53 @@ pub(crate) async fn run(
                         send_watch.forced(Force::Escalated);
                         capture.force_keyframe();
                     }
+                    // Media leaves but no transport-wide feedback describes it any more: the server stopped hearing
+                    // this socket while its own reports still arrive. A fresh socket (`fastUdpReconnect`) brings the
+                    // path back; when it does not, the connection ends as NO_ROUTE and is connected again. Without
+                    // either the viewers keep the last picture until the share is started again.
+                    let verdict = sender
+                        .as_ref()
+                        .map(|sender| outbound_watch.poll(now, sender.stats_snapshot().packets_sent));
+                    if verdict == Some(crate::outbound_watch::Verdict::GiveUp) {
+                        warn!(
+                            silent_ms = outbound_watch.silent_for(now).map(|d| d.as_millis() as u64),
+                            reconnects = outbound_watch.reconnects,
+                            udp_send_failures = udp_failures.failed_packets,
+                            last_udp_error = ?udp_failures.last_error,
+                            keepalive_echoes,
+                            "stream media still gets no transport-wide feedback on a fresh socket; no route"
+                        );
+                        return Err(NO_FEEDBACK_ROUTE);
+                    }
+                    if verdict == Some(crate::outbound_watch::Verdict::Reconnect) {
+                        warn!(
+                            silent_ms = outbound_watch.silent_for(now).map(|d| d.as_millis() as u64),
+                            reconnects = outbound_watch.reconnects,
+                            udp_send_failures = udp_failures.failed_packets,
+                            last_udp_error = ?udp_failures.last_error,
+                            keepalive_echoes,
+                            "stream media gets no transport-wide feedback; fast UDP reconnect"
+                        );
+                        if let Some(peer) = udp_peer
+                            && let Some(fresh_udp) = rebind_udp(peer).await
+                        {
+                            qos_flow = None;
+                            qos_wanted = None;
+                            udp = Some(fresh_udp);
+                            sync_stream_qos(
+                                udp.as_ref(),
+                                &mut qos_flow,
+                                &mut qos_wanted,
+                                crate::prefs().qos(),
+                            );
+                            udp_failures.reset();
+                            next_udp_ping = now;
+                            if let Some(capture) = &capture {
+                                send_watch.forced(Force::UdpReconnect);
+                                capture.force_keyframe();
+                            }
+                        }
+                    }
                     if let (Some(sender), Some(capture)) = (sender.as_mut(), &capture)
                         && let Some(bitrate) = sender.tick_rate(now)
                     {
@@ -1361,6 +1542,7 @@ pub(crate) async fn run(
                     let audio_open = secure && !controls.borrow().paused && sent_keyframe;
                     while audio_open && pending_audio.len() >= 1920 {
                         let stereo: Vec<f32> = pending_audio.drain(..1920).collect();
+                        soundshare_peak = stereo.iter().fold(soundshare_peak, |peak, s| peak.max(s.abs()));
                         // Soundshare speaking goes out once the socket can take it; while it resumes, the next frame
                         // tries again.
                         if !audio_speaking && !resuming && ws.is_some() {
@@ -1370,6 +1552,8 @@ pub(crate) async fn run(
                         let encoder = audio_encoder.as_mut().ok_or("Stream audio encoder missing")?;
                         let length = encoder.encode_float(&stereo, &mut encoded).map_err(|_| "Stream audio encoding failed")?;
                         let data = dave.encrypt(davey::MediaType::AUDIO, davey::Codec::OPUS, &encoded[..length]).map_err(|_| "DAVE stream audio encryption failed")?.into_owned();
+                        let waiting = (pending_audio.len() / 2 + 960) as u32;
+                        let audio_timestamp = audio_clock_out.stamp(now, waiting);
                         let header = rtp::header(audio_sequence, audio_timestamp, ssrc);
                         if let Some(crypto) = transport.as_mut() {
                             let wire = crypto.seal_soundshare(&header, &data, now)?;
@@ -1400,7 +1584,6 @@ pub(crate) async fn run(
                             }
                         }
                         audio_sequence = audio_sequence.wrapping_add(1);
-                        audio_timestamp = audio_timestamp.wrapping_add(rtp::FRAME_SAMPLES);
                     }
                     if !secure {
                         pending_audio.clear();
@@ -1446,7 +1629,7 @@ pub(crate) async fn run(
                                     ssrc,
                                     ntp_sec,
                                     ntp_frac,
-                                    last_audio_timestamp,
+                                    audio_clock_out.now(now).unwrap_or(last_audio_timestamp),
                                     outbound_audio_packets as u32,
                                     outbound_audio_bytes as u32,
                                 );
@@ -1552,6 +1735,8 @@ pub(crate) async fn run(
                     last_received = counts;
                     last_tally_at = now;
                     let decoded = (!sending).then(|| decoders.video_stats(owner)).flatten().unwrap_or_default();
+                    let (soundshare_clock_jumps, soundshare_longest_wait_ms) = audio_clock_out.take_tally();
+                    let sent_peak = std::mem::take(&mut soundshare_peak);
                     let (stream_audio_underruns, stream_audio_trimmed) = playout.as_ref().map_or_else(
                         || hub.stream_audio_counts(owner),
                         |p| (p.stats_snapshot().stream_underruns, 0),
@@ -1602,8 +1787,16 @@ pub(crate) async fn run(
                         stream_audio_packets,
                         outbound_audio_packets,
                         soundshare_speaking = audio_speaking,
+                        soundshare_clock_jumps,
+                        soundshare_longest_wait_ms,
+                        soundshare_peak = sent_peak,
                         soundshare_failed = capture.as_ref().is_some_and(Capture::soundshare_failed),
                         repairs_sent = sender.as_ref().map_or(0, |sender| sender.repairs),
+                        udp_sent = udp_failures.sent_packets,
+                        udp_send_failures = udp_failures.failed_packets,
+                        last_udp_error = ?udp_failures.last_error,
+                        keepalive_echoes,
+                        udp_reconnects = outbound_watch.reconnects,
                         bitrate = sender.as_ref().map_or(0, VideoSender::bitrate),
                         "stream packet tally"
                     );
@@ -1911,6 +2104,11 @@ pub(crate) async fn run(
                 inbound_packets += 1;
                 inbound_bytes += length as u64;
                 tally[0] += 1;
+                if rtp::is_keepalive(&packet[..length]) {
+                    // The server echoes every keepalive: it still hears this socket.
+                    keepalive_echoes += 1;
+                    continue;
+                }
                 let Some(crypto) = &transport else { continue };
                 if rtp::is_rtcp(&packet[..length]) {
                     let now = Instant::now();
@@ -1956,6 +2154,9 @@ pub(crate) async fn run(
                                     loss_tracker.observe_transport(&packets, now);
                                     resolved_twcc.push(packets);
                                 }
+                                outbound_watch.feedback(
+                                    sender.as_ref().map_or(0, |sender| sender.stats_snapshot().packets_sent),
+                                );
                                 if first_twcc {
                                     debug!(
                                         "transport-wide feedback received; send-side estimation runs"
@@ -2610,6 +2811,7 @@ enum Force {
     QueueFull,
     PictureError,
     DaveEpoch,
+    UdpReconnect,
 }
 
 /// How long a stream may wait for a keyframe from its encoder before it warns and asks again. An encoder answers a
@@ -2691,6 +2893,83 @@ impl SendWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_audio_gaps_do_not_add_up_to_a_permanent_delay() {
+        let start = Instant::now();
+        let seed = u32::MAX - 3 * SOUNDSHARE_FRAME;
+        let mut clock = SoundshareClock::new(seed);
+        let mut previous = clock.stamp(start, SOUNDSHARE_FRAME);
+        // At 60 ms intervals one more 20 ms chunk is missing. Each
+        // individual slip is below the threshold for adjusting the clock.
+        for i in 1..=200 {
+            let at = start + Duration::from_millis(i * 60);
+            let stamp = clock.stamp(at, SOUNDSHARE_FRAME * 2);
+            assert!(stamp.wrapping_sub(previous) >= SOUNDSHARE_FRAME);
+            previous = clock.stamp(at, SOUNDSHARE_FRAME);
+            assert_eq!(previous.wrapping_sub(stamp), SOUNDSHARE_FRAME);
+            let expected = seed.wrapping_add(ticks(at.duration_since(start)));
+            assert!(
+                expected.wrapping_sub(previous) <= SOUNDSHARE_DRIFT,
+                "accumulated lag at burst {i}: {} ticks",
+                expected.wrapping_sub(previous)
+            );
+        }
+        assert!(clock.take_tally().0 > 0);
+    }
+
+    #[test]
+    fn a_late_audio_batch_keeps_all_samples_in_order_without_drift() {
+        let start = Instant::now();
+        let mut clock = SoundshareClock::new(0);
+        let mut want = 0u32;
+        for group in 0..120 {
+            let now = start + Duration::from_millis(group * 100);
+            for waiting in (1..=5).rev() {
+                assert_eq!(clock.stamp(now, waiting * SOUNDSHARE_FRAME), want);
+                want += SOUNDSHARE_FRAME;
+            }
+        }
+        assert_eq!(clock.take_tally(), (0, 100));
+    }
+
+    #[test]
+    fn a_closed_window_stops_quietly_but_failed_capture_is_a_local_error() {
+        assert_eq!(capture_end_reason(true), DisconnectReason::Requested);
+        let failure = capture_end_reason(false);
+        assert_eq!(failure, DisconnectReason::Failed(SCREEN_CAPTURE_ENDED));
+        assert!(ended_locally(&failure));
+        assert!(ended_locally(&DisconnectReason::Failed(
+            SCREEN_CAPTURE_FAILED
+        )));
+    }
+
+    /// Steady sound, even sent in late bursts, keeps 20 ms steps; a pause moves the clock on by the time it lasted.
+    #[test]
+    fn the_soundshare_clock_follows_the_wall_clock_across_silence() {
+        let start = Instant::now();
+        let ms = |n: u64| start + Duration::from_millis(n);
+        let mut clock = SoundshareClock::new(u32::MAX - 960);
+        assert_eq!(clock.now(start), None);
+        assert_eq!(clock.stamp(ms(0), 960), u32::MAX - 960);
+        // A tick 70 ms late finds three frames and a part waiting: still one step each, wrapping.
+        let late: Vec<u32> = (0..3u32)
+            .map(|n| clock.stamp(ms(70), 960 * (3 - n) + 480))
+            .collect();
+        assert_eq!(late, [u32::MAX - 960 + 960, 959, 1919]);
+        // One second of silence, then sound again: the frame is stamped where the second put it.
+        let resumed = clock.stamp(ms(1070), 960);
+        assert_eq!(resumed, 1919 + 960 + 48_000 - 960);
+        assert_eq!(resumed % 960, 1919 % 960, "whole frames");
+        // A report follows the wall clock, including the 10 ms partial frame
+        // left over from the burst. The packet itself stays on its 20 ms grid.
+        assert_eq!(clock.now(ms(1150)), Some(u32::MAX.wrapping_add(1150 * 48)));
+        // A clock ahead of the sound (a burst of backlog) never runs backwards.
+        let next = clock.stamp(ms(1150), 960 * 20);
+        assert_eq!(next, resumed + 960);
+        assert_eq!(clock.take_tally(), (1, 1000), "one pause, a second long");
+        assert_eq!(clock.take_tally(), (0, 0));
+    }
 
     #[test]
     fn keyframes_are_asked_for_the_clip_buffer_only_while_clipping_and_at_most_every_ten_seconds() {

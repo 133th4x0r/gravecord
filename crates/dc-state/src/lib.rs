@@ -2894,6 +2894,8 @@ pub struct Stores {
     /// Bookmarks and reminders (`SavedMessagesStore`): (channel, message) to the reminder's `due_at`, `None` for a
     /// plain bookmark.
     pub saved: HashMap<(Id, Id), Option<String>>,
+    /// Bookmark IDs arrive without a channel in the saved message index.
+    pub bookmark_ids: HashSet<Id>,
     /// Interactions in flight, the modal asked for and what was chosen on components (`InteractionStore`).
     pub interactions: interactions::InteractionStore,
     pub guild_settings: guild_settings::GuildSettingsStore,
@@ -3358,6 +3360,7 @@ impl Stores {
                 if let (Some(channel), Some(message)) =
                     (id(&data["channel_id"]), id(&data["message_id"]))
                 {
+                    self.bookmark_ids.remove(&message);
                     self.saved.remove(&(channel, message));
                 }
             }
@@ -4249,6 +4252,19 @@ impl Stores {
         settings::notification_quiet_mode(&self.settings_raw)
     }
 
+    pub fn focus_mode_until(&self) -> Option<u64> {
+        settings::focus_mode_until(&self.settings_raw)
+    }
+
+    pub fn set_focus_mode(&mut self, until: Option<u64>) -> String {
+        if !self.settings_loaded {
+            return String::new();
+        }
+        let (patch, updated) = settings::set_focus_mode(&self.settings_raw, until);
+        self.settings_raw = updated;
+        patch
+    }
+
     /// `getNewForumThreadsCreated(channel)` (module 543465), with the server's `default_message_notifications` as the
     /// level when nothing is saved for the server.
     pub fn new_forum_threads_created(&self, guild: Id, channel: Id, category: Option<Id>) -> bool {
@@ -4551,15 +4567,30 @@ impl Stores {
         if let (Some(channel), Some(message)) =
             (id(&save_data["channel_id"]), id(&save_data["message_id"]))
         {
+            self.bookmark_ids.remove(&message);
             self.saved
                 .insert((channel, message), text(&save_data["due_at"]));
         }
     }
 
-    /// `GET /users/@me/saved-messages?bookmark_ids=true`: `{results: [{message, save_data}], bookmark_ids}`.
+    /// The saved index carries full reminders and only the IDs of bookmarks.
     pub fn load_saved(&mut self, body: &Value) {
+        if body["fetch_failed"] == true {
+            return;
+        }
         self.saved.clear();
-        for entry in body["results"].as_array().into_iter().flatten() {
+        self.bookmark_ids = body["bookmark_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(id)
+            .collect();
+        for entry in body["reminders"]
+            .as_array()
+            .or_else(|| body["results"].as_array())
+            .into_iter()
+            .flatten()
+        {
             self.save(&entry["save_data"]);
             if entry["message"].is_object() {
                 self.merge_message_users(&entry["message"]);
@@ -7630,6 +7661,25 @@ mod tests {
     }
 
     #[test]
+    fn focus_mode_keeps_presence_and_waits_for_loaded_account_settings() {
+        let mut stores = Stores::default();
+        assert!(stores.set_focus_mode(Some(0)).is_empty());
+        assert_eq!(stores.focus_mode_until(), None);
+        let (status, _) = settings::set_status(&[], "invisible", 0, 10);
+        stores.dispatch("READY", &json!({"user_settings_proto": status}));
+        let patch = stores.set_focus_mode(Some(0));
+        assert!(settings::notification_quiet_mode(&settings::decode(&patch)));
+        assert_eq!(stores.focus_mode_until(), Some(0));
+        assert_eq!(stores.status_at(11), "invisible");
+        stores.set_focus_mode(Some(1000));
+        assert_eq!(stores.focus_mode_until(), Some(1000));
+        assert!(!stores.notification_quiet_mode());
+        stores.set_focus_mode(None);
+        assert_eq!(stores.focus_mode_until(), None);
+        assert_eq!(stores.status_at(15), "invisible");
+    }
+
+    #[test]
     fn notification_quiet_mode_follows_whole_message_replacement() {
         let mut stores = Stores::default();
         let quiet = settings::encode_varint_at(&[7, 5], 1, 1);
@@ -8123,6 +8173,22 @@ mod tests {
         }))
         .expect("attachment");
         assert_eq!(attachment.content_scan_version(), Some(2));
+    }
+
+    #[test]
+    fn saved_index_accepts_plain_ids_and_reminders() {
+        let mut stores = Stores::default();
+        stores.load_saved(&json!({
+            "bookmark_ids": ["12", "13"],
+            "reminders": [{"save_data": {"channel_id": "9", "message_id": "13", "due_at": "due"}}]
+        }));
+        assert!(stores.bookmark_ids.contains(&12));
+        assert!(!stores.bookmark_ids.contains(&13));
+        assert_eq!(stores.saved[&(9, 13)].as_deref(), Some("due"));
+        stores.load_saved(&json!({"fetch_failed": true}));
+        assert!(stores.bookmark_ids.contains(&12));
+        stores.load_saved(&json!({"bookmark_ids": [], "reminders": []}));
+        assert!(stores.bookmark_ids.is_empty() && stores.saved.is_empty());
     }
 
     #[test]

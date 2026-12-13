@@ -127,7 +127,7 @@ impl Root {
         let Some(channel) = self.channel else {
             return;
         };
-        self.notification_runtime.clear(channel);
+        self.clear_channel_notifications(channel);
         self.view_new_channel(channel);
         // `shouldAutomaticallyAck` (module 218461 `eM`): a forum post this account never opened is acked when shown,
         // read or not, so it stops counting as new.
@@ -161,7 +161,7 @@ impl Root {
         let Some(channel) = self.channel else {
             return;
         };
-        self.notification_runtime.clear(channel);
+        self.clear_channel_notifications(channel);
         self.view_new_channel(channel);
         if self.window_detached() || !self.has_unread_or_mentions(channel) {
             return;

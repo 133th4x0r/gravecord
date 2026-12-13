@@ -2621,29 +2621,6 @@ impl Root {
             .into_any_element()
     }
 
-    /// Whether a custom emoji is locked for the account in a message: another server's emoji need
-    /// `EmojisEverywhere`, animated ones `AnimatedEmojis` (module 722178).
-    pub(super) fn custom_emoji_locked(
-        &self,
-        id: impl PartialEq<u64> + Copy,
-        animated: bool,
-    ) -> bool {
-        let tier = self.account_premium();
-        let own = self
-            .guild
-            .and_then(|current| self.stores.guilds.iter().find(|guild| guild.id == current))
-            .is_some_and(|guild| guild.emojis.iter().any(|emoji| id == emoji.id));
-        let channel_allows_external = self.guild.is_none()
-            || self
-                .autocomplete_channel()
-                .as_ref()
-                .is_none_or(|ch| {
-                    self.can_in_channel(ch, dc_state::permissions::USE_EXTERNAL_EMOJIS)
-                });
-        (!own && (!tier.has(premium::Feature::EmojisEverywhere) || !channel_allows_external))
-            || (animated && !tier.has(premium::Feature::AnimatedEmojis))
-    }
-
     /// Capture helper for Phase 3ah visual surfaces (`trial-upsell`, `affinity`, `guide-bar`).
     #[cfg(feature = "capture")]
     pub(crate) fn script_phase3ah(&mut self, arg: &str, cx: &mut Context<Self>) -> String {
@@ -3053,6 +3030,18 @@ pub(super) fn nitro_card_affinity_copy(usernames: &[String]) -> Option<String> {
     ))
 }
 
+/// Module 722178: another server's emoji needs `EmojisEverywhere` and
+/// `USE_EXTERNAL_EMOJIS` in the channel, an animated one `AnimatedEmojis`.
+pub(super) fn custom_lock(
+    tier: PremiumType,
+    own: bool,
+    channel_allows_external: bool,
+    animated: bool,
+) -> bool {
+    (!own && (!tier.has(premium::Feature::EmojisEverywhere) || !channel_allows_external))
+        || (animated && !tier.has(premium::Feature::AnimatedEmojis))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3284,3 +3273,4 @@ mod tests {
         assert_eq!(codes, ["b", "c"]);
     }
 }
+
