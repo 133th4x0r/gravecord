@@ -6421,7 +6421,12 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let vv = &self.vv;
-        let show = if vv.soundboard_nux_preview {
+        // This deferred call-bar coachmark would otherwise cover the
+        // camera preview and its Turn On Camera button.
+        let show = if self.voice_dialog_open() || self.voice_alert.is_some() {
+            vv.soundboard_nux_since.set(None);
+            false
+        } else if vv.soundboard_nux_preview {
             true
         } else if !super::soundboard_nux::eligible(
             users,
