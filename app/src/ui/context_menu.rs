@@ -3516,6 +3516,17 @@ pub(super) fn join_request_guild_items(
     tidy(out)
 }
 
+/// "Add Friend", or "Accept Friend Request" for someone who already asked (the label of module 327166, in the user context
+/// menu's Add Friend item of module 803664).
+fn add_friend_row(facts: &UserFacts) -> Row {
+    let label = if facts.incoming {
+        dc_intl::tr("Accept Friend Request")
+    } else {
+        dc_intl::tr("Add Friend")
+    };
+    Row::new(Act::AddFriend, label).disabled(facts.blocked)
+}
+
 /// What a person's menu depends on.
 #[derive(Clone, Debug, Default)]
 pub(super) struct UserFacts {
@@ -3524,6 +3535,8 @@ pub(super) struct UserFacts {
     pub bot: bool,
     pub in_guild: bool,
     pub friend: bool,
+    /// They sent this account a friend request: the row accepts it (module 803664).
+    pub incoming: bool,
     pub nickname: bool,
     pub blocked: bool,
     pub ignored: bool,
@@ -3991,7 +4004,7 @@ pub(super) fn overlay_dm_user_items(
         g6.push(if facts.friend {
             Row::new(Act::RemoveFriend, dc_intl::tr("Remove Friend"))
         } else {
-            Row::new(Act::AddFriend, dc_intl::tr("Add Friend")).disabled(facts.blocked)
+            add_friend_row(facts)
         });
     }
     group(&mut out, g6);
@@ -4067,7 +4080,7 @@ pub(super) fn overlay_user_items(facts: &UserFacts, has_guild_channel: bool) -> 
             social.push(if facts.friend {
                 Row::new(Act::RemoveFriend, dc_intl::tr("Remove Friend"))
             } else {
-                Row::new(Act::AddFriend, dc_intl::tr("Add Friend")).disabled(facts.blocked)
+                add_friend_row(facts)
             });
         }
         social.push(Row::new(
@@ -4273,7 +4286,7 @@ pub(super) fn user_items(facts: &UserFacts) -> Vec<Entry> {
             mid.push(if facts.friend {
                 Row::new(Act::RemoveFriend, dc_intl::tr("Remove Friend"))
             } else {
-                Row::new(Act::AddFriend, dc_intl::tr("Add Friend")).disabled(facts.blocked)
+                add_friend_row(facts)
             });
         }
         mid.push(Row::new(
@@ -4473,6 +4486,8 @@ pub(super) struct State {
     pub picker_sound: Option<(super::soundboard::Sound, Option<Id>)>,
     /// The open menu was opened in the overlay window (its Chat widget's rail): it is drawn there, not in the app.
     pub in_overlay: bool,
+    /// The open menu was opened in the popped-out call window (its chat): it is drawn there, not in the app.
+    pub in_popout: bool,
     /// The address and file name of the attachment chip whose menu is open.
     pub attachment_link: Option<(String, String)>,
     /// Standalone Image Actions target (`Target::Image`, module 177079): `(url, optional cache key)`.
@@ -5463,6 +5478,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.context.in_overlay = false;
+        self.context.in_popout = self.input_in_popout(cx);
         let developer = self.developer_mode();
         let from_voice_row = std::mem::take(&mut self.context.voice_row);
         let stage_channel_items = std::mem::take(&mut self.context.stage_channel_items);
@@ -6314,6 +6330,8 @@ impl Root {
                         bot: user.bot,
                         in_guild: false,
                         friend: self.stores.relationships.get(&user.id) == Some(&1),
+                    incoming: self.stores.relationships.get(&user.id)
+                        == Some(&super::friends::RELATIONSHIP_INCOMING),
                         nickname: self.nickname_for(user.id).is_some(),
                         blocked: self.stores.relationships.get(&user.id) == Some(&2),
                         ignored: self.stores.is_ignored(user.id),
@@ -6364,6 +6382,8 @@ impl Root {
                         bot: user.bot,
                         in_guild: false,
                         friend: self.stores.relationships.get(&user.id) == Some(&1),
+                    incoming: self.stores.relationships.get(&user.id)
+                        == Some(&super::friends::RELATIONSHIP_INCOMING),
                         nickname: self.nickname_for(user.id).is_some(),
                         blocked: self.stores.relationships.get(&user.id) == Some(&2),
                         ignored: self.stores.is_ignored(user.id),
@@ -6478,6 +6498,8 @@ impl Root {
                     bot: known.bot,
                     in_guild: guild.is_some(),
                     friend: self.stores.relationships.get(&user) == Some(&1),
+                    incoming: self.stores.relationships.get(&user)
+                        == Some(&super::friends::RELATIONSHIP_INCOMING),
                     nickname: self.nickname_for(user).is_some(),
                     blocked: self.stores.relationships.get(&user) == Some(&2),
                     ignored: self.stores.is_ignored(user),
@@ -6557,6 +6579,8 @@ impl Root {
                     bot: known.bot,
                     in_guild: guild.is_some(),
                     friend: self.stores.relationships.get(&user) == Some(&1),
+                    incoming: self.stores.relationships.get(&user)
+                        == Some(&super::friends::RELATIONSHIP_INCOMING),
                     nickname: self.nickname_for(user).is_some(),
                     blocked: self.stores.relationships.get(&user) == Some(&2),
                     ignored: self.stores.is_ignored(user),
@@ -9001,7 +9025,7 @@ impl Root {
             }
             (Act::DisableVideo, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {
                 let disabled = !super::call_menus::video_disabled(user);
-                super::call_menus::set_video_disabled(user, disabled);
+                self.set_video_disabled(user, disabled);
             }
             (
                 Act::StageSpeak | Act::StageInvite | Act::StageLeave | Act::StageMoveToAudience,
@@ -10222,6 +10246,10 @@ impl Root {
             .occlude()
             .rounded(px(8.))
             .bg(color("--background-surface-higher"))
+            .when_some(
+                super::theme_interactions::Popup::Menu.surface(),
+                |menu, surface| surface.paint(menu),
+            )
             .border_1()
             .border_color(color(super::settings::client_theme::menu_border()))
             .shadow(vec![super::shadow_high()])
@@ -10635,6 +10663,10 @@ impl Root {
                         .border_1()
                         .border_color(color(super::settings::client_theme::menu_border()))
                         .bg(color("--background-surface-higher"))
+                        .when_some(
+                            super::theme_interactions::Popup::Menu.surface(),
+                            |menu, surface| surface.paint(menu),
+                        )
                         .shadow(vec![super::shadow_high()])
                         .p(px(8.))
                         .flex()
@@ -11271,6 +11303,19 @@ fn resolve_context_user(
 mod tests {
 
     use super::Act;
+
+    #[test]
+    fn a_pending_incoming_request_reads_accept_friend_request() {
+        let incoming = super::UserFacts { incoming: true, ..Default::default() };
+        let row = super::add_friend_row(&incoming);
+        assert_eq!(row.act, Act::AddFriend);
+        assert_eq!(row.label, dc_intl::tr("Accept Friend Request"));
+        assert!(!row.disabled);
+        let stranger = super::add_friend_row(&super::UserFacts::default());
+        assert_eq!(stranger.label, dc_intl::tr("Add Friend"));
+        let blocked = super::UserFacts { incoming: true, blocked: true, ..Default::default() };
+        assert!(super::add_friend_row(&blocked).disabled);
+    }
 
     #[test]
     fn act_list_is_complete() {

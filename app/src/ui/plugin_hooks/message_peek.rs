@@ -215,6 +215,15 @@ struct Attempt {
     retry_at: Option<Instant>,
 }
 
+/// Timing only. Turning the plugin off discards its messages, channels and
+/// outstanding requests, but must not give this login a fresh network budget.
+#[derive(Default)]
+struct PreviewBudget {
+    account: Option<Id>,
+    sent: VecDeque<Instant>,
+    cooldown_until: Option<Instant>,
+}
+
 #[derive(Default)]
 struct PeekFetchState {
     account: Option<Id>,
@@ -224,8 +233,7 @@ struct PeekFetchState {
     invalidated: HashSet<Id>,
     in_flight: HashSet<Id>,
     deadline: Option<Instant>,
-    requests_sent: VecDeque<Instant>,
-    cooldown_until: Option<Instant>,
+    budget: PreviewBudget,
     wake_at: Option<Instant>,
     timer_gen: u64,
 }
@@ -239,8 +247,9 @@ impl PeekFetchState {
     }
 
     fn reconnect(&mut self, stores: &dc_state::Stores) {
-        if self.account.is_none() || self.account != stores.current_user.as_ref().map(|u| u.id) {
-            self.clear();
+        let account = stores.current_user.as_ref().map(|user| user.id);
+        if self.account.is_none() || self.account != account {
+            self.sync_session(account, false);
             return;
         }
         // Retire old requests, keeping the rolling budget and any server backoff.
@@ -294,21 +303,22 @@ impl PeekFetchState {
     }
 
     fn sync_session(&mut self, account: Option<Id>, enabled: bool) -> bool {
-        if !enabled || account.is_none() {
-            if self.account.is_some()
-                || !self.previews.is_empty()
-                || !self.attempted.is_empty()
-                || !self.in_flight.is_empty()
-            {
-                self.clear();
-            }
-            return false;
-        }
-        if self.account != account {
+        let active = account.filter(|_| enabled);
+        let owner = account.filter(|_| enabled || self.budget.account == account);
+        if self.account != active || self.budget.account != owner {
+            let budget = if self.budget.account == owner {
+                std::mem::take(&mut self.budget)
+            } else {
+                PreviewBudget {
+                    account: owner,
+                    ..Default::default()
+                }
+            };
             self.clear();
-            self.account = account;
+            self.account = active;
+            self.budget = budget;
         }
-        true
+        active.is_some()
     }
 
     fn cache_newest(&mut self, message: Message) -> bool {
@@ -364,9 +374,9 @@ impl PeekFetchState {
     }
 
     fn blocked_until(&self) -> Option<Instant> {
-        let budget = (self.requests_sent.len() >= REQUEST_LIMIT)
-            .then(|| self.requests_sent[0] + REQUEST_WINDOW);
-        self.cooldown_until.max(budget)
+        let budget =
+            (self.budget.sent.len() >= REQUEST_LIMIT).then(|| self.budget.sent[0] + REQUEST_WINDOW);
+        self.budget.cooldown_until.max(budget)
     }
 
     fn next_batch(&mut self, candidates: &[Id], now: Instant, latest: &HashMap<Id, Id>) -> Vec<Id> {
@@ -381,16 +391,17 @@ impl PeekFetchState {
             }
         }
         while self
-            .requests_sent
+            .budget
+            .sent
             .front()
             .is_some_and(|start| *start + REQUEST_WINDOW <= now)
         {
-            self.requests_sent.pop_front();
+            self.budget.sent.pop_front();
         }
         if !self.in_flight.is_empty() || self.blocked_until().is_some_and(|until| now < until) {
             return Vec::new();
         }
-        let budget = BATCH_SIZE.min(REQUEST_LIMIT.saturating_sub(self.requests_sent.len()));
+        let budget = BATCH_SIZE.min(REQUEST_LIMIT.saturating_sub(self.budget.sent.len()));
         let mut batch = Vec::with_capacity(budget);
         // Try newly visible conversations before retrying a failed one.
         for retry in [false, true] {
@@ -416,7 +427,7 @@ impl PeekFetchState {
                     },
                 );
                 self.in_flight.insert(channel);
-                self.requests_sent.push_back(now);
+                self.budget.sent.push_back(now);
                 batch.push(channel);
             }
         }
@@ -443,7 +454,7 @@ impl PeekFetchState {
             if status == 429 {
                 let secs = body["body"]["retry_after"].as_f64().unwrap_or(3.0);
                 let delay = Duration::try_from_secs_f64(secs).unwrap_or(BATCH_DELAY);
-                self.cooldown_until = self.cooldown_until.max(now.checked_add(delay));
+                self.budget.cooldown_until = self.budget.cooldown_until.max(now.checked_add(delay));
             }
             if !invalidated {
                 if let Some(items) = body.as_array() {
@@ -469,7 +480,7 @@ impl PeekFetchState {
         }
         let wait = if self.in_flight.is_empty() {
             self.deadline = None;
-            self.cooldown_until = self.cooldown_until.max(Some(now + BATCH_DELAY));
+            self.budget.cooldown_until = self.budget.cooldown_until.max(Some(now + BATCH_DELAY));
             self.blocked_until()
                 .and_then(|until| until.checked_duration_since(now))
         } else {
@@ -1441,7 +1452,7 @@ mod tests {
 
         let b1 = st.next_batch(&candidates, start, &HashMap::new());
         assert_eq!(b1, vec![100, 101, 102, 103, 104]);
-        assert_eq!(st.requests_sent.len(), 5);
+        assert_eq!(st.budget.sent.len(), 5);
         // No second batch while the first batch is still in flight.
         assert!(
             st.next_batch(&candidates, start, &HashMap::new())
@@ -1492,10 +1503,11 @@ mod tests {
         );
         assert_eq!(b2, vec![105, 106, 107, 108, 109]);
 
-        // Clearing on plugin disable drops cached previews and counters.
+        // Disabling drops message data. Only the request timing survives.
         assert!(!st.sync_session(Some(10), false));
         assert!(st.previews.is_empty());
-        assert_eq!(st.requests_sent.len(), 0);
+        assert!(st.in_flight.is_empty() && st.attempted.is_empty());
+        assert_eq!(st.budget.sent.len(), 10);
     }
 
     #[test]
@@ -1532,7 +1544,7 @@ mod tests {
                 let _ = st.finish_fetch(ch, &serde_json::json!([]), true, t);
             }
         }
-        assert_eq!(st.requests_sent.len(), 25);
+        assert_eq!(st.budget.sent.len(), 25);
         assert!(
             st.next_batch(&thirty, now + Duration::from_secs(30), &HashMap::new())
                 .is_empty()
@@ -1544,7 +1556,7 @@ mod tests {
             st.next_batch(&thirty, wake, &HashMap::new()),
             [26, 27, 28, 29, 30]
         );
-        assert_eq!(st.requests_sent.len(), REQUEST_LIMIT);
+        assert_eq!(st.budget.sent.len(), REQUEST_LIMIT);
     }
 
     #[test]
@@ -1583,6 +1595,63 @@ mod tests {
         );
         st.finish_fetch(6, &serde_json::json!([]), true, retry + BATCH_DELAY);
         assert_eq!(st.next_batch(&[5], second, &latest), [5]);
+    }
+
+    #[test]
+    fn toggling_the_plugin_forgets_messages_but_not_the_servers_wait() {
+        let mut st = PeekFetchState::default();
+        let now = Instant::now();
+        let latest = HashMap::new();
+        assert!(st.sync_session(Some(1), true));
+        assert_eq!(st.next_batch(&[7, 8], now, &latest), [7, 8]);
+        let epoch = st.timer_gen;
+        let limited =
+            serde_json::json!({"fetch_failed":true,"status":429,"body":{"retry_after":34.0}});
+        st.finish_fetch(7, &limited, true, now);
+        assert!(!st.sync_session(Some(1), false));
+        assert!(!st.sync_session(Some(1), false));
+        assert_eq!(st.account, None);
+        assert_ne!(st.timer_gen, epoch);
+        assert!(st.attempted.is_empty() && st.in_flight.is_empty() && st.previews.is_empty());
+        assert!(st.sync_session(Some(1), true));
+        let next = now + Duration::from_secs(34);
+        assert_eq!(st.next_wake(&[7, 8], now, &latest), Some(next));
+        assert!(
+            st.next_batch(&[9], now + Duration::from_secs(13), &latest)
+                .is_empty()
+        );
+        assert_eq!(st.next_batch(&[9], next, &latest), [9]);
+    }
+
+    #[test]
+    fn a_toggled_preview_budget_is_local_to_the_same_login() {
+        let mut st = PeekFetchState::default();
+        let start = Instant::now();
+        let latest = HashMap::new();
+        let channels = [1, 2, 3, 4, 5];
+        for second in 0..5 {
+            assert!(st.sync_session(Some(1), true));
+            let now = start + Duration::from_secs(4 * second);
+            assert_eq!(st.next_batch(&channels, now, &latest), channels);
+            assert!(!st.sync_session(Some(1), false));
+        }
+        assert!(st.sync_session(Some(1), true));
+        let now = start + Duration::from_secs(21);
+        assert!(st.next_batch(&channels, now, &latest).is_empty());
+        assert_eq!(
+            st.next_wake(&channels, now, &latest),
+            Some(start + REQUEST_WINDOW)
+        );
+        assert!(!st.sync_session(Some(1), false));
+        assert!(st.sync_session(Some(2), true));
+        assert_eq!(st.next_batch(&channels, now, &latest), channels);
+        let limited =
+            serde_json::json!({"fetch_failed":true,"status":429,"body":{"retry_after":50.0}});
+        st.finish_fetch(1, &limited, true, now);
+        assert!(!st.sync_session(Some(2), false));
+        assert!(!st.sync_session(None, false));
+        assert!(st.sync_session(Some(2), true));
+        assert_eq!(st.next_batch(&channels, now, &latest), channels);
     }
 
     #[test]
@@ -1820,7 +1889,7 @@ mod live_tests {
             FETCH_STATE.with(|cell| {
                 let mut state = cell.borrow_mut();
                 assert_ne!(state.timer_gen, old);
-                assert_eq!(state.requests_sent.len(), 2);
+                assert_eq!(state.budget.sent.len(), 2);
                 assert_eq!(
                     state.next_batch(&[43], Instant::now(), &root.stores.read_states.latest),
                     [43]
@@ -1850,7 +1919,7 @@ mod live_tests {
                     .is_empty()
             );
             assert!(!root.stores.messages.contains_key(&42));
-            FETCH_STATE.with(|cell| assert_eq!(cell.borrow().requests_sent.len(), 2));
+            FETCH_STATE.with(|cell| assert_eq!(cell.borrow().budget.sent.len(), 2));
 
             // A newer authoritative tip still replaces it. The old successful
             // request cannot suppress the next GET, even if the tip rolls back.

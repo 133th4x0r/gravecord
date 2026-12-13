@@ -3368,7 +3368,8 @@ impl Stores {
                 self.merge_message_users(data);
                 if let Some(message) = Message::from_value(data) {
                     let me = self.current_user.as_ref().map(|user| user.id);
-                    let mention = unread::message_mention(self, data, chrono::Utc::now());
+                    let now = chrono::Utc::now();
+                    let mention = unread::message_mention(self, data, now);
                     if let Some(me) = me
                         && message.mention_user_ids.contains(&me)
                     {
@@ -3386,7 +3387,7 @@ impl Stores {
                         list.retain(|(user, _)| *user != message.author.id);
                     }
                     self.bump_thread_message_count(&message);
-                    self.receive_message(message);
+                    self.receive_message_at(message, Some(now.timestamp_millis().max(0) as u64));
                 }
             }
             "THREAD_CREATE" | "THREAD_UPDATE" => {
@@ -3980,6 +3981,33 @@ impl Stores {
         patch
     }
 
+    pub fn collapsed_sections(
+        &self,
+        picker: settings::PickerSections,
+    ) -> std::collections::HashSet<String> {
+        settings::collapsed_sections(&self.settings_raw, picker)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A PATCH replaces the text and images settings together. Until READY
+    /// supplies them a header toggle only affects the open picker.
+    pub fn set_section_collapsed(
+        &mut self,
+        picker: settings::PickerSections,
+        section: &str,
+        collapsed: bool,
+    ) -> String {
+        if self.settings_loaded
+            && let Some((patch, updated)) =
+                settings::set_section_collapsed(&self.settings_raw, picker, section, collapsed)
+        {
+            self.settings_raw = updated;
+            return patch;
+        }
+        String::new()
+    }
+
     /// `voiceAndVideo.videoBackgroundFilterDesktop` as the account holds it, `None` when no member is set.
     pub fn video_background(&self) -> Option<settings::VideoBackgroundFilter> {
         settings::video_background_in(&self.settings_raw)
@@ -4335,7 +4363,9 @@ impl Stores {
         self.set_consents(&data["consents"]);
         if let Some(proto) = data["user_settings_proto"].as_str() {
             self.settings_raw = settings::decode(proto);
-            self.settings_loaded = true;
+            // Empty is a valid default account. A failed base64 decode must
+            // not authorize a replacement of the original settings.
+            self.settings_loaded = proto.is_empty() || !self.settings_raw.is_empty();
             self.read_prefs(proto, false);
         }
         self.session_id = text(&data["session_id"]);
@@ -5327,11 +5357,20 @@ impl Stores {
     /// `MESSAGE_CREATE` (module 596344): a message goes through `receiveMessage`, so a window that is detached from
     /// the newest message does not take it.
     pub fn receive_message(&mut self, message: Message) {
+        self.receive_message_at(message, None);
+    }
+
+    fn receive_message_at(&mut self, message: Message, received_ms: Option<u64>) {
         let channel = message.channel_id;
+        let id = message.id;
         self.touch_channel(channel);
         let list = self.messages.entry(channel).or_default();
         let window = self.windows.entry(channel).or_default();
-        window.receive_message(list, message);
+        if window.receive_message(list, message)
+            && let Some(at) = received_ms
+        {
+            window.note_arrival(id, at);
+        }
     }
 
     /// The window state of `channel` (`ChannelMessages`), as it is now.
@@ -6843,7 +6882,14 @@ mod tests {
 
     #[test]
     fn settings_are_not_written_before_they_have_arrived() {
+        use settings::PickerSections::{Emoji, Sticker};
         let mut stores = Stores::default();
+        assert!(
+            stores
+                .set_section_collapsed(Emoji, "RECENT", true)
+                .is_empty()
+        );
+        assert!(stores.collapsed_sections(Emoji).is_empty());
         // Nothing loaded: a patch would replace the whole message on the server.
         assert_eq!(stores.dismiss_content(133), "");
         assert_eq!(stores.set_pref(&settings::THEME, 2), "");
@@ -6853,10 +6899,37 @@ mod tests {
         // READY without the settings field leaves it so.
         stores.dispatch("READY", &json!({"users": []}));
         assert_eq!(stores.dismiss_content(133), "");
+        stores.dispatch(
+            "READY",
+            &json!({"users": [], "user_settings_proto": "invalid!"}),
+        );
+        assert!(
+            stores
+                .set_section_collapsed(Emoji, "RECENT", true)
+                .is_empty()
+        );
         // An account whose settings are empty has still sent them.
         stores.dispatch("READY", &json!({"users": [], "user_settings_proto": ""}));
         assert_ne!(stores.dismiss_content(133), "");
         assert!(stores.content_dismissed(133));
+        assert!(
+            !stores
+                .set_section_collapsed(Emoji, "RECENT", true)
+                .is_empty()
+        );
+        assert!(stores.collapsed_sections(Emoji).contains("RECENT"));
+        assert!(stores.collapsed_sections(Sticker).is_empty());
+        assert!(
+            stores
+                .set_section_collapsed(Emoji, "RECENT", true)
+                .is_empty()
+        );
+        assert!(
+            !stores
+                .set_section_collapsed(Emoji, "RECENT", false)
+                .is_empty()
+        );
+        assert!(stores.collapsed_sections(Emoji).is_empty());
     }
 
     #[test]
@@ -8242,6 +8315,44 @@ mod tests {
         stores.dispatch("MESSAGE_REACTION_REMOVE", &reaction_event("10"));
         let reaction = &stores.messages[&23][0].reactions[0];
         assert_eq!((reaction.count, reaction.me), (1, false));
+    }
+
+    #[test]
+    fn a_gateway_message_can_be_older_than_the_request_it_arrives_during() {
+        // Deliberately old snowflakes simulate a delayed packet or a fast client clock.
+        let row = |id: u64| {
+            json!({
+                "id":id.to_string(), "channel_id":"20", "timestamp":"2026-11-09T12:00:00Z",
+                "author":{"id":"2","username":"sender"}, "content":"still here"
+            })
+        };
+        let start = chrono::Utc::now().timestamp_millis() as u64;
+        for history in [json!([]), json!([row(100)])] {
+            let mut stores = Stores::default();
+            stores.dispatch("MESSAGE_CREATE", &row(201));
+            stores.dispatch("MESSAGE_CREATE", &row(202));
+            stores.dispatch("MESSAGE_DELETE", &json!({"id":"201", "channel_id":"20"}));
+            stores.load_messages_since(20, &history, start);
+            let messages = &stores.messages[&20];
+            assert_eq!(messages.len(), history.as_array().unwrap().len() + 1);
+            assert_eq!(messages.last().unwrap().id, 202);
+            // A later complete page supersedes these arrivals.
+            stores.load_messages_since(20, &json!([]), u64::MAX);
+            assert!(stores.messages[&20].is_empty());
+        }
+    }
+
+    #[test]
+    fn local_or_historical_rows_cannot_claim_a_gateway_arrival() {
+        let mut stores = Stores::default();
+        let row = json!({
+            "id":"101", "channel_id":"20", "timestamp":"2026-11-09T12:00:00Z",
+            "author":{"id":"2","username":"sender"}, "content":"old page"
+        });
+        stores.load_messages(20, &json!([row.clone()]));
+        stores.receive_message(Message::from_value(&row).unwrap());
+        stores.load_messages_since(20, &json!([]), chrono::Utc::now().timestamp_millis() as u64);
+        assert!(stores.messages[&20].is_empty());
     }
 
     #[test]

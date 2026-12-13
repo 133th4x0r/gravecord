@@ -256,16 +256,10 @@ impl Root {
                     div()
                         .relative()
                         .when(mentioned, |this| {
-                            this.bg(color("--message-mentioned-background-default"))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top_0()
-                                        .bottom_0()
-                                        .w(px(2.))
-                                        .bg(color("--icon-feedback-warning")),
-                                )
+                            this.bg(super::message_background(
+                                "--message-mentioned-background-default",
+                            ))
+                            .child(super::message_marker("--icon-feedback-warning"))
                         })
                         .pl(px(72.))
                         .pr(px(24.))

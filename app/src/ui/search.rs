@@ -790,6 +790,10 @@ impl Root {
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .bg(color("--background-surface-high"))
+                            .when_some(
+                                super::theme_interactions::Popup::Suggestions.surface(),
+                                |panel, surface| surface.paint(panel),
+                            )
                             .shadow(vec![super::shadow_high()])
                             .on_mouse_down_out(cx.listener(
                                 |this, event: &gpui::MouseDownEvent, window, cx| {

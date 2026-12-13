@@ -884,8 +884,11 @@ pub(crate) async fn run(
     );
     let mut receivers = Receivers::with_codecs(codecs.clone());
     let mut decoders = Decoders::new(hub.clone(), |_| VideoSource::Camera);
-    let mut wants_video = false;
+    let mut sent_wants = crate::video::camera_wants::Wants::default();
+    let mut sources_changed = false;
     let mut wants_video_at = Instant::now();
+    let mut camera_limit = CAMERA_MAX_BITRATE;
+    let mut offscreen = crate::video::camera_wants::Offscreen::new(credentials.stage);
     let mut video_request_seen = 0u32;
     let mut camera_wish: Option<String> = None;
     let mut camera: Option<Camera> = None;
@@ -1330,11 +1333,21 @@ pub(crate) async fn run(
                     }
                     camera_sent_keyframe = false;
                 }
-                let wants = hub.has_sink() && server_version >= 5 && transport.is_some() && !discovering && !resuming;
-                if ws.is_some() && !resuming && (wants != wants_video || (wants && now >= wants_video_at)) {
-                    wants_video = wants;
-                    wants_video_at = now + SINK_WANTS_INTERVAL;
-                    text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::media_sink_wants(if wants { 100 } else { 0 })).await?;
+                let visible = !offscreen.expired(hub.decode_paused(), now);
+                let wants = visible && hub.has_sink() && server_version >= 5 && transport.is_some() && !discovering && !resuming;
+                // Op 15 is independent of speaker playout. Recalculate only
+                // on a preference/source change or a periodic refresh.
+                let refresh = wants && now >= wants_video_at;
+                if ws.is_some() && !resuming && (refresh || sources_changed || wants != (sent_wants.any > 0)
+                    || (wants && hub.take_camera_change())) {
+                    sources_changed = false;
+                    let request = if wants { hub.camera_wants(&receivers) } else { Default::default() };
+                    receivers.apply_camera_wants(&request, |user| decoders.remove(user));
+                    if refresh || sent_wants != request {
+                        text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::camera_sink_wants(&request)).await?;
+                        wants_video_at = now + SINK_WANTS_INTERVAL;
+                        sent_wants = request;
+                    }
                 }
                 if secure {
                     // Repairs that expired since the last packet; arrivals are handed over as they come.
@@ -1382,7 +1395,10 @@ pub(crate) async fn run(
                         );
                         camera_task = Some(tokio::task::spawn_blocking(move || {
                             let device = (!device.is_empty()).then_some(device);
-                            Camera::start(device.as_deref(), move |frame: CameraFrame| {
+                            // This worker is the only producer. Once it sees a
+                            // free slot, only the receiver can change capacity.
+                            let queue = frames.clone();
+                            Camera::start_paced(device.as_deref(), camera::Target::DEFAULT, move || queue.capacity() > 0, move |frame: CameraFrame| {
                                 dims.0.store(frame.preview.width, Ordering::Relaxed);
                                 dims.1.store(frame.preview.height, Ordering::Relaxed);
                                 frames_count.fetch_add(1, Ordering::Relaxed);
@@ -1447,6 +1463,7 @@ pub(crate) async fn run(
                         );
                     }
                     sender.set_framerate(camera::FPS);
+                    sender.set_camera_limit(camera_limit);
                     sender.set_keyframe_interval(keyframe_interval);
                     sender.set_round_trip(
                         loss_tracker
@@ -2142,6 +2159,7 @@ pub(crate) async fn run(
                                 );
                                 ssrc = ready.ssrc;
                                 video_ssrc = ready.video_ssrc;
+                                camera_limit = CAMERA_MAX_BITRATE;
                                 rtx_ssrc = ready.rtx_ssrc;
                                 mode = Some(ready.mode);
                                 if server_version >= 6 {
@@ -2210,8 +2228,9 @@ pub(crate) async fn run(
                                 }
                                 // Ask for pictures from the start when someone is listening for them.
                                 if hub.has_sink() && server_version >= 5 {
-                                    text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::media_sink_wants(100)).await?;
-                                    wants_video = true;
+                                    sent_wants = hub.camera_wants(&receivers);
+                                    receivers.apply_camera_wants(&sent_wants, |user| decoders.remove(user));
+                                    text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::camera_sink_wants(&sent_wants)).await?;
                                     wants_video_at = Instant::now() + SINK_WANTS_INTERVAL;
                                 }
                             }
@@ -2278,6 +2297,7 @@ pub(crate) async fn run(
                                 dc_clips::recorder().push_speaking(user, false);
                                 playout.set_user_clips(user, false);
                                 receivers.remove(user);
+                                sources_changed = true;
                                 decoders.remove(user);
                                 if clients.remove(&user) {
                                     emit(&events, Event::ClientDisconnected { user_id: user });
@@ -2359,10 +2379,19 @@ pub(crate) async fn run(
                                 resuming = false;
                                 resume_attempts = 0;
                                 last_healthy_at = Instant::now();
+                                wants_video_at = Instant::now();
                                 if dave.ready || dave.waiting {
                                     deadline = None;
                                 }
                                 text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::speaking(send_pacer.speaking(), ssrc)).await?;
+                            }
+                            Some(VoiceOp::MediaSinkWants) => {
+                                camera_limit = crate::video::camera_wants::encoder_limit(
+                                    signal::camera_level(data, video_ssrc), CAMERA_MIN_BITRATE, CAMERA_MAX_BITRATE,
+                                );
+                                if let Some(sender) = video_sender.as_mut() {
+                                    sender.set_camera_limit(camera_limit);
+                                }
                             }
                             Some(VoiceOp::Video) => {
                                 // Another participant's sources: their audio SSRC, and their camera if they send one.
@@ -2371,17 +2400,9 @@ pub(crate) async fn run(
                                     if remote.audio_ssrc != 0 && dave.contains(remote.user) {
                                         playout.announce(remote.user, remote.audio_ssrc)?;
                                     }
-                                    match remote.video {
-                                        Some((video, rtx)) => {
-                                            // A bad assignment from one sender costs only that picture.
-                                            if let Err(error) = receivers.announce(remote.user, video, rtx) {
-                                                debug!(error, "video source refused");
-                                            }
-                                        }
-                                        None => {
-                                            receivers.remove(remote.user);
-                                            decoders.remove(remote.user);
-                                        }
+                                    sources_changed = true;
+                                    if let Err(error) = receivers.announce_camera(&remote, |user| decoders.remove(user)) {
+                                        debug!(error, "video source refused");
                                     }
                                 }
                             }
@@ -2405,7 +2426,7 @@ pub(crate) async fn run(
                                 }
                                 _ => debug!("SFU update ignored"),
                             },
-                            // Session updates, sink wants, versions, flags, platform: logged (`Unhandled op`).
+                            // Session updates, versions, flags, platform: logged (`Unhandled op`).
                             _ => debug!(op = message.raw_op, "voice signaling op ignored"),
                         }
                     }

@@ -235,9 +235,11 @@ impl Root {
         self.selection.borrow_mut().clear_all();
         self.note_activity();
         self.unread_from = None;
+        self.keys.pending_live_read = None;
         self.clear_navigation_overlays();
         if let Some(channel) = channel {
             self.remember_channel(channel);
+            self.overlay_channel_selected(channel);
         }
         if let Some(channel) = channel {
             // `CHANNEL_SELECT` of module 528607: "Leave group?" for a group with blocked or ignored people.
@@ -321,7 +323,26 @@ impl Root {
         // Hovered, the tile takes the selected colors and a 20px pill, as the rail's guild tiles do.
         let row_key = "home";
         // `nd` (module 396655): the chosen in-app icon instead of Clyde, once it is not the default one.
-        let shell = super::theme_layout().map(|layout| layout.shell).unwrap_or_default();
+        let layout = super::theme_layout();
+        let shell = layout.map(|layout| layout.shell).unwrap_or_default();
+        let active = selected || motion::hovered(motion::rail::hover_key(row_key));
+        let tint = if active {
+            shell.home_selected
+        } else {
+            shell.home_color
+        }
+        .map(|packed| super::with_saturation(gpui::rgba(packed)));
+        let (background, tile_image) =
+            match layout.and_then(|_| crate::themes::home_background(super::theme())) {
+                Some(crate::themes::HomeBackground::Solid(packed)) => {
+                    (super::with_saturation(gpui::rgba(packed)), None)
+                }
+                Some(crate::themes::HomeBackground::Image(image)) => (gpui::rgba(0), Some(image)),
+                None => (
+                    motion::rail::tile_background(row_key, selected, "--background-mod-subtle"),
+                    None,
+                ),
+            };
         let glyph: AnyElement = match self.rail_app_icon() {
             Some(picture) => {
                 let source = RailIconSource(picture);
@@ -333,27 +354,30 @@ impl Root {
                 .flex_none()
                 .into_any_element()
             }
-            None if shell.home_icon == dc_themes::layout::HomeIcon::Hidden => {
+            None if shell.home_icon == dc_themes::layout::HomeIcon::Hidden
+                || (shell.home_icon == dc_themes::layout::HomeIcon::ImageOnly
+                    && tile_image.is_some()) =>
+            {
                 div().into_any_element()
             }
             None if shell.home_icon == dc_themes::layout::HomeIcon::Moon => {
-                let tint = if selected || motion::hovered(motion::rail::hover_key(row_key)) {
-                    shell.home_selected.unwrap_or_else(|| super::theme().color("--white"))
-                } else {
-                    shell.home_color.unwrap_or_else(|| super::theme().color("--icon-subtle"))
-                };
+                let tint =
+                    tint.unwrap_or_else(|| color(if active { "--white" } else { "--icon-subtle" }));
+                let scale = if active { 0.8 } else { 1. };
                 svg()
                     .path("icons/theme_editor_moon.svg")
-                    .size(px(shell.home_size.unwrap_or(23.4)))
+                    .size(px(shell.home_size.unwrap_or(23.4) * scale))
                     .flex_none()
-                    .text_color(gpui::rgba(tint))
+                    .text_color(tint)
                     .into_any_element()
             }
             None => svg()
                 .path(crate::branding::home_path())
                 .size(px(24.))
                 .flex_none()
-                .text_color(motion::rail::tile_foreground(row_key, selected))
+                .text_color(
+                    tint.unwrap_or_else(|| motion::rail::tile_foreground(row_key, selected)),
+                )
                 .into_any_element(),
         };
         let glyph: AnyElement = if self.home_typing_active() {
@@ -384,11 +408,16 @@ impl Root {
                     )
                     .size(px(40.))
                     .rounded(px(12.))
-                    .bg(motion::rail::tile_background(
-                        row_key,
-                        selected,
-                        "--background-mod-subtle",
-                    ))
+                    .relative()
+                    .bg(background)
+                    .children(tile_image.map(|image| {
+                        img(image)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size(px(40.))
+                            .rounded(px(12.))
+                    }))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -557,6 +586,7 @@ impl Root {
                 .stores
                 .typing_users(id, std::time::Instant::now())
                 .contains(&recipient.id);
+        let slide = super::theme_interactions::slide(super::theme_interactions::Row::Dm, id);
         let group = SharedString::from(format!("dm-row-{id}"));
         // `Pinned` (flag 2048 of the "@me" channel override, `xl` of module 816662).
         let pinned = self.stores.guild_settings.channel(0, id).flags & 2048 != 0;
@@ -618,6 +648,7 @@ impl Root {
                 .flex_none()
                 .relative()
                 .h(px(44.))
+                .children(slide.probe())
                 .pt(px(1.))
                 .pl(px(9.))
                 .cursor_pointer()
@@ -639,7 +670,7 @@ impl Root {
                         .children(peek_time)
                         .h(px(42.))
                         .w(px(self.sidebar_row_width()))
-                        .pl(px(8.))
+                        .pl(px(8. + slide.offset))
                         .pr(px(8.))
                         .rounded(px(8.))
                         .flex()

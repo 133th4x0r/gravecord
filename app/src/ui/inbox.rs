@@ -2439,6 +2439,10 @@ impl Root {
             .bg(super::settings::client_theme::solid(
                 "--background-surface-high",
             ))
+            .when_some(
+                super::theme_interactions::Popup::Inbox.surface(),
+                |panel, surface| surface.paint(panel),
+            )
             .shadow(vec![super::shadow_border(), super::shadow_high()])
             .flex()
             .flex_col()

@@ -136,7 +136,7 @@ impl Picker {
         }
         if let Some((key, index)) = hover
             && let Some(section) = self.sections.iter().position(|s| s.key == key)
-            && !self.collapsed.contains(&key)
+            && !self.collapsed.contains(super::emoji_section_id(&key))
             && let Some(last) = self.sections[section].grid_len(self.columns).checked_sub(1)
         {
             self.hovered = Some((section, index.min(last)));

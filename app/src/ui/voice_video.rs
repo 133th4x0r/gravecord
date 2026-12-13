@@ -319,6 +319,9 @@ fn stream_backoff() -> dc_gateway::backoff::Backoff {
 /// What a stream we send was started with.
 #[derive(Clone, Debug)]
 pub(super) struct Started {
+    /// The last owner releases the desktop portal, including on a server-side stop.
+    #[cfg(target_os = "linux")]
+    pub _pick: Option<Arc<dc_media::screen::StreamPick>>,
     pub name: String,
     pub info: dc_media::screen::Source,
     pub quality: (dc_media::screen::Resolution, u32),
@@ -935,6 +938,7 @@ impl Root {
         };
         call.controls
             .set_video_gpu_adapter_luid(self.video.gpu_adapter_luid);
+        self.apply_disabled_cameras();
         call.controls
             .set_video_sink(Some(Arc::new(move |frame| frames.store(frame))));
         self.apply_stream_attenuation();
@@ -2443,6 +2447,8 @@ impl Root {
                 bitrate,
             },
             Started {
+                #[cfg(target_os = "linux")]
+                _pick: None,
                 name: "Synthetic".to_owned(),
                 info: dc_media::screen::Source {
                     id: dc_media::screen::SourceId::Display(1),
@@ -2484,6 +2490,9 @@ impl Root {
 
     /// The call is left: every stream watched or sent in it ends, and no watch waits for it any more.
     pub(crate) fn streams_stop_all(&mut self, cx: &mut Context<Self>) {
+        if dc_media::screen::DESKTOP_PICKS && self.go_live.is_some() {
+            self.close_go_live(cx);
+        }
         self.video.pending_watch = None;
         self.video.pending_restart = None;
         self.video.ended_focus = None;
@@ -2532,6 +2541,23 @@ impl Root {
         cx.notify();
     }
 
+    pub(in crate::ui) fn toggle_screen_share_keybind(&mut self, cx: &mut Context<Self>) {
+        // Allow stopping even when the channel's permissions just changed.
+        // Do not end a stream being watched, or the call itself.
+        if self.own_stream_active() || self.video.pending_restart.is_some() {
+            if self.go_live.is_some() {
+                self.close_go_live(cx);
+            }
+            self.stream_stop(cx);
+        } else if self.go_live.is_some() {
+            self.close_go_live(cx);
+        } else if self.call.as_ref().is_some_and(|call| call.connected)
+            && self.game_stream_allowed()
+        {
+            self.go_live_from_keybind(cx);
+        }
+    }
+
     /// Ends the stream we send, if any (op 19 and the connection).
     pub(crate) fn stream_stop(&mut self, cx: &mut Context<Self>) {
         self.video.pending_restart = None;
@@ -2546,8 +2572,6 @@ impl Root {
         for key in own {
             self.stream_stop_key(key, cx);
         }
-        // What the desktop's picker gave ends with the stream, and the desktop stops showing it as shared.
-        dc_media::screen::forget_pick();
         // `stopStream` (`D` of module 401843) closes the stream with `canShowFeedback` (module 220162, STREAM_CLOSE).
         if stopped {
             self.possibly_show_feedback(super::feedback::Kind::Stream { streamer: true }, cx);
@@ -3213,7 +3237,13 @@ impl Root {
                     self.video.ended_failed = true;
                 }
                 live.controls.stop();
-                if let Some(message) = share_error_message(live.last.role, live.last.status, reason)
+                if reason == EndReason::CaptureDenied
+                    && live.last.role == Role::Send
+                    && !matches!(live.last.status, StreamStatus::Ended(_))
+                {
+                    self.screen_capture_denied(cx);
+                } else if let Some(message) =
+                    share_error_message(live.last.role, live.last.status, reason)
                 {
                     self.put_critical_toast(message.to_owned(), cx);
                 }
@@ -3337,6 +3367,25 @@ mod tests {
                         assert!(!root.video.streams.contains_key(&key));
                         assert!(root.app_toast.is_none());
                     }
+                    let denied = || StreamEvent::Ended {
+                        reason: dc_voice::DisconnectReason::Failed(
+                            "Windows denied screen capture access",
+                        ),
+                    };
+                    root.video.streams.insert(key, test_stream(key, 11, Role::Send));
+                    root.on_stream_event(10, key, denied(), cx);
+                    assert!(root.voice_alert.is_none());
+                    root.on_stream_event(11, key, denied(), cx);
+                    assert!(!root.video.streams.contains_key(&key));
+                    assert!(matches!(root.voice_alert.take(), Some(crate::ui::voice_alerts::VoiceAlert::CaptureDenied)));
+                    assert!(root.app_toast.is_none());
+                    root.on_stream_event(11, key, denied(), cx);
+                    assert!(root.voice_alert.is_none());
+                    root.video.streams.insert(key, test_stream(key, 12, Role::Send));
+                    root.voice_alert = Some(crate::ui::voice_alerts::VoiceAlert::ChannelFull);
+                    root.on_stream_event(12, key, denied(), cx);
+                    assert!(matches!(root.voice_alert.take(), Some(crate::ui::voice_alerts::VoiceAlert::ChannelFull)));
+                    assert!(root.app_toast.take().unwrap().critical);
                     for (reason, title) in [
                         ("unauthorized", Some("uQn9B8")),
                         ("safety_guild_rate_limited", Some("kJwpBW")),

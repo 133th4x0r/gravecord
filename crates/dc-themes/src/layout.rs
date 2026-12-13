@@ -33,11 +33,47 @@ pub(crate) enum Panel {
     Messages,
     /// `.container_86es0b`: the member list.
     Members,
+    /// The two colored message markers in stylesheet 524434.
+    MentionEdge,
+    ReplyEdge,
+    ChannelHover,
+    MemberHover,
+    DirectHover,
+    SettingsHover,
+    UnreadDot,
+    UnreadDotHover,
+    ThreadDot,
+    ThreadDotHover,
+    PluginSwitchOff,
+    PluginSwitchOn,
+    PluginThumbOff,
+    PluginThumbOn,
+    Embed,
+    Menu,
+    Tooltip,
+    Picker,
+    Autocomplete,
+    Inbox,
+    Toolbar,
+    Suggestions,
 }
 
 pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
     Some(match class {
         "sidebar_pog62O" => Panel::Sidebar,
+        "container_J1Adu_:hover" => Panel::MemberHover,
+        "channel_zln_tS:hover" => Panel::DirectHover,
+        "unread_TNyK-N" => Panel::UnreadDot,
+        "vc-switch-container" => Panel::PluginSwitchOff,
+        "vc-switch-container.vc-switch-checked" => Panel::PluginSwitchOn,
+        "embedFull_XyW1ZT" => Panel::Embed,
+        "menu_M3qk4j" => Panel::Menu,
+        "tooltip_3_v8qp" => Panel::Tooltip,
+        "contentWrapper_58b0l2" => Panel::Picker,
+        "autocomplete_rg6La1" => Panel::Autocomplete,
+        "messagesPopoutWrap_6bgemo" => Panel::Inbox,
+        "popover_DpHsW6.popover_DpHsW6" => Panel::Toolbar,
+        "container_cbVzxY" => Panel::Suggestions,
         "guilds_pog62O" => Panel::Guilds,
         "sidebarList_pog62O" => Panel::SidebarList,
         "panels_pog62O" => Panel::Panels,
@@ -46,6 +82,8 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "chatContent_z_gUBg" => Panel::ChatContent,
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" => Panel::Members,
+        "mentioned_SY_P2T:before" | "mentioned_SY_P2T::before" => Panel::MentionEdge,
+        "replying_SY_P2T:before" | "replying_SY_P2T::before" => Panel::ReplyEdge,
         _ => return None,
     })
 }
@@ -67,6 +105,8 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "border-color",
     "border-radius",
     "background-color",
+    "fill",
+    "background",
 ];
 
 /// Splits a box shorthand (`margin`, `padding`) into its four longhands; longhands pass through, the logical
@@ -98,6 +138,71 @@ pub(crate) fn expand_box_shorthand(name: &str, value: &str) -> Vec<(String, Stri
     }
 }
 
+/// CSS transitions used by a floating theme. Keep the timing independent
+/// of the renderer so theme parsing can also be tested without a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeTransition {
+    pub ms: f32,
+    pub curve: [f32; 4],
+}
+
+impl ThemeTransition {
+    fn parse(input: &str) -> Option<Self> {
+        let mut words = input.split_ascii_whitespace();
+        let time = words.next()?;
+        let ms = if let Some(ms) = time.strip_suffix("ms") {
+            ms.parse::<f32>().ok()?
+        } else {
+            time.strip_suffix('s')?.parse::<f32>().ok()? * 1000.
+        };
+        if !ms.is_finite() || ms < 0. {
+            return None;
+        }
+        let curve = match words.next().unwrap_or("ease") {
+            "ease" => [0.25, 0.1, 0.25, 1.],
+            "linear" => [0., 0., 1., 1.],
+            "ease-in" => [0.42, 0., 1., 1.],
+            "ease-out" => [0., 0., 0.58, 1.],
+            "ease-in-out" => [0.42, 0., 0.58, 1.],
+            _ => return None,
+        };
+        words.next().is_none().then_some(Self { ms, curve })
+    }
+}
+
+/// Margins are the absolute CSS targets. The app subtracts each row's
+/// existing margin so the right edge and its buttons stay put.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeHover {
+    pub transition: ThemeTransition,
+    pub channel: Option<f32>,
+    pub member: Option<f32>,
+    pub dm: Option<f32>,
+    pub setting: Option<f32>,
+    pub unread: Option<[f32; 2]>,
+    pub thread_unread: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PluginSwitch {
+    pub track: [u32; 2],
+    pub thumb: [u32; 2],
+}
+
+/// Backdrop effects only apply to popovers matched by the enabled rules.
+/// An opaque theme color still paints normally, without a blur pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PopupSurfaces {
+    pub blur_px: f32,
+    pub menu: Option<u32>,
+    pub tooltip: Option<u32>,
+    pub picker: Option<u32>,
+    pub autocomplete: Option<u32>,
+    pub inbox: Option<u32>,
+    pub toolbar: Option<u32>,
+    pub suggestions: Option<u32>,
+}
+
 /// Overrides for native controls in floating-panel themes. A missing variable
 /// leaves the corresponding control in its standard layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -105,6 +210,13 @@ pub struct ThemeShell {
     /// Move the trailing window buttons into a chat header where it fits.
     pub chat_header_bar: bool,
     pub top_gap: Option<f32>,
+    pub title_position: TitlePosition,
+    pub subtle_title: bool,
+    /// Only floating panels that explicitly specify a width restyle the
+    /// unread divider, mention bars and jump highlights.
+    pub divider_thickness: Option<f32>,
+    pub mention_edge: Option<u32>,
+    pub reply_edge: Option<u32>,
     pub control_size: Option<f32>,
     pub control_colors: [Option<u32>; 3],
     pub home_icon: HomeIcon,
@@ -113,6 +225,20 @@ pub struct ThemeShell {
     pub home_selected: Option<u32>,
     pub input_height: Option<f32>,
     pub separate_input: bool,
+    pub border_hover: Option<u32>,
+    pub border_transition: ThemeTransition,
+    pub list_hover: Option<ThemeHover>,
+    pub plugin_switch: Option<PluginSwitch>,
+    pub popups: Option<PopupSurfaces>,
+    pub embed_radius: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitlePosition {
+    #[default]
+    Center,
+    Left,
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,6 +246,8 @@ pub enum HomeIcon {
     #[default]
     Standard,
     Hidden,
+    /// Keep the standard icon until the theme image can replace it.
+    ImageOnly,
     Moon,
 }
 
@@ -137,9 +265,11 @@ impl ThemeShell {
         // default crescent has a bundled icon. Unknown masks retain Home.
         let home_icon = match get("--custom-dms-icon") {
             "custom" if moon => HomeIcon::Moon,
+            "hide" if get("--custom-dms-background") == "image" => HomeIcon::ImageOnly,
             "hide" => HomeIcon::Hidden,
             _ => HomeIcon::Standard,
         };
+        let tint_home = home_icon == HomeIcon::Moon || get("--custom-dms-icon") == "off";
         let home_size = get("--dms-icon-svg-size")
             .strip_suffix('%')
             .and_then(|s| s.trim().parse::<f32>().ok())
@@ -150,15 +280,42 @@ impl ThemeShell {
         Self {
             chat_header_bar: get("--top-bar-button-position") == "titlebar",
             top_gap: length("--top-bar-height", 8., 48.),
+            title_position: match get("--top-bar-title-position") {
+                "left" => TitlePosition::Left,
+                "hide" => TitlePosition::Hidden,
+                _ => TitlePosition::Center,
+            },
+            subtle_title: get("--subtle-top-bar-title") == "on",
+            divider_thickness: length("--divider-thickness", 1., 8.),
+            mention_edge: None,
+            reply_edge: None,
             control_size: controls
                 .then(|| length("--window-control-size", 10., 20.).unwrap_or(14.)),
             control_colors: ["--idle", "--online", "--dnd"].map(|key| parse_color(get(key))),
             home_icon,
             home_size,
-            home_color: parse_color(get("--dms-icon-color-before")),
-            home_selected: parse_color(get("--dms-icon-color-after")),
+            home_color: tint_home
+                .then(|| parse_color(get("--dms-icon-color-before")))
+                .flatten(),
+            home_selected: tint_home
+                .then(|| parse_color(get("--dms-icon-color-after")))
+                .flatten(),
             input_height: length("--chatbar-height", 36., 80.),
             separate_input: get("--custom-chatbar") == "separated",
+            border_hover: parse_color(get("--border-hover")),
+            border_transition: ThemeTransition::parse(get("--border-hover-transition"))
+                .unwrap_or_default(),
+            list_hover: (get("--animations") != "off").then_some(ThemeHover {
+                transition: ThemeTransition::parse(get("--list-item-transition"))
+                    .unwrap_or_default(),
+                ..ThemeHover::default()
+            }),
+            plugin_switch: None,
+            popups: (get("--panel-blur") == "on").then(|| PopupSurfaces {
+                blur_px: length("--blur-amount", 0., 64.).unwrap_or(0.),
+                ..PopupSurfaces::default()
+            }),
+            embed_radius: None,
         }
     }
 }
@@ -253,6 +410,45 @@ pub(crate) fn derive_layout(
         .iter()
         .find_map(|p| get(*p, "background-color").and_then(parse_color));
 
+    // Use only the matched, active selectors. A custom variable with no
+    // corresponding rule must not make a row start moving.
+    let margin = |panel| len(panel, "margin-left").map(|n| n.clamp(-24., 32.));
+    let list_hover = shell.list_hover.map(|timing| ThemeHover {
+        channel: margin(Panel::ChannelHover),
+        dm: margin(Panel::DirectHover),
+        member: margin(Panel::MemberHover),
+        setting: margin(Panel::SettingsHover),
+        unread: margin(Panel::UnreadDot)
+            .zip(margin(Panel::UnreadDotHover))
+            .map(|(a, b)| [a, b]),
+        thread_unread: margin(Panel::ThreadDot)
+            .zip(margin(Panel::ThreadDotHover))
+            .map(|(a, b)| [a, b]),
+        ..timing
+    });
+    let plugin_switch = (|| {
+        Some(PluginSwitch {
+            track: [
+                parse_color(get(Panel::PluginSwitchOff, "background-color")?)?,
+                parse_color(get(Panel::PluginSwitchOn, "background-color")?)?,
+            ],
+            thumb: [
+                parse_color(get(Panel::PluginThumbOff, "fill")?)?,
+                parse_color(get(Panel::PluginThumbOn, "fill")?)?,
+            ],
+        })
+    })();
+    let surface = |panel| get(panel, "background-color").and_then(parse_color);
+    let popups = shell.popups.map(|timing| PopupSurfaces {
+        menu: surface(Panel::Menu),
+        tooltip: surface(Panel::Tooltip),
+        picker: surface(Panel::Picker),
+        autocomplete: surface(Panel::Autocomplete),
+        inbox: surface(Panel::Inbox),
+        toolbar: surface(Panel::Toolbar),
+        suggestions: surface(Panel::Suggestions),
+        ..timing
+    });
     Some(ThemeLayout {
         gap,
         radius,
@@ -260,7 +456,15 @@ pub(crate) fn derive_layout(
         border_color,
         background,
         rail_full_height: len(Panel::Guilds, "margin-bottom") == Some(0.),
-        shell,
+        shell: ThemeShell {
+            list_hover,
+            plugin_switch,
+            popups,
+            embed_radius: len(Panel::Embed, "border-radius").map(|n| n.clamp(0., 32.)),
+            mention_edge: get(Panel::MentionEdge, "background-color").and_then(parse_color),
+            reply_edge: get(Panel::ReplyEdge, "background-color").and_then(parse_color),
+            ..shell
+        },
     })
 }
 
@@ -425,6 +629,29 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn theme_timing_supports_seconds_milliseconds_and_standard_easing() {
+        let normal = ThemeTransition::parse("0.2s ease").unwrap();
+        assert_eq!(normal.ms, 200.);
+        assert_eq!(normal, ThemeTransition::parse("200ms").unwrap());
+        assert_eq!(
+            ThemeTransition::parse("100ms ease-in-out").unwrap().curve,
+            [0.42, 0., 0.58, 1.]
+        );
+        assert_eq!(ThemeTransition::parse("0s linear").unwrap().ms, 0.);
+        for invalid in [
+            "",
+            "-1s",
+            "infs",
+            "NaNs",
+            "10px",
+            "100ms custom",
+            "2s ease extra",
+        ] {
+            assert!(ThemeTransition::parse(invalid).is_none(), "{invalid}");
+        }
     }
 
     #[test]
