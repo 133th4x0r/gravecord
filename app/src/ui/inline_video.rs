@@ -1,7 +1,7 @@
 //! Silent GIFV playback: modules 265705/619517, with bounded native frame storage.
 use super::{
     Root,
-    nameplate_animation::{Clip, Playback},
+    nameplate_animation::{self, Playback, StoredFrame},
 };
 use crate::net::Request;
 use dc_state::{Embed, Id};
@@ -23,6 +23,9 @@ const DECODE_RESERVE: usize = crate::video_clip::MAX_DECODED;
 /// A download that fails is tried once more the next time its embed comes into view.
 const FETCH_ATTEMPTS: u8 = 2;
 type PaintedFrame = (Arc<RenderImage>, Option<Arc<RenderImage>>);
+type Clip = nameplate_animation::Clip<StoredFrame>;
+type Decoded = crate::video_clip::Clip<StoredFrame>;
+
 struct DecodeJob {
     key: String,
     bytes: Arc<Vec<u8>>,
@@ -30,12 +33,25 @@ struct DecodeJob {
     ticket: Weak<()>,
 }
 
-fn decode_inline(
-    bytes: &[u8],
-    size: (u32, u32),
-    ticket: &Weak<()>,
-) -> Result<crate::video_clip::Clip, String> {
-    crate::video_clip::decode_while(bytes, size, || ticket.strong_count() != 0)
+fn decode_inline(bytes: &[u8], size: (u32, u32), ticket: &Weak<()>) -> Result<Decoded, String> {
+    let mut compressor = zstd::bulk::Compressor::new(1).ok();
+    crate::video_clip::decode_while(
+        bytes,
+        size,
+        || ticket.strong_count() != 0,
+        |mut frame| {
+            // Do the BGRA conversion once off the UI thread, including frames
+            // that do not compress well. Keep large pictures directly readable.
+            for pixel in frame.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            if frame.as_raw().len() <= 512 * 1024 {
+                StoredFrame::pack(frame, &mut compressor)
+            } else {
+                StoredFrame::Plain(frame)
+            }
+        },
+    )
 }
 
 struct Entry {
@@ -480,7 +496,7 @@ impl Cache {
         &mut self,
         key: &str,
         ticket: &Weak<()>,
-        decoded: Result<crate::video_clip::Clip, String>,
+        decoded: Result<Decoded, String>,
     ) -> (Vec<Arc<RenderImage>>, Option<EntityId>) {
         self.in_flight -= 1;
         if ticket.strong_count() == 0 {
@@ -493,11 +509,7 @@ impl Cache {
 
     /// A finished decode. Clips that are not on screen make room first; a clip that still does not fit waits for
     /// room (its download stays), and only one that could never fit fails. The frames to release come back.
-    fn decoded(
-        &mut self,
-        key: &str,
-        decoded: Result<crate::video_clip::Clip, String>,
-    ) -> Vec<Arc<RenderImage>> {
+    fn decoded(&mut self, key: &str, decoded: Result<Decoded, String>) -> Vec<Arc<RenderImage>> {
         let mut retired = Vec::new();
         let Some(entry) = self.entries.get_mut(key) else {
             return retired;
@@ -559,10 +571,7 @@ impl Cache {
         {
             return Some((image.clone(), None));
         }
-        let mut buffer = clip.frames[index].as_ref().clone();
-        for pixel in buffer.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
+        let buffer = clip.frames[index].pixels()?.into_owned();
         let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
         let retired = entry
             .frame
@@ -970,7 +979,24 @@ impl Cache {
         let mut size = crate::mem_size::Size::default();
         size.add(
             self.entries.len(),
-            self.encoded_used() + self.decoded_used(),
+            self.encoded_used()
+                + self
+                    .entries
+                    .values()
+                    .map(|entry| {
+                        let frames = entry
+                            .clip
+                            .iter()
+                            .flat_map(|clip| &clip.frames)
+                            .map(|frame| frame.resident_bytes())
+                            .sum::<usize>();
+                        let painted = entry
+                            .frame
+                            .as_ref()
+                            .map_or(0, |(_, image)| image.as_bytes(0).map_or(0, <[u8]>::len));
+                        frames + painted
+                    })
+                    .sum::<usize>(),
         );
         size
     }
@@ -981,9 +1007,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn clip() -> crate::video_clip::Clip {
-        crate::video_clip::Clip {
-            frames: vec![(Duration::from_secs(1), image::RgbaImage::new(2, 2))],
+    fn clip() -> Decoded {
+        Decoded {
+            frames: vec![(Duration::from_secs(1), image::RgbaImage::new(2, 2).into())],
             bytes: 16,
         }
     }
@@ -998,9 +1024,30 @@ mod tests {
         assert_eq!(decoded.frames.len(), colors.len());
         assert_ne!(decoded.frames[0].1, decoded.frames[75].1);
 
+        let token = Arc::new(());
+        let packed = decode_inline(&encoded, size, &Arc::downgrade(&token)).unwrap();
+        assert_eq!(packed.frames.len(), decoded.frames.len());
+        assert_eq!(packed.bytes, decoded.bytes);
+        assert!(
+            packed
+                .frames
+                .iter()
+                .map(|(_, f)| f.resident_bytes())
+                .sum::<usize>()
+                < packed.bytes / 2
+        );
+        for ((duration, mut original), (delay, frame)) in
+            decoded.frames.into_iter().zip(&packed.frames)
+        {
+            for pixel in original.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            assert_eq!(duration, *delay);
+            assert_eq!(frame.pixels().unwrap().as_ref(), &original);
+        }
         let mut cache = Cache::default();
         cache.register("long", "https://example.com/clip.mp4", size);
-        cache.decoded("long", Ok(decoded));
+        cache.decoded("long", Ok(packed));
         cache.seen.insert("long".into(), true);
         cache.prepare(true, true);
         assert!(cache.entries["long"].clock.playing);

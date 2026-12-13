@@ -1,7 +1,7 @@
 //! Member nameplate artwork, timed playback and masks: modules 214881/351952 and AFi54G styles.
 use super::{
     Root,
-    nameplate_animation::{self, PlateFrame, Playback},
+    nameplate_animation::{self, Playback, StoredFrame},
     theme,
 };
 use crate::parity::Parity;
@@ -19,7 +19,7 @@ use std::{
     time::Instant,
 };
 
-type Clip = nameplate_animation::Clip<PlateFrame>;
+type Clip = nameplate_animation::Clip<StoredFrame>;
 
 pub(super) const ANIMATION_PREFIX: &str = "nameplate-animation:";
 
@@ -79,7 +79,7 @@ pub(super) struct Cache {
     animations: HashMap<Id, Option<Arc<Clip>>>,
     decoding: HashSet<Id>,
     clocks: HashMap<Id, (Id, Playback)>,
-    frozen: HashMap<Id, (Id, usize, Arc<PlateFrame>)>,
+    frozen: HashMap<Id, (Id, usize, Arc<StoredFrame>)>,
     deadline: Option<Instant>,
     generation: u64,
     retired_frames: u64,
@@ -1359,7 +1359,7 @@ mod tests {
             cache.animations.insert(sku, None);
             cache.encoded.insert(sku, Arc::new(vec![0]));
         }
-        let pixel = Arc::new(PlateFrame::Plain(RgbaImage::new(1, 1)));
+        let pixel = Arc::new(StoredFrame::Plain(RgbaImage::new(1, 1)));
         cache.frozen.insert(2, (20, 3, pixel.clone()));
         cache.frozen.insert(3, (30, 4, pixel));
         cache.seen.insert(1);
@@ -1670,7 +1670,7 @@ mod tests {
     #[test]
     fn a_frozen_source_frame_shared_across_users_is_counted_once() {
         let mut cache = Cache::default();
-        let frame = Arc::new(PlateFrame::Plain(RgbaImage::new(16, 8)));
+        let frame = Arc::new(StoredFrame::Plain(RgbaImage::new(16, 8)));
         cache.frozen.insert(1, (20, 0, frame.clone()));
         cache.frozen.insert(2, (20, 0, frame));
         assert_eq!(cache.perf_size().bytes, 16 * 8 * 4);

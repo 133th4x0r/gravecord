@@ -10,15 +10,15 @@ pub(super) struct Clip<F = RgbaImage> {
     pub scaled_height: Option<u32>,
 }
 
-impl<F: From<RgbaImage>> Clip<F> {
+impl<F> Clip<F> {
     pub fn from_frames(
-        frames: impl IntoIterator<Item = (Duration, RgbaImage)>,
+        frames: impl IntoIterator<Item = (Duration, impl Into<F>)>,
     ) -> Option<Arc<Self>> {
         Self::from_frames_scaled(frames, None)
     }
 
     pub fn from_frames_scaled(
-        frames: impl IntoIterator<Item = (Duration, RgbaImage)>,
+        frames: impl IntoIterator<Item = (Duration, impl Into<F>)>,
         scaled_height: Option<u32>,
     ) -> Option<Arc<Self>> {
         let mut clip = Self {
@@ -78,10 +78,9 @@ pub(super) fn scale_to_height(source: &RgbaImage, height: u32) -> RgbaImage {
     image::imageops::resize(source, width, height, FilterType::Triangle)
 }
 
-/// A nameplate keeps its scaled source even when a masked copy already
-/// lives in the atlas. Most source frames are only needed once per layout.
-/// Compress on the decoder worker. Only unpack on a composition cache miss.
-pub(super) enum PlateFrame {
+/// A lossless copy of a decoded nameplate or inline video frame. Compress
+/// on the decoder worker and unpack only when that frame is painted.
+pub(super) enum StoredFrame {
     Plain(RgbaImage),
     Packed {
         width: u32,
@@ -90,14 +89,17 @@ pub(super) enum PlateFrame {
     },
 }
 
-impl From<RgbaImage> for PlateFrame {
+impl From<RgbaImage> for StoredFrame {
     fn from(image: RgbaImage) -> Self {
         Self::Plain(image)
     }
 }
 
-impl PlateFrame {
-    fn pack(image: RgbaImage, compressor: &mut Option<zstd::bulk::Compressor<'_>>) -> Self {
+impl StoredFrame {
+    pub(super) fn pack(
+        image: RgbaImage,
+        compressor: &mut Option<zstd::bulk::Compressor<'_>>,
+    ) -> Self {
         let raw = image.as_raw();
         if raw.len() >= 16 * 1024
             && let Some(compressor) = compressor
@@ -156,10 +158,13 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Arc<Clip>> {
 
 /// Decodes an animated nameplate clip, optionally scaling each frame as it is decoded to `target_height`
 /// so full-resolution frames are never retained in memory simultaneously.
-pub(super) fn decode_for_height(bytes: &[u8], target_height: u32) -> Option<Arc<Clip<PlateFrame>>> {
+pub(super) fn decode_for_height(
+    bytes: &[u8],
+    target_height: u32,
+) -> Option<Arc<Clip<StoredFrame>>> {
     let mut compressor = zstd::bulk::Compressor::new(1).ok();
     decode_frames(bytes, target_height, |image| {
-        PlateFrame::pack(image, &mut compressor)
+        StoredFrame::pack(image, &mut compressor)
     })
 }
 
@@ -340,11 +345,11 @@ mod tests {
                 ((x / 4 + y) & 255) as u8,
             ])
         });
-        let packed = PlateFrame::pack(original.clone(), &mut worker);
+        let packed = StoredFrame::pack(original.clone(), &mut worker);
         assert!(packed.resident_bytes() < packed.pixel_bytes());
         assert_eq!(packed.pixels().unwrap().as_ref(), &original);
         let small = RgbaImage::new(10, 10);
-        let direct = PlateFrame::pack(small.clone(), &mut worker);
+        let direct = StoredFrame::pack(small.clone(), &mut worker);
         assert!(matches!(
             direct.pixels(),
             Some(std::borrow::Cow::Borrowed(_))
@@ -356,7 +361,7 @@ mod tests {
             seed ^= seed << 5;
             image::Rgba(seed.to_le_bytes())
         });
-        let direct = PlateFrame::pack(noise.clone(), &mut worker);
+        let direct = StoredFrame::pack(noise.clone(), &mut worker);
         assert_eq!(direct.resident_bytes(), direct.pixel_bytes());
         assert_eq!(direct.pixels().unwrap().as_ref(), &noise);
     }

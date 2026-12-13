@@ -12,8 +12,9 @@ pub const MAX_ENCODED: usize = 16 * 1024 * 1024;
 pub const MAX_DECODED: usize = 16 * 1024 * 1024;
 const MAX_FRAMES: usize = 600;
 
-pub struct Clip {
-    pub frames: Vec<(Duration, RgbaImage)>,
+pub struct Clip<F = RgbaImage> {
+    pub frames: Vec<(Duration, F)>,
+    /// Raw size, so compressibility never changes the number of concurrent decodes.
     pub bytes: usize,
 }
 
@@ -44,16 +45,17 @@ fn picture_to_rgba(picture: &Picture) -> Option<RgbaImage> {
 
 #[cfg(test)]
 pub fn decode(bytes: &[u8], maximum: (u32, u32)) -> Result<Clip, String> {
-    decode_while(bytes, maximum, || true)
+    decode_while(bytes, maximum, || true, |pixels| pixels)
 }
 
 /// A clip can leave the viewport while a worker is busy. Check before
 /// allocating the decoder, reading another sample, or scaling a picture.
-pub(crate) fn decode_while(
+pub(crate) fn decode_while<F>(
     bytes: &[u8],
     maximum: (u32, u32),
     live: impl Fn() -> bool,
-) -> Result<Clip, String> {
+    mut store: impl FnMut(RgbaImage) -> F,
+) -> Result<Clip<F>, String> {
     let check = || {
         if live() {
             Ok(())
@@ -113,7 +115,7 @@ pub(crate) fn decode_while(
         if total > MAX_DECODED {
             return Err("decoded clip exceeds budget".into());
         }
-        frames.push(frame);
+        frames.push(store(frame));
         Ok(())
     };
 
@@ -209,10 +211,15 @@ mod tests {
         let sample = include_bytes!("../../tests/fixtures/gifv_high_bframes.mp4");
         for limit in [0, 4, 10] {
             let calls = std::cell::Cell::new(0);
-            let result = decode_while(sample, (64, 48), || {
-                calls.set(calls.get() + 1);
-                calls.get() <= limit
-            });
+            let result = decode_while(
+                sample,
+                (64, 48),
+                || {
+                    calls.set(calls.get() + 1);
+                    calls.get() <= limit
+                },
+                |_| (),
+            );
             assert_eq!(result.err().as_deref(), Some("clip no longer visible"));
             assert_eq!(calls.get(), limit + 1);
         }
