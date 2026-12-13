@@ -2046,31 +2046,29 @@ fn icon_content(glyph: &'static str, label: AnyElement) -> AnyElement {
 
 /// `newBadgeCutout`: the white NEW pill in a 3px ring of the page colour, 6px left of and 3px above the tile.
 fn new_badge() -> AnyElement {
-    deferred(
-        div()
-            .absolute()
-            .top(px(-3.))
-            .left(px(-6.))
-            .p(px(3.))
-            .rounded_full()
-            .bg(color("--background-base-low"))
-            .child(
-                div()
-                    .h(px(16.))
-                    .px(px(8.))
-                    .rounded_full()
-                    .bg(color("--white"))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(gpui::black())
-                    .child(dc_intl::tr("NEW")),
-            ),
-    )
-    .with_priority(1)
-    .into_any_element()
+    // Deferred drawing escapes the modal's scroll mask and covers its footer.
+    div()
+        .absolute()
+        .top(px(-3.))
+        .left(px(-6.))
+        .p(px(3.))
+        .rounded_full()
+        .bg(color("--background-base-low"))
+        .child(
+            div()
+                .h(px(16.))
+                .px(px(8.))
+                .rounded_full()
+                .bg(color("--white"))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight(600.))
+                .text_color(gpui::black())
+                .child(dc_intl::tr("NEW")),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
