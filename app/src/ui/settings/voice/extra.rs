@@ -1142,10 +1142,10 @@ impl Root {
         );
         // The dialog is 480 wide with 24px on each side.
         const BODY_WIDTH: f32 = 432.;
-        let body = div()
-            .id("voice-camera-preview-body")
-            .max_h(px(PREVIEW_BODY_MAX_HEIGHT))
-            .overflow_y_scroll()
+        // Scroll the whole form. Letting the viewport shrink individual rows can
+        // collapse the 430 x 242 preview to zero when the background grid mounts.
+        let form = div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(20.))
@@ -1153,7 +1153,14 @@ impl Root {
             .when(!on, |this| this.child(self.camera_select_row(true, cx)))
             .when(self.video_background_shown(), |this| {
                 this.child(self.video_background_modal_section(BODY_WIDTH, cx))
-            })
+            });
+        let body = div()
+            .id("voice-camera-preview-body")
+            .max_h(px(PREVIEW_BODY_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(form)
             .into_any_element();
         modal::render_with_input(
             modal::Spec {
