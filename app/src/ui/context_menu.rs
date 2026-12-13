@@ -9025,7 +9025,7 @@ impl Root {
             }
             (Act::DisableVideo, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {
                 let disabled = !super::call_menus::video_disabled(user);
-                super::call_menus::set_video_disabled(user, disabled);
+                self.set_video_disabled(user, disabled);
             }
             (
                 Act::StageSpeak | Act::StageInvite | Act::StageLeave | Act::StageMoveToAudience,

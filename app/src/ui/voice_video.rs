@@ -938,6 +938,7 @@ impl Root {
         };
         call.controls
             .set_video_gpu_adapter_luid(self.video.gpu_adapter_luid);
+        self.apply_disabled_cameras();
         call.controls
             .set_video_sink(Some(Arc::new(move |frame| frames.store(frame))));
         self.apply_stream_attenuation();

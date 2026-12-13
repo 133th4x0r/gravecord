@@ -2124,6 +2124,13 @@ impl Root {
                     .any(|person| person.tile.user == user && person.tile.kind == kind)
             });
         }
+        if !outside && let Some(call) = &self.call {
+            let camera = match self.vv.focus.tile {
+                Some((user, TileKind::User)) => Some(user),
+                _ => None,
+            };
+            call.controls.set_focused_camera(camera);
+        }
         // `selectedParticipant: v ? n : null`, `v` being in the call with video.
         let focused = self
             .vv
