@@ -394,6 +394,7 @@ mod tests {
             samples: starts_and_sync
                 .iter()
                 .map(|&(start_ms, sync)| IndexedSample {
+                    duration_ticks: 0,
                     offset: 0,
                     size: 0,
                     start_ms,

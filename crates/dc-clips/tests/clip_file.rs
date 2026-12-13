@@ -250,6 +250,55 @@ fn external_changes_cannot_silently_corrupt_an_overlapping_clip() {
 }
 
 #[test]
+fn streaming_export_matches_resident_trim_through_rename_and_audio_mix() {
+    let recorder = standalone();
+    let end = feed(recorder, 10_000, 5);
+    let dir = scratch("indexed-cut");
+    let source = dir.join("source.mp4");
+    let mut meta = save_metadata();
+    recorder
+        .snapshot_at(end)
+        .unwrap()
+        .write(&source, &mut meta)
+        .unwrap();
+    recorder.configure(false, 10_000);
+    let original = mp4::read_clip(&mut fs::File::open(&source).unwrap()).unwrap();
+    let indexed = mp4::read_for_export(fs::File::open(&source).unwrap()).unwrap();
+    assert!(indexed.metadata.is_none());
+    assert_eq!(original.video_starts_ms(), indexed.video_starts_ms());
+    let moved = dir.join("moved.mp4");
+    fs::rename(&source, &moved).unwrap();
+    fs::write(&source, b"different content").unwrap();
+
+    for (start, stop, mix) in [(0, 6000, false), (2351, 2968, true), (1027, 4139, false)] {
+        let mut a = original.trimmed(start, stop).unwrap();
+        let mut b = indexed.trimmed(start, stop).unwrap();
+        assert_eq!(a.video_starts_ms(), b.video_starts_ms());
+        if mix {
+            a.fold_audio_to_single_stereo();
+            b.fold_audio_to_single_stereo();
+        }
+        let mut expected = Vec::new();
+        let mut actual = Vec::new();
+        a.write(&mut expected, &[]).unwrap();
+        b.write(&mut actual, &[]).unwrap();
+        assert!(expected == actual);
+    }
+    assert!(indexed.trimmed(0, 0).is_none());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&moved)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    assert!(indexed.write(&mut std::io::sink(), &[]).is_err());
+    drop(indexed);
+    fs::remove_file(source).unwrap();
+    fs::remove_file(moved).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn the_buffer_never_holds_much_more_than_the_clip_length() {
     let recorder = standalone();
     feed(recorder, 5_000, 12);

@@ -966,6 +966,8 @@ pub fn read_first_keyframe(file: &mut (impl Read + Seek)) -> io::Result<Vec<u8>>
 /// Where one video sample lies in the file and when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IndexedSample {
+    /// Original timing in VIDEO_TIMESCALE units, needed for lossless cutting.
+    pub duration_ticks: u32,
     pub offset: u64,
     pub size: u32,
     pub start_ms: u64,
@@ -1076,6 +1078,7 @@ fn index_from_moov(body: &[u8], file_size: u64) -> io::Result<VideoIndex> {
                 return Err(bad("sample offset out of range"));
             }
             samples.push(IndexedSample {
+                duration_ticks: delta,
                 offset,
                 size,
                 start_ms: ticks * 1000 / u64::from(VIDEO_TIMESCALE),
@@ -1159,8 +1162,8 @@ impl VideoIndex {
 
 /// A clip file read back: its video and audio as the writer takes them, and its metadata document. What the editor
 /// plays and what a trimmed copy is cut from.
-pub struct ClipFile {
-    pub video: VideoInput,
+pub struct ClipFile<D = Arc<[u8]>> {
+    pub video: VideoInput<D>,
     pub audio: Vec<AudioInput>,
     pub metadata: Option<Vec<u8>>,
 }
@@ -1435,7 +1438,71 @@ fn read_inputs(file: &mut (impl Read + Seek), whole: bool) -> io::Result<Inputs>
     })
 }
 
-impl ClipFile {
+/// File-backed MP4 samples used by the export worker. A range cut only
+/// clones offsets. Its writer never has to read discarded picture data.
+#[derive(Clone)]
+struct ExportSample {
+    source: Arc<std::sync::Mutex<std::fs::File>>,
+    offset: u64,
+    len: usize,
+}
+
+impl SampleBytes for ExportSample {
+    fn size_bytes(&self) -> usize {
+        self.len
+    }
+
+    fn write_sample(&self, out: &mut impl Write, scratch: &mut Vec<u8>) -> io::Result<()> {
+        let mut input = self.source.lock().unwrap_or_else(|e| e.into_inner());
+        input.seek(SeekFrom::Start(self.offset))?;
+        let mut remaining = self.len;
+        while remaining != 0 {
+            let count = remaining.min(64 * 1024);
+            scratch.resize(count, 0);
+            input.read_exact(scratch)?;
+            out.write_all(scratch)?;
+            remaining -= count;
+        }
+        Ok(())
+    }
+}
+
+/// Open the source once, including when a concurrent edit replaces its
+/// original path. Preserve the original tick deltas to avoid rounding
+/// errors when copying 60 fps video. Exports omit the metadata document.
+pub fn read_for_export(
+    mut source: std::fs::File,
+) -> io::Result<ClipFile<impl SampleBytes + Clone>> {
+    let index = read_video_index(&mut source)?;
+    let info = crate::sps::parse(&index.sps).ok_or_else(|| bad("unreadable SPS"))?;
+    let audio = read_audio_tracks(&mut std::io::BufReader::new(&mut source))?;
+    let source = Arc::new(std::sync::Mutex::new(source));
+    let samples = index
+        .samples
+        .into_iter()
+        .map(|sample| VideoSample {
+            data: ExportSample {
+                source: source.clone(),
+                offset: sample.offset,
+                len: sample.size as usize,
+            },
+            duration: sample.duration_ticks,
+            sync: sample.sync,
+        })
+        .collect();
+    Ok(ClipFile {
+        video: VideoInput {
+            sps: index.sps,
+            pps: index.pps,
+            info,
+            samples,
+        },
+        audio,
+        metadata: None,
+    })
+}
+
+impl<D: SampleBytes + Clone> ClipFile<D> {
     /// The start of each video sample in milliseconds, and the clip's length.
     pub fn video_starts_ms(&self) -> (Vec<u64>, u64) {
         let mut ticks = 0u64;
@@ -1451,7 +1518,7 @@ impl ClipFile {
     /// start (a picture cannot be decoded without it), so a copy may run up to one group of pictures longer at the
     /// front than asked; it ends with the last picture that starts before `end_ms`. The audio follows the same
     /// instants. `None` when the range holds no picture.
-    pub fn trimmed(&self, start_ms: u64, end_ms: u64) -> Option<ClipFile> {
+    pub fn trimmed(&self, start_ms: u64, end_ms: u64) -> Option<Self> {
         let (starts, _) = self.video_starts_ms();
         let first = starts
             .iter()
@@ -1464,7 +1531,7 @@ impl ClipFile {
         if last < first {
             return None;
         }
-        let samples: Vec<VideoSample> = self.video.samples[first..=last]
+        let samples: Vec<VideoSample<D>> = self.video.samples[first..=last]
             .iter()
             .map(|sample| VideoSample {
                 data: sample.data.clone(),
