@@ -1937,6 +1937,11 @@ pub struct Root {
     composer_scroll: gpui::ScrollHandle,
     /// A thread open beside the channel (`thread_side.rs`).
     thread_side: Option<thread_side::SideView>,
+    /// The call channel's chat in the popped-out call window (`call_popout.rs`): its own view of the channel, kept
+    /// while Show Chat is off there so its scroll and draft stay, dropped with the window or the call.
+    popout_chat: Option<thread_side::SideView>,
+    /// Which of the overlays a message opens (emoji picker, delete confirmation, profile) the popped-out window opened.
+    popout_layers: call_popout::PopoutLayers,
     /// Session override for an open forum post: `Some(true)` = Full View, `Some(false)` = Split View.
     forum_post_full_view: Option<bool>,
     /// The header title's text end, its clipping box's end, and whether the text is clipped (`title_clip_probe`).
@@ -2668,6 +2673,8 @@ impl Root {
             upload_scroll: gpui::ScrollHandle::new(),
             composer_scroll: gpui::ScrollHandle::new(),
             thread_side: None,
+            popout_chat: None,
+            popout_layers: call_popout::PopoutLayers::default(),
             forum_post_full_view: persisted_full_view.forum_post_full_view,
             header_title_clip: Rc::default(),
             composer_caret_seen: Rc::default(),
@@ -18953,6 +18960,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.note_popout_layers(cx);
         if crate::latency::enabled() {
             crate::latency::frame_begin(
                 self.open_channel_has_messages(),
@@ -20639,7 +20647,12 @@ impl Render for Root {
             .children(self.header_popout_layer(window, cx))
             .children(self.voice_hover_layer(cx))
             .children(self.pins_popout(window, cx))
-            .children(self.profile_layer(window, cx))
+            // The overlays a message opens in the popped-out window are drawn there (`call_popout.rs`).
+            .children(
+                (!self.popout_layers.profile.in_popout())
+                    .then(|| self.profile_layer(window, cx))
+                    .flatten(),
+            )
             .children(self.role_picker_layer(window, cx))
             // Not in the pinned client: PermissionsViewer's member popout (`plugin_hooks/permissions_viewer.rs`).
             .children(self.permissions_viewer_popout(window, cx))
@@ -21307,9 +21320,22 @@ impl Render for Root {
                 })
             })
             .children(self.forum_layer(cx))
-            .children(self.context_menu(window, cx))
-            .children(self.menu_submenu(window, cx))
-            .children(self.delete_modal(cx))
+            // A message menu opened in the popped-out call window is drawn there (``call_popout.rs``).
+            .children(
+                call_popout::menu_drawn_here(self.message_menu_in_popout(), false)
+                    .then(|| self.context_menu(window, cx))
+                    .flatten(),
+            )
+            .children(
+                call_popout::menu_drawn_here(self.message_menu_in_popout(), false)
+                    .then(|| self.menu_submenu(window, cx))
+                    .flatten(),
+            )
+            .children(
+                (!self.popout_layers.delete.in_popout())
+                    .then(|| self.delete_modal(cx))
+                    .flatten(),
+            )
             .children(self.leaving_modal(cx))
             .children(self.voice_dialog_layer(cx))
             .children(self.pin_modal(cx))
@@ -21319,7 +21345,8 @@ impl Render for Root {
             .children(self.too_long_modal(cx))
             .children(self.search_popout(window, cx))
             .children(
-                (!self.context.in_overlay)
+                (!self.context.in_overlay
+                    && call_popout::menu_drawn_here(self.context.in_popout, false))
                     .then(|| self.context_menu_layer(window, cx))
                     .flatten(),
             )
@@ -21686,7 +21713,11 @@ impl Render for Root {
             .children(self.review_db_modal(window, cx))
             // Not in the pinned client: the plugins' notification card (`plugin_hooks/plugin_notifications.rs`).
             .children(self.plugin_notification_layer(window, cx))
-            .children(self.picker_layer(window, cx))
+            .children(
+                (!self.popout_layers.picker.in_popout())
+                    .then(|| self.picker_layer(window, cx))
+                    .flatten(),
+            )
             .children(self.soundboard_gift_picker(window, cx))
             // Module 738876: the drop area over everything (`z-index: 2000`) while files are dragged in.
             .children(self.file_drop_area(window, cx))
