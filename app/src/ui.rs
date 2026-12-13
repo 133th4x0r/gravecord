@@ -3173,7 +3173,10 @@ impl Root {
                 // Capture before dispatch changes the message indices that the current rows refer to.
                 let message_anchor = rebuild_messages.then(|| self.scroll_anchor()).flatten();
                 if name == "MESSAGE_CREATE" {
-                    self.notification_focused = self.notification_runtime.foreground(self.notification_focused);
+                    let focused = self
+                        .notification_runtime
+                        .foreground(self.notification_focused);
+                    self.sample_message_focus(focused, affects_open_channel);
                 }
                 let local_echo = name == "MESSAGE_CREATE" && self.send_echo(&data);
                 let incoming_arrival = (name == "MESSAGE_CREATE" && !local_echo)
@@ -19360,7 +19363,11 @@ impl Render for Root {
                 this.voice_key_up(&event.keystroke, cx);
             }))
             .on_modifiers_changed(cx.listener(
-                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                |this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                    // Pressing or releasing Ctrl alone has no KeyDown event.
+                    if !event.modifiers.alt && !event.modifiers.platform {
+                        this.confirm_focused_composer(window, cx);
+                    }
                     // The message hover bar expands while Shift is held (module 311283), and the full profile's X
                     // connections read as Twitter (`ML` of module 643068).
                     if hover_bar::set_shift(event.modifiers.shift)

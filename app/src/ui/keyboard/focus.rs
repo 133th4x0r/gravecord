@@ -403,6 +403,7 @@ pub(in crate::ui) struct State {
     pub(super) previous_guild: Option<Id>,
     pub(super) current_guild: Option<Id>,
     switch_recovery: Option<gpui::Subscription>,
+    recheck_live_chat: Option<(Id, Id)>,
     pub(super) last_step: Option<std::time::Instant>,
     /// The Keyboard Shortcuts help, while it is open.
     pub(super) help: Option<super::help::Help>,
@@ -886,6 +887,7 @@ impl Root {
             self.keys.field_return = Some((field.clone(), back));
         }
         self.watch_undrawn_focus(window, cx);
+        self.recheck_live_chat(window, cx);
         // Channel changes can render a placeholder first. Like FOCUS_CHANNEL_TEXT_AREA
         // (699344), verify the channel again after the new editor has mounted.
         if let Some(channel) = self.keys.opening_editor {
@@ -1145,6 +1147,62 @@ impl Root {
         cx.notify();
         window.refresh();
         true
+    }
+
+    /// A native foreground transition may be shorter than GPUI's activation
+    /// events. Only the first negative sample gets a second look, and only in
+    /// the live chat that was on screen when the message arrived.
+    pub(in crate::ui) fn sample_message_focus(&mut self, focused: bool, here: bool) {
+        if focused {
+            self.keys.recheck_live_chat = None;
+        } else if self.notification_focused
+            && here
+            && let (Some(user), Some(channel)) = (&self.stores.current_user, self.channel)
+            && self.is_at_bottom()
+        {
+            self.keys.recheck_live_chat = Some((user.id, channel));
+        }
+        self.notification_focused = focused;
+    }
+
+    fn recheck_live_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((user, channel)) = self.keys.recheck_live_chat.take() else {
+            return;
+        };
+        if self.notification_focused
+            || !window.is_window_active()
+            || !matches!(self.keys.anchor, Anchor::Composer)
+        {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(80))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.channel == Some(channel)
+                    && this.stores.current_user.as_ref().map(|me| me.id) == Some(user)
+                {
+                    this.confirm_focused_composer(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Neither a modifier by itself nor a delayed check may focus a window,
+    /// dismiss a layer, or read a conversation behind a different field.
+    pub(in crate::ui) fn confirm_focused_composer(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.notification_focused
+            && window.is_window_active()
+            && self.composer.read(cx).focus_handle(cx).is_focused(window)
+        {
+            self.confirm_chat_input(window, cx);
+        }
     }
 
     /// A MESSAGE_CREATE can sample a transient foreground loss between two
@@ -2323,6 +2381,14 @@ mod root_tests {
     // A transient foreground change can land between GPUI activation events.
     // Simulate the native focus sample taken when the message arrived.
     fn missed_live_arrival(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        arrival_with_focus_sample(root, cx, false);
+    }
+
+    fn arrival_with_focus_sample(
+        root: &Entity<Root>,
+        cx: &mut VisualTestContext,
+        previously_focused: bool,
+    ) {
         cx.update(|window, _| window.activate_window());
         root.update(cx, |root, cx| {
             root.select_home(Some(DM));
@@ -2332,7 +2398,8 @@ mod root_tests {
         assert!(cx.update(|window, _| window.is_window_active()));
         assert!(composer_focused(root, cx), "{}", state(root, cx));
         root.update(cx, |root, cx| {
-            root.notification_focused = false;
+            root.notification_focused = previously_focused;
+            root.sample_message_focus(false, true);
             root.update(
                 crate::net::Update::Dispatch {
                     name: "MESSAGE_CREATE".into(),
@@ -2348,6 +2415,122 @@ mod root_tests {
             assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn control_alone_repairs_a_missed_arrival_before_the_first_shortcut() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            missed_live_arrival(&root, cx);
+            cx.simulate_modifiers_change(gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            });
+            root.update(cx, |root, _| {
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL);
+                assert!(root.notification_focused);
+                assert!(root.unread_from.is_none());
+            });
+            assert!(composer_focused(&root, cx));
+            assert!(composer_text(&root, cx).is_empty());
+        });
+    }
+
+    #[test]
+    fn releasing_control_in_the_live_composer_also_rechecks_the_foreground() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            cx.simulate_modifiers_change(gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            });
+            missed_live_arrival(&root, cx);
+            cx.simulate_modifiers_change(gpui::Modifiers::default());
+            root.update(cx, |root, _| {
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL);
+                assert!(root.notification_focused);
+            });
+        });
+    }
+
+    fn settle_native_focus(cx: &mut VisualTestContext) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(120));
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn transient_native_blur_recovers_the_live_chat_even_without_a_key() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            arrival_with_focus_sample(&root, cx, true);
+            settle_native_focus(cx);
+            root.update(cx, |root, _| {
+                assert!(root.notification_focused);
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL);
+                assert!(root.unread_from.is_none());
+            });
+            cx.simulate_keystrokes("ctrl-left");
+            let mut acks = 0;
+            while let Some(request) = queue.try_recv() {
+                if matches!(
+                    request,
+                    Request::Ack {
+                        channel: DM,
+                        message: ARRIVAL,
+                        manual: false,
+                        ..
+                    }
+                ) {
+                    acks += 1;
+                }
+            }
+            assert_eq!(acks, 1);
+        });
+    }
+
+    #[test]
+    fn live_recheck_never_reads_a_background_window_or_a_different_chat() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            arrival_with_focus_sample(&root, cx, true);
+            cx.deactivate_window();
+            assert!(!cx.update(|window, _| window.is_window_active()));
+            settle_native_focus(cx);
+            root.update(cx, |root, _| {
+                assert!(!root.notification_focused);
+                assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
+            });
+        });
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            arrival_with_focus_sample(&root, cx, true);
+            root.update(cx, |root, cx| {
+                root.select(GUILD, Some(CHAT));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            settle_native_focus(cx);
+            root.update(cx, |root, _| {
+                assert_eq!(root.channel, Some(CHAT));
+                assert!(!root.notification_focused);
+                assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
+            });
+        });
+    }
+
+    #[test]
+    fn live_recheck_respects_mark_unread_while_the_native_sample_settles() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            arrival_with_focus_sample(&root, cx, true);
+            root.update(cx, |root, _| root.mark_unread(DM, ARRIVAL));
+            settle_native_focus(cx);
+            root.update(cx, |root, _| {
+                assert!(root.stores.read_states.states[&DM].manual);
+                assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
+            });
+        });
     }
 
     #[test]
