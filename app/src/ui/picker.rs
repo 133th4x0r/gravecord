@@ -1177,6 +1177,8 @@ impl Root {
         }
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_scrolling_single_line();
+            editor.set_keeps_text(true);
             editor.set_reports_all_edits(true);
             editor.set_placeholder(
                 match target {
@@ -1204,18 +1206,7 @@ impl Root {
                     let query = editor.read(cx).text().to_owned();
                     this.refresh_picker(&query);
                 }
-                // Enter picks the first result.
-                EditorEvent::Submit(_) => {
-                    // The highlighted cell, which the arrows and the pointer move (118057); the first result
-                    // until one is.
-                    if let Some(picker) = this.picker.as_mut() {
-                        if let Some((section, _)) = picker.highlighted_preview() {
-                            picker.toggle_preview(section);
-                        } else if let Some(item) = picker.highlighted().cloned() {
-                            this.choose_emoji(item, false, cx);
-                        }
-                    }
-                }
+                EditorEvent::Submit(_) => this.pick_highlighted_emoji(Default::default(), cx),
                 EditorEvent::Cancel => this.picker = None,
             }
             cx.notify();
@@ -1408,6 +1399,57 @@ impl Root {
             picker.list.reset(picker.rows.len());
         }
         picker.show_section(section);
+    }
+
+    /// The grid passes the original Enter event through to its selection
+    /// handler (118057, 887695, 279548 and 262177). Keep modifiers here,
+    /// before the search editor turns Enter into a plain Submit.
+    fn picker_search_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.key != "enter" || !(event.is_held || key.modifiers.shift || key.modifiers.alt) {
+            return;
+        }
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let search = picker.search.read(cx);
+        if picker.tab != Tab::Emoji
+            || !search.focus_handle(cx).is_focused(window)
+            || search.is_composing()
+            || search.is_disabled()
+        {
+            return;
+        }
+        cx.stop_propagation();
+        if !event.is_held {
+            self.pick_highlighted_emoji(key.modifiers, cx);
+        }
+    }
+
+    fn pick_highlighted_emoji(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker.as_mut() {
+            if let Some((section, _)) = picker.highlighted_preview() {
+                picker.toggle_preview(section);
+                cx.notify();
+            } else if let Some(item) = picker.highlighted().cloned() {
+                self.pick_emoji(item, modifiers, cx);
+            }
+        }
+    }
+
+    fn pick_emoji(&mut self, item: Item, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        if modifiers.alt {
+            self.toggle_favorite_emoji(&item_favorite_key(&item));
+            self.refresh_open_picker(cx);
+            cx.notify();
+        } else {
+            self.choose_emoji(item, modifiers.shift, cx);
+        }
     }
 
     /// A click on an emoji: into the composer, or onto the message. Shift keeps the picker open.
@@ -1816,13 +1858,7 @@ impl Root {
                                 }
                             }))
                             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                if event.modifiers().alt {
-                                    this.toggle_favorite_emoji(&item_favorite_key(&chosen));
-                                    this.refresh_open_picker(cx);
-                                    cx.notify();
-                                } else {
-                                    this.choose_emoji(chosen.clone(), event.modifiers().shift, cx);
-                                }
+                                this.pick_emoji(chosen.clone(), event.modifiers(), cx);
                             }))
                             // `expression-picker` (module 233503) under a right press.
                             .on_mouse_up(
@@ -2635,6 +2671,7 @@ impl Root {
             .child(
                 div()
                     .debug_selector(|| "picker-search".into())
+                    .capture_key_down(cx.listener(Self::picker_search_key))
                     .flex_1()
                     .min_w(px(0.))
                     .h(px(40.))
@@ -2669,6 +2706,7 @@ impl Root {
                             .flex_1()
                             .min_w(px(0.))
                             .pr(px(12.))
+                            .overflow_hidden()
                             .child(search.clone()),
                     )
                     .when(!search.read(cx).text().is_empty(), |field| {

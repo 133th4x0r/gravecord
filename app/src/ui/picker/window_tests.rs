@@ -213,6 +213,114 @@ fn sorting_keeps_the_picker_open_and_custom_images_load_on_demand() {
 }
 
 #[test]
+fn shift_enter_inserts_more_emoji_without_losing_the_search_or_focus() {
+    with_window(|app| {
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("watermelon");
+        cx.run_until_parked();
+        for count in 1..=2 {
+            cx.simulate_keystrokes("shift-enter");
+            cx.run_until_parked();
+            root.update_in(cx, |root, window, cx| {
+                let picker = root.picker.as_ref().expect("Shift keeps the grid open");
+                assert_eq!(picker.search.read(cx).text(), "watermelon");
+                assert!(picker.search_handle(cx).is_focused(window));
+                assert_eq!(picker.highlighted().unwrap().name(), "watermelon");
+                assert_eq!(root.composer.read(cx).text(), "🍉".repeat(count));
+            });
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| {
+            assert!(root.picker.is_none());
+            assert_eq!(root.composer.read(cx).text(), "🍉🍉🍉");
+            assert!(root.composer.read(cx).focus_handle(cx).is_focused(window));
+        });
+    });
+}
+
+#[test]
+fn alt_enter_toggles_only_the_highlighted_favorite() {
+    with_window(|app| {
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.emoji_favorites = Some(vec![]);
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input(":joy:");
+        cx.run_until_parked();
+        for (keys, favorite) in [("alt-enter", true), ("alt-shift-enter", false)] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            root.update_in(cx, |root, window, cx| {
+                let picker = root
+                    .picker
+                    .as_ref()
+                    .expect("Favorite leaves the picker open");
+                assert_eq!(picker.search.read(cx).text(), ":joy:");
+                assert!(picker.search_handle(cx).is_focused(window));
+                assert_eq!(picker.highlighted().unwrap().name(), "joy");
+                assert_eq!(root.emoji_favorited("joy"), Some(favorite));
+                assert!(root.composer.read(cx).text().is_empty());
+            });
+        }
+    });
+}
+
+#[test]
+fn picker_search_is_single_line_and_the_input_method_owns_enter() {
+    use gpui::EntityInputHandler as _;
+    with_window(|app| {
+        let (root, cx) = fixture(app);
+        root.update_in(cx, |root, window, cx| {
+            root.open_picker(Target::Composer, point(px(750.), px(620.)), window, cx);
+        });
+        cx.run_until_parked();
+        let search = root.read_with(cx, |root, _| root.picker.as_ref().unwrap().search.clone());
+        search.update_in(cx, |editor, window, cx| {
+            editor.replace_text_in_range(None, "two\r\nwords", window, cx);
+            assert_eq!(editor.text(), "two words");
+            editor.replace_and_mark_text_in_range(Some(0..9), "joy", None, window, cx);
+            assert!(editor.is_composing());
+        });
+        cx.run_until_parked();
+        // simulate_keystrokes supplies a newline for unhandled Enter. An
+        // active IME receives the key and commits its candidate separately.
+        let enter = |is_held| {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("shift-enter").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            })
+        };
+        assert!(cx.update(|window, cx| window.dispatch_event(enter(false), cx).propagate));
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            assert!(root.picker.is_some());
+            assert_eq!(search.read(cx).text(), "joy");
+            assert!(root.composer.read(cx).text().is_empty());
+        });
+        search.update_in(cx, |editor, window, cx| {
+            assert!(editor.is_composing());
+            editor.replace_text_in_range(None, "joy", window, cx);
+            assert!(!editor.is_composing());
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| window.dispatch_event(enter(true), cx).propagate));
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.composer.read(cx).text(), "😂");
+        });
+    });
+}
+
+#[test]
 fn alt_click_toggles_favorites_without_selecting_or_scrolling() {
     with_window(|app| {
         let (root, cx) = fixture(app);

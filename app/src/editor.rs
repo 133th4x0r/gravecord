@@ -936,6 +936,11 @@ impl Editor {
         self.disabled
     }
 
+    /// The input method owns Enter while a candidate is being composed.
+    pub fn is_composing(&self) -> bool {
+        self.buffer.marked().is_some()
+    }
+
     pub fn set_text(&mut self, text: &str) {
         self.vertical = None;
         self.buffer.clear();
@@ -1129,7 +1134,7 @@ impl Editor {
         let stroke = &event.keystroke;
         let (control, shift) = (stroke.modifiers.control, stroke.modifiers.shift);
         // While the input method composes, it owns these keys.
-        if self.buffer.marked().is_some() {
+        if self.is_composing() {
             return;
         }
         let vertical = matches!(stroke.key.as_str(), "up" | "down")
