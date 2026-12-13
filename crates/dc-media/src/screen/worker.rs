@@ -859,7 +859,9 @@ fn run(
     }
     let mut last_encoded = Instant::now();
     let mut last_preview = Instant::now() - PREVIEW_INTERVAL;
-    let mut initial_preview_sent = false;
+    // Standalone clips have no stream tile. Don't allocate an upload thumbnail
+    // or its GPU readback surfaces until someone actually calls take_preview.
+    let mut initial_preview_sent = clips_preset;
     let mut initial_preview_attempts: u8 = 0;
     let mut keyframe_wait: Option<Instant> = None;
     let mut stats = ShareStats::new();
