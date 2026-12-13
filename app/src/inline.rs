@@ -246,8 +246,8 @@ pub const COMPACT_TIMESTAMP_BLOCK: u32 = u32::MAX - 2;
 
 #[derive(Clone, Copy)]
 enum ChatDrag {
-    Press(Point<Pixels>, Position),
-    Selecting,
+    Press(Point<Pixels>, Option<Position>),
+    Moved,
 }
 
 #[derive(Default)]
@@ -384,20 +384,36 @@ impl Selection {
         self.dragging
     }
 
-    /// A press just outside the text, or on a floating button over the
-    /// previous line, may turn into a text drag. A click still belongs to
-    /// the control. Use the layout at press time, before hover can change it.
-    pub fn arm_chat_drag(&mut self, point: Point<Pixels>, row: Option<u64>) {
+    /// A row margin can start a selection on that row. A floating toolbar
+    /// may cover a different row on the same timeline.
+    pub fn arm_chat_drag(&mut self, point: Point<Pixels>, row: u64) {
+        self.arm_drag(point, row, false);
+    }
+
+    pub fn arm_toolbar_drag(&mut self, point: Point<Pixels>, owner: u64) {
+        self.arm_drag(point, owner, true);
+    }
+
+    fn arm_drag(&mut self, point: Point<Pixels>, row: u64, toolbar: bool) {
         if self.dragging || self.chat_drag.is_some() {
             return;
         }
+        // A tooltip can repaint while the message list reuses its scene. In
+        // that case its last paint is still on screen. Once any body in this
+        // timeline paints again, don't reach into the old layout.
+        let body =
+            |key: (u64, u32)| key.1 < PINNED_BLOCK_OFFSET && self.shares_surface((row, 0), key);
+        let current = self
+            .blocks
+            .iter()
+            .any(|(&key, block)| block.epoch == self.epoch && body(key));
         let candidate = self
             .blocks
             .iter()
             .filter_map(|(&key, block)| {
-                if block.epoch != self.epoch
-                    || key.1 >= PINNED_BLOCK_OFFSET
-                    || row.is_some_and(|id| id != key.0)
+                if (current && block.epoch != self.epoch)
+                    || !body(key)
+                    || (!toolbar && row != key.0)
                     || block.text.is_empty()
                 {
                     return None;
@@ -408,16 +424,17 @@ impl Selection {
                 let dy = (block.bounds.top() - point.y)
                     .max(point.y - block.bounds.bottom())
                     .max(px(0.));
-                // Include the small gap before the first glyph and the row's
-                // vertical padding, without reaching the avatar or another card.
-                (dx <= px(14.) && dy <= px(2.)).then_some((key, block, dy, dx))
+                // A drag from the right-hand end of the bar can start after the
+                // last glyph. Elsewhere leave the avatar and row controls alone.
+                let beside = dx <= px(14.) || (toolbar && point.x > block.bounds.right());
+                (beside && dy <= px(2.)).then_some((key, block, dy, dx))
             })
             .min_by(|a, b| a.2.cmp(&b.2).then(a.3.cmp(&b.3)));
-        if let Some((key, block, _, _)) = candidate {
-            let at = Position {
-                key,
-                offset: block.offset_at(point),
-            };
+        let at = candidate.map(|(key, block, _, _)| Position {
+            key,
+            offset: block.offset_at(point),
+        });
+        if toolbar || at.is_some() {
             self.chat_drag = Some(ChatDrag::Press(point, at));
         }
     }
@@ -429,15 +446,16 @@ impl Selection {
         if self.dragging || (point - origin).magnitude() <= 3. {
             return false;
         }
-        self.begin(at);
-        self.chat_drag = Some(ChatDrag::Selecting);
-        true
+        if let Some(at) = at {
+            self.begin(at);
+        }
+        // Suppress a dragged button even over a gap with no selectable text.
+        self.chat_drag = Some(ChatDrag::Moved);
+        at.is_some()
     }
 
-    /// A drag through a button must not turn into a reaction or a reply
-    /// when released over that button, even within one frame.
     pub fn finish_chat_drag(&mut self) -> bool {
-        matches!(self.chat_drag.take(), Some(ChatDrag::Selecting))
+        matches!(self.chat_drag.take(), Some(ChatDrag::Moved))
     }
 
     /// Where the selection started, empty or not.
@@ -564,8 +582,11 @@ impl Selection {
         if !self.dragging || self.blocks.is_empty() {
             return false;
         }
-        let has_current = self.blocks.values().any(|block| block.epoch == self.epoch);
         let anchor = self.anchor.map(|anchor| anchor.key);
+        let has_current = self.blocks.iter().any(|(&key, block)| {
+            block.epoch == self.epoch
+                && anchor.is_none_or(|anchor| self.shares_surface(anchor, key))
+        });
         let mut active: Vec<((u64, u32), &SelectableBlock)> = self
             .blocks
             .iter()
@@ -3388,13 +3409,13 @@ mod tests {
             None,
             Rc::new("abcdefghij".into()),
         );
-        selection.arm_chat_drag(p(180., 110.), None);
+        selection.arm_toolbar_drag(p(180., 110.), 1);
         assert!(!selection.start_chat_drag(p(178., 111.)));
         assert!(!selection.finish_chat_drag());
         assert!(selection.anchor().is_none());
         assert!(!selection.start_chat_drag(p(105., 110.)));
 
-        selection.arm_chat_drag(p(180., 110.), None);
+        selection.arm_toolbar_drag(p(180., 110.), 1);
         assert!(selection.start_chat_drag(p(120., 110.)));
         assert!(selection.drag_to_point(p(120., 110.)));
         assert_eq!(selection.range_in((1, 0), 10), Some((2, 8)));
@@ -3402,6 +3423,45 @@ mod tests {
         selection.end();
         assert!(!selection.finish_chat_drag());
         assert_eq!(selection.range_in((1, 0), 10), Some((2, 8)));
+    }
+
+    #[test]
+    fn a_toolbar_can_select_through_a_reused_timeline_but_not_a_different_surface() {
+        use gpui::{Bounds, point, size};
+        use std::rc::Rc;
+        let mut selection = Selection::default();
+        let p = |x, y| point(px(x), px(y));
+        let put = |s: &mut Selection, key, y| {
+            s.register_block(
+                key,
+                Bounds::new(p(100., y), size(px(100.), px(20.))),
+                px(20.),
+                None,
+                Rc::new("abcdefghij".into()),
+            );
+        };
+        selection.begin_frame();
+        put(&mut selection, (1, 0), 100.);
+        selection.begin_frame();
+        // A separate view drew while the toolbar stayed above the last paint.
+        put(&mut selection, (3, super::SEARCH_BLOCK_OFFSET), 100.);
+        selection.set_side_messages([12].into_iter());
+        put(&mut selection, (12, 0), 100.);
+        selection.arm_toolbar_drag(p(245., 110.), 2);
+        assert!(selection.start_chat_drag(p(120., 110.)));
+        assert!(selection.drag_to_point(p(120., 110.)));
+        assert_eq!(selection.range_in((1, 0), 10), Some((2, 10)));
+        assert!(selection.finish_chat_drag());
+        selection.clear();
+        // The old position is now empty, so moving cancels the button but
+        // doesn't select the previous paint, a result card or the side panel.
+        put(&mut selection, (2, 0), 150.);
+        selection.arm_toolbar_drag(p(165., 110.), 2);
+        assert!(!selection.start_chat_drag(p(152., 110.)));
+        assert!(selection.finish_chat_drag());
+        assert!(selection.anchor().is_none());
+        selection.arm_toolbar_drag(p(165., 110.), 2);
+        assert!(!selection.finish_chat_drag());
     }
 
     #[test]
@@ -3421,22 +3481,18 @@ mod tests {
                 Rc::new("açık".into()),
             );
         }
-        for (at, row) in [
-            (p(82., 110.), Some(1)),
-            (p(94., 110.), Some(2)),
-            (p(102., 124.), None),
-        ] {
+        for (at, row) in [(p(82., 110.), 1), (p(94., 110.), 2), (p(102., 124.), 1)] {
             selection.arm_chat_drag(at, row);
             assert!(!selection.start_chat_drag(p(152., 110.)));
         }
-        selection.arm_chat_drag(p(94., 109.), Some(1));
+        selection.arm_chat_drag(p(94., 109.), 1);
         assert!(selection.start_chat_drag(p(150., 110.)));
         assert!(selection.drag_to_point(p(150., 110.)));
         assert_eq!(selection.range_in((1, 0), 6), Some((0, 3)));
         selection.clear_all();
         assert!(!selection.finish_chat_drag());
         selection.begin_frame();
-        selection.arm_chat_drag(p(100., 100.), None);
+        selection.arm_chat_drag(p(100., 100.), 1);
         assert!(!selection.start_chat_drag(p(150., 110.)));
     }
 

@@ -15857,7 +15857,7 @@ impl Root {
                             if !event.modifiers.modified() && event.click_count == 1 {
                                 this.selection
                                     .borrow_mut()
-                                    .arm_chat_drag(event.position, Some(id));
+                                    .arm_chat_drag(event.position, id);
                             }
                         }),
                     )
@@ -16533,7 +16533,7 @@ impl Root {
                             if !event.modifiers.modified() && event.click_count == 1 {
                                 this.selection
                                     .borrow_mut()
-                                    .arm_chat_drag(event.position, Some(id));
+                                    .arm_chat_drag(event.position, id);
                             }
                         }),
                     )
@@ -17058,11 +17058,11 @@ impl Root {
             .block_mouse_except_scroll()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
                     if !event.modifiers.modified() && event.click_count == 1 {
                         this.selection
                             .borrow_mut()
-                            .arm_chat_drag(event.position, None);
+                            .arm_toolbar_drag(event.position, id);
                     }
                 }),
             )
@@ -20613,6 +20613,9 @@ impl Render for Root {
                                     }
                                     if event.button == MouseButton::Left {
                                         let mut selection = this.selection.borrow_mut();
+                                        if selection.start_chat_drag(event.position) {
+                                            selection.drag_to_point(event.position);
+                                        }
                                         if selection.finish_chat_drag() {
                                             cx.stop_propagation();
                                         }
