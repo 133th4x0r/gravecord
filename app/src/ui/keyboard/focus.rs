@@ -404,6 +404,9 @@ pub(in crate::ui) struct State {
     pub(super) current_guild: Option<Id>,
     switch_recovery: Option<gpui::Subscription>,
     recheck_live_chat: Option<(Id, Id)>,
+    /// Account and channel whose latest message still needs a visible,
+    /// foreground list at its bottom.
+    pub(in crate::ui) pending_live_read: Option<(Id, Id)>,
     pub(super) last_step: Option<std::time::Instant>,
     /// The Keyboard Shortcuts help, while it is open.
     pub(super) help: Option<super::help::Help>,
@@ -888,6 +891,7 @@ impl Root {
         }
         self.watch_undrawn_focus(window, cx);
         self.recheck_live_chat(window, cx);
+        self.finish_pending_live_read(window, cx);
         // Channel changes can render a placeholder first. Like FOCUS_CHANNEL_TEXT_AREA
         // (699344), verify the channel again after the new editor has mounted.
         if let Some(channel) = self.keys.opening_editor {
@@ -1184,10 +1188,46 @@ impl Root {
                     && this.stores.current_user.as_ref().map(|me| me.id) == Some(user)
                 {
                     this.confirm_focused_composer(window, cx);
+                    this.finish_pending_live_read(window, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// The reference checks its dimensions again on scroll (218461 and
+    /// 72314). A native sample from another channel can also restore focus
+    /// before our delayed check has fired. Reconcile only the pending chat.
+    fn finish_pending_live_read(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some((user, channel)) = self.keys.pending_live_read else {
+            return;
+        };
+        if self.channel != Some(channel)
+            || self.stores.current_user.as_ref().map(|me| me.id) != Some(user)
+            || !self.has_unread_or_mentions(channel)
+            || self
+                .stores
+                .read_states
+                .states
+                .get(&channel)
+                .is_some_and(|state| state.manual)
+        {
+            self.keys.pending_live_read = None;
+            return;
+        }
+        if !self.notification_focused
+            || !window.is_window_active()
+            || !self.is_at_bottom()
+            || !self.composer_drawn()
+            || self.layer_count() != 0
+            || !self
+                .notification_runtime
+                .foreground(window.is_window_active())
+        {
+            return;
+        }
+        self.read_current_channel_live();
+        cx.notify();
     }
 
     /// Neither a modifier by itself nor a delayed check may focus a window,
@@ -2529,6 +2569,146 @@ mod root_tests {
             root.update(cx, |root, _| {
                 assert!(root.stores.read_states.states[&DM].manual);
                 assert!(root.stores.read_states.acked(DM, 0) < ARRIVAL);
+            });
+        });
+    }
+
+    fn scrolled_live_dm(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.activate_window());
+        let page: Vec<_> = (1..=50)
+            .map(|i| {
+                json!({
+                    "id":(ARRIVAL-i).to_string(),"channel_id":DM.to_string(),
+                    "author":{"id":OTHER.to_string(),"username":"other"},
+                    "timestamp":"2026-11-01T12:00:00Z","type":0,"content":"A row of history"
+                })
+            })
+            .collect();
+        root.update(cx, |root, cx| {
+            root.stores.load_messages(DM, &json!(page));
+            root.stores.read_states.ack_local(DM, ARRIVAL - 1, false);
+            root.notification_focused = true;
+            root.select_home(Some(DM));
+            root.list.scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert!(root.is_at_bottom());
+            root.list.scroll_to(gpui::ListOffset {
+                item_ix: 9,
+                offset_in_item: gpui::px(1.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert!(!root.is_at_bottom());
+            assert!(!root.window_detached());
+            root.update(
+                crate::net::Update::Dispatch {
+                    name: "MESSAGE_CREATE".into(),
+                    data: json!({
+                        "id":ARRIVAL.to_string(), "channel_id":DM.to_string(),
+                        "author":{"id":OTHER.to_string(),"username":"other"}, "content":"new row",
+                        "timestamp":"2026-11-01T12:01:00Z","type":0
+                    }),
+                },
+                cx,
+            );
+            assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL - 1);
+            assert!(root.has_unread_or_mentions(DM));
+        });
+        cx.run_until_parked();
+    }
+
+    fn scroll_to_live_end(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        root.update(cx, |root, cx| {
+            root.list.scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_live_message_below_the_view_waits_for_the_bottom_and_is_read_once() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            scrolled_live_dm(&root, cx);
+            cx.simulate_modifiers_change(gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            });
+            cx.simulate_modifiers_change(gpui::Modifiers::default());
+            root.update(cx, |root, cx| {
+                root.notification_focus_changed(false, cx);
+                root.notification_focus_changed(true, cx);
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL - 1);
+                assert_eq!(root.divider_after(), Some(ARRIVAL - 1));
+            });
+            scroll_to_live_end(&root, cx);
+            root.update(cx, |root, _| {
+                assert!(root.is_at_bottom());
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL);
+                assert!(!root.has_unread_or_mentions(DM));
+            });
+            scroll_to_live_end(&root, cx);
+            let mut count = 0;
+            while let Some(request) = queue.try_recv() {
+                if matches!(
+                    request,
+                    Request::Ack {
+                        channel: DM,
+                        message: ARRIVAL,
+                        manual: false,
+                        ..
+                    }
+                ) {
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 1);
+        });
+    }
+
+    #[test]
+    fn returning_to_the_bottom_preserves_manual_unread_or_a_background_window() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            scrolled_live_dm(&root, cx);
+            root.update(cx, |root, _| root.mark_unread(DM, ARRIVAL));
+            scroll_to_live_end(&root, cx);
+            root.update(cx, |root, _| {
+                assert!(root.stores.read_states.states[&DM].manual);
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL - 1);
+            });
+        });
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            scrolled_live_dm(&root, cx);
+            cx.deactivate_window();
+            scroll_to_live_end(&root, cx);
+            root.update(cx, |root, _| {
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL - 1);
+            });
+        });
+    }
+
+    #[test]
+    fn a_second_foreground_sample_does_not_strand_the_first_unread_message() {
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            arrival_with_focus_sample(&root, cx, true);
+            // A message in another conversation sampled the active HWND before
+            // the first conversation's delayed foreground check ran.
+            root.update(cx, |root, cx| {
+                root.sample_message_focus(true, false);
+                cx.notify();
+            });
+            settle_native_focus(cx);
+            root.update(cx, |root, _| {
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL);
+                assert!(root.unread_from.is_none());
             });
         });
     }

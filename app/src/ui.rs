@@ -3678,11 +3678,10 @@ impl Root {
                     }
                 }
                 if name == "MESSAGE_CREATE"
-                    && self.notification_focused
                     && data["channel_id"].as_str()
                         == self.channel.map(|id| id.to_string()).as_deref()
                 {
-                    // A message in the open channel is read as it arrives.
+                    // A message below the viewport or behind another window waits.
                     self.read_current_channel_live();
                 }
                 if rebuild_messages {
@@ -5634,6 +5633,7 @@ impl Root {
         self.keep_current_channel_record_guild(guild, channel);
         self.clear_navigation_overlays();
         self.unread_from = None;
+        self.keys.pending_live_read = None;
         self.data_revision += 1;
         if let Some(channel) = channel {
             self.remember_channel(channel);
