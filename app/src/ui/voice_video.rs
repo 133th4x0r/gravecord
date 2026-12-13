@@ -267,13 +267,22 @@ fn share_error_message(
     previous: StreamStatus,
     ended: EndReason,
 ) -> Option<&'static str> {
-    if role != Role::Send || ended != EndReason::Failed {
+    if role != Role::Send {
         return None;
     }
-    match previous {
-        StreamStatus::Starting | StreamStatus::Connecting => Some(dc_intl::t("0jrNET")),
-        StreamStatus::Live | StreamStatus::Paused => Some(dc_intl::t("GFr0GR")),
-        StreamStatus::Ended(_) => None,
+    match (ended, previous) {
+        (_, StreamStatus::Ended(_)) => None,
+        // STREAM_DELETE (616356): a refusal and a server safety limit are
+        // terminal even when the capture device itself is working.
+        (EndReason::Unauthorized, _) => Some(dc_intl::t("uQn9B8")),
+        (EndReason::RateLimited, _) => Some(dc_intl::t("kJwpBW")),
+        (EndReason::Failed, StreamStatus::Starting | StreamStatus::Connecting) => {
+            Some(dc_intl::t("0jrNET"))
+        }
+        (EndReason::Failed, StreamStatus::Live | StreamStatus::Paused) => {
+            Some(dc_intl::t("GFr0GR"))
+        }
+        _ => None,
     }
 }
 
@@ -3195,7 +3204,7 @@ impl Root {
                     self.video.ended_failed = false;
                 }
                 // Module 768088: a watched stream on screen that failed stays as "Stream failed to start :(".
-                if reason == EndReason::Failed
+                if matches!(reason, EndReason::Failed | EndReason::Unauthorized)
                     && live.last.role == Role::Watch
                     && focused
                     && !self.is_stage_voice_channel(key.guild().unwrap_or(0), key.channel())
@@ -3250,7 +3259,13 @@ mod tests {
             StreamStatus::Paused,
         ] {
             assert!(share_error_message(Role::Send, status, EndReason::Failed).is_some());
-            assert!(share_error_message(Role::Watch, status, EndReason::Failed).is_none());
+            for reason in [
+                EndReason::Failed,
+                EndReason::Unauthorized,
+                EndReason::RateLimited,
+            ] {
+                assert!(share_error_message(Role::Watch, status, reason).is_none());
+            }
             assert!(share_error_message(Role::Send, status, EndReason::UserRequested).is_none());
         }
         assert_eq!(
@@ -3264,8 +3279,27 @@ mod tests {
     }
 
     #[cfg(feature = "capture")]
+    fn test_stream(key: StreamKey, generation: u64, role: Role) -> Live {
+        let me = if role == Role::Send { key.owner() } else { 8 };
+        let tracker = Tracker::new(key, role, me, "session".into(), Instant::now());
+        Live {
+            generation,
+            last: tracker.current(),
+            tracker,
+            controls: StreamControls::new(),
+            source: None,
+            connected: false,
+            retry: stream_backoff(),
+            started: None,
+            remote_quality: None,
+            privacy_code: None,
+            video_known: false,
+        }
+    }
+
+    #[cfg(feature = "capture")]
     #[test]
-    fn a_failed_local_share_reports_once_and_a_stale_failure_does_not_stop_its_replacement() {
+    fn active_share_failures_report_once_and_stale_or_normal_stops_are_quiet() {
         std::thread::Builder::new()
             .stack_size(128 << 20)
             .spawn(|| {
@@ -3284,24 +3318,7 @@ mod tests {
                         ),
                     };
                     for generation in [1, 2] {
-                        let tracker =
-                            Tracker::new(key, Role::Send, 9, "session".into(), Instant::now());
-                        root.video.streams.insert(
-                            key,
-                            Live {
-                                generation,
-                                last: tracker.current(),
-                                tracker,
-                                controls: StreamControls::new(),
-                                source: None,
-                                connected: false,
-                                retry: stream_backoff(),
-                                started: None,
-                                remote_quality: None,
-                                privacy_code: None,
-                                video_known: false,
-                            },
-                        );
+                        root.video.streams.insert(key, test_stream(key, generation, Role::Send));
                         root.on_stream_event(generation - 1, key, failure(), cx);
                         assert!(root.video.streams.contains_key(&key));
                         assert!(root.app_toast.is_none());
@@ -3318,6 +3335,55 @@ mod tests {
                             root.on_stream_event(generation, key, stopped, cx);
                         }
                         assert!(!root.video.streams.contains_key(&key));
+                        assert!(root.app_toast.is_none());
+                    }
+                    for (reason, title) in [
+                        ("unauthorized", Some("uQn9B8")),
+                        ("safety_guild_rate_limited", Some("kJwpBW")),
+                        ("user_requested", None),
+                        ("other", None),
+                    ] {
+                        let key = StreamKey::Guild {
+                            guild: 5,
+                            channel: 7,
+                            owner: 9,
+                        };
+                        root.video.streams.insert(key, test_stream(key, 3, Role::Send));
+                        let data = serde_json::json!({"stream_key": key.to_string(), "reason": reason});
+                        root.stream_dispatch("STREAM_DELETE", &data, cx);
+                        assert!(!root.video.streams.contains_key(&key));
+                        let toast = root.app_toast.take();
+                        if let Some(title) = title {
+                            let toast = toast.expect("server refusal");
+                            assert!(toast.critical);
+                            assert_eq!(toast.message, dc_intl::t(title));
+                        } else {
+                            assert!(toast.is_none());
+                        }
+                        root.stream_dispatch("STREAM_DELETE", &data, cx);
+                        assert!(root.app_toast.is_none());
+                    }
+                    root.video.streams.insert(key, test_stream(key, 4, Role::Send));
+                    root.stream_dispatch(
+                        "STREAM_DELETE",
+                        &serde_json::json!({"stream_key": key.to_string(), "unavailable": true, "reason": "unauthorized"}),
+                        cx,
+                    );
+                    assert_eq!(root.video.streams[&key].last.status, StreamStatus::Connecting);
+                    assert!(root.app_toast.is_none());
+                    // A refused viewer gets the failed tile only if it was focused.
+                    let watched = StreamKey::Guild { guild: 5, channel: 7, owner: 10 };
+                    for focused in [false, true] {
+                        root.vv.focus.tile = focused.then_some((watched.owner(), crate::ui::video_tiles::TileKind::Stream));
+                        root.video.streams.insert(watched, test_stream(watched, 5, Role::Watch));
+                        root.stream_dispatch(
+                            "STREAM_DELETE",
+                            &serde_json::json!({"stream_key": watched.to_string(), "reason":"unauthorized"}),
+                            cx,
+                        );
+                        assert!(!root.video.streams.contains_key(&watched));
+                        assert_eq!(root.video.ended_focus, focused.then_some(watched));
+                        assert_eq!(root.video.ended_failed, focused);
                         assert!(root.app_toast.is_none());
                     }
                 });
