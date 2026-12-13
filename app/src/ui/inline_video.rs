@@ -90,6 +90,7 @@ pub(super) struct Cache {
     generation: u64,
     /// Includes jobs cancelled by scrolling away until their workers return.
     in_flight: usize,
+    last_visible: Option<Instant>,
     retired: u64,
     /// Encoded or decoded memory was released since the last `prepare`.
     room: bool,
@@ -108,6 +109,7 @@ impl Default for Cache {
             deadline: None,
             generation: 0,
             in_flight: 0,
+            last_visible: None,
             retired: 0,
             room: false,
         }
@@ -367,6 +369,9 @@ impl Cache {
         self.epoch += 1;
         let mut out = Preparation::default();
         self.visible = std::mem::take(&mut self.seen);
+        if focused && !self.visible.is_empty() {
+            self.last_visible = Some(Instant::now());
+        }
         let mut stashed = Vec::new();
         let mut kept = HashMap::with_capacity(self.entries.len());
         for (key, mut entry) in self.entries.drain() {
@@ -472,6 +477,14 @@ impl Cache {
         }
         self.retired += out.retired.len() as u64;
         out
+    }
+
+    pub(super) fn suspend_if_idle(&mut self, now: Instant) {
+        if self.last_visible.is_none_or(|at| {
+            now.saturating_duration_since(at) >= super::memory_release::HIDDEN_DETACH_AFTER
+        }) {
+            self.suspend();
+        }
     }
 
     /// A short switch keeps the loop hot. Once the window has stayed hidden,
@@ -1189,7 +1202,11 @@ mod tests {
         assert!(begin(&mut cache, "a", 4).decode.is_empty());
         let (painted, _) = cache.frame("a").unwrap();
         assert_eq!(cache.decoded_used(), 16);
-        cache.suspend();
+        let shown = cache.last_visible.unwrap();
+        cache.suspend_if_idle(shown + Duration::from_secs(2));
+        assert_eq!(cache.decoded_used(), 16);
+        assert!(cache.entries["a"].clock.playing);
+        cache.suspend_if_idle(shown + Duration::from_secs(31));
         assert_eq!(cache.decoded_used(), 0);
         assert!(!cache.entries["a"].clock.playing);
         assert!(Arc::ptr_eq(&painted, &cache.frame("a").unwrap().0));
