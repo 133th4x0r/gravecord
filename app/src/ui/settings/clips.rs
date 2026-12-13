@@ -15,7 +15,8 @@ use super::model::{ButtonKind, Choice, Runs};
 use super::render::{self, PANEL};
 use super::voice::{
     KEYBOARD_KEY, MOUSE_BUTTON, RawModifierTrack, push_recorded_part, release_recorded_part,
-    resolved_modifier_codes, shortcut_text, windows_code,
+    resolved_key_down_parts, resolved_key_up_parts, resolved_modifier_codes, shortcut_text,
+    windows_code,
 };
 use super::{Page, Root, button, color, divider, mask_icon};
 use crate::parity::Parity;
@@ -1933,39 +1934,39 @@ impl Root {
         let current_mods = resolved_modifier_codes(&keystroke.modifiers);
         self.clips_modifiers_codes(&current_mods, raw, cx);
         let key = keystroke.key.as_str();
-        if key == "escape" {
-            self.clips.recording = false;
-            self.clips.recording_held.clear();
-            self.sync_clips_hook();
-            self.sync_mouse_record_tap();
-        } else if let Some(code) = windows_code(key) {
-            if raw.is_active() {
-                for modifier in current_mods {
-                    self.clips_record_part(KEYBOARD_KEY, modifier);
+                if key == "escape" {
+                    self.clips.recording = false;
+                    self.clips.recording_held.clear();
+                    self.sync_clips_hook();
+                    self.sync_mouse_record_tap();
+                } else if let Some(code) = resolved_key_down_parts(key, &self.clips.recording_held) {
+                    if raw.is_active() {
+                        for modifier in current_mods {
+                            self.clips_record_part(KEYBOARD_KEY, modifier);
+                        }
+                    }
+                    self.clips_record_part(KEYBOARD_KEY, code);
                 }
-            }
-            self.clips_record_part(KEYBOARD_KEY, code);
-        }
         cx.notify();
         true
     }
 
     pub(in crate::ui) fn clips_key_up(
-        &mut self,
-        keystroke: &gpui::Keystroke,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.clips.recording {
-            return;
+            &mut self,
+            keystroke: &gpui::Keystroke,
+            cx: &mut Context<Self>,
+        ) {
+            if !self.clips.recording {
+                return;
+            }
+            if let Some(code) = resolved_key_up_parts(&keystroke.key, &self.clips.recording_held) {
+                self.clips_release(KEYBOARD_KEY, code);
+            }
+            let raw = self.active_raw_modifiers();
+            let current_mods = resolved_modifier_codes(&keystroke.modifiers);
+            self.clips_modifiers_codes(&current_mods, raw, cx);
+            cx.notify();
         }
-        if let Some(code) = windows_code(&keystroke.key) {
-            self.clips_release(KEYBOARD_KEY, code);
-        }
-        let raw = self.active_raw_modifiers();
-        let current_mods = resolved_modifier_codes(&keystroke.modifiers);
-        self.clips_modifiers_codes(&current_mods, raw, cx);
-        cx.notify();
-    }
 
     /// Updates clip modifier tracking; records diffs until the native modifier tap delivers a press,
     /// while still releasing any window-recorded modifier the tap does not own.

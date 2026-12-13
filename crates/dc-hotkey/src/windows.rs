@@ -755,6 +755,36 @@ fn queued_vk_down(vk: u32) -> bool {
     unsafe { GetKeyState(vk as i32) < 0 }
 }
 
+fn resolve_key_with(
+    candidates: &[u32],
+    held: &[u32],
+    down: bool,
+    is_down: impl Fn(u32) -> bool,
+) -> Option<u32> {
+    if candidates.len() <= 1 {
+        return candidates.first().copied();
+    }
+    if down {
+        candidates
+            .iter()
+            .copied()
+            .find(|&vk| !held.contains(&vk) && is_down(vk))
+            .or_else(|| candidates.iter().copied().find(|&vk| is_down(vk)))
+    } else {
+        candidates
+            .iter()
+            .copied()
+            .find(|&vk| held.contains(&vk) && !is_down(vk))
+            .or_else(|| candidates.iter().copied().find(|&vk| held.contains(&vk)))
+    }
+}
+
+/// Resolves an ambiguous keystroke (e.g. numpad vs main-row digit or operator) using the calling
+/// thread's synchronous message-queue key state (`GetKeyState`).
+pub fn resolve_key_code(candidates: &[u32], held: &[u32], down: bool) -> Option<u32> {
+    resolve_key_with(candidates, held, down, queued_vk_down)
+}
+
 /// Resolves generic window modifier booleans to exact Windows left/right virtual-key codes,
 /// filtering out Windows' synthetic `VK_LCONTROL` injected for `AltGr` even when `WH_KEYBOARD_LL`
 /// has not observed the event.
@@ -2452,6 +2482,50 @@ mod tests {
         assert!(!WANT_MODIFIER_TAP.load(Ordering::Acquire));
         assert!(lock(&SERVICE).is_none());
     }
+
+    #[test]
+        fn resolve_key_with_distinguishes_numpad_from_main_keys_on_press_and_release() {
+            const MAIN_3: u32 = 51;
+            const NUMPAD_3: u32 = 99;
+            const CANDIDATES: &[u32] = &[NUMPAD_3, MAIN_3];
+
+            // Numpad 3 pressed alone, then released.
+            assert_eq!(
+                resolve_key_with(CANDIDATES, &[], true, |vk| vk == NUMPAD_3),
+                Some(NUMPAD_3)
+            );
+            assert_eq!(
+                resolve_key_with(CANDIDATES, &[NUMPAD_3], false, |_| false),
+                Some(NUMPAD_3)
+            );
+
+            // Main 3 pressed alone, then released.
+            assert_eq!(
+                resolve_key_with(CANDIDATES, &[], true, |vk| vk == MAIN_3),
+                Some(MAIN_3)
+            );
+            assert_eq!(
+                resolve_key_with(CANDIDATES, &[MAIN_3], false, |_| false),
+                Some(MAIN_3)
+            );
+
+            // Both held simultaneously: pressing main 3 while numpad 3 is held picks main 3,
+            // and releasing numpad 3 while main 3 stays held releases only numpad 3.
+            assert_eq!(
+                resolve_key_with(CANDIDATES, &[NUMPAD_3], true, |vk| matches!(
+                    vk,
+                    NUMPAD_3 | MAIN_3
+                )),
+                Some(MAIN_3)
+            );
+            assert_eq!(
+                resolve_key_with(CANDIDATES, &[NUMPAD_3, MAIN_3], false, |vk| vk == MAIN_3),
+                Some(NUMPAD_3)
+            );
+
+            // Neither down in queue state -> None so caller falls back to layout mapping.
+            assert_eq!(resolve_key_with(CANDIDATES, &[], true, |_| false), None);
+        }
 
     #[test]
     fn raw_modifier_key_event_maps_sides_and_filters_fake_packets() {

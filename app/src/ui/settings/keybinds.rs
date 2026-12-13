@@ -11,7 +11,8 @@ use super::model::Choice;
 use super::render::{plain_switch, select_field_open};
 use super::voice::{
     KEYBOARD_KEY, MOUSE_BUTTON, RawModifierTrack, WINDOWS, push_recorded_part,
-    release_recorded_part, resolved_modifier_codes, shortcut_down, shortcut_text, windows_code,
+    release_recorded_part, resolved_key_down, resolved_key_down_parts, resolved_key_up_parts,
+    resolved_modifier_codes, shortcut_down, shortcut_text, windows_code,
 };
 use super::{Page, Root, color, mask_icon};
 #[cfg(any(windows, target_os = "linux"))]
@@ -598,8 +599,9 @@ fn has_alt(shortcut: &[[u32; 3]]) -> bool {
 /// beeps when the window has no menu. Only keystrokes that complete a registered keybind with Alt in it are kept;
 /// characters typed with AltGr (which Windows reports as Ctrl+Alt) are text and pass, as do Alt+F4 and Alt+Space,
 /// which stay the system's.
-fn window_keeps_key(
+fn window_keeps_code(
     key: &str,
+    code: Option<u32>,
     alt: bool,
     altgr_text: bool,
     held: &[u32],
@@ -608,7 +610,7 @@ fn window_keeps_key(
     if !alt || altgr_text || matches!(key, "f4" | "space") {
         return false;
     }
-    let Some(code) = windows_code(key) else {
+    let Some(code) = code else {
         return false;
     };
     shortcuts.iter().any(|shortcut| {
@@ -1108,13 +1110,14 @@ impl Root {
             .filter(registered)
             .map(|keybind| keybind.shortcut)
             .collect();
-        window_keeps_key(
-            &keystroke.key,
-            keystroke.modifiers.alt,
-            altgr_text,
-            &self.kb_held(),
-            &shortcuts,
-        )
+        window_keeps_code(
+                    &keystroke.key,
+                    resolved_key_down(&keystroke.key, &[]),
+                    keystroke.modifiers.alt,
+                    altgr_text,
+                    &self.kb_held(),
+                    &shortcuts,
+                )
     }
 
     /// The window lost the focus and its keys go no further: a press only it reported is handed to the hook when the
@@ -1184,24 +1187,29 @@ impl Root {
             self.voice_modifiers(keystroke.modifiers, cx);
         }
         if keystroke.key == "escape" {
-            self.kb_stop_recording();
-        } else if let Some(code) = windows_code(&keystroke.key) {
-            if self.has_modifier_record_tap() {
-                for modifier in current_mods {
-                    self.kb_record_part(KEYBOARD_KEY, modifier, cx);
+                    self.kb_stop_recording();
+                } else if let Some(code) =
+                    resolved_key_down_parts(&keystroke.key, &self.settings_extra.kb.held)
+                {
+                    if self.has_modifier_record_tap() {
+                        for modifier in current_mods {
+                            self.kb_record_part(KEYBOARD_KEY, modifier, cx);
+                        }
+                    }
+                    self.kb_record_part(KEYBOARD_KEY, code, cx);
                 }
-            }
-            self.kb_record_part(KEYBOARD_KEY, code, cx);
-        }
         cx.notify();
         true
     }
 
     pub(in crate::ui) fn kb_key_up(&mut self, keystroke: &gpui::Keystroke) {
-        if let Some(code) = windows_code(&keystroke.key) {
-            self.kb_release(KEYBOARD_KEY, code);
+            if self.settings_extra.kb.held.is_empty() {
+                return;
+            }
+            if let Some(code) = resolved_key_up_parts(&keystroke.key, &self.settings_extra.kb.held) {
+                self.kb_release(KEYBOARD_KEY, code);
+            }
         }
-    }
 
     /// Modifier-diff recorder active until the native side-specific modifier tap delivers a press,
     /// while still releasing any window-recorded modifier the tap does not own.
@@ -2155,6 +2163,31 @@ mod tests {
         assert!(acts);
         assert!(!press.synthetic_up);
     }
+
+    #[test]
+        fn window_keeps_code_separates_numpad_3_from_main_3() {
+            let bound_numpad = vec![vec![[0, ALT, 1], [0, 99, 1]]];
+            assert!(window_keeps_code(
+                "3",
+                Some(99),
+                true,
+                false,
+                &[ALT, 99],
+                &bound_numpad
+            ));
+            assert!(!window_keeps_code(
+                "3",
+                Some(51),
+                true,
+                false,
+                &[ALT, 51],
+                &bound_numpad
+            ));
+
+            let mut numpad_bind = keybind("0", "TOGGLE_MUTE", false);
+            numpad_bind.shortcut = vec![[0, CTRL, 1], [0, 99, 1]];
+            assert!(!shadows_bind(true, false, false, "3", &[numpad_bind]));
+        }
 
     #[test]
     fn the_hook_tracks_its_own_keys_whoever_owns_the_press() {

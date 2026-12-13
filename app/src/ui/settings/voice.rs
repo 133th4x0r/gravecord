@@ -655,6 +655,7 @@ pub(super) fn windows_code(key: &str) -> Option<u32> {
         "pagedown" => "page down",
         "delete" => "del",
         "capslock" | "caps_lock" => "caps lock",
+        "numlock" | "num_lock" => "numpad clear",
         "menu" => "right meta",
         "!" => "1",
         "@" => "2",
@@ -683,6 +684,82 @@ pub(super) fn windows_code(key: &str) -> Option<u32> {
         .iter()
         .find(|(entry, _)| *entry == name)
         .map(|(_, code)| *code)
+}
+
+/// Keys whose GPUI `Keystroke::key` string collides with a numpad virtual key (`VK_NUMPAD0..9`
+/// and `VK_MULTIPLY`..`VK_DIVIDE`); numpad codes come first so `VK_DECIMAL` wins over `.`/`,` too.
+fn numpad_candidates(key: &str) -> &'static [u32] {
+    match key {
+        "0" => &[96, 48],
+        "1" => &[97, 49],
+        "2" => &[98, 50],
+        "3" => &[99, 51],
+        "4" => &[100, 52],
+        "5" => &[101, 53],
+        "6" => &[102, 54],
+        "7" => &[103, 55],
+        "8" => &[104, 56],
+        "9" => &[105, 57],
+        "*" => &[106, 56],
+        "+" => &[107, 187],
+        "-" => &[109, 189],
+        "." => &[110, 190],
+        "," => &[110, 188],
+        "/" => &[111, 191],
+        _ => &[],
+    }
+}
+
+pub(super) fn resolved_key_down(key: &str, held: &[u32]) -> Option<u32> {
+    let candidates = numpad_candidates(key);
+    if !candidates.is_empty()
+        && !cfg!(test)
+        && !storage::is_capture_run()
+        && let Some(code) = dc_hotkey::resolve_key_code(candidates, held, true)
+    {
+        return Some(code);
+    }
+    windows_code(key)
+}
+
+pub(super) fn resolved_key_up(key: &str, held: &[u32]) -> Option<u32> {
+    let candidates = numpad_candidates(key);
+    if !candidates.is_empty() {
+        if !cfg!(test)
+            && !storage::is_capture_run()
+            && let Some(code) = dc_hotkey::resolve_key_code(candidates, held, false)
+        {
+            return Some(code);
+        }
+        if let Some(&code) = candidates.iter().find(|code| held.contains(code)) {
+            return Some(code);
+        }
+    }
+    windows_code(key)
+}
+
+pub(super) fn resolved_key_down_parts(key: &str, held: &[[u32; 2]]) -> Option<u32> {
+    if numpad_candidates(key).is_empty() {
+        return windows_code(key);
+    }
+    let codes: Vec<u32> = held
+        .iter()
+        .filter(|[kind, _]| *kind == KEYBOARD_KEY)
+        .map(|[_, code]| *code)
+        .collect();
+    resolved_key_down(key, &codes)
+}
+
+pub(super) fn resolved_key_up_parts(key: &str, held: &[[u32; 2]]) -> Option<u32> {
+    if numpad_candidates(key).is_empty() {
+        return windows_code(key);
+    }
+    let codes: Vec<u32> = held
+        .iter()
+        .filter(|[kind, _]| *kind == KEYBOARD_KEY)
+        .map(|[_, code]| *code)
+        .collect();
+    resolved_key_up(key, &codes)
 }
 
 /// Every key of a keybind is down. Mouse and gamepad parts cannot be held in the window, so they never are.
@@ -1545,57 +1622,60 @@ impl Root {
             self.voice_modifiers(keystroke.modifiers, cx);
         }
         let key = keystroke.key.as_str();
-        let code = windows_code(key);
         if self.voice.recording {
-            // `esc` in a combo ends recording without saving it.
-            if key == "escape" {
-                self.voice.recording = false;
-                self.voice.recording_held.clear();
-                self.sync_ptt_hook();
-                self.kb_sync_hooks();
-                self.sync_mouse_record_tap();
-            } else if let Some(code) = code {
-                if self.has_modifier_record_tap() {
-                    for modifier in current_mods {
-                        self.record_part(KEYBOARD_KEY, modifier);
+                    // `esc` in a combo ends recording without saving it.
+                    if key == "escape" {
+                        self.voice.recording = false;
+                        self.voice.recording_held.clear();
+                        self.sync_ptt_hook();
+                        self.kb_sync_hooks();
+                        self.sync_mouse_record_tap();
+                    } else if let Some(code) = resolved_key_down_parts(key, &self.voice.recording_held) {
+                        if self.has_modifier_record_tap() {
+                            for modifier in current_mods {
+                                self.record_part(KEYBOARD_KEY, modifier);
+                            }
+                        }
+                        self.record_part(KEYBOARD_KEY, code);
                     }
+                    cx.notify();
+                    return true;
                 }
-                self.record_part(KEYBOARD_KEY, code);
-            }
-            cx.notify();
-            return true;
-        }
-        if let Some(code) = code
-            && !self.voice.held.contains(&code)
-        {
-            self.voice.held.push(code);
-            self.update_push_to_talk();
-        }
-        self.kb_window_keys(cx);
-        false
+                if let Some(code) = resolved_key_down(key, &self.voice.held)
+                    && !self.voice.held.contains(&code)
+                {
+                    self.voice.held.push(code);
+                    self.update_push_to_talk();
+                }
+                self.kb_window_keys(cx);
+                false
     }
 
     pub(in crate::ui) fn voice_key_up(
-        &mut self,
-        keystroke: &gpui::Keystroke,
-        cx: &mut Context<Self>,
-    ) {
-        self.clips_key_up(keystroke, cx);
-        self.kb_key_up(keystroke);
-        if let Some(code) = windows_code(&keystroke.key) {
-            self.release_recorded(KEYBOARD_KEY, code);
-            self.voice.held.retain(|held| *held != code);
+            &mut self,
+            keystroke: &gpui::Keystroke,
+            cx: &mut Context<Self>,
+        ) {
+            self.clips_key_up(keystroke, cx);
+            self.kb_key_up(keystroke);
+            if !self.voice.recording_held.is_empty()
+                && let Some(code) = resolved_key_up_parts(&keystroke.key, &self.voice.recording_held)
+            {
+                self.release_recorded(KEYBOARD_KEY, code);
+            }
+            if let Some(code) = resolved_key_up(&keystroke.key, &self.voice.held) {
+                self.voice.held.retain(|held| *held != code);
+            }
+            // Modifiers let go or switched with the key (their own change may never come).
+            let current_mods = resolved_modifier_codes(&keystroke.modifiers);
+            if keystroke.modifiers != self.voice.modifiers || current_mods != self.voice.held_modifiers
+            {
+                self.voice_modifiers(keystroke.modifiers, cx);
+            }
+            self.update_push_to_talk();
+            self.kb_window_keys(cx);
+            cx.notify();
         }
-        // Modifiers let go or switched with the key (their own change may never come).
-        let current_mods = resolved_modifier_codes(&keystroke.modifiers);
-        if keystroke.modifiers != self.voice.modifiers || current_mods != self.voice.held_modifiers
-        {
-            self.voice_modifiers(keystroke.modifiers, cx);
-        }
-        self.update_push_to_talk();
-        self.kb_window_keys(cx);
-        cx.notify();
-    }
 
     /// The desktop recorder takes one combo (`handleNativeChange` then `recordEnd`): it ends when the last of its
     /// keys is let go.
@@ -3639,6 +3719,33 @@ mod tests {
             [MOUSE_BUTTON, 3, WINDOWS]
         ]));
     }
+
+    #[test]
+        fn numpad_and_main_keys_stay_distinct_and_release_matching_held_code() {
+            assert_eq!(shortcut_text(&[[KEYBOARD_KEY, 99, WINDOWS]]), "NUMPAD 3");
+            assert_eq!(shortcut_text(&[[KEYBOARD_KEY, 51, WINDOWS]]), "3");
+            assert!(!shortcut_down(&[[KEYBOARD_KEY, 99, WINDOWS]], &[51]));
+            assert!(shortcut_down(&[[KEYBOARD_KEY, 99, WINDOWS]], &[99]));
+            assert!(!shortcut_down(&[[KEYBOARD_KEY, 51, WINDOWS]], &[99]));
+
+            for (digit, numpad_vk, main_vk) in [("0", 96, 48), ("3", 99, 51), ("9", 105, 57)] {
+                assert_eq!(resolved_key_up(digit, &[numpad_vk]), Some(numpad_vk));
+                assert_eq!(resolved_key_up(digit, &[main_vk]), Some(main_vk));
+                assert_eq!(resolved_key_up(digit, &[]), Some(main_vk));
+            }
+            for (sym, numpad_vk, main_vk) in [
+                ("*", 106, 56),
+                ("+", 107, 187),
+                ("-", 109, 189),
+                (".", 110, 190),
+                (",", 110, 188),
+                ("/", 111, 191),
+            ] {
+                assert_eq!(resolved_key_up(sym, &[numpad_vk]), Some(numpad_vk));
+                assert_eq!(resolved_key_up(sym, &[main_vk]), Some(main_vk));
+            }
+            assert_eq!(windows_code("numlock"), Some(144));
+        }
 
     /// Reduce Room Echo is off on a first start (nothing stored), and a choice survives a save and a load; the
     /// processors get the stored value under Custom and never under the presets.
