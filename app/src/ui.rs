@@ -15851,6 +15851,16 @@ impl Root {
                         };
                         this.bg(red).hover(move |style| style.bg(red))
                     })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                            if !event.modifiers.modified() && event.click_count == 1 {
+                                this.selection
+                                    .borrow_mut()
+                                    .arm_chat_drag(event.position, Some(id));
+                            }
+                        }),
+                    )
                     .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
                         if this.message_hover_locked() {
                             return;
@@ -16517,6 +16527,16 @@ impl Root {
                         this.hover(move |style| style.bg(over))
                             .when(pointer, |this| this.bg(over))
                     })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                            if !event.modifiers.modified() && event.click_count == 1 {
+                                this.selection
+                                    .borrow_mut()
+                                    .arm_chat_drag(event.position, Some(id));
+                            }
+                        }),
+                    )
                     .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
                         if this.message_hover_locked() {
                             return;
@@ -17036,6 +17056,16 @@ impl Root {
             // The bar keeps clicks and hovers from the message under it, but a wheel over it scrolls the chat, as
             // `pointer-events` lets it in the page (the wheel goes to the scroller under the bar).
             .block_mouse_except_scroll()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                    if !event.modifiers.modified() && event.click_count == 1 {
+                        this.selection
+                            .borrow_mut()
+                            .arm_chat_drag(event.position, None);
+                    }
+                }),
+            )
             .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
                 // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere outside
                 // its message ends it.
@@ -20549,10 +20579,13 @@ impl Render for Root {
                                     if this.sidebar_chat_resizing() {
                                         this.sidebar_chat_resize_move(event, cx);
                                     }
-                                    if this.selection.borrow().is_dragging()
-                                        && this.update_chat_selection_drag(event.position, cx)
-                                    {
-                                        window.refresh();
+                                    if event.dragging() {
+                                        let started = this.selection.borrow_mut().start_chat_drag(event.position);
+                                        let dragging = this.selection.borrow().is_dragging();
+                                        if dragging && (this.update_chat_selection_drag(event.position, cx) || started) {
+                                            this.tip = None;
+                                            window.refresh();
+                                        }
                                     }
                                 });
                             },
@@ -20578,9 +20611,15 @@ impl Render for Root {
                                     if this.sidebar_chat_resizing() {
                                         this.sidebar_chat_resize_end(cx);
                                     }
-                                    if this.selection.borrow().is_dragging() {
-                                        this.selection.borrow_mut().end();
-                                        window.refresh();
+                                    if event.button == MouseButton::Left {
+                                        let mut selection = this.selection.borrow_mut();
+                                        if selection.finish_chat_drag() {
+                                            cx.stop_propagation();
+                                        }
+                                        if selection.is_dragging() {
+                                            selection.end();
+                                            window.refresh();
+                                        }
                                     }
                                 });
                             },
