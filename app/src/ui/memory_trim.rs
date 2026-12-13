@@ -512,6 +512,10 @@ impl Root {
         self.trim_memory_with(false, &empty, cx);
         self.release_idle_paused_videos(false, cx);
         let now = Instant::now();
+        if !super::memory_release::effective_shown() {
+            self.suspend_hidden_nameplates(now, cx);
+            self.suspend_hidden_gif_loops(now, cx);
+        }
         // A shown call or stream picture is not idle: trimming the frame buffers under it costs its next frames.
         if !self.video_showing(now) {
             trim_gpui_buffers_if_idle(now, self.idle_route(), cx);
