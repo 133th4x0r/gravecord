@@ -122,25 +122,27 @@ pub(in crate::ui) struct Editor {
 }
 
 fn mix_editor_audio(
-    tracks: &[(String, Vec<f32>)],
+    tracks: &[player::AudioTrack],
     edit: &Edit,
 ) -> Option<Arc<dc_voice::voice_player::Clip>> {
-    let mut mixed: Vec<f32> = Vec::new();
-    let mut any = false;
-    for (name, pcm) in tracks {
-        if !edit.keeps_track(name) || pcm.is_empty() {
-            continue;
+    let mut keep = tracks
+        .iter()
+        .filter(|(name, clip)| edit.keeps_track(name) && !clip.samples().is_empty())
+        .map(|(_, clip)| clip);
+    let first = keep.next()?;
+    // A single track is already clamped, mono and at playback rate.
+    let Some(second) = keep.next() else {
+        return Some(first.clone());
+    };
+    let mut mixed = first.samples().to_vec();
+    for clip in std::iter::once(second).chain(keep) {
+        let samples = clip.samples();
+        if samples.len() > mixed.len() {
+            mixed.resize(samples.len(), 0.0);
         }
-        any = true;
-        if pcm.len() > mixed.len() {
-            mixed.resize(pcm.len(), 0.0);
-        }
-        for (dst, &src) in mixed.iter_mut().zip(pcm.iter()) {
+        for (dst, &src) in mixed.iter_mut().zip(samples) {
             *dst += src;
         }
-    }
-    if !any {
-        return None;
     }
     for sample in &mut mixed {
         *sample = sample.clamp(-1.0, 1.0);
@@ -150,10 +152,7 @@ fn mix_editor_audio(
 
 impl Drop for Editor {
     fn drop(&mut self) {
-        let engine = Self::audio_engine();
-        if engine.status().key.as_deref() == Some(self.audio_key().as_str()) {
-            engine.pause();
-        }
+        Self::audio_engine().stop_if_current(self.audio_key());
     }
 }
 
@@ -576,7 +575,7 @@ impl Editor {
                     tracks
                         .iter()
                         .filter(|(name, _)| waveform::is_voice(name))
-                        .map(|(_, samples)| samples.as_slice())
+                        .map(|(_, clip)| clip.samples())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -1019,6 +1018,39 @@ mod tests {
             assert_eq!(at(width), crop.duration);
         }
         assert_eq!(Drag::Playhead.grab_offset(211., left, width, crop), 0.);
+    }
+
+    #[test]
+    fn preview_reuses_one_track_and_only_mixes_multiple_enabled_tracks() {
+        let track = |name: &str, samples| {
+            (
+                name.to_owned(),
+                Arc::new(dc_voice::voice_player::Clip::from_samples(samples)),
+            )
+        };
+        let tracks = [
+            track("application", vec![0.4, -0.7]),
+            track("voice", vec![0.9, -0.8, 0.1]),
+        ];
+        let mut edit = Edit {
+            crop: model::Crop {
+                start: 0.,
+                end: 1.,
+                duration: 1.,
+            },
+            name: None,
+            application_audio: true,
+            voice_audio: true,
+            soundboard_audio: true,
+            muted_users: Default::default(),
+        };
+        let both = mix_editor_audio(&tracks, &edit).unwrap();
+        assert_eq!(both.samples(), &[1., -1., 0.1]);
+        edit.voice_audio = false;
+        let sound = mix_editor_audio(&tracks, &edit).unwrap();
+        assert!(Arc::ptr_eq(&sound, &tracks[0].1));
+        edit.application_audio = false;
+        assert!(mix_editor_audio(&tracks, &edit).is_none());
     }
 
     #[test]
