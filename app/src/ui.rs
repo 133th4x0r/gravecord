@@ -1887,7 +1887,7 @@ pub struct Root {
     last_typing_sent: Option<Instant>,
     tip: Option<tooltip::Active>,
     /// The target whose delayed tooltip is waiting for the pointer to rest.
-    tip_pending: Option<SharedString>,
+    tip_pending: Option<std::rc::Rc<tooltip::Pending>>,
     /// The open, delay and close of a tooltip the pointer can reach (`Tip::held`): its target and its box both hold
     /// it open.
     tip_hover: hover_popout::HoverPopout,
@@ -14064,7 +14064,7 @@ impl Root {
         if tips || unknown.is_some() {
             let root = self.weak.clone();
             let hovers = std::rc::Rc::new(hovers);
-            element = element.on_piece_hover(move |over, _, cx| {
+            element = element.on_piece_hover(move |over, window, cx| {
                 let _ = root.update(cx, |this, cx| {
                     if let (Some(unknown), Some((piece, _))) = (&unknown, &over)
                         && let Some(Some(user)) = unknown.get(*piece)
@@ -14081,7 +14081,12 @@ impl Root {
                             .flatten()
                             .map(|tip| (piece, tip, bounds))
                     });
-                    this.message_tip(format!("message-piece-{}-{}", key.0, key.1), tip, cx);
+                    this.message_tip(
+                        format!("message-piece-{}-{}", key.0, key.1),
+                        window.window_handle().window_id(),
+                        tip,
+                        cx,
+                    );
                 });
             });
         }
@@ -20683,7 +20688,7 @@ impl Render for Root {
             .children(self.shop_game_servers_modal_layer(cx))
             .children(self.discover_layers(window, cx))
             .children(self.purchase_modal(window, cx))
-            .children(self.tip_layer())
+            .children(self.tip_layer_in(window.window_handle().window_id(), true))
             .children(self.lottie_icon_probe())
             .children(self.system_bar())
             .child(motion::driver())

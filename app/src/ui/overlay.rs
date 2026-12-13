@@ -158,7 +158,9 @@ impl Render for OverlayView {
                         div()
                             .size_full()
                             .child(body)
-                            .children(root.tip_layer_in(Some(id)))
+                            .when(!root.overlay.locked, |this| {
+                                this.children(root.tip_layer_in(id, false))
+                            })
                             .into_any_element(),
                         root.overlay.animating,
                     )),
@@ -1257,6 +1259,9 @@ impl Root {
                 self.overlay.wheel = None;
                 self.overlay_close_context_menu();
                 if self.overlay.shown.take().is_some() {
+                    if let Some(handle) = self.overlay.window {
+                        self.drop_tips_of(handle.window_id());
+                    }
                     self.overlay.video_keys.borrow_mut().clear();
                     #[cfg(windows)]
                     if let Some(hwnd) = self.overlay.hwnd {
@@ -1405,6 +1410,11 @@ impl Root {
             return;
         }
         self.overlay.locked = !self.overlay.locked;
+        if self.overlay.locked
+            && let Some(handle) = self.overlay.window
+        {
+            self.drop_tips_of(handle.window_id());
+        }
         self.overlay.drag = None;
         self.overlay.menu = None;
         self.overlay_close_context_menu();

@@ -119,7 +119,7 @@ impl Render for Popout {
                     let modal = root.popout_voice_alert_modal(cx);
                     let menus = root.popout_menus(window, width, height, cx);
                     root.flush_image_demands(cx);
-                    let tips = root.tip_layer_in(Some(id));
+                    let tips = root.tip_layer_in(id, false);
                     super::motion::leave_view();
                     (body, modal, menus, tips, read_only)
                 })
