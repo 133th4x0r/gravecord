@@ -1195,6 +1195,27 @@ fn read_samples_sorted(
 /// Reads a whole clip file (the video track, every audio track and the metadata document) in a single
 /// top-level scan plus one linear pass over `mdat`.
 pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
+    let parts = read_inputs(file, true)?;
+    Ok(ClipFile {
+        video: parts.video.ok_or_else(|| bad("no video track"))?,
+        audio: parts.audio,
+        metadata: parts.metadata,
+    })
+}
+
+/// Read just the Opus packets for indexed playback. The video decoder
+/// fetches its own samples and the editor already has the clip metadata.
+pub fn read_audio_tracks(file: &mut (impl Read + Seek)) -> io::Result<Vec<AudioInput>> {
+    Ok(read_inputs(file, false)?.audio)
+}
+
+struct Inputs {
+    video: Option<VideoInput>,
+    audio: Vec<AudioInput>,
+    metadata: Option<Vec<u8>>,
+}
+
+fn read_inputs(file: &mut (impl Read + Seek), whole: bool) -> io::Result<Inputs> {
     let size = file.seek(SeekFrom::End(0))?;
     let mut at = 0u64;
     let mut moov_body: Option<Vec<u8>> = None;
@@ -1224,7 +1245,7 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
                 file.read_exact(&mut body)?;
                 moov_body = Some(body);
             }
-            b"uuid" if body_len >= 16 => {
+            b"uuid" if whole && body_len >= 16 => {
                 let mut user = [0u8; 16];
                 file.read_exact(&mut user)?;
                 if is_metadata_uuid(&user) {
@@ -1266,6 +1287,9 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
         let mdia = children(find(&trak, b"mdia").ok_or_else(|| bad("no mdia"))?)?;
         let hdlr = find(&mdia, b"hdlr").ok_or_else(|| bad("no hdlr"))?;
         let handler = hdlr.get(8..12).ok_or_else(|| bad("short hdlr"))?;
+        if !whole && handler != b"soun" {
+            continue;
+        }
         let name = String::from_utf8_lossy(
             hdlr.get(24..)
                 .unwrap_or(&[])
@@ -1336,28 +1360,31 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
         }
     }
 
-    let pending_video = pending_video.ok_or_else(|| bad("no video track"))?;
+    if whole && pending_video.is_none() {
+        return Err(bad("no video track"));
+    }
     let mut track_data = read_samples_sorted(file, &track_places)?;
-
-    let video_samples = std::mem::take(&mut track_data[pending_video.track_idx])
-        .into_iter()
-        .zip(pending_video.deltas)
-        .enumerate()
-        .map(|(index, (data, duration))| VideoSample {
-            data: data.into(),
-            duration,
-            sync: pending_video
-                .sync
-                .as_ref()
-                .is_none_or(|list| list.binary_search(&(index as u32 + 1)).is_ok()),
-        })
-        .collect();
-    let video = VideoInput {
-        sps: pending_video.sps,
-        pps: pending_video.pps,
-        info: pending_video.info,
-        samples: video_samples,
-    };
+    let video = pending_video.map(|pending_video| {
+        let video_samples = std::mem::take(&mut track_data[pending_video.track_idx])
+            .into_iter()
+            .zip(pending_video.deltas)
+            .enumerate()
+            .map(|(index, (data, duration))| VideoSample {
+                data: data.into(),
+                duration,
+                sync: pending_video
+                    .sync
+                    .as_ref()
+                    .is_none_or(|list| list.binary_search(&(index as u32 + 1)).is_ok()),
+            })
+            .collect();
+        VideoInput {
+            sps: pending_video.sps,
+            pps: pending_video.pps,
+            info: pending_video.info,
+            samples: video_samples,
+        }
+    });
     let audio = pending_audio
         .into_iter()
         .map(|a| AudioInput {
@@ -1368,7 +1395,7 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
         })
         .collect();
 
-    Ok(ClipFile {
+    Ok(Inputs {
         video,
         audio,
         metadata,
@@ -1642,6 +1669,14 @@ mod tests {
         write(&mut raw, &video, &audio, &[]).unwrap();
         let mut read_back = read_clip(&mut Cursor::new(&raw)).unwrap();
         assert_eq!(read_back.audio.len(), 2);
+        let streamed = read_audio_tracks(&mut Cursor::new(&raw)).unwrap();
+        assert_eq!(streamed.len(), 2);
+        for (indexed, full) in streamed.iter().zip(&read_back.audio) {
+            assert_eq!(indexed.name, full.name);
+            assert_eq!(indexed.channels, full.channels);
+            assert_eq!(indexed.pre_skip, full.pre_skip);
+            assert_eq!(indexed.packets, full.packets);
+        }
 
         let only_app = read_back.decode_mixed_mono(Some(&["application"]));
         let only_voice = read_back.decode_mixed_mono(Some(&["voice"]));
