@@ -1212,6 +1212,7 @@ pub struct Root {
     focus: FocusHandle,
     /// Focus bookkeeping and keyboard modality (`keyboard`).
     keys: keyboard::State,
+    recent_dm_cycle: Option<plugin_hooks::recent_dm_switcher::CycleSession>,
     /// The downloaded pictures, with the retry state of the ones asked for through `request_image`.
     images: image_retry::Images,
     requested: HashSet<String>,
@@ -2184,6 +2185,7 @@ impl Root {
             page_tails: page_tail::PageTails::default(),
             focus: cx.focus_handle(),
             keys: Default::default(),
+            recent_dm_cycle: None,
             images: image_retry::Images::default(),
             requested: HashSet::new(),
             emoji_cells: picker::CellLoadState::default(),
@@ -5527,6 +5529,7 @@ impl Root {
     }
 
     fn select(&mut self, guild: Id, channel: Option<Id>) {
+        self.recent_dm_cycle = None;
         // Going to a server without naming a channel lands on the one last open there, else its default
         // (778858 `transitionToGuildSync` never routes to a server without a channel).
         let channel = channel.or_else(|| self.last_channel_of(guild));
@@ -21700,6 +21703,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             } else {
                 // Pictures off screen go sooner while the client is in the background.
                 image_cache::start(cx);
+                this.recent_dm_cycle = None;
                 this.kb_window_blur(cx);
                 this.release_push_to_talk_on_blur();
                 this.dismiss_transient_on_blur(cx);

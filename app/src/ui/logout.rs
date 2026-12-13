@@ -33,6 +33,7 @@ impl Root {
     /// more, whatever reaches it.
     pub fn end_account_session(&mut self, cx: &mut Context<Self>) {
         self.pending_dms.clear();
+        self.recent_dm_cycle = None;
         self.emoji_studio = None;
         self.emoji_originals = Default::default();
         self.ring_audio.end();
