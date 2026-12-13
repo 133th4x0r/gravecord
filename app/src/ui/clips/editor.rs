@@ -26,6 +26,19 @@ pub(in crate::ui) enum Drag {
     End,
 }
 
+impl Drag {
+    // Keep the edge under the same point of the grip while it moves. A
+    // playhead press anywhere on the timeline still seeks to the pointer.
+    fn grab_offset(self, x: f32, left: f32, width: f32, crop: model::Crop) -> f32 {
+        let edge = match self {
+            Self::Playhead => return 0.,
+            Self::Start => crop.start,
+            Self::End => crop.end,
+        };
+        x - left - model::fraction(edge, crop.duration) * width
+    }
+}
+
 /// The widths and heights the editor's boxes get at a modal size (stylesheets YPRx7I, wUYaqe, RHyl8o, wRblFq).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Layout {
@@ -83,6 +96,7 @@ pub(in crate::ui) struct Editor {
     pub playing: bool,
     resume: bool,
     drag: Option<Drag>,
+    grab_offset: f32,
     pub focus: Option<Drag>,
     loaded: bool,
     audio_loaded: bool,
@@ -181,6 +195,7 @@ impl Editor {
             playing: false,
             resume: false,
             drag: None,
+            grab_offset: 0.,
             focus: None,
             loaded: false,
             audio_loaded: false,
@@ -353,7 +368,7 @@ impl Editor {
             return;
         };
         let time = model::time_at(
-            x,
+            x - self.grab_offset,
             f32::from(bounds.origin.x),
             f32::from(bounds.size.width),
             self.duration(),
@@ -374,6 +389,14 @@ impl Editor {
     pub(super) fn begin_drag(&mut self, drag: Drag, x: f32) {
         self.resume = self.playing;
         self.pause();
+        self.grab_offset = self.strip.get().map_or(0., |bounds| {
+            drag.grab_offset(
+                x,
+                bounds.origin.x.into(),
+                bounds.size.width.into(),
+                self.edit.crop,
+            )
+        });
         self.drag = Some(drag);
         self.focus = (drag != Drag::Playhead).then_some(drag);
         if drag == Drag::Playhead {
@@ -975,6 +998,28 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gripping_either_handle_near_its_inside_edge_does_not_jump() {
+        let crop = model::Crop {
+            start: 3.,
+            end: 9.,
+            duration: 12.,
+        };
+        let (left, width) = (40., 480.);
+        for (handle, edge_x, grab, seconds) in
+            [(Drag::Start, 160., 15., 3.), (Drag::End, 400., -15., 9.)]
+        {
+            let x = edge_x + grab;
+            let offset = handle.grab_offset(x, left, width, crop);
+            let at = |delta| model::time_at(x + delta - offset, left, width, crop.duration);
+            assert_eq!(at(0.), seconds);
+            assert!((at(4.) - seconds - 0.1).abs() < 1e-5);
+            assert_eq!(at(-width), 0.);
+            assert_eq!(at(width), crop.duration);
+        }
+        assert_eq!(Drag::Playhead.grab_offset(211., left, width, crop), 0.);
+    }
 
     #[test]
     fn the_video_fits_the_pane_and_the_strip_fills_the_card() {
