@@ -687,6 +687,10 @@ pub(crate) fn color(name: &str) -> Rgba {
         .or_else(|| plugin_hooks::client_theme::overlay(name, theme()))
         .or_else(|| settings::client_theme::high_contrast(name, theme()))
         .unwrap_or_else(|| rgba(theme().color(name)));
+    with_saturation(colour)
+}
+
+fn with_saturation(colour: Rgba) -> Rgba {
     let factor = saturation();
     if factor < 1. {
         desaturated(colour, factor)
@@ -704,6 +708,44 @@ pub(crate) fn theme_layout() -> Option<dc_themes::ThemeLayout> {
         return None;
     }
     crate::themes::active_layout(theme())
+}
+
+/// CSS themes can give mentions and replies their own two-stop fade.
+fn message_background(token: &str) -> gpui::Background {
+    if theme_layout().is_some() {
+        if let Some(gradient) = crate::themes::message_gradient(theme(), token) {
+            return gradient.background(with_saturation);
+        }
+        if token == "--message-highlight-background-hover"
+            && let Some(solid) = crate::themes::color_override(token, theme())
+        {
+            return with_saturation(solid).into();
+        }
+    }
+    if token == "--message-highlight-background-hover" {
+        // The pinned .replying:hover uses --brand-10a (524434).
+        return Rgba {
+            a: 0.1,
+            ..color("--brand-500")
+        }
+        .into();
+    }
+    color(token).into()
+}
+
+fn message_marker(token: &str) -> gpui::Div {
+    let shell = theme_layout()
+        .map(|layout| layout.shell)
+        .unwrap_or_default();
+    let custom = match token {
+        "--icon-feedback-warning" => shell.mention_edge,
+        "--text-brand" => shell.reply_edge,
+        _ => None,
+    };
+    let tint = custom
+        .map(|packed| with_saturation(rgba(packed)))
+        .unwrap_or_else(|| color(token));
+    message_edge(tint, shell.divider_thickness)
 }
 
 /// The highlight is inset by the small radius and half that at the left
@@ -15721,21 +15763,17 @@ impl Root {
                 let (rest, over, bar) = if replying {
                     (
                         Some("--message-highlight-background-default"),
-                        // `--brand-10a` is the brand colour at 10% (524434 `.replying:hover`).
-                        gpui::Rgba {
-                            a: 0.1,
-                            ..color("--brand-500")
-                        },
+                        message_background("--message-highlight-background-hover"),
                         Some("--text-brand"),
                     )
                 } else if mentioned {
                     (
                         Some("--message-mentioned-background-default"),
-                        color("--message-mentioned-background-hover"),
+                        message_background("--message-mentioned-background-hover"),
                         Some("--icon-feedback-warning"),
                     )
                 } else if let Some(look) = official {
-                    (None, look.hover, ephemeral.then_some("--brand-500"))
+                    (None, look.hover.into(), ephemeral.then_some("--brand-500"))
                 } else if ephemeral {
                     // `.ephemeral`: `--brand-05a` with a 2px `--brand-500` bar; hover `--brand-10a` (SY_P2T).
                     (
@@ -15743,11 +15781,12 @@ impl Root {
                         gpui::Rgba {
                             a: 0.1,
                             ..color("--brand-500")
-                        },
+                        }
+                        .into(),
                         Some("--brand-500"),
                     )
                 } else {
-                    (None, color("--message-background-hover"), None)
+                    (None, color("--message-background-hover").into(), None)
                 };
                 let editing = self
                     .editing
@@ -15764,7 +15803,7 @@ impl Root {
                     .relative()
                     .rounded_r(px(4.))
                     .children(self.flash_layers(id))
-                    .when_some(rest, |this, token| this.bg(color(token)))
+                    .when_some(rest, |this, token| this.bg(message_background(token)))
                     .when(ephemeral && !mentioned, |this| {
                         this.bg(gpui::Rgba {
                             a: 0.05,
@@ -15772,12 +15811,7 @@ impl Root {
                         })
                     })
                     .when(selected, |this| this.bg(over))
-                    .children(bar.map(|token| {
-                        message_edge(
-                            color(token),
-                            theme_layout().and_then(|layout| layout.shell.divider_thickness),
-                        )
-                    }))
+                    .children(bar.map(message_marker))
                     .pl(px(72.))
                     .pr(px(24.))
                     .pt(px(2.))
@@ -20407,6 +20441,10 @@ impl Render for Root {
             .text_color(color("--text-default"))
             .bg(if settings::client_theme::active().is_some() || crate::themes::has_backdrop() {
                 gpui::rgba(0)
+            } else if let Some(frame) = theme_layout()
+                .and_then(|_| crate::themes::color_override("--app-frame-background", theme()))
+            {
+                with_saturation(frame)
             } else {
                 color("--background-base-lowest")
             })

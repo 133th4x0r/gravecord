@@ -33,6 +33,9 @@ pub(crate) enum Panel {
     Messages,
     /// `.container_86es0b`: the member list.
     Members,
+    /// The two colored message markers in stylesheet 524434.
+    MentionEdge,
+    ReplyEdge,
 }
 
 pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
@@ -46,6 +49,8 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "chatContent_z_gUBg" => Panel::ChatContent,
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" => Panel::Members,
+        "mentioned_SY_P2T:before" | "mentioned_SY_P2T::before" => Panel::MentionEdge,
+        "replying_SY_P2T:before" | "replying_SY_P2T::before" => Panel::ReplyEdge,
         _ => return None,
     })
 }
@@ -110,6 +115,8 @@ pub struct ThemeShell {
     /// Only floating panels that explicitly specify a width restyle the
     /// unread divider, mention bars and jump highlights.
     pub divider_thickness: Option<f32>,
+    pub mention_edge: Option<u32>,
+    pub reply_edge: Option<u32>,
     pub control_size: Option<f32>,
     pub control_colors: [Option<u32>; 3],
     pub home_icon: HomeIcon,
@@ -133,6 +140,8 @@ pub enum HomeIcon {
     #[default]
     Standard,
     Hidden,
+    /// Keep the standard icon until the theme image can replace it.
+    ImageOnly,
     Moon,
 }
 
@@ -150,9 +159,11 @@ impl ThemeShell {
         // default crescent has a bundled icon. Unknown masks retain Home.
         let home_icon = match get("--custom-dms-icon") {
             "custom" if moon => HomeIcon::Moon,
+            "hide" if get("--custom-dms-background") == "image" => HomeIcon::ImageOnly,
             "hide" => HomeIcon::Hidden,
             _ => HomeIcon::Standard,
         };
+        let tint_home = home_icon == HomeIcon::Moon || get("--custom-dms-icon") == "off";
         let home_size = get("--dms-icon-svg-size")
             .strip_suffix('%')
             .and_then(|s| s.trim().parse::<f32>().ok())
@@ -170,13 +181,19 @@ impl ThemeShell {
             },
             subtle_title: get("--subtle-top-bar-title") == "on",
             divider_thickness: length("--divider-thickness", 1., 8.),
+            mention_edge: None,
+            reply_edge: None,
             control_size: controls
                 .then(|| length("--window-control-size", 10., 20.).unwrap_or(14.)),
             control_colors: ["--idle", "--online", "--dnd"].map(|key| parse_color(get(key))),
             home_icon,
             home_size,
-            home_color: parse_color(get("--dms-icon-color-before")),
-            home_selected: parse_color(get("--dms-icon-color-after")),
+            home_color: tint_home
+                .then(|| parse_color(get("--dms-icon-color-before")))
+                .flatten(),
+            home_selected: tint_home
+                .then(|| parse_color(get("--dms-icon-color-after")))
+                .flatten(),
             input_height: length("--chatbar-height", 36., 80.),
             separate_input: get("--custom-chatbar") == "separated",
         }
@@ -280,7 +297,11 @@ pub(crate) fn derive_layout(
         border_color,
         background,
         rail_full_height: len(Panel::Guilds, "margin-bottom") == Some(0.),
-        shell,
+        shell: ThemeShell {
+            mention_edge: get(Panel::MentionEdge, "background-color").and_then(parse_color),
+            reply_edge: get(Panel::ReplyEdge, "background-color").and_then(parse_color),
+            ..shell
+        },
     })
 }
 
