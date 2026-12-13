@@ -3424,6 +3424,12 @@ impl Root {
     #[cfg(feature = "capture")]
     pub(crate) fn script_go_live(&mut self, words: &[&str], cx: &mut Context<Self>) -> String {
         match words {
+            ["shortcut", id, edge @ ("down" | "up")] if crate::inert::on() => {
+                // Feed the hook side of a press into an isolated capture profile.
+                // The harness never registers a system-wide shortcut.
+                self.kb_fire(id, *edge == "down", super::settings::KeybindSource::Hook, cx);
+                format!("hook {id} {edge}")
+            }
             ["connected"] => {
                 if !crate::inert::on() {
                     return "simulated connection requires inert capture".into();

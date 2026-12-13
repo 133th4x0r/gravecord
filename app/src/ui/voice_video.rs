@@ -2540,6 +2540,23 @@ impl Root {
         cx.notify();
     }
 
+    pub(in crate::ui) fn toggle_screen_share_keybind(&mut self, cx: &mut Context<Self>) {
+        // Allow stopping even when the channel's permissions just changed.
+        // Do not end a stream being watched, or the call itself.
+        if self.own_stream_active() || self.video.pending_restart.is_some() {
+            if self.go_live.is_some() {
+                self.close_go_live(cx);
+            }
+            self.stream_stop(cx);
+        } else if self.go_live.is_some() {
+            self.close_go_live(cx);
+        } else if self.call.as_ref().is_some_and(|call| call.connected)
+            && self.game_stream_allowed()
+        {
+            self.go_live_from_keybind(cx);
+        }
+    }
+
     /// Ends the stream we send, if any (op 19 and the connection).
     pub(crate) fn stream_stop(&mut self, cx: &mut Context<Self>) {
         self.video.pending_restart = None;
