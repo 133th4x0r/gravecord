@@ -78,6 +78,9 @@ pub enum SnapshotError {
     /// The first keyframe has no usable parameter sets.
     #[error("the stream has no parameter sets")]
     NoParameterSets,
+    /// An overlapping save needs a keyframe from a completed clip.
+    #[error("a saved video frame could not be read or has changed")]
+    SavedFrameUnavailable,
 }
 
 struct TrackBuf {
@@ -508,8 +511,8 @@ impl Recorder {
         }
         // The last picture's duration was a guess (the one before it); the others are exact.
         let video = VideoInput {
-            sps: params.0.clone(),
-            pps: params.1.clone(),
+            sps: params.0,
+            pps: params.1,
             info,
             samples,
         };
@@ -610,13 +613,15 @@ impl Recorder {
             }
         }
 
-        // The thumbnail's input: the parameter sets, then the first keyframe, so it decodes on its own.
-        let first_keyframe = crate::preview::annex_b(
-            &params.0,
-            &params.1,
-            true,
-            frames[0].data.memory().ok_or(SnapshotError::WarmingUp)?,
-        );
+        // The snapshot now owns the samples. Reading its first picture
+        // from an overlapping clip must never block capture on file I/O.
+        drop(guard);
+        let mut scratch = Vec::new();
+        let picture = video.samples[0]
+            .data
+            .read_into(&mut scratch)
+            .map_err(|_| SnapshotError::SavedFrameUnavailable)?;
+        let first_keyframe = crate::preview::annex_b(&video.sps, &video.pps, true, picture);
         Ok(Snapshot {
             origin: std::sync::Arc::downgrade(&self.inner),
             source,
