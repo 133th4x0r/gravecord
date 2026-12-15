@@ -5282,8 +5282,9 @@ mod tests {
     #[ignore = "requires WGC and a desktop, captures only the test's own window"]
     fn a_still_window_keeps_its_opening_picture_until_delivery_begins() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetSystemMetrics, SM_CXVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, GetSystemMetrics, SM_CXVIRTUALSCREEN, WS_EX_LAYERED,
+            SetLayeredWindowAttributes, LWA_ALPHA, SM_XVIRTUALSCREEN, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
         };
         struct TestWindow(HWND);
         impl Drop for TestWindow {
@@ -5304,7 +5305,7 @@ mod tests {
         let window = TestWindow(
             unsafe {
                 CreateWindowExW(
-                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                     windows::core::w!("STATIC"),
                     windows::core::w!("Gravecord capture test"),
                     WS_POPUP | WS_VISIBLE,
@@ -5320,8 +5321,9 @@ mod tests {
             }
             .expect("test window"),
         );
-        // A new offscreen STATIC control may have a fully transparent
-        // surface. WGC filters that transition, so explicitly paint white.
+        // DWM can skip ordinary GDI surfaces outside the virtual screen.
+        // A fully opaque layered window has a backing bitmap even there.
+        // Paint it once and leave it unchanged while the encoder starts.
         use windows::Win32::Graphics::{
             Dwm::DwmFlush,
             Gdi::{GetDC, PatBlt, ReleaseDC, UpdateWindow, WHITENESS},
@@ -5329,6 +5331,8 @@ mod tests {
         // SAFETY: only draw to our own window with its own device context,
         // and release it here on the thread that acquired it.
         unsafe {
+            SetLayeredWindowAttributes(window.0, Default::default(), 255, LWA_ALPHA)
+                .expect("opaque test bitmap");
             let _ = UpdateWindow(window.0);
             let dc = GetDC(Some(window.0));
             assert!(!dc.0.is_null());
