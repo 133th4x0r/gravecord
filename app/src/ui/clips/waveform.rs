@@ -2,6 +2,7 @@
 //! of chunk 33197 computes, in a 32px row (`waveform_wUYaqe`) between the ruler and the strip.
 use gpui::{AnyElement, Bounds, canvas, div, fill, point, prelude::*, px, size};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// `.waveform_wUYaqe{height:32px}`.
 pub(super) const HEIGHT: f32 = 32.;
@@ -9,6 +10,46 @@ pub(super) const HEIGHT: f32 = 32.;
 const BLOCK: f32 = 2.;
 /// `waveformBarWidth` of module 335416: the bar's share of its slot, at the slot's right.
 const BAR: f32 = 0.5;
+
+/// Reuse the stretched bars while a resize is in progress. A two-minute
+/// track needs a full pass through Opus for each distinct bar count.
+#[derive(Default)]
+pub(super) struct Resize {
+    pending: Option<(usize, Instant)>,
+}
+
+impl Resize {
+    const SETTLE: Duration = Duration::from_millis(220);
+
+    pub(super) fn needs_bars(&mut self, shown: Option<u32>, width: u32, now: Instant) -> bool {
+        let Some(old) = shown else {
+            self.pending = None;
+            return true;
+        };
+        let count = bar_count(width as f32);
+        if count == bar_count(old as f32) {
+            self.pending = None;
+            return false;
+        }
+        match self.pending {
+            Some((target, since)) if target == count => {
+                if now.saturating_duration_since(since) < Self::SETTLE {
+                    return false;
+                }
+                self.pending = None;
+                true
+            }
+            _ => {
+                self.pending = Some((count, now));
+                false
+            }
+        }
+    }
+}
+
+fn bar_count(width: f32) -> usize {
+    (width / BLOCK).floor().max(0.) as usize
+}
 
 /// Whether a track is one the waveform shows (`trackName.includes(":voice")`; our files name it `voice`).
 pub(super) fn is_voice(name: &str) -> bool {
@@ -42,9 +83,10 @@ fn visit_mix(
 pub(super) fn preview_bars(
     tracks: Vec<Arc<dc_clips::preview_audio::PreviewTrack>>,
     width: f32,
+    cached_peak: &mut Option<f32>,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Vec<f32> {
-    let count = (width / BLOCK).floor().max(0.) as usize;
+    let count = bar_count(width);
     let bounded = matches!(tracks.as_slice(),[track] if track.is_indexed());
     let mut mix = dc_clips::preview_audio::PreviewMix::new(tracks);
     let length = mix.len();
@@ -54,14 +96,22 @@ pub(super) fn preview_bars(
     }
     // An indexed Opus track already clamps each sample. A single voice
     // track therefore only needs one pass when the user resizes.
-    let mut peak = 1.0f32;
-    if !bounded
-        && !visit_mix(&mut mix, length, cancelled, |block| {
-            peak = block.iter().fold(peak, |m, sample| m.max(sample.abs()));
-        })
-    {
-        return Vec::new();
-    }
+    // Each editor uses the same immutable set of voice tracks for
+    // every width. Only the bucket boundaries change on resize.
+    let peak = if let Some(peak) = *cached_peak {
+        peak
+    } else {
+        let mut peak = 1.0f32;
+        if !bounded
+            && !visit_mix(&mut mix, length, cancelled, |block| {
+                peak = block.iter().fold(peak, |m, sample| m.max(sample.abs()));
+            })
+        {
+            return Vec::new();
+        }
+        *cached_peak = Some(peak);
+        peak
+    };
     let mut means = Vec::with_capacity(count);
     let mut total = 0.0f32;
     let mut left = per;
@@ -188,6 +238,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resize_keeps_existing_bars_and_only_decodes_for_the_final_count() {
+        let mut resize = Resize::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(resize.needs_bars(None, 800, start));
+        assert!(!resize.needs_bars(Some(800), 801, at(1)));
+        for (time, width) in [(10, 790), (139, 600), (242, 554), (424, 555)] {
+            assert!(!resize.needs_bars(Some(800), width, at(time)));
+        }
+        assert!(resize.needs_bars(Some(800), 555, at(462)));
+        assert!(!resize.needs_bars(Some(555), 554, at(500)));
+        // A brief drag that ends at the original size should do no work.
+        assert!(!resize.needs_bars(Some(555), 800, at(600)));
+        assert!(!resize.needs_bars(Some(555), 555, at(690)));
+        assert!(!resize.needs_bars(Some(555), 800, at(940)));
+        assert!(resize.needs_bars(None, 660, at(941)));
+    }
+
+    #[test]
     fn indexed_and_resident_waveforms_match_after_resize_and_close_can_cancel() {
         use dc_clips::{
             preview_audio::PreviewTrack,
@@ -201,18 +270,38 @@ mod tests {
         let track = PreviewTrack::build(2, skip, packets, || false).unwrap();
         assert!(track.is_indexed());
         let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let mut single_peak = None;
+        let mut double_peak = None;
         for width in [671., 1080., 417.] {
             assert_eq!(
-                preview_bars(vec![track.clone()], width, &cancelled),
+                preview_bars(vec![track.clone()], width, &mut single_peak, &cancelled),
                 bars(&[&expected], width)
             );
             assert_eq!(
-                preview_bars(vec![track.clone(), track.clone()], width, &cancelled),
+                preview_bars(
+                    vec![track.clone(), track.clone()],
+                    width,
+                    &mut double_peak,
+                    &cancelled
+                ),
                 bars(&[&expected, &expected], width)
             );
         }
+        assert_eq!(single_peak, Some(1.0));
+        assert!(double_peak.is_some_and(|level| level > 1.0));
         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(preview_bars(vec![track], 671., &cancelled).is_empty());
+        let mut fresh = None;
+        assert!(
+            preview_bars(
+                vec![track.clone(), track.clone()],
+                671.,
+                &mut fresh,
+                &cancelled
+            )
+            .is_empty()
+        );
+        assert_eq!(fresh, None);
+        assert!(preview_bars(vec![track], 671., &mut single_peak, &cancelled).is_empty());
     }
 
     #[test]

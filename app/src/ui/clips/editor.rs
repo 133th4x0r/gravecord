@@ -118,6 +118,8 @@ pub(in crate::ui) struct Editor {
     /// The waveform's bars and the row width (in whole pixels) they were computed for.
     pub waveform: Option<(u32, Arc<Vec<f32>>)>,
     waveform_pending: bool,
+    waveform_resize: waveform::Resize,
+    waveform_peak: Option<f32>,
     _title_events: Subscription,
 }
 
@@ -194,6 +196,8 @@ impl Editor {
             refocus: Cell::new(true),
             waveform: None,
             waveform_pending: false,
+            waveform_resize: waveform::Resize::default(),
+            waveform_peak: None,
             _title_events: events,
         }
     }
@@ -545,10 +549,11 @@ impl Editor {
         let row = layout.strip.floor() as u32;
         if self.audio_loaded
             && !self.waveform_pending
-            && self
-                .waveform
-                .as_ref()
-                .is_none_or(|(width, _)| *width != row)
+            && self.waveform_resize.needs_bars(
+                self.waveform.as_ref().map(|(width, _)| *width),
+                row,
+                std::time::Instant::now(),
+            )
         {
             let voice: Vec<_> = self
                 .player
@@ -565,18 +570,23 @@ impl Editor {
                 return true;
             }
             self.waveform_pending = true;
+            let mut peak = self.waveform_peak;
             let cancelled = self.player.shared.audio_cancelled.clone();
             let generation = self.generation;
             cx.spawn(async move |this, cx| {
-                let bars = cx
+                let (bars, peak) = cx
                     .background_executor()
-                    .spawn(async move { waveform::preview_bars(voice, row as f32, &cancelled) })
+                    .spawn(async move {
+                        let bars = waveform::preview_bars(voice, row as f32, &mut peak, &cancelled);
+                        (bars, peak)
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(editor) = this.clips_editor_mut()
                         && editor.generation == generation
                     {
                         editor.waveform_pending = false;
+                        editor.waveform_peak = peak;
                         editor.waveform = Some((row, Arc::new(bars)));
                         cx.notify();
                     }
