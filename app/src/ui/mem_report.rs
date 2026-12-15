@@ -308,6 +308,16 @@ impl Root {
             },
             Accuracy::Count,
         ));
+        // The flat map counts each person once. A guild's game line is
+        // held in a separate record for every (guild, person) pair.
+        rows.push(row(
+            "store.presence.scoped",
+            Size {
+                items: stores.presence.len(),
+                bytes: 0,
+            },
+            Accuracy::Count,
+        ));
         let (items, bytes) = stores.presence.saved_activity_usage();
         rows.push(row(
             "store.presence.activity_bytes",
