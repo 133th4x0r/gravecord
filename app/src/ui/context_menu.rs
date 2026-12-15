@@ -3056,6 +3056,26 @@ pub(super) enum ThreadMenuSurface {
     Toolbar,
 }
 
+/// Module 307623 distinguishes a whole channel from the first
+/// message of a forum post that has replies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ThreadRemoval {
+    Thread,
+    Post,
+    OwnUnansweredPost,
+    OwnStarter,
+}
+
+impl ThreadRemoval {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Thread => dc_intl::t("H7vTe2"),
+            Self::Post | Self::OwnUnansweredPost => dc_intl::t("nEOg1N"),
+            Self::OwnStarter => dc_intl::t("xwMqD7"),
+        }
+    }
+}
+
 /// What the thread menu (`thread-context`, module 949488) depends on.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ThreadFacts {
@@ -3069,6 +3089,10 @@ pub(super) struct ThreadFacts {
     pub locked: bool,
     /// The parent is a forum or media channel (`isForumPost`): the rows say "Post" instead of "Thread".
     pub forum_post: bool,
+    pub has_replies: bool,
+    pub has_starter: bool,
+    pub moderator_report: bool,
+    pub inaccessible: bool,
     /// The post carries the PINNED flag (`1 << 1`).
     pub pinned: bool,
     /// SEND_MESSAGES and SEND_MESSAGES_IN_THREADS in the thread and its parent (`L` of module 406704).
@@ -3088,6 +3112,31 @@ pub(super) struct ThreadFacts {
     pub in_full: bool,
     /// Whether opening in split view is supported right now.
     pub can_split: bool,
+}
+
+impl ThreadFacts {
+    fn removal(self) -> Option<ThreadRemoval> {
+        if self.inaccessible {
+            return None;
+        }
+        if !self.forum_post {
+            return self.manage.then_some(ThreadRemoval::Thread);
+        }
+        if self.moderator_report {
+            return (self.manage && !self.has_starter).then_some(ThreadRemoval::Post);
+        }
+        if self.manage {
+            return Some(ThreadRemoval::Post);
+        }
+        if !self.owner {
+            return None;
+        }
+        if self.has_replies {
+            self.has_starter.then_some(ThreadRemoval::OwnStarter)
+        } else {
+            Some(ThreadRemoval::OwnUnansweredPost)
+        }
+    }
 }
 
 /// Module 565846: a forum post whose forum offers tags the account may use (`OT` of module 691060: the moderated ones
@@ -3299,18 +3348,8 @@ pub(super) fn thread_items(facts: ThreadFacts, level: &str) -> Vec<Entry> {
             Row::new(Act::PinPost, dc_intl::tr("Pin Post"))
         });
     }
-    if manage || owner {
-        admin.push(
-            Row::new(
-                Act::DeleteChannel,
-                post_or(
-                    facts,
-                    dc_intl::tr("Delete Post"),
-                    dc_intl::tr("Delete Thread"),
-                ),
-            )
-            .danger(),
-        );
+    if let Some(removal) = facts.removal() {
+        admin.push(Row::new(Act::DeleteChannel, removal.title()).danger());
     }
     group(&mut out, admin);
     if joined {
@@ -4591,6 +4630,51 @@ fn level_label(level: u64) -> &'static str {
 }
 
 impl Root {
+    /// Derive the menu and both confirmation checks from the same live facts.
+    fn thread_admin_facts(
+        &self,
+        guild: Id,
+        thread: &dc_state::Thread,
+        parent: Option<&Channel>,
+    ) -> ThreadFacts {
+        let manage = parent.is_some_and(|p| self.my_permission(guild, Some(p), MANAGE_THREADS));
+        let me = self.stores.current_user.as_ref().map(|user| user.id);
+        let owner = me.is_some() && thread.owner_id == me;
+        let forum_post = parent.is_some_and(Channel::is_forum);
+        let moderator_report = thread.flags & dc_state::IS_MODERATOR_REPORT_CHANNEL != 0;
+        let starter = if forum_post && (owner || moderator_report) {
+            self.forum_starter_author(thread.parent_id, thread.id)
+        } else {
+            None
+        };
+        let inaccessible = parent
+            .is_none_or(|p| !self.my_permission(guild, Some(p), permissions::VIEW_CHANNEL))
+            || (thread.kind == 12 && !thread.joined && !manage);
+        ThreadFacts {
+            inaccessible,
+            manage,
+            owner,
+            forum_post,
+            moderator_report,
+            has_replies: thread.message_count > 0,
+            has_starter: starter.is_some() && (moderator_report || starter == me),
+            ..ThreadFacts::default()
+        }
+    }
+
+    pub(super) fn thread_removal(&self, id: Id) -> Option<(ThreadRemoval, &str)> {
+        let guild = self.stores.guild(self.guild_of_channel(id)?)?;
+        let thread = guild.threads.iter().find(|thread| thread.id == id)?;
+        let parent = guild
+            .channels
+            .iter()
+            .find(|channel| channel.id == thread.parent_id);
+        let action = self
+            .thread_admin_facts(guild.id, thread, parent)
+            .removal()?;
+        Some((action, &thread.name))
+    }
+
     /// Module 468389 (`useActivityMenuItems`) for `user`'s menu: Join / Ask to Join / Invite / Spotify rows, each
     /// action queued in `activity_actions` (the caller clears it).
     fn activity_menu_rows(
@@ -5961,20 +6045,14 @@ impl Root {
                             .find(|channel| channel.id == thread.parent_id)
                     })
                     .cloned();
-                let manage = parent
-                    .as_ref()
-                    .is_some_and(|parent| self.my_permission(guild, Some(parent), MANAGE_THREADS));
-                let owner = thread.owner_id.is_some()
-                    && thread.owner_id == self.stores.current_user.as_ref().map(|me| me.id);
+                let admin = self.thread_admin_facts(guild, &thread, parent.as_ref());
+                let manage = admin.manage;
                 let mut facts = ThreadFacts {
                     unread: self.has_unread_or_mentions(id),
-                    manage,
-                    owner,
                     joined: thread.joined,
                     developer,
                     archived: thread.archived,
                     locked: thread.locked,
-                    forum_post: parent.as_ref().is_some_and(Channel::is_forum),
                     pinned: thread.pinned(),
                     can_send: parent.as_ref().is_some_and(|parent| {
                         self.my_permission(guild, Some(parent), permissions::SEND_MESSAGES)
@@ -6002,6 +6080,7 @@ impl Root {
                     } else {
                         true
                     },
+                    ..admin
                 };
                 let tags = parent.as_ref().map_or(0, |parent| {
                     usable_tags(&parent.available_tags, manage).len()
@@ -8290,19 +8369,11 @@ impl Root {
                     open.confirm_delete = true;
                 }
             }
-            // Module 307623 opens the "Delete Thread" confirmation (894533); the request goes only from its button.
             (Act::DeleteChannel, Target::Thread(thread)) => {
-                let name = self
-                    .stores
-                    .guilds
-                    .iter()
-                    .find_map(|guild| guild.threads.iter().find(|known| known.id == thread))
-                    .map(|known| known.name.clone())
-                    .unwrap_or_default();
-                self.ask_destructive(
-                    super::destructive::Pending::delete_thread(thread, &name),
-                    cx,
-                );
+                if let Some((action, name)) = self.thread_removal(thread) {
+                    let pending = super::destructive::Pending::delete_thread(thread, name, action);
+                    self.ask_destructive(pending, cx);
+                }
             }
             (Act::Duplicate, Target::Channel(channel)) => {
                 if let Some(guild) = self.guild_of_channel(channel)
@@ -11911,6 +11982,90 @@ mod tests {
         assert!(!shown.contains(&"Lock Thread".to_owned()));
         assert!(shown.contains(&"Leave Thread".to_owned()));
         assert!(!shown.contains(&"Pin Post".to_owned()));
+        assert!(!shown.contains(&"Delete Thread".to_owned()));
+    }
+
+    #[test]
+    fn deletion_targets_respect_thread_permissions_and_forum_replies() {
+        use ThreadRemoval::*;
+        let owner = ThreadFacts {
+            owner: true,
+            ..ThreadFacts::default()
+        };
+        assert_eq!(owner.removal(), None);
+        assert_eq!(
+            ThreadFacts {
+                manage: true,
+                ..owner
+            }
+            .removal(),
+            Some(Thread)
+        );
+        let post = ThreadFacts {
+            forum_post: true,
+            has_starter: true,
+            ..owner
+        };
+        assert_eq!(post.removal(), Some(OwnUnansweredPost));
+        let replies = ThreadFacts {
+            has_replies: true,
+            ..post
+        };
+        assert_eq!(replies.removal(), Some(OwnStarter));
+        let visible = labels(&thread_items(replies, "x"));
+        assert!(visible.contains(&"Delete Message".to_owned()));
+        assert!(!visible.contains(&"Delete Post".to_owned()));
+        assert_eq!(
+            ThreadFacts {
+                has_starter: false,
+                ..replies
+            }
+            .removal(),
+            None
+        );
+        assert_eq!(
+            ThreadFacts {
+                owner: false,
+                ..replies
+            }
+            .removal(),
+            None
+        );
+        let moderator = ThreadFacts {
+            manage: true,
+            ..replies
+        };
+        assert_eq!(moderator.removal(), Some(Post));
+        assert_eq!(
+            ThreadFacts {
+                inaccessible: true,
+                ..moderator
+            }
+            .removal(),
+            None
+        );
+        let report = ThreadFacts {
+            moderator_report: true,
+            ..moderator
+        };
+        assert_eq!(report.removal(), None);
+        assert_eq!(
+            ThreadFacts {
+                has_starter: false,
+                ..report
+            }
+            .removal(),
+            Some(Post)
+        );
+        assert_eq!(
+            ThreadFacts {
+                has_starter: false,
+                manage: false,
+                ..report
+            }
+            .removal(),
+            None
+        );
     }
 
     #[test]

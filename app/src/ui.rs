@@ -3229,6 +3229,7 @@ impl Root {
                     return;
                 }
                 self.forget_deleted_reply(&name, &data);
+                self.forget_forum_starter(&name, &data, cx);
                 // Not in the pinned client: the deleted row's ghost (`departure.rs`) holds the event while it runs.
                 if name == "MESSAGE_DELETE" && self.hold_message_delete(&data, cx) {
                     return;
