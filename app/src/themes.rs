@@ -25,7 +25,7 @@ const MAX_CSS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BG_BYTES: usize = 12 * 1024 * 1024;
 
-pub const BETTERDISCORD_STORE_URL: &str = "https://api.betterdiscord.app/v2/store/themes";
+pub const BETTERDISCORD_STORE_URL: &str = "https://api.betterdiscord.app/v3/store/themes";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HAS_BACKDROP: AtomicBool = AtomicBool::new(false);
@@ -1352,6 +1352,9 @@ pub fn parse_betterdiscord_store_json(bytes: &[u8]) -> anyhow::Result<Vec<StoreE
     let list: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
     let mut out = Vec::new();
     for item in list {
+        if item["type"].as_str().is_some_and(|kind| kind != "theme") {
+            continue;
+        }
         let Some(name) = item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
@@ -1423,6 +1426,19 @@ pub fn apply_store_catalog_response(bytes: Option<&[u8]>, err: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_catalog_accepts_v3_metadata_and_excludes_plugins() {
+        let items = parse_betterdiscord_store_json(br#"[
+            {"type":"plugin","id":12,"name":"Other","file_name":"Other.plugin.js"},
+            {"type":"theme","id":15,"name":"River","file_name":"River.theme.css","author":{"display_name":"Amy"},"latest_source_url":"https://raw.githubusercontent.com/demo/river/v1/River.theme.css","downloads":4000}
+        ]"#).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "River");
+        assert_eq!(items[0].id, "bd-15");
+        assert_eq!(items[0].author, "Amy");
+        assert!(items[0].download_url.ends_with("/River.theme.css"));
+    }
 
     #[test]
     fn parses_betterdiscord_store_payload_sorted_by_downloads() {

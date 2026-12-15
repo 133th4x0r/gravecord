@@ -661,7 +661,7 @@ impl Root {
 
         let mut out = vec![
             subtle(
-                "One-click install verified Vencord & BetterDiscord themes straight into your local themes folder.",
+                "Install themes from the built-in collection or BetterDiscord. You can turn them off in Local Themes.",
             )
             .into_any_element(),
             search_row.into_any_element(),
