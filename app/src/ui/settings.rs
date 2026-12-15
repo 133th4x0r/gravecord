@@ -2859,7 +2859,7 @@ impl Root {
                 Page::Experiments => self.experiments_page(cx),
                 Page::Mods => self.mods_page(cx),
                 Page::Plugins => unreachable!(),
-                Page::Themes => self.themes_page(cx),
+                Page::Themes => self.themes_page(panel_width, cx),
                 Page::Backup => self.backup_page(cx),
                 Page::Updates => self.updates_page(cx),
                 Page::ReportBug => self.report_bug_page(cx),

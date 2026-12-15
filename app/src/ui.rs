@@ -9247,6 +9247,7 @@ impl Root {
         );
         list.extend(self.inventory_reply_editor());
         list.extend(settings::client_theme::editor_fields());
+        list.extend(self.themes_field());
         if self.channel_browser_open {
             list.extend(
                 self.channel_browser
