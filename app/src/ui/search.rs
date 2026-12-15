@@ -932,8 +932,8 @@ impl Root {
     fn search_system_line(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
         if super::dm::is_system(message) {
             Some(self.system_message(message, cx))
-        } else if super::automod_alert::is_raid_card(message) {
-            Some(self.automod_raid_line(message, cx))
+        } else if let Some(embed) = dc_state::message_kinds::automod_embed(message) {
+            Some(self.automod_line(message, embed, cx))
         } else if dc_state::message_kinds::presentation(message)
             == dc_state::message_kinds::Presentation::System
         {
