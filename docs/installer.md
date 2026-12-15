@@ -214,6 +214,10 @@ file that is gone and Windows ignores it. The app rewrites its path at each laun
 
 ## Linux
 
+For a cross-platform nightly, use the same clean commit on both systems. Set `GRAVECORD_NIGHTLY_EPOCH` in
+both packaging processes to the same build start time in Unix seconds. The two packages will share a UTC
+version even if the builds start in different minutes. Without that variable each command uses the current time.
+
 `cargo xtask package-linux` builds the release on Linux and writes to `gravecord-dist/linux` (`gravecord-dist/nightly/linux` with `--channel nightly`, stamped as the Windows nightly is). The source checks are the Windows package's. Every artifact is the same build and carries the same desktop entry, `packaging/linux/gravecord.desktop`, which also makes gravecord the handler of `discord://` links.
 
 - **Everything** (`--release`): `--arch` and `--appimage` together. Each run ends with a `SHA256SUMS` file in the output folder for the files it made (`sha256sum -c SHA256SUMS` checks them).
