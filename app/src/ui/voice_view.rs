@@ -486,6 +486,7 @@ pub(super) struct State {
     pub activity_mini_timer: u64,
     /// The focused tile, if any (`selectedParticipant`).
     pub focus: video_tiles::Focus,
+    strip: video_tiles::FocusStrip,
     /// Full Screen: the call fills the window and the window fills the screen.
     pub fullscreen: bool,
     /// "Hide Members" of the focus mode (`participantsOpen` is false).
@@ -552,6 +553,7 @@ impl Default for State {
             activity_mini: false,
             activity_mini_timer: 0,
             focus: Default::default(),
+            strip: video_tiles::FocusStrip::default(),
             fullscreen: false,
             members_hidden: false,
             participants_open: false,
@@ -1680,7 +1682,7 @@ impl Root {
         }
     }
 
-    /// Focus mode (module 699707): the tile large in the middle, the others in a strip of 195x112 tiles above the
+    /// Focus mode (module 699707): the tile large in the middle, a responsive strip of thumbnails above the
     /// bar. A click on the large tile, or Grid View, goes back to the grid.
     fn focus_body(
         &mut self,
@@ -1703,6 +1705,7 @@ impl Root {
         // column with the chat (`MINIMUM`, `NORMAL`): there the focused tile has the whole area to itself.
         let strip_shown = !self.vv.members_hidden
             && height > 384.
+            && width >= 140.
             && !others.is_empty()
             && self.call_layout_is_full();
         let strip_top = height - 192.;
@@ -1713,7 +1716,7 @@ impl Root {
         } else {
             (0., height)
         };
-        let room = (main_bottom - main_top).max(120.);
+        let room = (main_bottom - main_top).max(1.);
         // `ea`: a stream's tile takes its picture's shape once the picture's size is known (`onVideoResize`), so the
         // zoom controls and the other corners sit on the picture's own corners; anything else is 16:9.
         let aspect = self.focus_aspect(&people[index]);
@@ -1726,11 +1729,6 @@ impl Root {
             tile_height: main_height,
             pad_top: 0.,
             pad_bottom: 0.,
-        };
-        let small = GridLayout {
-            tile_width: 195.,
-            tile_height: 112.,
-            ..big
         };
         // `ed`: the bar's 72px less the room under the tile; the focused tile's action row keeps clear of it.
         self.vv
@@ -1771,9 +1769,23 @@ impl Root {
             self.call_cameras.cancel();
         }
         let strip: Vec<AnyElement> = if strip_shown {
-            others
+            let strip = self.vv.strip.layout(
+                self.vv.shown_call.1,
+                width,
+                self.stores.current_user.as_ref().map(|me| me.id),
+                people.iter().map(|p| (&p.tile, p.speaking)),
+                Instant::now(),
+            );
+            strip
                 .into_iter()
-                .map(|person| self.tile(person, small, false, cx))
+                .map(|(at, tile_width)| {
+                    let small = GridLayout {
+                        tile_width,
+                        tile_height: 112.,
+                        ..big
+                    };
+                    self.tile(&people[at], small, true, cx)
+                })
                 .collect()
         } else {
             Vec::new()
@@ -1802,6 +1814,7 @@ impl Root {
                         .right(px(8.))
                         .top(px(strip_top))
                         .h(px(112.))
+                        .overflow_hidden()
                         .flex()
                         .justify_center()
                         .gap(px(TILE_GAP))
@@ -1824,7 +1837,7 @@ impl Root {
     ) -> Option<AnyElement> {
         let has_others = people.iter().enumerate().any(|(at, _)| at != index);
         // The toggle exists outside the layouts that share the column with a chat (`et`).
-        if height <= 384. || !has_others || !self.call_layout_is_full() {
+        if height <= 384. || width < 140. || !has_others || !self.call_layout_is_full() {
             return None;
         }
         let fade_t = self.call_idle_t(shown);
@@ -1838,7 +1851,7 @@ impl Root {
         } else {
             (0., height)
         };
-        let room = (main_bottom - main_top).max(120.);
+        let room = (main_bottom - main_top).max(1.);
         let aspect = self.focus_aspect(&people[index]);
         let main_width = (room * aspect).min(width);
         let main_height = (main_width / aspect).floor();
@@ -2318,7 +2331,7 @@ impl Root {
                 this.child(self.call_header(channel, shown, focus_head, members, cx))
             })
             .children(activity_stage.then(|| self.activity_leave_button(cx)))
-            .child(self.call_bar(guild, channel, shown, cx))
+            .child(self.call_bar(guild, channel, width, shown, cx))
             // Module 394412 in `eventPromptsContainer_9bvEB0`, which fades with the controls.
             .children(self.event_prompts(guild, channel, self.call_idle_t(shown), cx))
             .children(self.voice_menus(channel, width, height, cx))
@@ -2600,7 +2613,14 @@ impl Root {
         let kind = person.tile.kind;
         let user_id = person.user.id;
         let stream_tile = kind == TileKind::Stream;
-        let tag = if stream_tile { "vstream" } else { "vtile" };
+        // The selected participant can appear twice. The thumbnail has
+        // its own hover and hit targets, and never drives stream zoom.
+        let tag = match (stream_tile, preview) {
+            (true, true) => "vstream-small",
+            (false, true) => "vtile-small",
+            (true, false) => "vstream",
+            (false, false) => "vtile",
+        };
         let group = SharedString::from(format!("{tag}-{user_id}"));
         let menu_open = match self.vv.menu {
             Some(Menu::Tile(id, _)) => id == user_id && !stream_tile,
@@ -2616,15 +2636,19 @@ impl Root {
         // idle. Module 175203 leaves the stream icon and the name out of the title then but still pushes the mute or
         // deafen mark, and `experimentOverlayTitle_7NOr2f:empty{opacity:0}` hides a title left with nothing.
         let idle = self.call_idle() && !self.vv.outside;
+        // Modules 345812 and 175203: compact insets keep the name
+        // below Watch on small tiles. At the smallest size omit the row.
+        let compact = layout.tile_width <= 220.;
+        let title_padding = if compact { 80. } else { 88. };
         let mark = person.marks.tile().filter(|_| !stream_tile);
         let pill = div()
-            .h(px(32.))
+            .h(px(if compact { 30. } else { 32. }))
             .flex()
             .items_center()
             .when(idle && mark.is_none(), |this| this.opacity(0.))
             .child(
                 div()
-                    .h(px(32.))
+                    .h(px(if compact { 30. } else { 32. }))
                     .px(px(8.))
                     .py(px(6.))
                     .rounded(px(8.))
@@ -2632,8 +2656,8 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .text_size(px(16.))
-                    .line_height(px(20.))
+                    .text_size(px(if compact { 14. } else { 16. }))
+                    .line_height(px(if compact { 18. } else { 20. }))
                     .text_color(rgba(0xffffffff))
                     .when(stream_tile && !idle, |this| {
                         this.child(icon("voice_view_stream", 16., "--white"))
@@ -2644,7 +2668,7 @@ impl Root {
                     .when(!idle, |this| {
                         this.child(
                             div()
-                                .max_w(px((layout.tile_width - 88.).max(16.)))
+                                .max_w(px((layout.tile_width - title_padding).max(16.)))
                                 .truncate()
                                 .child(person.tile.name.clone()),
                         )
@@ -2745,7 +2769,8 @@ impl Root {
                     .object_fit(gpui::ObjectFit::Cover)
             });
         // The focused stream's quality and LIVE sit in the header instead.
-        let is_focus = self.vv.focus.tile == Some((user_id, kind));
+        let selected = self.vv.focus.tile == Some((user_id, kind));
+        let is_focus = selected && !preview;
         let zoom_controls = stream_tile && is_focus && video;
         // Module 555148's stream tile (not focused) and 83982's tile of our own camera carry the AV warning of
         // module 275731 / 289552 (`av_errors`).
@@ -3026,6 +3051,27 @@ impl Root {
                     && super::voice_video::client_unfocused(cx),
                 |this| this.child(own_preview_paused()),
             )
+            // Module 175203, selectedScreen_7NOr2f. Keep the label
+            // and options above this scrim, and the tile itself clickable.
+            .when(preview && selected, |this| {
+                let glyph = if stream_tile {
+                    "voice_view_stream"
+                } else if video_tiles::shows_video(&person.tile) {
+                    "dm_video"
+                } else {
+                    "overlay_phone_call"
+                };
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(color("--opacity-black-60"))
+                        .child(icon(glyph, 32., "--white")),
+                )
+            })
             .children(indicators)
             .children(camera_warning)
             .children(stage_mod_badge)
@@ -3033,7 +3079,8 @@ impl Root {
             .child(
                 div()
                     .absolute()
-                    .inset(px(12.))
+                    .when(layout.tile_width <= 124., |row| row.invisible())
+                    .inset(px(if compact { 4. } else { 12. }))
                     .flex()
                     .items_end()
                     .justify_between()
@@ -3182,7 +3229,9 @@ impl Root {
         // The focused picture stays square. The image itself needs
         // rounded corners in small tiles, including stream previews.
         let radius = match media {
-            TileMedia::Video((user, _)) if self.vv.focus.tile != Some((user, person.tile.kind)) => {
+            TileMedia::Video((user, _))
+                if preview || self.vv.focus.tile != Some((user, person.tile.kind)) =>
+            {
                 px(8.)
             }
             _ => px(0.),
@@ -4222,9 +4271,15 @@ impl Root {
         &self,
         guild: Id,
         channel: Id,
+        width: f32,
         shown: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Leave enough space for the two side groups when the call
+        // shares the window with a resizable sidebar or docked chat.
+        let narrow = width < 720.;
+        let inset = if narrow { 8. } else { 16. };
+        let button_width = if narrow { 36. } else { 40. };
         let muted = self.engine_mute();
         let soundboard_reason = self.soundboard_disabled();
         let tray = |id: &'static str, glyph: &'static str| {
@@ -4237,7 +4292,8 @@ impl Root {
         let primary_box = |id: &'static str| {
             div()
                 .id(id)
-                .size(px(40.))
+                .w(px(button_width))
+                .h(px(40.))
                 .rounded(px(8.))
                 .flex()
                 .items_center()
@@ -4295,7 +4351,8 @@ impl Root {
         };
         let mic_main = div()
             .id("call-mic")
-            .size(px(40.))
+            .w(px(button_width))
+            .h(px(40.))
             .rounded_l(px(8.))
             .flex()
             .items_center()
@@ -4434,7 +4491,7 @@ impl Root {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(if narrow { 4. } else { 8. }))
                 .h(px(50.))
                 .p(px(4.))
                 .rounded(px(12.))
@@ -4493,7 +4550,7 @@ impl Root {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(12.))
+            .gap(px(if narrow { 6. } else { 12. }))
             .child(section(vec![
                 mic.into_any_element(),
                 camera.into_any_element(),
@@ -4813,8 +4870,9 @@ impl Root {
         let idle_t = self.call_idle_t(shown);
         div()
             .absolute()
-            .left(px(16.))
-            .right(px(16.))
+            .left(px(inset))
+            .right(px(inset))
+            .gap(px(8.))
             .bottom(px(16. - 8. * (1. - idle_t)))
             .opacity(idle_t)
             .h(px(50.))
@@ -4984,7 +5042,7 @@ impl Root {
                         .id("call-bar-right")
                         .flex()
                         .items_center()
-                        .gap(px(20.))
+                        .gap(px(if narrow { 8. } else { 20. }))
                         .capture_any_mouse_down(cx.listener(
                             |this, event: &gpui::MouseDownEvent, _, _| {
                                 this.vv.bar_press.set(Some(event.position));
