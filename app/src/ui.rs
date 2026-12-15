@@ -44,6 +44,7 @@ mod app_channel;
 mod app_dm;
 mod app_storefront;
 mod app_sub_cancel;
+mod applications;
 mod apps;
 mod attachment_modal;
 mod audio_attachment;
@@ -4716,6 +4717,10 @@ impl Root {
                 if let Some(id_str) = key.strip_prefix(guild_join::LURKER_JOIN_KEY) {
                     if let Ok(guild_id) = id_str.parse::<Id>() {
                         if body["ok"] == true && body["fetch_failed"] != true {
+                            if self.follow_application(&body["body"], Some(guild_id), None, cx) {
+                                self.lurker_popout = None;
+                                return;
+                            }
                             self.discover.servers.lurked.retain(|id| *id != guild_id);
                             self.stores.mark_guild_joined(guild_id);
                             self.lurker_popout = None;

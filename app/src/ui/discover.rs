@@ -215,7 +215,7 @@ impl Root {
         } else if key.starts_with("discover:apps:") || key.starts_with("discover:app:") {
             self.apps_fetched(key);
         } else if let Some(id) = key.strip_prefix("discover:lurk:") {
-            self.servers_lurked(id, key);
+            self.servers_lurked(id, key, cx);
         } else if let Some(id) = key.strip_prefix("discover:profile:") {
             self.servers_profile_fetched(id, key);
         } else if key == hubs::LOOKUP_KEY {
