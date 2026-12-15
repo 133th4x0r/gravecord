@@ -18,6 +18,162 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
+fn material_supported(material: themes::BackgroundMaterial) -> bool {
+    use std::sync::OnceLock;
+    use themes::BackgroundMaterial::{Acrylic, Mica, Opaque};
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    let build = *BUILD.get_or_init(|| {
+        if std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION").is_ok_and(|v| v == "1" || v == "true") {
+            return 0;
+        }
+        let mut info = OSVERSIONINFOW {
+            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the initialized structure has the size and lifetime RtlGetVersion requires.
+        if unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut info) }.is_ok() {
+            info.dwBuildNumber
+        } else {
+            0
+        }
+    });
+    match material {
+        Opaque => true,
+        Acrylic => build >= 17763,
+        Mica => build >= 22621,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn clear_mica(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DwmSetWindowAttribute},
+    };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    // The GPUI Opaque and Blurred paths change the accent policy only.
+    // SAFETY: the handle belongs to this live window and the typed value
+    // remains alive for the synchronous DWM call.
+    let value = DWMSBT_NONE;
+    let hwnd = HWND(handle.hwnd.get() as *mut _);
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            std::ptr::from_ref(&value).cast(),
+            size_of_val(&value) as u32,
+        )
+    };
+}
+
+#[cfg(target_os = "windows")]
+impl Root {
+    fn sync_window_material(&mut self, window: &Window, translucent: bool) -> bool {
+        use themes::BackgroundMaterial::{Acrylic, Mica, Opaque};
+        use gpui::WindowBackgroundAppearance as Appearance;
+        let desired = if translucent {
+            themes::background_material()
+        } else {
+            Opaque
+        };
+        let next = if desired != Opaque && material_supported(desired) {
+            desired
+        } else {
+            Opaque
+        };
+        if self.window_material != next {
+            if self.window_material == Mica {
+                clear_mica(window);
+            }
+            if self.window_material == Acrylic && next == Mica {
+                window.set_background_appearance(Appearance::Opaque);
+            }
+            window.set_background_appearance(match next {
+                Opaque => Appearance::Opaque,
+                Acrylic => Appearance::Blurred,
+                Mica => Appearance::MicaBackdrop,
+            });
+            self.window_material = next;
+        }
+        next != Opaque
+    }
+}
+
+// A transparent theme on an opaque swap chain exposes the white DirectX
+// clear. Fill it with the current base palette, including while a wallpaper
+// loads. Under native glass keep enough tint for readable foreground text.
+fn frame_tint(base: gpui::Rgba, mut surface: gpui::Rgba, glass: bool) -> gpui::Rgba {
+    if surface.a >= 1. {
+        return surface;
+    }
+    let backing = if glass { 0.62 } else { 1. };
+    let alpha = surface.a + (1. - surface.a) * backing;
+    surface.a /= alpha;
+    let mut frame = base.blend(surface);
+    frame.a = alpha;
+    frame
+}
+
+impl Root {
+    pub(in crate::ui) fn frame_background(&mut self, window: &Window) -> gpui::Rgba {
+        let base = crate::ui::theme();
+        let fallback = gpui::rgba(base.color("--background-base-lowest"));
+        let surface = if super::client_theme::active().is_some() || themes::has_backdrop() {
+            fallback
+        } else if let Some(frame) = crate::ui::theme_layout()
+            .and_then(|_| themes::color_override("--app-frame-background", base))
+        {
+            crate::ui::with_saturation(frame)
+        } else {
+            color("--background-base-lowest")
+        };
+        #[cfg(target_os = "windows")]
+        let glass = self.sync_window_material(window, surface.a < 1.);
+        #[cfg(not(target_os = "windows"))]
+        let glass = {
+            let _ = window;
+            false
+        };
+        frame_tint(fallback, surface, glass)
+    }
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::frame_tint;
+    use gpui::rgba;
+
+    #[test]
+    fn transparent_themes_have_a_readable_base_without_whitening_opaque_themes() {
+        for token in [0x18191cff, 0xfdfdfdff] {
+            let base = rgba(token);
+            assert_eq!(frame_tint(base, rgba(0), false), base);
+            let opaque = rgba(0x42aaffff);
+            assert_eq!(frame_tint(base, opaque, true), opaque);
+            let clear = frame_tint(base, rgba(0), true);
+            assert_eq!(clear.r, base.r);
+            assert!(clear.a > 0.5 && clear.a < 1.);
+            let tint = rgba(0x55222244);
+            assert_eq!(frame_tint(base, tint, false), base.blend(tint));
+            let composed = frame_tint(base, tint, true);
+            assert!(composed.a > clear.a && composed.a < 1.);
+            assert!(
+                (composed.r * composed.a - (tint.r * tint.a + base.r * (1. - tint.a) * clear.a))
+                    .abs()
+                    < 0.0001
+            );
+        }
+    }
+}
+
 const STORE_FETCH_KEY: &str = "theme:store:bd";
 const STORE_INSTALL_PREFIX: &str = "theme:store:install:";
 
@@ -379,6 +535,8 @@ impl Root {
         let mut out = vec![
             heading("Themes"),
             master_row.into_any_element(),
+            #[cfg(target_os = "windows")]
+            self.material_picker(cfg.background_material, cx),
             tab_bar.into_any_element(),
             divider(),
         ];
@@ -397,6 +555,50 @@ impl Root {
         }
 
         out
+    }
+
+    #[cfg(target_os = "windows")]
+    fn material_picker(
+        &self,
+        selected: themes::BackgroundMaterial,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use themes::BackgroundMaterial::{Acrylic, Mica, Opaque};
+        let mut choices = vec![(Opaque, "Off")];
+        if material_supported(Acrylic) {
+            choices.push((Acrylic, "Acrylic"));
+        }
+        if material_supported(Mica) {
+            choices.push((Mica, "Mica"));
+        }
+        let available = choices.len() > 1;
+        let buttons = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.))
+            .children(choices.into_iter().map(|(value, label)| {
+                let kind = if value == selected {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                };
+                small_btn(format!("theme-material-{value:?}"), label, kind).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        themes::set_background_material(value);
+                        cx.notify();
+                    },
+                ))
+            }));
+        div().flex().flex_col().gap(px(6.))
+            .child(div().text_size(px(16.)).font_weight(FontWeight(500.)).text_color(color("--text-strong")).child("Background Material"))
+            .child(subtle(if available {
+                "Choose a Windows backdrop for transparent themes. Acrylic blurs the windows behind Gravecord. Mica uses your desktop wallpaper."
+            } else {
+                "Windows background effects are unavailable. Transparent themes use the app background."
+            }))
+            .when(available,|row|row.child(buttons))
+            .into_any_element()
     }
 
     fn themes_local_tab(

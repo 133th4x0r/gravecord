@@ -2060,6 +2060,8 @@ pub struct Root {
     snowfall_view: Option<Entity<plugin_hooks::snowfall::SnowfallView>>,
     /// Combined rail (72px) + sidebar width in `[264.0, 432.0]` (default `375.0`).
     sidebar_width_combined: f32,
+    #[cfg(target_os = "windows")]
+    window_material: crate::themes::BackgroundMaterial,
     /// Active drag state for the sidebar resize handle: `(start_x, start_combined_width)`.
     sidebar_resizing: Option<(f32, f32)>,
     /// Trimmed READY snapshot used to keep persisted private channels in sync for instant cold starts.
@@ -2756,6 +2758,8 @@ impl Root {
             forums: HashMap::new(),
             regions: regions::Regions::default(),
             snowfall_view: None,
+            #[cfg(target_os = "windows")]
+            window_material: crate::themes::BackgroundMaterial::Opaque,
             sidebar_width_combined: if crate::storage::is_capture_run() {
                 375.
             } else {
@@ -19177,6 +19181,7 @@ impl Render for Root {
         self.voice_stats_observe(cx);
         self.font_loader_ensure_registered(window);
         self.themes_sync_runtime(window, cx);
+        let frame_background = self.frame_background(window);
         self.shiki_ensure_custom_theme();
         self.rich_presence_ensure_poller(cx);
         dc_gateway::set_json_encoding(equi_tweaks_json_gateway());
@@ -20610,15 +20615,7 @@ impl Render for Root {
             .text_size(px(16.))
             .line_height(px(22.))
             .text_color(color("--text-default"))
-            .bg(if settings::client_theme::active().is_some() || crate::themes::has_backdrop() {
-                gpui::rgba(0)
-            } else if let Some(frame) = theme_layout()
-                .and_then(|_| crate::themes::color_override("--app-frame-background", theme()))
-            {
-                with_saturation(frame)
-            } else {
-                color("--background-base-lowest")
-            })
+            .bg(frame_background)
             .when(settings::client_theme::previewing(), |root| {
                 root.pr(px(settings::client_theme::panel_width()))
             })

@@ -31,8 +31,20 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HAS_BACKDROP: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundMaterial {
+    Acrylic,
+    Mica,
+    #[default]
+    #[serde(other)]
+    Opaque,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemesConfig {
+    #[serde(default)]
+    pub background_material: BackgroundMaterial,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -372,6 +384,24 @@ pub fn local_themes_snapshot() -> Vec<LocalTheme> {
     let mut rt = lock_rt();
     ensure_loaded_locked(&mut rt);
     rt.local_themes.clone()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn background_material() -> BackgroundMaterial {
+    if !is_active() {
+        return BackgroundMaterial::Opaque;
+    }
+    lock_rt().config.background_material
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn set_background_material(material: BackgroundMaterial) {
+    let mut rt = lock_rt();
+    ensure_loaded_locked(&mut rt);
+    if rt.config.background_material != material {
+        rt.config.background_material = material;
+        persist_locked(&rt);
+    }
 }
 
 pub fn set_master_enabled(enabled: bool) {
@@ -1507,6 +1537,27 @@ mod tests {
         assert_eq!(pixels[59 * 80 * 4 + 3], 255);
         assert_eq!(pixels[60 * 80 * 4 + 3], 0);
         assert!(home_image(&encoded(2049, 1), false).is_none());
+    }
+
+    #[test]
+    fn a_window_effect_is_local_and_opt_in_and_cannot_activate_css() {
+        let old: ThemesConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(old.background_material, BackgroundMaterial::Opaque);
+        for (name, want) in [
+            ("mica", BackgroundMaterial::Mica),
+            ("acrylic", BackgroundMaterial::Acrylic),
+            ("unknown", BackgroundMaterial::Opaque),
+        ] {
+            let cfg: ThemesConfig = serde_json::from_value(
+                serde_json::json!({"enabled":true, "background_material":name}),
+            )
+            .unwrap();
+            assert_eq!(cfg.background_material, want);
+            assert!(!cfg.has_any_active());
+            let roundtrip: ThemesConfig =
+                serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+            assert_eq!(roundtrip, cfg);
+        }
     }
 
     #[test]
