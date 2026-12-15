@@ -370,13 +370,26 @@ impl VideoHub {
     ) -> &mut Entry {
         self.sync_stored_volume();
         let epoch = self.epoch;
-        let canonical_src = super::shop::art_cache::canonical_url(src);
-        let preloaded = self.preloaded.get(src).cloned().or_else(|| {
-            self.entries
-                .values()
-                .find(|entry| super::shop::art_cache::canonical_url(&entry.src) == canonical_src)
-                .and_then(|entry| entry.player.live_bytes())
-        });
+        let current = self.entries.get(key);
+        let canonical = std::cell::OnceCell::new();
+        let same_file = |other: &str| {
+            src == other
+                || super::shop::art_cache::canonical_url(other)
+                    == *canonical.get_or_init(|| super::shop::art_cache::canonical_url(src))
+        };
+        let need_swap = current.is_some_and(|entry| !same_file(&entry.src));
+        // A normal draw ticks the existing player. Only look for reusable
+        // file bytes when a new player is actually needed.
+        let preloaded = if current.is_none() || need_swap {
+            self.preloaded.get(src).cloned().or_else(|| {
+                self.entries
+                    .values()
+                    .filter(|entry| same_file(&entry.src))
+                    .find_map(|entry| entry.player.live_bytes())
+            })
+        } else {
+            None
+        };
         let (volume, muted, gpu_adapter_luid) = (self.volume, self.muted, self.gpu_adapter_luid);
         if !self.entries.contains_key(key) {
             if auto_play {
@@ -396,10 +409,6 @@ impl VideoHub {
             );
             self.entries.insert(key.to_owned(), entry);
         }
-        let need_swap = self
-            .entries
-            .get(key)
-            .is_some_and(|entry| super::shop::art_cache::canonical_url(&entry.src) != canonical_src);
         if need_swap {
             if auto_play {
                 self.pause_others(key);
@@ -428,7 +437,9 @@ impl VideoHub {
             self.pending_retired.extend(old_images);
             self.pending_retired_surfaces.extend(old_surfaces);
         } else if let Some(entry) = self.entries.get_mut(key) {
-            entry.src = src.to_owned();
+            if entry.src != src {
+                src.clone_into(&mut entry.src);
+            }
             entry.player.set_gpu_adapter_luid(gpu_adapter_luid);
         }
         let entry = self

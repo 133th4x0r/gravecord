@@ -1549,8 +1549,9 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             .is_some_and(|codec| codec.starts_with("mp4a"))
         && sound_tracks(&header) == 1;
     let audio_expected = codec.audio_codec.is_some();
+    let first_byte = source.first_byte();
     if let Ok(mut shared) = sync.shared.lock() {
-        shared.timeline.first_byte = source.first_byte();
+        shared.timeline.first_byte = first_byte;
         shared.audio_expected = audio_expected;
         shared.media = Some(Arc::new(MediaInfo { codec, file_size }));
         if let Some(bytes) = &whole {
