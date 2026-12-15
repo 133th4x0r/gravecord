@@ -22,6 +22,60 @@ mod rich;
 use rich::Line;
 pub use rich::{AtomLook, Pill};
 
+/// Windows documents WM_IME_CHAR as WM_CHAR for Unicode windows. Passing
+/// it to DefWindowProc instead queues a fresh WM_CHAR after any following
+/// backspaces. That reverses edits from input methods which replace a word
+/// in several steps, such as Telex. Deliver the committed UTF-16 units in
+/// order to GPUI's own focused input handler. Leave marked composition,
+/// normal key dispatch, and every other window alone.
+#[cfg(windows)]
+pub(crate) fn install_ime_input(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{IsWindowUnicode, WM_CHAR, WM_IME_CHAR, WM_NCDESTROY},
+        },
+    };
+
+    unsafe extern "system" fn committed_text(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        id: usize,
+        _: usize,
+    ) -> LRESULT {
+        // SAFETY: installed only on the GPUI window that owns this callback.
+        // No references or window data survive a call to the next handler.
+        unsafe {
+            if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(committed_text), id);
+            }
+            let msg = if msg == WM_IME_CHAR { WM_CHAR } else { msg };
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(raw.hwnd.get() as *mut _);
+    // SAFETY: called on the window's UI thread during creation. The
+    // callback detaches itself on destruction and owns no allocation.
+    unsafe {
+        if IsWindowUnicode(hwnd).as_bool()
+            && !SetWindowSubclass(hwnd, Some(committed_text), 1, 0).as_bool()
+        {
+            tracing::warn!("ordered IME input unavailable");
+        }
+    }
+}
+
 /// The composer's text: 16px on 22px lines. Other fields (the quick switcher's 22px) set their own.
 pub const LINE_HEIGHT: f32 = 22.;
 pub const FONT_SIZE: f32 = 16.;
