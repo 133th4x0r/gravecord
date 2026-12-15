@@ -143,13 +143,13 @@ impl Item {
         }
     }
 
-    /// Discord 565645 treats hovering/interacting separately from autoplay. A still chat
-    /// image or reply can be cached for the very same id, so it must never satisfy this demand.
-    fn preview_motion(&self, selected: bool, focused: bool, reduced: bool) -> Option<(Id, String)> {
+    /// Grid cells follow animateEmoji (920134). Autocomplete requests
+    /// motion on selection. Neither can use a still image cached by chat.
+    fn preview_motion(&self, play: bool, focused: bool, reduced: bool) -> Option<(Id, String)> {
         match self {
             Self::Custom {
                 id, animated: true, ..
-            } if selected && focused && !reduced => Some((*id, format!("custom-animated:{id}"))),
+            } if play && focused && !reduced => Some((*id, format!("custom-animated:{id}"))),
             _ => None,
         }
     }
@@ -378,21 +378,7 @@ impl Root {
 
     /// Requests missing cells for the emoji picker's currently visible rows plus lookahead.
     pub(super) fn request_visible_picker_cells(&mut self) {
-        let Some(range) = self.picker.as_ref().map(|picker| {
-            let top = picker.list.logical_scroll_top();
-            let measured_h = f32::from(picker.list.viewport_bounds().size.height);
-            let viewport_h = if measured_h > 0. {
-                measured_h
-            } else {
-                DEFAULT_LIST_VIEWPORT_HEIGHT
-            };
-            visible_row_range(
-                &picker.rows,
-                top.item_ix,
-                f32::from(top.offset_in_item),
-                viewport_h,
-            )
-        }) else {
+        let Some(range) = self.picker.as_ref().map(Picker::cell_range) else {
             return;
         };
         self.request_picker_cells_in_range(range);
@@ -532,6 +518,22 @@ fn search_placeholder(target: Target) -> String {
 }
 
 impl Picker {
+    fn cell_range(&self) -> std::ops::Range<usize> {
+        let top = self.list.logical_scroll_top();
+        let measured_h = f32::from(self.list.viewport_bounds().size.height);
+        let viewport_h = if measured_h > 0. {
+            measured_h
+        } else {
+            DEFAULT_LIST_VIEWPORT_HEIGHT
+        };
+        visible_row_range(
+            &self.rows,
+            top.item_ix,
+            f32::from(top.offset_in_item),
+            viewport_h,
+        )
+    }
+
     /// Inspecting a cell changes the hint, never the search text or the
     /// selection. Ignore a late leave when a new cell is already active.
     fn inspect_cell(&mut self, position: (usize, usize), inside: bool, cx: &mut Context<Root>) {
@@ -1867,7 +1869,7 @@ impl Root {
             .into_any_element()
     }
 
-    fn picker_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn picker_row(&self, index: usize, animate: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(picker) = self.picker.as_ref() else {
             return div().into_any_element();
         };
@@ -1953,13 +1955,7 @@ impl Root {
                                     cx.stop_propagation();
                                 }),
                             )
-                            .child(self.emoji_preview(
-                                item,
-                                self.skin_tone(),
-                                40.,
-                                selected,
-                                locked,
-                            ))
+                            .child(self.emoji_preview(item, self.skin_tone(), 40., animate, locked))
                             .when(locked, |this| {
                                 this.child(
                                     div()
@@ -2288,13 +2284,13 @@ impl Root {
     }
 
     /// The list, inspector and autocomplete share the same poster and one clock per emoji.
-    /// Request motion only for the highlighted item. Keep the poster until a frame is available.
+    /// Keep the poster until a frame is available.
     pub(super) fn emoji_preview(
         &self,
         item: &Item,
         tone: u8,
         size: f32,
-        selected: bool,
+        play: bool,
         locked: bool,
     ) -> AnyElement {
         let poster = self
@@ -2308,7 +2304,7 @@ impl Root {
             });
         let motion = item
             .preview_motion(
-                selected,
+                play,
                 super::motion::window_active(),
                 super::motion::reduced(),
             )
@@ -2367,6 +2363,7 @@ impl Root {
             return div().into_any_element();
         };
         let hovered = picker.highlighted();
+        let play = self.pref_on("animate_emojis", true);
         let preview = picker
             .highlighted_preview()
             .map(|(_, expanded)| availability::preview_label(expanded));
@@ -2413,7 +2410,7 @@ impl Root {
                     },
                     _ => None,
                 };
-                this.child(self.emoji_preview(item, self.skin_tone(), 28., true, false))
+                this.child(self.emoji_preview(item, self.skin_tone(), 28., play, false))
                     .child(if let Some(pack) = pack {
                         let (prefix, suffix) = nitro_packs::inspector_pack_parts(&pack);
                         div()
@@ -3553,9 +3550,19 @@ impl Root {
                 .child(dc_intl::t("IxxiKF"))
                 .into_any_element();
         }
+        // Discord 920134 passes the account setting to each row. Limit
+        // requests to the same area as posters, not the full measurement
+        // buffer. The media player only advances tiles in the paint mask.
+        let animated = if self.pref_on("animate_emojis", true) {
+            picker.cell_range()
+        } else {
+            0..0
+        };
         list(
             picker.list.clone(),
-            cx.processor(|this, index, _, cx| this.picker_row(index, cx)),
+            cx.processor(move |this, index, _, cx| {
+                this.picker_row(index, animated.contains(&index), cx)
+            }),
         )
         .size_full()
         .into_any_element()
@@ -3568,7 +3575,7 @@ mod tests {
     use crate::ui::emoji_popout::Kind;
 
     #[test]
-    fn a_poster_never_fulfills_a_selected_animated_emoji_preview() {
+    fn a_cached_poster_does_not_replace_animated_picker_cells() {
         use super::Item;
         let custom = |animated| Item::Custom {
             id: 42,

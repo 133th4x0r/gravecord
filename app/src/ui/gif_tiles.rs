@@ -22,12 +22,10 @@ use image::{AnimationDecoder, RgbaImage, imageops::FilterType};
 use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
-    sync::{
-        Arc, OnceLock,
-        mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
-    },
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
+use tokio::sync::mpsc::{self, Receiver, Sender, error::TryRecvError};
 
 #[cfg(feature = "capture")]
 static PAINTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -481,6 +479,7 @@ impl Tile {
 #[derive(Default)]
 pub(super) struct Cache {
     entries: HashMap<String, Tile>,
+    emoji_workers: Option<EmojiWorkers>,
     seen: HashMap<String, bool>,
     visible: HashMap<String, bool>,
     epoch: u64,
@@ -1097,9 +1096,10 @@ impl Cache {
                             && n <= MAX_CACHED_LOOP_FRAMES
                             && n.saturating_mul(tile.frame_bytes()) <= MAX_CACHED_LOOP_BYTES
                     });
-                let (sender, frames) = sync_channel(AHEAD);
+                let (sender, frames) = mpsc::channel(AHEAD);
                 lost!(STREAMS);
                 spawn(StreamJob {
+                    emoji_preview: key.starts_with("emoji-preview:"),
                     single_pass: tile.single_pass.is_some(),
                     image: tile.image.clone(),
                     size: tile.size,
@@ -1214,7 +1214,7 @@ impl Cache {
                 }
             }
             if let Some(cached) = promoted {
-                // Dropping `tile.stream` closes the channel so the `gif-stream` decoder thread exits immediately.
+                // Dropping the receiver releases the decoder, including a blocked send.
                 tile.stream = None;
                 used = used.saturating_sub(tile.stream_bytes());
                 let more_than_one = cached.frames.len() > 1;
@@ -1309,6 +1309,15 @@ impl Cache {
                 tile.post.clone(),
                 tile.generation,
             ));
+        }
+        if self.emoji_workers.is_some()
+            && !self
+                .entries
+                .iter()
+                .any(|(key, tile)| tile.stream.is_some() && key.starts_with("emoji-preview:"))
+        {
+            // Includes promotion of the last preview to a cached loop.
+            self.emoji_workers = None;
         }
         let grid = shortest.map_or(GRID, |s| s.max(GRID));
         work.deadline = work
@@ -1545,14 +1554,15 @@ pub(super) struct SinglePass {
     pub notify: bool,
 }
 
-/// A decoder thread to start.
+/// A decoder to start.
 pub(super) struct StreamJob {
+    emoji_preview: bool,
     single_pass: bool,
     image: Arc<gpui::Image>,
     size: (u32, u32),
     cover: bool,
     post: Option<Post>,
-    sender: SyncSender<Decoded>,
+    sender: Sender<Decoded>,
 }
 
 type Frames = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
@@ -1625,9 +1635,53 @@ fn poster(
     Some(prepared(frame, size, cover_fit, post).1)
 }
 
-/// The decoder thread: frames in order, as many rounds as the file plays, blocking while `AHEAD` wait unshown. It
-/// ends when the tile drops its end of the channel.
+/// A picker can uncover dozens of small loops in one frame. Share two
+/// workers, keeping each decoder on its own worker (image::Frames isn't
+/// Send). A full three-frame queue yields to the other tiles, never tying
+/// up the UI or GPUI's shared executor.
+#[derive(Default)]
+struct EmojiWorkers {
+    jobs: [Option<mpsc::UnboundedSender<StreamJob>>; 2],
+    next: usize,
+}
+
+impl EmojiWorkers {
+    fn start(&mut self, mut job: StreamJob) {
+        use futures_util::{StreamExt, stream::poll_fn};
+        let index = self.next;
+        self.next = (index + 1) % self.jobs.len();
+        if let Some(tx) = &self.jobs[index] {
+            match tx.send(job) {
+                Ok(()) => return,
+                Err(closed) => job = closed.0,
+            }
+        }
+
+        // Only jobs cross this channel. Frames stay in the bounded queue
+        // of their tile. A stale job is discarded before opening its image.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        if std::thread::Builder::new()
+            .name(format!("emoji-preview-{index}"))
+            .spawn(move || {
+                gpui::block_on(poll_fn(|cx| rx.poll_recv(cx)).for_each_concurrent(None, decode));
+            })
+            .is_ok()
+        {
+            let _ = tx.send(job);
+            self.jobs[index] = Some(tx);
+        }
+    }
+}
+
 fn stream(job: StreamJob) {
+    gpui::block_on(decode(job));
+}
+
+/// A closed receiver means the tile was hidden, replaced or cached.
+async fn decode(job: StreamJob) {
+    if job.sender.is_closed() {
+        return;
+    }
     let rounds = if job.single_pass {
         Some(1)
     } else {
@@ -1636,7 +1690,7 @@ fn stream(job: StreamJob) {
     let mut round = 0u32;
     loop {
         let Some(frames) = frames_of(&job.image) else {
-            let _ = job.sender.send(Decoded::End);
+            let _ = job.sender.send(Decoded::End).await;
             return;
         };
         let mut any = false;
@@ -1646,16 +1700,21 @@ fn stream(job: StreamJob) {
             };
             any = true;
             let (delay, buffer) = prepared(frame, job.size, job.cover, job.post.as_ref());
-            if job.sender.send(Decoded::Frame(delay, buffer)).is_err() {
+            if job
+                .sender
+                .send(Decoded::Frame(delay, buffer))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
         round += 1;
         if !any || rounds.is_some_and(|rounds| round >= rounds) {
-            let _ = job.sender.send(Decoded::End);
+            let _ = job.sender.send(Decoded::End).await;
             return;
         }
-        if round == 1 && rounds.is_none() && job.sender.send(Decoded::RoundEnd).is_err() {
+        if round == 1 && rounds.is_none() && job.sender.send(Decoded::RoundEnd).await.is_err() {
             return;
         }
     }
@@ -1808,8 +1867,16 @@ impl super::Root {
             &mut |job| jobs.push(job),
         );
         for job in jobs {
-            // A plain thread: the decoder blocks while its frames wait to be shown, which would hold a worker of
-            // the shared pool.
+            if job.emoji_preview {
+                self.gif_tiles
+                    .borrow_mut()
+                    .emoji_workers
+                    .get_or_insert_default()
+                    .start(job);
+                continue;
+            }
+            // Large attachments keep their own decoder so that a slow
+            // frame cannot hold up unrelated previews.
             let _ = std::thread::Builder::new()
                 .name("gif-stream".into())
                 .spawn(move || stream(job));
@@ -2144,7 +2211,7 @@ impl super::Root {
 
 #[cfg(test)]
 pub(super) struct TestStreamJob {
-    pub(super) sender: SyncSender<Decoded>,
+    pub(super) sender: Sender<Decoded>,
     pub(super) size: (u32, u32),
 }
 
@@ -2335,6 +2402,56 @@ mod tests {
             encoder.encode_frames(frames).unwrap();
         }
         bytes
+    }
+
+    #[test]
+    fn a_stalled_emoji_does_not_block_other_previews_or_hold_frames_after_close() {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Gif,
+            gif(7, 5, Some(0)),
+        ));
+        let mut workers = EmojiWorkers::default();
+        let mut queues = Vec::new();
+        for _ in 0..48 {
+            let (sender, frames) = mpsc::channel(AHEAD);
+            workers.start(StreamJob {
+                emoji_preview: true,
+                single_pass: false,
+                image: image.clone(),
+                size: (2, 2),
+                cover: false,
+                post: None,
+                sender,
+            });
+            queues.push(frames);
+        }
+        assert_eq!(workers.jobs.iter().flatten().count(), 2);
+        let until = Instant::now() + Duration::from_secs(5);
+        // Read only the last tile. Its two workers have dozens of full
+        // queues to step around, and the queue must preserve frame order.
+        let last = queues.last_mut().unwrap();
+        let mut count = 0;
+        loop {
+            assert!(Instant::now() < until, "preview did not advance");
+            match last.try_recv() {
+                Ok(Decoded::Frame(delay, _)) => {
+                    assert_eq!(delay, Duration::from_millis(50));
+                    count += 1;
+                }
+                Ok(Decoded::RoundEnd) => break,
+                Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(2)),
+                _ => panic!("preview stopped early"),
+            }
+        }
+        assert_eq!(count, 7);
+        drop(queues);
+        while Arc::strong_count(&image) > 1 {
+            assert!(
+                Instant::now() < until,
+                "dropped preview retained its decoder"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     #[test]
@@ -2811,7 +2928,7 @@ mod tests {
         for key in ["a", "b", "c"] {
             cache.register(key, &image, size, true, None, true);
             cache.seen.insert(key.to_owned(), true);
-            let (sender, frames) = sync_channel(AHEAD);
+            let (sender, frames) = mpsc::channel(AHEAD);
             senders.push(sender);
             let tile = cache.entries.get_mut(key).unwrap();
             tile.poster = Some(render_image(RgbaImage::new(1, 1)));
