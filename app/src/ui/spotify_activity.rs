@@ -291,11 +291,21 @@ fn playback_device_icon(kind: &str) -> &'static str {
     }
 }
 
-fn joins_party(data: &Value, party: &str) -> bool {
+// Avoid formatting a party ID for every unrelated presence in a busy guild.
+fn joins_party(data: &Value, me: Id, following: Option<&str>) -> bool {
     data["activities"].as_array().is_some_and(|activities| {
         activities
             .iter()
-            .any(|a| a["party"]["id"].as_str() == Some(party))
+            .filter_map(|a| a["party"]["id"].as_str())
+            .any(|id| {
+                if let Some(party) = following {
+                    !party.is_empty() && id == party
+                } else {
+                    id.strip_prefix(PARTY_PREFIX)
+                        .and_then(|v| v.parse::<Id>().ok())
+                        == Some(me)
+                }
+            })
     })
 }
 
@@ -324,17 +334,16 @@ impl Root {
         let Some(me) = self.stores.current_user.as_ref().map(|me| me.id) else {
             return;
         };
-        let party;
-        let party_id = if let Some(sync) = self.stores.spotify.syncing_with() {
-            sync.party_id.as_str()
-        } else if self.stores.spotify.player().is_some() {
-            party = format!("{PARTY_PREFIX}{me}");
-            &party
-        } else {
+        let following = self
+            .stores
+            .spotify
+            .syncing_with()
+            .map(|sync| sync.party_id.as_str());
+        if following.is_none() && self.stores.spotify.player().is_none() {
             return;
-        };
+        }
         let observe = |user: &Value, presence: &Value| {
-            if joins_party(presence, party_id)
+            if joins_party(presence, me, following)
                 && let Some(id) = user["id"]
                     .as_str()
                     .or_else(|| presence["user_id"].as_str())
@@ -2261,13 +2270,16 @@ mod tests {
         assert_eq!(panel_members(vec![2], 1, 1, |uid| uid == 2), [1]);
         assert_eq!(panel_members(vec![], 1, 2, visible), [2, 1]);
         let joined = json!({"activities":[{"type":0},{"type":2,"party":{"id":"spotify:1"}}]});
-        assert!(joins_party(&joined, "spotify:1"));
-        assert!(!joins_party(&joined, "spotify:2"));
+        assert!(joins_party(&joined, 1, None));
+        assert!(joins_party(&joined, 2, Some("spotify:1")));
+        assert!(!joins_party(&joined, 1, Some("spotify:2")));
+        assert!(!joins_party(&joined, 2, None));
         assert!(!joins_party(
             &json!({"activities":[{"name":"Spotify","sync_id":"same"}]}),
-            "spotify:1"
+            1,
+            None
         ));
-        assert!(!joins_party(&json!({"activities":[]}), "spotify:1"));
+        assert!(!joins_party(&json!({"activities":[]}), 1, None));
     }
 
     #[test]
