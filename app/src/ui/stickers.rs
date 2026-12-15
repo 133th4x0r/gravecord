@@ -806,7 +806,7 @@ impl Root {
         {
             self.sticker_ui.staged = Some(id);
         } else {
-            let reply = self.take_picker_reply(channel);
+            let reply = self.take_channel_reply(channel);
             // FakeNitro's `preSend`: a sticker the account may not send goes out as its CDN link
             // (`plugin_hooks/fake_nitro.rs`), which this click would otherwise skip.
             match self.fake_nitro_sticker_link(id) {

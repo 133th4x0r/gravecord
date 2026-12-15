@@ -2126,6 +2126,62 @@ mod root_tests {
     }
 
     #[test]
+    fn a_reply_survives_navigation_but_never_attaches_to_a_different_channel() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.select(GUILD, Some(CHAT));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let message = dc_state::Message::from_value(&json!({
+                "id": "91",
+                "channel_id": CHAT.to_string(),
+                "author": { "id": OTHER.to_string(), "username": "other" },
+                "timestamp": "2026-12-11T00:00:00.000Z",
+                "content": "hi", "embeds": []
+            }))
+            .unwrap();
+            root.update_in(cx, |root, window, cx| {
+                root.begin_reply(message, window, cx);
+                root.reply_ping = false;
+                root.select(GUILD, Some(OTHER_CHAT));
+                // No render between navigation and submit.
+                root.send_bypass_warning("separate message".into());
+                assert!(root.replying.is_none());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let send = std::iter::from_fn(|| queue.try_recv()).find_map(|request| match request {
+                Request::SendLocal { channel, reply, .. } => Some((channel, reply)),
+                _ => None,
+            });
+            assert_eq!(send, Some((OTHER_CHAT, None)));
+            root.update(cx, |root, cx| {
+                root.select_home(Some(DM));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.update(cx, |root, cx| {
+                assert!(root.replying.is_none());
+                root.select(GUILD, Some(CHAT));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.update(cx, |root, _| {
+                assert_eq!(root.replying.as_ref().unwrap().id, 91);
+                assert!(!root.reply_ping);
+                assert_eq!(root.take_channel_reply(OTHER_CHAT), None);
+                assert_eq!(
+                    root.take_channel_reply(CHAT),
+                    Some((Some(GUILD), 91, false))
+                );
+                assert_eq!(root.take_channel_reply(CHAT), None);
+            });
+        });
+    }
+
+    #[test]
     fn the_profile_banner_menu_keeps_its_arrow_key_focus_across_frames() {
         with_window(banner_menu_focus_across_frames);
     }
