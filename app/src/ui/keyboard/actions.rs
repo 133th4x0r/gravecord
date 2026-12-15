@@ -1181,6 +1181,23 @@ mod switch_focus_tests {
                     assert!(root.composer.read(cx).focus_handle(cx).is_focused(window));
                     assert!(root.stores.read_states.acked(OTHER + 1, 0) < incoming);
                 });
+                for _ in 0..3 {
+                    root.update(cx, |root, cx| {
+                        root.set_desktop_tabs_enabled(false, cx);
+                        assert!(!root.native_tabs_enabled());
+                        assert!(!root.background_tab(Some(OTHER), Some(OTHER + 1), cx));
+                    });
+                    cx.run_until_parked();
+                    root.update(cx, |root, cx| root.set_desktop_tabs_enabled(true, cx));
+                    cx.run_until_parked();
+                    root.update_in(cx, |root, window, cx| {
+                        assert_eq!(root.channel_tabs.tabs.len(), 2);
+                        assert!(root.native_tabs_enabled());
+                        assert_eq!(root.composer.read(cx).text(), "first draft");
+                        assert!(root.composer.read(cx).focus_handle(cx).is_focused(window));
+                        assert!(root.stores.read_states.acked(OTHER + 1, 0) < incoming);
+                    });
+                }
                 press(&root, cx, "ctrl-tab");
                 assert_eq!(open(&root, cx).0, Some(OTHER));
                 cx.simulate_input("second draft");

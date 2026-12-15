@@ -509,7 +509,7 @@ impl Root {
         blocked: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if blocked {
+        if !self.desktop_tabs_enabled || blocked {
             return false;
         }
         let Some(cfg) = config() else {
@@ -606,6 +606,9 @@ impl Root {
         is_top: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.desktop_tabs_enabled {
+            return None;
+        }
         let cfg = config()?;
         let want_top = cfg.tab_bar_position == TabBarPosition::Top;
         if is_top != want_top {

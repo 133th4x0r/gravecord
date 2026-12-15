@@ -5933,7 +5933,8 @@ impl Root {
                         list_opt_in: self.list_opt_in_for(guild, &known),
                         rehide_spoiler: self.spoiler_rehide_shown(&known),
                         channel_tabs_enabled: self.native_tabs_enabled()
-                            || super::plugin_hooks::channel_tabs::config().is_some(),
+                            || (self.desktop_tabs_enabled
+                                && super::plugin_hooks::channel_tabs::config().is_some()),
                     };
                     channel_items(facts, level)
                 }
@@ -7236,7 +7237,9 @@ impl Root {
                 self.open_review_db_modal(guild, name, cx);
             }
             (Act::PluginBookmarkChannel, Target::Channel(channel)) => {
-                if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id) {
+                if self.desktop_tabs_enabled
+                    && let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id)
+                {
                     let gid = self.guild_of_channel(channel);
                     super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
                         acc, gid, channel, true,
@@ -9159,6 +9162,7 @@ impl Root {
                         cx,
                     );
                 } else if let Some(acc) = self.stores.current_user.as_ref().map(|u| u.id)
+                    && self.desktop_tabs_enabled
                     && super::plugin_hooks::channel_tabs::config().is_some()
                 {
                     if super::plugin_hooks::channel_tabs::open_channel_in_new_tab(
@@ -11164,7 +11168,8 @@ impl super::Root {
                         )
                     });
                 let vcl = is_voice && super::plugin_hooks::voice_channel_log::on();
-                let ct = super::plugin_hooks::channel_tabs::config().is_some();
+                let ct = self.desktop_tabs_enabled
+                    && super::plugin_hooks::channel_tabs::config().is_some();
                 let sc = super::plugin_hooks::sidebar_chat::on();
                 if vcl || ct || sc {
                     items.push(Entry::Separator);

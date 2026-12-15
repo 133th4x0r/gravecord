@@ -2027,6 +2027,7 @@ pub struct Root {
     /// The hover-opened popout the pointer can reach (modules 421773 and 502572).
     hover_popout: hover_popout::HoverPopout,
     /// Native desktop navigation, scoped to the current account.
+    desktop_tabs_enabled: bool,
     channel_tabs: desktop_tabs::ChannelTabsState,
     /// Module 698405 (`LurkerJoinPopout`): join-server CTA popout for lurked guilds.
     lurker_popout: Option<blocked::LurkerPopout>,
@@ -2741,6 +2742,7 @@ impl Root {
             header_popout: None,
             voice_hover: Default::default(),
             hover_popout: Default::default(),
+            desktop_tabs_enabled: desktop_tabs::preference(),
             channel_tabs: desktop_tabs::ChannelTabsState::default(),
             lurker_popout: None,
             copied_code: HashSet::new(),
@@ -9428,7 +9430,7 @@ impl Root {
     fn chat_title_gap(&self) -> Option<f32> {
         let layout = theme_layout()?;
         if !layout.shell.chat_header_bar
-            || self.channel_tabs.tabs.len() > 1
+            || (self.desktop_tabs_enabled && self.channel_tabs.tabs.len() > 1)
             || plugin_hooks::collapsible_ui::title_bar_collapsed()
             || !self.composer_reachable()
             || self.library_active()
@@ -9591,8 +9593,9 @@ impl Root {
         use dc_themes::layout::TitlePosition;
         let layout = theme_layout().unwrap_or_default();
         let hidden = layout.shell.title_position == TitlePosition::Hidden;
-        let tabs =
-            self.channel_tabs.tabs.len() > 1 || (!hidden && !self.channel_tabs.tabs.is_empty());
+        let tabs = self.desktop_tabs_enabled
+            && (self.channel_tabs.tabs.len() > 1
+                || (!hidden && !self.channel_tabs.tabs.is_empty()));
         let left = layout.shell.title_position == TitlePosition::Left && !tabs;
         div()
             .parity("titlebar")

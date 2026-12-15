@@ -11,6 +11,14 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 const MAX_TABS: usize = 9;
+const ENABLED_KEY: &str = "desktopTabsEnabled";
+
+pub(super) fn preference() -> bool {
+    cfg!(test)
+        || crate::storage::get(ENABLED_KEY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+}
 
 #[derive(Default)]
 pub(crate) struct ChannelTabsState {
@@ -89,6 +97,48 @@ impl ChannelTabsState {
         }
         state.dirty = false;
         state
+    }
+
+    /// While hidden the window owns a single navigation history. Keep a copy
+    /// for the selected tab, just as we already do for pinned tabs.
+    fn pause(&mut self, live: &History) {
+        if let Some(index) = self.index(self.active) {
+            self.tabs[index].history = live.clone();
+        }
+    }
+
+    /// Never overwrite a tab just because the user visited a different
+    /// channel with the bar hidden. At capacity restore the selected tab.
+    fn resume(&mut self, here: Route, live: &mut History) -> Option<Route> {
+        let index = self.index(self.active)?;
+        if self.tabs[index].route == here {
+            self.tabs[index].history = if self.tabs[index].pinned {
+                live.clone()
+            } else {
+                History::default()
+            };
+            return None;
+        }
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.route == here) {
+            self.active = tab.id;
+            tab.history = if tab.pinned {
+                live.clone()
+            } else {
+                History::default()
+            };
+            self.dirty = true;
+        } else if !self.full() {
+            self.active = self.push(here, false, History::default());
+        } else {
+            let tab = &mut self.tabs[index];
+            *live = if tab.pinned {
+                tab.history.clone()
+            } else {
+                std::mem::take(&mut tab.history)
+            };
+            return Some(tab.route);
+        }
+        None
     }
 
     fn snapshot(&self) -> Saved {
@@ -263,6 +313,7 @@ impl Root {
     pub(crate) fn desktop_tab_report(&self) -> String {
         let tabs = &self.channel_tabs;
         let state = serde_json::json!({
+            "enabled": self.desktop_tabs_enabled,
             "active": tabs.index(tabs.active),
             "here": self.route().path(),
             "tabs": tabs.tabs.iter().map(|t| (t.route.path(), t.pinned)).collect::<Vec<_>>(),
@@ -270,8 +321,36 @@ impl Root {
         state.to_string()
     }
 
+    pub(super) fn set_desktop_tabs_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.desktop_tabs_enabled == enabled {
+            return;
+        }
+        if !enabled {
+            self.sync_desktop_tabs();
+            self.channel_tabs.pause(&self.history);
+        }
+        self.desktop_tabs_enabled = enabled;
+        if !cfg!(test) && !crate::storage::settings_writes_blocked() {
+            crate::storage::set(ENABLED_KEY, serde_json::Value::Bool(enabled));
+        }
+        if enabled && self.native_tabs_enabled() {
+            if self.channel_tabs.account == self.stores.current_user.as_ref().map(|u| u.id) {
+                self.recheck_desktop_tabs(cx);
+                let here = self.route();
+                if let Some(route) = self.channel_tabs.resume(here, &mut self.history) {
+                    self.finish_desktop_tab(Some(route), cx);
+                }
+            }
+            self.sync_desktop_tabs();
+        }
+        // The title bar can be cached separately from the chat. ChannelTabs
+        // can also occupy either edge of the window, including in a call.
+        super::regions::invalidate_all(cx);
+        cx.notify();
+    }
+
     pub(super) fn native_tabs_enabled(&self) -> bool {
-        self.ready
+        self.desktop_tabs_enabled && self.ready
             // A start-cache snapshot can be missing a DM or a server. Do
             // not filter saved tabs against it before the complete READY.
             && !self.hydrated_from_cache
@@ -325,6 +404,12 @@ impl Root {
     // This runs before the cached title bar is placed, and before a tab
     // action so rapid key sequences work even between two paints.
     pub(super) fn sync_desktop_tabs(&mut self) {
+        if !self.desktop_tabs_enabled {
+            if self.channel_tabs.account != self.stores.current_user.as_ref().map(|user| user.id) {
+                self.channel_tabs = ChannelTabsState::default();
+            }
+            return;
+        }
         if !self.native_tabs_enabled() {
             if self.channel_tabs.account.is_some() {
                 self.channel_tabs = ChannelTabsState::default();
@@ -377,6 +462,9 @@ impl Root {
         background: bool,
         cx: &mut Context<Self>,
     ) {
+        if !self.native_tabs_enabled() {
+            return;
+        }
         self.sync_desktop_tabs();
         if !self.tab_route_available(route) {
             return;
@@ -428,6 +516,9 @@ impl Root {
     }
 
     fn switch_desktop_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.native_tabs_enabled() {
+            return;
+        }
         self.sync_desktop_tabs();
         if let Some(route) = self.channel_tabs.select(id, &mut self.history) {
             self.finish_desktop_tab(Some(route), cx);
@@ -435,6 +526,9 @@ impl Root {
     }
 
     pub(super) fn pin_desktop_tab(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        if !self.native_tabs_enabled() {
+            return;
+        }
         self.sync_desktop_tabs();
         self.channel_tabs
             .pin(id.unwrap_or(self.channel_tabs.active), &self.history);
@@ -447,6 +541,9 @@ impl Root {
         how: Close,
         cx: &mut Context<Self>,
     ) {
+        if !self.native_tabs_enabled() {
+            return;
+        }
         self.sync_desktop_tabs();
         let target = id.unwrap_or(self.channel_tabs.active);
         let selected = self.channel_tabs.close(target, how, &mut self.history);
@@ -949,7 +1046,10 @@ impl Root {
 impl Root {
     // No additional ticker for the common single-tab case or while hidden.
     pub(super) fn update_desktop_tab_clock(&mut self, cx: &mut Context<Self>) {
-        if self.channel_tabs.clock_pending || !super::motion::window_visible() {
+        if !self.desktop_tabs_enabled
+            || self.channel_tabs.clock_pending
+            || !super::motion::window_visible()
+        {
             return;
         }
         let Some(call) = self.call.as_ref().filter(|call| call.connected) else {
@@ -993,6 +1093,50 @@ mod tests {
 
     fn initial() -> ChannelTabsState {
         ChannelTabsState::restore(5, channel(11), None, |_| true)
+    }
+
+    #[test]
+    fn re_enabling_preserves_pins_and_reuses_a_channel_opened_while_hidden() {
+        let mut tabs = initial();
+        let mut history = History::default();
+        history.visit(channel(10), channel(11));
+        let pinned = tabs.active;
+        tabs.pin(pinned, &history);
+        let second = tabs.open(channel(21), &history).unwrap();
+        for _ in 0..6 {
+            tabs.pause(&history);
+            assert_eq!(tabs.resume(channel(11), &mut history), None);
+            assert_eq!(tabs.active, pinned);
+            assert_eq!(tabs.tabs.len(), 2);
+        }
+        tabs.pause(&history);
+        assert_eq!(tabs.resume(channel(21), &mut history), None);
+        assert_eq!(tabs.active, second);
+        assert_eq!(tabs.tabs.len(), 2);
+        assert!(tabs.tabs[0].pinned);
+        assert!(tabs.tabs[0].history.can_go_back());
+        tabs.pause(&history);
+        assert_eq!(tabs.resume(channel(31), &mut history), None);
+        assert_eq!(tabs.tabs.len(), 3);
+        assert_eq!(tabs.tabs[2].route, channel(31));
+        assert_eq!(tabs.tabs[0].route, channel(11));
+    }
+
+    #[test]
+    fn a_full_strip_never_evicts_a_tab_when_reattached() {
+        let mut tabs = initial();
+        let mut history = History::default();
+        for id in 12..20 {
+            tabs.open(channel(id), &history).unwrap();
+        }
+        assert!(tabs.full());
+        for tab in &mut tabs.tabs {
+            tab.pinned = true;
+        }
+        let before = tabs.snapshot();
+        tabs.pause(&history);
+        assert_eq!(tabs.resume(channel(39), &mut history), Some(channel(11)));
+        assert_eq!(tabs.snapshot().tabs, before.tabs);
     }
 
     #[test]
