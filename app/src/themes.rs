@@ -205,6 +205,7 @@ struct CompiledCache {
     base_theme: Theme,
     resolved: Arc<ResolvedTheme>,
     fills: PanelFills,
+    server_list: Option<dc_themes::layout::HorizontalServerList>,
     pending_fetches: Vec<PendingFetch>,
 }
 
@@ -762,6 +763,15 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
         base_theme,
         resolved: resolved.clone(),
         fills: PanelFills::compile(&resolved),
+        server_list: dc_themes::layout::HorizontalServerList::resolve(
+            &resolved.vars,
+            resolved
+                .diagnostics
+                .import_urls
+                .iter()
+                .chain(rt.config.online_urls.iter().filter(|_| rt.config.enabled))
+                .map(String::as_str),
+        ),
         pending_fetches: pending,
     });
     resolved
@@ -836,6 +846,17 @@ pub fn active_layout(base_theme: Theme) -> Option<ThemeLayout> {
     }
     let mut rt = lock_rt();
     ensure_compiled_locked(&mut rt, base_theme).layout
+}
+
+pub(crate) fn horizontal_server_list(
+    base_theme: Theme,
+) -> Option<dc_themes::layout::HorizontalServerList> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme);
+    rt.compiled.as_ref()?.server_list
 }
 
 fn panel_fill<T>(base_theme: Theme, get: impl FnOnce(&PanelFills) -> Option<T>) -> Option<T> {

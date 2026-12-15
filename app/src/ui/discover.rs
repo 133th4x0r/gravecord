@@ -330,22 +330,10 @@ impl Root {
     pub(super) fn discover_tile(&self, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.discover_active();
         let group = SharedString::from("discover-row");
-        div()
-            .relative()
-            .w(px(72.))
-            .h(px(40.))
-            .flex_none()
-            .flex()
-            .justify_center()
+        crate::ui::rail_folders::tile()
             .group(group.clone())
             .child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .top(px(if selected { 0. } else { 10. }))
-                    .w(px(4.))
-                    .h(px(if selected { 40. } else { 20. }))
-                    .rounded_r(px(4.))
+                super::rail_folders::marker(if selected { 40. } else { 20. })
                     .bg(color("--text-strong"))
                     .when(!selected, |this| {
                         this.opacity(0.)

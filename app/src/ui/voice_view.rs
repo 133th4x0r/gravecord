@@ -1893,7 +1893,10 @@ impl Root {
         if self.vv.fullscreen || self.vv.popout_render {
             (0., 0.)
         } else {
-            (self.combined_sidebar_width(), 32.)
+            (
+                self.combined_sidebar_width(),
+                32. + super::rail_inset(false),
+            )
         }
     }
 

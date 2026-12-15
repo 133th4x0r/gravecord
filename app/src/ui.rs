@@ -712,6 +712,24 @@ pub(crate) fn theme_layout() -> Option<dc_themes::ThemeLayout> {
     crate::themes::active_layout(theme())
 }
 
+/// Theme geometry is independent of whether the optional floating panel styles are active.
+fn horizontal_rail() -> Option<dc_themes::layout::HorizontalServerList> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    crate::themes::horizontal_server_list(theme())
+}
+
+/// Space occupied by a horizontal rail in the row above or below the sidebar.
+fn rail_inset(bottom: bool) -> f32 {
+    if plugin_hooks::collapsible_ui::guild_bar_collapsed()
+        || horizontal_rail().is_none_or(|rail| rail.bottom != bottom)
+    {
+        return 0.;
+    }
+    72. + theme_layout().map_or(0., |layout| layout.gap)
+}
+
 /// CSS themes can give mentions and replies their own two-stop fade.
 fn message_background(token: &str) -> gpui::Background {
     if theme_layout().is_some() {
@@ -2761,27 +2779,31 @@ impl Root {
         }
     }
 
-    pub(crate) fn combined_sidebar_width(&self) -> f32 {
+    fn sidebar_resize_width(&self) -> f32 {
         self.sidebar_width_combined
             .clamp(264., Self::sidebar_width_cap(self.viewport.0))
     }
 
     pub(crate) fn sidebar_width(&self) -> f32 {
-        self.combined_sidebar_width() - 72.
+        self.sidebar_resize_width() - 72.
     }
 
     pub(crate) fn sidebar_row_width(&self) -> f32 {
         self.sidebar_width() - 17.
     }
 
-    /// Navigation actually drawn alongside the page. The persisted resize
-    /// value covers the normal rail and channels, never a folder flyout.
-    fn navigation_width(&self) -> f32 {
-        let rail_w = if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
+    fn side_rail_width() -> f32 {
+        if plugin_hooks::collapsible_ui::guild_bar_collapsed() || horizontal_rail().is_some() {
             0.
         } else {
             72. + Self::better_folders_width()
-        };
+        }
+    }
+
+    /// Navigation actually drawn alongside the page. The persisted resize
+    /// value covers the normal rail and channels, never a folder flyout.
+    pub(crate) fn combined_sidebar_width(&self) -> f32 {
+        let rail_w = Self::side_rail_width();
         let side_w = if plugin_hooks::collapsible_ui::channel_list_collapsed() {
             0.
         } else {
@@ -2791,11 +2813,11 @@ impl Root {
     }
 
     fn page_width_for(&self, window_width: f32) -> f32 {
-        (window_width - self.theme_layout_inset() - self.navigation_width()).max(0.)
+        (window_width - self.theme_layout_inset() - self.combined_sidebar_width()).max(0.)
     }
 
     pub(in crate::ui) fn user_panel_width(&self) -> f32 {
-        (self.navigation_width() - 16.).max(180.)
+        (self.combined_sidebar_width() - 16.).max(180.)
     }
 
     /// Width the gaps of a floating-panel theme take from the page: before the server list, after it and after the
@@ -2804,7 +2826,7 @@ impl Root {
         let Some(layout) = theme_layout() else {
             return 0.;
         };
-        let rail = !plugin_hooks::collapsible_ui::guild_bar_collapsed();
+        let rail = Self::side_rail_width() > 0.;
         let sidebar = !plugin_hooks::collapsible_ui::channel_list_collapsed();
         layout.gap * (2. + f32::from(u8::from(rail)) + f32::from(u8::from(sidebar)))
     }
@@ -2815,7 +2837,7 @@ impl Root {
     }
 
     fn chat_column_width(&self, include_dm_profile: bool, extra_right: f32) -> f32 {
-        let left_w = self.navigation_width();
+        let left_w = self.combined_sidebar_width();
         let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
         let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
         let search_w = if search_open { side_panel_width(419.) } else { 0. };
@@ -2873,7 +2895,7 @@ impl Root {
         if self.voice_view_open() || self.stage_view_open() {
             // Voice and Stage views take the full main column beside the left sidebar (and optional
             // SidebarChat): they never mount a guild member list, search panel, thread panel, or Mod View.
-            let left_w = self.navigation_width();
+            let left_w = self.combined_sidebar_width();
             let sidebar_chat_w = if plugin_hooks::sidebar_chat::active_sidebar_channel().is_some() {
                 crate::plugins::sidebar_chat::current_width()
             } else {
@@ -2899,7 +2921,13 @@ impl Root {
             8. + lines.len() as f32 * 16. + lines.len().saturating_sub(1) as f32 * 2.
         });
         let notice_h = self.notice_bar_height(cx);
-        (f32::from(window.viewport_size().height) - title_h - dev_h - notice_h).max(1.)
+        (f32::from(window.viewport_size().height)
+            - title_h
+            - dev_h
+            - notice_h
+            - rail_inset(false)
+            - rail_inset(true))
+        .max(1.)
     }
 
     fn sidebar_resize_move(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
@@ -2923,7 +2951,7 @@ impl Root {
             if !crate::storage::is_capture_run() {
                 crate::storage::set(
                     "resizable-sidebar-width-2",
-                    serde_json::Value::from(self.combined_sidebar_width() as f64),
+                    serde_json::Value::from(self.sidebar_resize_width() as f64),
                 );
             }
             cx.notify();
@@ -2932,11 +2960,7 @@ impl Root {
 
     fn sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dragging = self.sidebar_resizing.is_some();
-        let rail_w = if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
-            0.
-        } else {
-            72. + Self::better_folders_width()
-        };
+        let rail_w = Self::side_rail_width();
         let top_h = if plugin_hooks::collapsible_ui::title_bar_collapsed() {
             0.
         } else {
@@ -2955,8 +2979,8 @@ impl Root {
                     layout.gap * if rail_w > 0. { 2.5 } else { 1.5 }
                 })
                 - 4.))
-            .top(px(top_h))
-            .bottom(px(0.))
+            .top(px(top_h + rail_inset(false)))
+            .bottom(px(rail_inset(true)))
             .w(px(8.))
             .cursor(gpui::CursorStyle::ResizeLeftRight)
             .flex()
@@ -2976,7 +3000,7 @@ impl Root {
                         }
                     } else {
                         this.sidebar_resizing =
-                            Some((f32::from(event.position.x), this.combined_sidebar_width()));
+                            Some((f32::from(event.position.x), this.sidebar_resize_width()));
                     }
                     cx.notify();
                 }),
@@ -9826,13 +9850,7 @@ impl Root {
                     .child(acronym)
             }
         };
-        div()
-            .relative()
-            .w(px(72.))
-            .h(px(40.))
-            .flex_none()
-            .flex()
-            .justify_center()
+        crate::ui::rail_folders::tile()
             // `item__o8_Xq`: one pill that moves between hidden, the 8px unread dot, 20px hovered and 40px selected.
             .child(motion::rail::pill(&row_key, selected, counts.unread))
             .child(motion::hover_probe(motion::rail::hover_key(&row_key)))
@@ -9867,17 +9885,56 @@ impl Root {
                 .justify_center()
                 .child(icon(name, size, "--text-default"))
         };
+        let bar = horizontal_rail();
+        let scroller = div()
+            .parity("rail")
+            .id("guild-rail-scroll")
+            .track_scroll(&self.rail_scroll);
+        let (horizontal, list) = if let Some(settings) = bar {
+            use dc_themes::layout::RailAlignment;
+            // A content-sized row keeps its start reachable even when a
+            // centered, right-aligned or reversed set of servers overflows.
+            let row = div()
+                .id("horizontal-guilds")
+                .flex_none()
+                .min_w(gpui::relative(1.))
+                .h_full()
+                .when(settings.reversed, |row| {
+                    row.flex_row_reverse().pr(px(settings.padding))
+                })
+                .when(!settings.reversed, |row| {
+                    row.flex_row().pl(px(settings.padding))
+                })
+                .when(settings.alignment == RailAlignment::Center, |row| {
+                    row.justify_center()
+                })
+                .when(settings.alignment == RailAlignment::End, |row| {
+                    row.justify_end()
+                });
+            (
+                Some(
+                    scroller
+                        .overflow_x_scroll()
+                        .flex()
+                        .flex_none()
+                        .h(px(72.))
+                        .w_full(),
+                ),
+                row,
+            )
+        } else {
+            (
+                None,
+                scroller
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w(px(72.))
+                    .flex_col(),
+            )
+        };
         let list =
-            div()
-                .parity("rail")
-                .id("guild-rail-scroll")
-                .track_scroll(&self.rail_scroll)
-                .overflow_y_scroll()
-                .flex_1()
-                .min_h(px(0.))
-                .w(px(72.))
-                .flex()
-                .flex_col()
+            list.flex()
                 .items_center()
                 .gap(px(8.))
                 .child(self.home_tile(cx))
@@ -9898,8 +9955,8 @@ impl Root {
                     div()
                         .relative()
                         .flex_none()
-                        .w(px(32.))
-                        .h(px(1.))
+                        .when(bar.is_some(), |line| line.w(px(1.)).h(px(32.)))
+                        .when(bar.is_none(), |line| line.w(px(32.)).h(px(1.)))
                         .bg(color("--background-mod-subtle"))
                         .child(self.rail_entries_probe()),
                 )
@@ -9938,7 +9995,15 @@ impl Root {
                 .children(self.hidden_servers_rail_button(cx))
                 // `scroller_5dqHTG` carries `padding-bottom: 24px` (8px flex gap + 16px spacer) so the
                 // Discover button clears the floating `user_panel` by 8px when scrolled to the bottom.
-                .child(div().flex_none().h(px(16.)));
+                .child(
+                    div()
+                        .flex_none()
+                        .when(bar.is_some(), |space| space.w(px(16.)))
+                        .when(bar.is_none(), |space| space.h(px(16.))),
+                );
+        if let Some(view) = horizontal {
+            return view.child(list).into_any_element();
+        }
         // wrapper_5dqHTG reserves the observed panel border-box height + 8px - 16px.
         let reserved = (self.user_panel_height.unwrap_or(px(58.)) - px(8.)).max(px(0.));
         div()
@@ -9949,6 +10014,7 @@ impl Root {
             .flex_col()
             .child(list)
             .child(div().flex_none().h(reserved))
+            .into_any_element()
     }
 
     /// What the row's icon is chosen from (`ChannelItemIcon`, 166444).
@@ -12168,7 +12234,7 @@ impl Root {
             // The channel list runs behind this box: presses here must not reach its rows.
             .occlude()
             .left(px(8.))
-            .bottom(px(8.))
+            .bottom(px(8. + rail_inset(true)))
             // Not in the pinned client: BetterFolders' column widens it (`plugin_hooks/better_folders.rs`).
             .w(px(self.user_panel_width()))
             .rounded(px(8.))
@@ -12178,11 +12244,7 @@ impl Root {
             // A floating-panel theme: a gap from the window's edges, under the server list and the channel list (the
             // channel list only when the server list runs the full height), the theme's corners and border.
             .when_some(theme_layout(), |panel, layout| {
-                let rail_w = if plugin_hooks::collapsible_ui::guild_bar_collapsed() {
-                    0.
-                } else {
-                    72. + Self::better_folders_width()
-                };
+                let rail_w = Self::side_rail_width();
                 let side_w = if plugin_hooks::collapsible_ui::channel_list_collapsed() {
                     0.
                 } else {
@@ -12197,7 +12259,7 @@ impl Root {
                 };
                 theme_interactions::border(panel, layout.shell)
                     .left(px(left))
-                    .bottom(px(layout.gap))
+                    .bottom(px(layout.gap + rail_inset(true)))
                     .w(px(width))
                     .rounded(px(layout.radius))
                     .border(px(layout.border_width))
@@ -19425,7 +19487,7 @@ impl Render for Root {
         } else {
             0.
         };
-        let left_w = self.navigation_width();
+        let left_w = self.combined_sidebar_width();
         let forum_split = self.forum_post_layout(self.viewport.0);
         let chat_width = if let Some(split) = forum_split {
             split.panel - 1. // inside the left border
@@ -20854,7 +20916,17 @@ impl Render for Root {
                                     .into_any_element()
                             };
                             (
-                                column("panel-frame-rail", rail, if layout.rail_full_height { 0. } else { above_panel }),
+                                if let Some(bar) = horizontal_rail() {
+                                    theme_panel("panel-frame-rail", layout, rail)
+                                        .flex_none()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .when(bar.bottom, |p| p.mt(px(layout.gap)))
+                                        .when(!bar.bottom, |p| p.mb(px(layout.gap)))
+                                        .into_any_element()
+                                } else {
+                                    column("panel-frame-rail", rail, if layout.rail_full_height { 0. } else { above_panel })
+                                },
                                 column("panel-frame-channels", sidebar, above_panel),
                             )
                         }
@@ -22318,10 +22390,13 @@ impl Root {
 
     /// Capture only: scroll the guild rail to its maximum bottom offset.
     pub(crate) fn script_rail_scroll_bottom(&mut self, cx: &mut Context<Self>) -> String {
-        let max_y = self.rail_scroll.max_offset().y;
-        self.rail_scroll.set_offset(gpui::point(px(0.), -max_y));
+        let max = self.rail_scroll.max_offset();
+        self.rail_scroll.set_offset(gpui::point(-max.x, -max.y));
         cx.notify();
-        format!("rail scrolled to bottom (max_y={:?})", max_y)
+        format!(
+            "rail scrolled to end (max_x={:?}, max_y={:?})",
+            max.x, max.y
+        )
     }
 
     /// Capture only: open/close Composer Gift Button coachmarks (module 307069).
