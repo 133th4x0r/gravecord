@@ -12,9 +12,12 @@ use std::time::Duration;
 
 /// The largest end piece fetched apart: a `moov` box past this waits for the front to reach it.
 pub(crate) const MAX_TAIL: usize = 16 * 1024 * 1024;
-/// How far before the index the end piece starts: the sound's demuxer reads up to this much of the media data's end
-/// while it skips the media data on its way to the index.
-const TAIL_LEAD: usize = 2 * dc_voice::sound::STREAM_READ_AHEAD;
+/// Symphonia's MediaSourceStream::ignore_bytes seeks over a large
+/// mdat except for one ring buffer, which it fills for possible rewinds.
+/// Two buffers is the threshold for seeking, not how much it reads.
+/// For a shorter mdat the front reaches the start of this tail within
+/// one buffer of media. Nothing in this path fabricates sample bytes.
+const TAIL_LEAD: usize = dc_voice::sound::STREAM_READ_AHEAD;
 /// How long a fetch may wait for its answer or for the next piece of the body before it fails.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a waiting reader looks at its cancel flag.
@@ -1175,6 +1178,12 @@ mod tests {
         let (more, tail) = source.front_piece(&bytes[..64]);
         assert!(more);
         let (start, to) = tail.expect("the index is asked for apart");
+        let media_end = top_boxes(&bytes, 0, Some(bytes.len()))
+            .iter()
+            .find(|atom| &atom.kind == b"moov")
+            .unwrap()
+            .offset;
+        assert_eq!(media_end - start, dc_voice::sound::STREAM_READ_AHEAD);
         let mut tail_head = ranged_head(bytes.len());
         tail_head.start = start as u64;
         assert!(source.tail_head(&tail_head, start));
