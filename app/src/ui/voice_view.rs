@@ -1736,6 +1736,33 @@ impl Root {
         self.vv
             .controls_bottom
             .set((72. - (height - main_height) / 2.).max(0.));
+        // With the strip away in Full Screen nothing else shows the cameras: they float over the focused tile, ours last.
+        let mut cameras: Vec<&Participant> = if self.vv.fullscreen && !strip_shown {
+            others
+                .iter()
+                .copied()
+                .filter(|person| video_tiles::shows_video(&person.tile))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let me = self.stores.current_user.as_ref().map(|user| user.id);
+        cameras.sort_by_key(|person| Some(person.tile.user) == me);
+        let cameras = (!cameras.is_empty()).then(|| {
+            let view = (width, height);
+            let layout = super::call_cameras::Layout::new(cameras.len(), view);
+            let small = GridLayout {
+                tile_width: layout.tile.0,
+                tile_height: layout.tile.1,
+                ..big
+            };
+            // With more than fit, ours stays.
+            let tiles = cameras[cameras.len() - layout.shown..]
+                .iter()
+                .map(|person| self.tile(person, small, cx))
+                .collect();
+            self.call_cameras_layer(tiles, layout, view, cx)
+        });
         let strip: Vec<AnyElement> = if strip_shown {
             others
                 .into_iter()
@@ -1759,6 +1786,7 @@ impl Root {
                     .justify_center()
                     .child(self.tile(&people[index], big, cx)),
             )
+            .children(cameras)
             .when(!strip.is_empty(), |this| {
                 this.child(
                     div()
@@ -3125,6 +3153,15 @@ impl Root {
         layout: GridLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The tile's own corners crop nothing: a camera's picture is rounded itself, unless it is the large one.
+        let radius = match media {
+            TileMedia::Video((user, dc_voice::VideoSource::Camera))
+                if self.vv.focus.tile != Some((user, TileKind::User)) =>
+            {
+                px(8.)
+            }
+            _ => px(0.),
+        };
         match media {
             TileMedia::None => div().into_any_element(),
             TileMedia::Avatar => {
@@ -3215,10 +3252,11 @@ impl Root {
             TileMedia::Video(key) if self.video.nv12.contains_key(&key) => {
                 let frame = self.video.nv12[&key].1.clone();
                 self.video_nv12_drawn(key);
-                let view = Self::video_nv12_view(frame);
+                let view = Self::video_nv12_view_rounded(frame, radius);
                 div()
                     .absolute()
                     .inset_0()
+                    .rounded(radius)
                     .bg(rgba(0x000000ff))
                     .child(self.video_tile_probe(key))
                     .child(if key.1 == dc_voice::VideoSource::Camera {
@@ -3259,6 +3297,7 @@ impl Root {
                 Some(image) => div()
                     .absolute()
                     .inset_0()
+                    .rounded(radius)
                     .bg(rgba(0x000000ff))
                     .child(self.video_tile_probe(key))
                     .child(
@@ -3274,6 +3313,7 @@ impl Root {
                             );
                             img(image.clone())
                                 .size_full()
+                                .rounded(radius)
                                 .object_fit(gpui::ObjectFit::Contain)
                         } else {
                             // `--custom-zoom-scale` and the pan: the picture grows about the tile's centre and
