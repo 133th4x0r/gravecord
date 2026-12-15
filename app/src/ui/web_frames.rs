@@ -456,6 +456,9 @@ fn reconcile_slots(
     if *cached_channel != current_channel {
         *cached_channel = current_channel;
         closed.extend(frames.drain().map(|(anchor, _)| anchor));
+        // These placements were painted in the channel we just left.
+        // The new channel's sweep will request any players it needs.
+        return closed;
     }
     *tick = tick.wrapping_add(1);
     let now = *tick;
@@ -1263,7 +1266,7 @@ mod tests {
     #[test]
     fn same_channel_scroll_keeps_frames_alive_and_channel_switch_clears_them() {
         let mut frames = HashMap::new();
-        let mut cached_channel = None;
+        let mut cached_channel = Some(100);
         let mut tick = 0;
 
         let mut built = HashMap::new();
@@ -1295,17 +1298,27 @@ mod tests {
             assert!(frames.contains_key("webframe:m1:0"));
         }
 
-        // Switching to another DM/channel clears all frames from the previous channel immediately.
+        // The old player is visible in the last paint when the channel changes.
+        // It must be closed without creating another host for its stale bounds.
         let evicted = reconcile_slots(
             &mut frames,
             &mut cached_channel,
             Some(200),
             &mut tick,
-            &empty,
+            &built,
         );
         assert_eq!(evicted, vec!["webframe:m1:0".to_owned()]);
         assert!(frames.is_empty());
         assert_eq!(cached_channel, Some(200));
+        let evicted = reconcile_slots(
+            &mut frames,
+            &mut cached_channel,
+            Some(200),
+            &mut tick,
+            &built,
+        );
+        assert!(evicted.is_empty());
+        assert!(frames.contains_key("webframe:m1:0"));
     }
 
     #[test]
