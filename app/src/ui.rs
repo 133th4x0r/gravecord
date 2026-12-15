@@ -10048,6 +10048,7 @@ impl Root {
         let vocal = matches!(channel.kind, ChannelKind::Voice | ChannelKind::Other(13));
         channel_icon::Facts {
             kind: channel.kind,
+            linked_lobby: channel.linked_lobby_application_id.is_some(),
             rules,
             nsfw: channel.nsfw,
             private: guild.is_some_and(|guild| permissions::is_private(guild, channel)),
@@ -12303,12 +12304,6 @@ impl Root {
             .child(row)
     }
 
-    /// Module 565265 after a server channel's title (`hl` of module 289287 with the `dot` divider): the header's dot
-    /// (`dot_ybUK7Z`: 4px, `--background-mod-strong`, 4px each side), then the topic (`topic_pVbL3l`: 8px from it,
-    /// 14/18 medium, `--text-muted`, one line cut with an ellipsis). A right press opens module 834881 with Copy Topic.
-    /// A topic with markup goes through the markdown text (`parseTruncatedTopic` of module 46054).
-    /// A click opens Channel Topic (module 181094, `handleOpenTopic`), unless it was on a link, a mention or an emoji
-    /// of the topic. Renders the linked lobby badge when `linked_lobby_application_id` is set.
     /// Modules 96787 / 885902 / 278296: `• Discoverable` header indicator with rich bottom tooltip.
     fn header_discoverable(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.in_favorites() {
@@ -12355,6 +12350,12 @@ impl Root {
         )
     }
 
+    /// Module 565265 after a server channel's title (`hl` of module 289287 with the `dot` divider): the header's dot
+    /// (`dot_ybUK7Z`: 4px, `--background-mod-strong`, 4px each side), then the topic (`topic_pVbL3l`: 8px from it,
+    /// 14/18 medium, `--text-muted`, one line cut with an ellipsis). A right press opens module 834881 with Copy Topic.
+    /// A topic with markup goes through the markdown text (`parseTruncatedTopic` of module 46054).
+    /// A click opens Channel Topic (module 181094, `handleOpenTopic`), unless it was on a link, a mention or an emoji
+    /// of the topic. Renders the linked lobby badge when `linked_lobby_application_id` is set.
     fn header_topic(&self, leading_bar: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.guild?;
         // `showTopic: !h && !u` of module 289287: no topic beside the Favorites breadcrumb.
@@ -12363,87 +12364,97 @@ impl Root {
         }
         let channel = self.current_channel()?;
         let lobby_app = channel.linked_lobby_application_id;
-        let topic = channel.topic.as_deref().filter(|topic| !topic.is_empty());
-        if lobby_app.is_none() && topic.is_none() {
-            return None;
-        }
+        // Module 565265 shows an explicit topic first and supplies the
+        // sync notice only when a linked text channel has no topic.
+        let topic = channel
+            .topic
+            .as_deref()
+            .filter(|topic| !topic.is_empty())
+            .or_else(|| lobby_app.map(|_| dc_intl::t("XJVlf/")))?;
         let id = channel.id;
-        let lobby_el = lobby_app.map(|app_id| {
-            let app_name = self
-                .fetched
-                .get(&format!("coded-app:{app_id}"))
-                .and_then(|v| v["name"].as_str())
-                .filter(|s| !s.is_empty())
-                .map(|name| dc_intl::t!("xdHk1z", applicationName = name))
-                .unwrap_or_else(|| "Linked to Lobby".to_owned());
-            div()
+        let lobby_el = lobby_app.and_then(|app_id| {
+            let app_name = self.linked_lobby_application_name(app_id)?;
+            let game = div()
                 .id(SharedString::from(format!("header-linked-lobby-{id}")))
                 .ml(px(8.))
-                .flex_none()
+                .mr(px(4.))
+                .max_w(px(180.))
+                .min_w(px(0.))
                 .flex()
                 .items_center()
                 .gap(px(5.))
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .font_weight(FontWeight(500.))
-                .text_color(color("--text-muted"))
-                .cursor_pointer()
-                .hover(|s| s.text_color(color("--text-strong")))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_game_profile(app_id.to_string(), cx);
-                }))
-                .child(icon("system_game_controller", 14., "--text-muted"))
-                .child(app_name)
-        });
-        let topic_el = topic.map(|topic| {
-            div()
-                .id("header-topic")
-                .ml(px(8.))
-                .min_w(px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
                 .text_size(px(14.))
                 .line_height(px(18.))
                 .font_weight(FontWeight(500.))
-                .text_color(color("--text-muted"))
-                // After the press has reached the topic's own text (its link handler marks the press).
-                .on_mouse_down(MouseButton::Left, |_, _, _| {
-                    spoiler_gate::take_topic_piece_press();
-                })
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    cx.defer_in(window, move |this, _, cx| {
-                        if !spoiler_gate::take_topic_piece_press() {
-                            this.open_channel_topic(id, cx);
-                        }
-                    });
+                .text_color(color("--text-strong"))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_game_profile(app_id.to_string(), cx);
                 }))
-                .on_mouse_up(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-                        this.context.title_menu = Some(true);
-                        this.open_context_menu(
-                            context_menu::Target::Channel(id),
-                            event.position,
-                            cx,
-                        );
-                        cx.stop_propagation();
-                    }),
+                .children(
+                    self.images
+                        .get(&format!("app-icon:{app_id}"))
+                        .cloned()
+                        .map(|picture| img(picture).flex_none().size(px(14.)).rounded(px(3.))),
                 )
-                .map(|this| {
-                    if spoiler_gate::has_markup(topic) {
-                        this.child(self.topic_text(
-                            topic,
-                            color("--text-muted").into(),
-                            (14., 500., 18.),
-                            1,
-                            cx,
-                        ))
-                    } else {
-                        this.child(topic.replace(['\n', '\r'], " "))
-                    }
-                })
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(app_name),
+                );
+            Some(self.with_tip(
+                format!("linked-lobby-application-{id}"),
+                tooltip::Tip::text(dc_intl::t("XJVlf/"), tooltip::Side::Bottom),
+                game,
+                cx,
+            ))
         });
+        let topic_el = div()
+            .id("header-topic")
+            .ml(px(8.))
+            .min_w(px(0.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(14.))
+            .line_height(px(18.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--text-muted"))
+            // After the press has reached the topic's own text (its link handler marks the press).
+            .on_mouse_down(MouseButton::Left, |_, _, _| {
+                spoiler_gate::take_topic_piece_press();
+            })
+            .on_click(cx.listener(move |_, _, window, cx| {
+                cx.defer_in(window, move |this, _, cx| {
+                    if !spoiler_gate::take_topic_piece_press() {
+                        this.open_channel_topic(id, cx);
+                    }
+                });
+            }))
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                    this.context.title_menu = Some(true);
+                    this.open_context_menu(context_menu::Target::Channel(id), event.position, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .map(|this| {
+                if spoiler_gate::has_markup(topic) {
+                    this.child(self.topic_text(
+                        topic,
+                        color("--text-muted").into(),
+                        (14., 500., 18.),
+                        1,
+                        cx,
+                    ))
+                } else {
+                    this.child(topic.replace(['\n', '\r'], " "))
+                }
+            });
         let divider = if leading_bar {
             div()
                 .flex_none()
@@ -12459,20 +12470,49 @@ impl Root {
                 .rounded_full()
                 .bg(color("--background-mod-strong"))
         };
+        let row = div()
+            .flex()
+            .items_center()
+            .min_w(px(0.))
+            .flex_1()
+            .overflow_hidden()
+            .child(divider);
+        let Some(game) = lobby_el else {
+            return Some(row.child(topic_el).into_any_element());
+        };
+        // The tooltip wrapper is normally non-shrinking. Give the game
+        // the first available space but never paint it over the controls.
         Some(
-            div()
-                .flex()
-                .items_center()
-                .min_w(px(0.))
-                .flex_1()
-                .child(divider)
-                .children(lobby_el)
-                .children(topic_el)
+            row.child(game.flex_initial().min_w(px(0.)).overflow_hidden())
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(4.))
+                                .mx(px(4.))
+                                .rounded_full()
+                                .bg(color("--background-mod-strong")),
+                        )
+                        .child(topic_el),
+                )
                 .into_any_element(),
         )
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.in_favorites()
+            && let Some(app) = self
+                .current_channel()
+                .and_then(|ch| ch.linked_lobby_application_id)
+        {
+            self.request_public_application(app);
+        }
         self.header_with(cx, false)
     }
 

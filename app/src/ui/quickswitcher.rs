@@ -2108,6 +2108,7 @@ impl Root {
                                     .is_some_and(|rid| rid == ch.id);
                                 let facts = channel_icon::Facts {
                                     kind: ch.kind,
+                                    linked_lobby: ch.linked_lobby_application_id.is_some(),
                                     rules,
                                     nsfw: ch.nsfw,
                                     private: guild.is_some_and(|g| permissions::is_private(g, ch)),

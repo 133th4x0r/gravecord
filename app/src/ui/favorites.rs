@@ -1595,6 +1595,7 @@ impl Root {
                     .unwrap_or_default();
                 let facts = channel_icon::Facts {
                     kind: channel.kind,
+                    linked_lobby: channel.linked_lobby_application_id.is_some(),
                     rules: false,
                     nsfw: channel.nsfw,
                     private: false,
@@ -1764,6 +1765,7 @@ impl Root {
         let selected = self.channel == Some(id);
         let facts = channel_icon::Facts {
             kind: channel.kind,
+            linked_lobby: channel.linked_lobby_application_id.is_some(),
             rules: false,
             nsfw: channel.nsfw,
             private: false,
