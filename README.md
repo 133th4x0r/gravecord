@@ -11,6 +11,7 @@ Note: These may become obsolete as upstream `main` is updated.
 - Fixed AutoMod alert cards not rendering
 - Fixed being able to type in read-only channels
 - Fixed avatars on the member list being blurred
+- Fixed role colors not always being shown
 
 ## Development
 
