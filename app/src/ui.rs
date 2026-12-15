@@ -9595,6 +9595,7 @@ impl Root {
         let left = layout.shell.title_position == TitlePosition::Left && !tabs;
         div()
             .parity("titlebar")
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .relative()
             .flex_none()
             .h(px(32.))
@@ -20856,6 +20857,7 @@ impl Render for Root {
                                 return this.child(
                                     div()
                                         .parity("titlebar")
+                                        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                                         .flex_none()
                                         .w_full()
                                         .h(px(height))

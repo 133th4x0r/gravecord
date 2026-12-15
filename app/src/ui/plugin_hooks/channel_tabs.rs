@@ -732,6 +732,7 @@ impl Root {
 
         let bar = div()
             .id("channel-tabs-container")
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .w_full()
             .bg(color("--background-base-lowest"))
             .border_b_1()
@@ -880,6 +881,7 @@ impl Root {
                                     .on_mouse_down(
                                         MouseButton::Middle,
                                         cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
                                             this.channel_tabs_close_tab(tid, cx);
                                         }),
                                     )
