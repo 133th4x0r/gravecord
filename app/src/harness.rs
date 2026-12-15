@@ -2529,6 +2529,10 @@ pub async fn run(
             ["spotify", "premium"] => {
                 root.update(cx, |root, cx| root.script_spotify_premium(cx));
             }
+            ["spotify", "party", mode] => {
+                let line = root.update(cx, |root, cx| root.script_spotify_party(mode, cx));
+                let _ = writeln!(output, "spotify party: {line}");
+            }
             ["spotify", "state"] => {
                 let state = root.read_with(cx, |root, _| root.script_spotify_state());
                 let _ = writeln!(output, "spotify: {state}");

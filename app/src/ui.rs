@@ -3304,6 +3304,7 @@ impl Root {
                         .remove(&RowKey::Message { id, head: false });
                 }
                 // Nothing on screen reads what this event changes: the stores take it without a redraw.
+                self.watch_spotify_arrivals(&name, &data);
                 let unseen = self.dispatch_unseen(&name, &data);
                 // A message of a server that is not open shows in that server's mark in the rail, if anywhere.
                 let elsewhere = self.message_elsewhere(&name, &data, plugins_acted);
