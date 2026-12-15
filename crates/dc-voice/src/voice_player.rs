@@ -793,13 +793,19 @@ impl Worker {
         let Some(clip) = &self.clip else {
             return 0.;
         };
+        // A seek into a growing clip can precede its samples. Clamping
+        // back to the downloaded prefix also moves a later pause there.
+        let available = clip.seconds();
+        if self.start > available && !clip.is_complete() {
+            return self.start;
+        }
         heard_seconds(
             self.stretch.position,
             self.pending(),
             self.sink.as_ref().map_or(0., Sink::unheard),
             self.speed,
             self.start,
-            clip.seconds(),
+            available,
         )
     }
 
@@ -1365,6 +1371,30 @@ mod tests {
         // Everything before the flush was taken (dropped), and only what played after it counts beyond that.
         let taken = shared.taken.load(Ordering::Acquire);
         assert!(taken > before && taken <= before + 1002, "{taken}");
+    }
+
+    #[test]
+    fn seek_past_the_downloaded_audio_keeps_its_target_through_pause() {
+        let (clip, writer) = Clip::growing(4 * RATE);
+        writer.push(&vec![0.; RATE]);
+        let mut worker = Worker::new(true, Arc::new(Mutex::new(Status::default())));
+        worker.apply(Command::Play {
+            key: "video".into(),
+            clip: Playback::Single(Arc::new(clip)),
+            from: 3.,
+            seq: 1,
+        });
+        worker.render();
+        assert!(worker.playing && !worker.ended);
+        assert_eq!(worker.rendered, 0);
+        assert_eq!(worker.heard_position(), 3.);
+        worker.apply(Command::Pause);
+        assert_eq!(worker.start, 3.);
+        writer.push(&vec![0.; 3 * RATE]);
+        writer.finish();
+        assert_eq!(worker.heard_position(), 3.);
+        worker.apply(Command::Seek(8.));
+        assert_eq!(worker.heard_position(), 4.);
     }
 
     #[test]

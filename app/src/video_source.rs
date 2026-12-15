@@ -138,7 +138,9 @@ pub(crate) enum Index {
     /// The file's head as a small file of its own: its `ftyp` box, an empty `mdat` box when the media data comes
     /// first, and its `moov` box. The file is `total` bytes; samples are read from the [`Source`] as they arrive.
     Moov { header: Vec<u8>, total: usize },
-    /// The whole file (a WebM, or an MP4 this reader cannot place).
+    /// Metadata before WebM's first cluster. Frames follow in file order.
+    Webm { header: Vec<u8>, total: usize },
+    /// The whole file, including containers that need a complete index.
     Whole(Arc<Vec<u8>>),
 }
 
@@ -229,6 +231,15 @@ impl State {
             // All of it is here: the track reads straight from the file.
             return whole();
         }
+        if let Some(total) = self.total
+            && let Some(end) = crate::video_container::webm_header_end(&self.front)
+        {
+            return Some(Ok(Index::Webm {
+                header: self.front[..end].to_vec(),
+                total,
+            }));
+        }
+
         match moov_place(&self.front, self.total) {
             MoovPlace::At { offset, len } => {
                 let total = self.total.unwrap_or(self.front.len());
@@ -423,6 +434,18 @@ impl Source {
             state
                 .index()
                 .map(|result| result.map_err(ReadError::Failed))
+        })
+    }
+
+    /// Inspect the contiguous prefix under the source lock. Like read(),
+    /// the callback only parses bytes. It must never acquire the player lock.
+    pub(crate) fn scan_front<T>(
+        &self,
+        cancel: &dyn Fn() -> bool,
+        mut inspect: impl FnMut(&[u8], bool) -> Option<T>,
+    ) -> Result<T, ReadError> {
+        self.wait_for(cancel, |state| {
+            inspect(&state.front, state.complete).map(Ok)
         })
     }
 
@@ -929,6 +952,42 @@ mod tests {
         );
         // A length past the announced file is not a box.
         assert!(top_boxes(&bytes, 0, Some(100)).len() == 1);
+    }
+
+    #[test]
+    fn webm_index_is_available_before_download_and_never_copies_the_body() {
+        let file = include_bytes!("../../tests/fixtures/vp9_clip.webm").as_slice();
+        let end = crate::video_container::webm_header_end(file).unwrap();
+        for ranges in [false, true] {
+            let source = Source::pending();
+            let head = dc_http::download::Head {
+                partial: ranges,
+                ..ranged_head(file.len())
+            };
+            assert!(source.front_head(&head, usize::MAX));
+            assert_eq!(source.front_piece(&file[..end]), (true, None));
+            assert!(matches!(source.index(&|| true), Err(ReadError::Cancelled)));
+            assert_eq!(source.front_piece(&file[end..file.len() - 1]), (true, None));
+            let Ok(Index::Webm { header, total }) = source.index(&|| true) else {
+                panic!("missing WebM header")
+            };
+            assert_eq!(header, &file[..end]);
+            assert_eq!(total, file.len());
+            assert!(source.whole().is_none());
+            // A cancelled seek can inspect playback state while a new packet is missing.
+            let read = source.scan_front(
+                &|| {
+                    assert!(source.state.try_lock().is_ok());
+                    true
+                },
+                |_, _| None::<()>,
+            );
+            assert_eq!(read, Err(ReadError::Cancelled));
+            assert_eq!(source.front_piece(&file[file.len() - 1..]), (true, None));
+            source.front_done(Ok(()));
+            assert!(matches!(source.index(&|| true), Ok(Index::Whole(_))));
+            assert_eq!(source.whole().unwrap().as_slice(), file);
+        }
     }
 
     #[test]
