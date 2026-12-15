@@ -246,6 +246,25 @@ pub async fn run(
             // Native channel navigation in a headless replay. Wait for the
             // new frame/focus before sending `native route release`.
             #[cfg(windows)]
+            ["native", "telex", delivery] => {
+                let result = window
+                    .update(cx, |_, window, _| {
+                        native::telex_replacement(window, delivery)
+                    })
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
+                let _ = writeln!(output, "native telex {delivery}: {result:?}");
+            }
+            #[cfg(windows)]
+            ["native", "telex-check"] => {
+                let mut valid = false;
+                with_composer(cx, window, &root, |editor, window, cx| {
+                    valid = editor.focus_handle(cx).is_focused(window)
+                        && editor.text() == "tiếng Việt Nam";
+                });
+                let _ = writeln!(output, "native telex result: {valid}");
+            }
+            #[cfg(windows)]
             ["native", "route", key] => {
                 let result = window
                     .update(cx, |_, window, _| native::route_shortcut(window, key))
