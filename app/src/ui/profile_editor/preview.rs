@@ -450,6 +450,9 @@ impl Root {
             .left(px(avatar_x))
             .top(px(avatar_y))
             .size(px(avatar_size))
+            // The banner is a sibling behind the top half of the avatar. Stopping a
+            // click on release is too late for its hover overlay and press handlers.
+            .block_mouse_except_scroll()
             .child(self.decorated_avatar_custom(
                 user,
                 crate::ui::member_avatars::AvatarOptions {
@@ -534,6 +537,7 @@ impl Root {
                     cx.notify();
                 }))
                 .when(menu_open, |el| {
+                    let el = el.child(self.anchor_probe("profile-editor-avatar-actions-trigger"));
                     // `B` of module 641318 in a `Popout` (module 265872: `position` right, `align` top, `spacing` 8):
                     // deferred so that the card's fields draw under it and cannot take its clicks.
                     el.child(
@@ -564,6 +568,29 @@ impl Root {
                                             .flex()
                                             .flex_col()
                                             .gap(px(2.))
+                                            .on_mouse_down_out(cx.listener(
+                                                |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                    // The trigger itself toggles on release.
+                                                    if this
+                                                        .tip_anchors
+                                                        .borrow()
+                                                        .get(
+                                                            "profile-editor-avatar-actions-trigger",
+                                                        )
+                                                        .is_some_and(|at| {
+                                                            at.contains(&event.position)
+                                                        })
+                                                    {
+                                                        return;
+                                                    }
+                                                    if let Some(open) = this.profile_editor.as_mut()
+                                                    {
+                                                        open.avatar_menu_open = false;
+                                                        cx.stop_propagation();
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ))
                                             .on_click(|_, _, cx| cx.stop_propagation())
                                             .child(
                                                 div()
