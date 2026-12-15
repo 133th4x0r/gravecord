@@ -12374,7 +12374,7 @@ impl Root {
             .or_else(|| lobby_app.map(|_| dc_intl::t("XJVlf/")))?;
         let id = channel.id;
         let lobby_el = lobby_app.and_then(|app_id| {
-            let app_name = self.linked_lobby_application_name(app_id)?;
+            let app_name = SharedString::from(self.linked_lobby_application_name(app_id)?);
             let game = div()
                 .id(SharedString::from(format!("header-linked-lobby-{id}")))
                 .ml(px(8.))
@@ -12404,11 +12404,14 @@ impl Root {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .child(app_name),
+                        .child(app_name.clone()),
                 );
             Some(self.with_tip(
                 format!("linked-lobby-application-{id}"),
-                tooltip::Tip::text(dc_intl::t("XJVlf/"), tooltip::Side::Bottom),
+                tooltip::Tip::body(
+                    tooltip::Body::Rich(app_name, dc_intl::t("XJVlf/").into()),
+                    tooltip::Side::Bottom,
+                ),
                 game,
                 cx,
             ))
