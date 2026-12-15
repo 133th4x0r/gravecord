@@ -1102,6 +1102,9 @@ mod switch_focus_tests {
         let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
         root.update_in(cx, |root, window, cx| {
             root.watch_server_shortcuts(window, cx);
+            // Each window owns its starting draft state. Other fixtures can
+            // write the same mock channel IDs to the in-process test store.
+            root.stores.drafts = dc_state::draft::DraftStore::initialize(None, None);
             root.stores.dispatch(
                 "READY",
                 &json!({
