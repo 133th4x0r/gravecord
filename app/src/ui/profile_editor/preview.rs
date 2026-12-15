@@ -1243,7 +1243,7 @@ impl Root {
         palette: &dm_profile::Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let tag = user.tag.clone();
+        let tag = user.tag.as_deref();
         let open = self.profile_editor.as_ref()?;
         let eligible = self.profile_editor_eligible_tags();
         let any_tag_server = !eligible.is_empty()
@@ -1255,7 +1255,7 @@ impl Root {
         if tag.is_none() && !any_tag_server {
             return None;
         }
-        let tag_guild_id = tag.as_ref().map(|tag| tag.guild_id);
+        let tag_guild_id = tag.map(|tag| tag.guild_id);
         let placeholder = tag.is_none();
         let editable = open.guild.is_none();
         let expanded = open.tag_select_open && editable;
@@ -1271,7 +1271,7 @@ impl Root {
                     .items_center()
                     .gap(px(2.))
                     .children(badge.map(|image| img(image).size(px(14.))))
-                    .child(tinted_text(tag.tag, 12., 16., 500., text_default))
+                    .child(tinted_text(tag.tag.clone(), 12., 16., 500., text_default))
             }
             None => div().italic().child(tinted_text(
                 dc_intl::t!("Pdd1nd"),

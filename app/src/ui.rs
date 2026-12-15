@@ -6661,7 +6661,7 @@ impl Root {
                     deco.static_url(),
                 );
             }
-            if let Some(url) = user.tag.as_ref().and_then(dc_state::ServerTag::badge_url) {
+            if let Some(url) = user.tag.as_deref().and_then(dc_state::ServerTag::badge_url) {
                 self.request_image(url.clone(), url);
             }
         }
@@ -6730,7 +6730,7 @@ impl Root {
                     deco.static_url(),
                 );
             }
-            if let Some(url) = user.tag.as_ref().and_then(dc_state::ServerTag::badge_url) {
+            if let Some(url) = user.tag.as_deref().and_then(dc_state::ServerTag::badge_url) {
                 self.request_image(url.clone(), url);
             }
         }
@@ -6765,7 +6765,7 @@ impl Root {
             }
             let (key, url) = self.guild_avatar_source(&user);
             self.request_image(key, url);
-            if let Some(url) = user.tag.as_ref().and_then(dc_state::ServerTag::badge_url) {
+            if let Some(url) = user.tag.as_deref().and_then(dc_state::ServerTag::badge_url) {
                 self.request_image(url.clone(), url);
             }
         }

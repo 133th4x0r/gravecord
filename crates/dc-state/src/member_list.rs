@@ -59,12 +59,13 @@ impl Row {
                 global_name: user["global_name"].as_str().map(str::to_owned),
                 avatar: user["avatar"].as_str().map(str::to_owned),
                 discriminator: user["discriminator"].as_str().unwrap_or("0").to_owned(),
-                tag: crate::ServerTag::from_value(&user["primary_guild"]),
+                tag: crate::ServerTag::from_value(&user["primary_guild"]).map(std::sync::Arc::new),
                 bot: user["bot"].as_bool().unwrap_or(false),
                 system: user["system"].as_bool().unwrap_or(false),
                 nameplate: crate::collectibles::Nameplate::from_value(
                     &user["collectibles"]["nameplate"],
-                ),
+                )
+                .map(std::sync::Arc::new),
                 avatar_decoration: crate::collectibles::AvatarDecoration::from_value(
                     &user["avatar_decoration_data"],
                 )

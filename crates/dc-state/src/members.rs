@@ -149,7 +149,7 @@ impl GuildMembers {
     }
 
     /// `get` for the store's own use: it does not count as asking.
-    fn find(&self, guild: Id, user: Id) -> Option<&Member> {
+    pub(super) fn find(&self, guild: Id, user: Id) -> Option<&Member> {
         let at = *self.index.get(&guild)?.get(&user)?;
         self.guilds.get(&guild)?.get(at)
     }
