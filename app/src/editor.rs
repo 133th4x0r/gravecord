@@ -2211,6 +2211,23 @@ impl Element for EditorElement {
     }
 }
 
+/// A soft wrap has two caret positions. For a spelling mark the first
+/// glyph belongs only to the next row, just as it does in a selection.
+fn squiggle_segments(
+    line: &Line,
+    range: Range<usize>,
+    height: Pixels,
+) -> impl Iterator<Item = (Pixels, Pixels, Pixels)> {
+    let shift = match line {
+        Line::Plain(_, shift) => *shift,
+        Line::Rich(_) => px(0.),
+    };
+    line.rects(range.start, range.end, height)
+        .into_iter()
+        .filter(|rect| rect.size.width > px(0.))
+        .map(move |rect| (rect.top() + shift, rect.left(), rect.right()))
+}
+
 /// The red wave under each misspelled range, row by row (a word that wraps gets a piece on each row). The wave sits one
 /// pixel under the baseline, as Blink places it; the baseline rounds like gpui's own line painting.
 fn paint_squiggles(
@@ -2238,35 +2255,12 @@ fn paint_squiggles(
         let (line, start) = &laid.lines[index];
         let (from, to) = (mark.start - start, mark.end - start);
         // (row top, x start, x end) pieces, joined while they stay on one row.
-        let mut pieces: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
         let (ascent, descent) = match line {
             Line::Plain(line, _) => {
-                let Some(word) = line.text.get(from..to) else {
-                    continue;
-                };
                 let layout = &line.unwrapped_layout;
-                for (at, c) in word.char_indices() {
-                    let first = from + at;
-                    let Some(position) = line.position_for_index(first, height) else {
-                        continue;
-                    };
-                    let width =
-                        layout.x_for_index(first + c.len_utf8()) - layout.x_for_index(first);
-                    match pieces.last_mut() {
-                        Some(piece) if piece.0 == position.y => piece.2 = position.x + width,
-                        _ => pieces.push((position.y, position.x, position.x + width)),
-                    }
-                }
                 (layout.ascent.round(), layout.descent.round())
             }
             Line::Rich(_) => {
-                for rect in line.rects(from, to, height) {
-                    pieces.push((
-                        rect.origin.y,
-                        rect.origin.x,
-                        rect.origin.x + rect.size.width,
-                    ));
-                }
                 let system = window.text_system();
                 let font = system.resolve_font(&style.font);
                 (
@@ -2276,7 +2270,7 @@ fn paint_squiggles(
             }
         };
         let padding_top = ((height - ascent - descent) / 2.).floor();
-        for (row, x0, x1) in pieces {
+        for (row, x0, x1) in squiggle_segments(line, from..to, height) {
             let top = origin.y + tops[index] + row + padding_top + ascent + px(1.);
             let mut path = PathBuilder::stroke(px(SQUIGGLE_THICKNESS));
             let mut x = origin.x + x0;
@@ -2591,6 +2585,53 @@ mod navigation_tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[gpui::test]
+    fn spelling_marks_follow_reflow_instead_of_the_caret_at_the_previous_row_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx.open_window(size(px(360.), px(300.)), |_, cx| Editor::new(style(), cx));
+        let text = "örnek çalışma yöntemi değişince sözcükler taşınıyor";
+        window
+            .update(cx, |editor, window, _| {
+                editor.set_text(text);
+                let height = px(22.);
+                let mut wraps = 0;
+                for width in [580., 145., 97., 210., 580.] {
+                    let lines = shape(editor, Some(px(width)), window);
+                    let [(line @ Line::Plain(wrapped, _), 0)] = lines.as_slice() else {
+                        panic!("expected a single plain paragraph");
+                    };
+                    let layout = &wrapped.unwrapped_layout;
+                    for (row, boundary) in wrapped.wrap_boundaries.iter().enumerate() {
+                        let start = layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+                        let ch = text[start..].chars().next().unwrap();
+                        if ch.is_whitespace() {
+                            continue;
+                        }
+                        let end = start + ch.len_utf8();
+                        let pieces: Vec<_> = squiggle_segments(line, start..end, height).collect();
+                        assert_eq!(pieces.len(), 1);
+                        assert_eq!(pieces[0].0, height * (row + 1) as f32);
+                        assert_eq!(pieces[0].1, px(0.));
+                        assert!(pieces[0].2 > px(0.));
+                        wraps += 1;
+                    }
+                    let full: Vec<_> = squiggle_segments(line, 0..text.len(), height).collect();
+                    assert_eq!(full.len(), wrapped.wrap_boundaries.len() + 1);
+                    assert!(
+                        full.iter()
+                            .all(|&(_, left, right)| left == px(0.) && right > left)
+                    );
+                    assert_eq!(
+                        squiggle_segments(line, text.len()..text.len(), height).count(),
+                        0
+                    );
+                }
+                assert!(wraps >= 3);
+            })
+            .unwrap();
     }
 
     #[gpui::test]
