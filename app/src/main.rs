@@ -53,6 +53,7 @@ mod spinner;
 mod spotify;
 mod start_trace;
 mod storage;
+mod stored_frame;
 mod system_events;
 mod text_buffer;
 mod themes;
