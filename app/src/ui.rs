@@ -19315,6 +19315,13 @@ impl Render for Root {
         self.rest_captcha_frame(window, cx);
         self.provider_player_frame(window, cx);
         self.web_frames_frame(window, cx);
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.tab == picker::Tab::Stickers)
+        {
+            self.sync_sticker_viewport();
+        }
         self.music_controls_sync();
         self.sidebar_chat_sync(cx);
         self.sync_voice_page(cx);
