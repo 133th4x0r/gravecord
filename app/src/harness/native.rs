@@ -135,6 +135,28 @@ fn replay_window(window: &gpui::Window) -> Result<windows::Win32::Foundation::HW
     Ok(hwnd)
 }
 
+/// Exercise the actual Windows click counter at two independent positions.
+/// Only the capture process's own window on the private replay desktop.
+#[cfg(windows)]
+pub(crate) fn replay_click(window: &gpui::Window, at: Point<Pixels>) -> Result<(), String> {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP},
+    };
+    let hwnd = replay_window(window)?;
+    let scale = window.scale_factor();
+    let x = (f32::from(at.x) * scale).round() as i32;
+    let y = (f32::from(at.y) * scale).round() as i32;
+    if x < 0 || y < 0 || x > i16::MAX as i32 || y > i16::MAX as i32 {
+        return Err("outside the test surface".into());
+    }
+    let pos = LPARAM((x | (y << 16)) as isize);
+    for (kind, flags) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+        unsafe { PostMessageW(Some(hwnd), kind, WPARAM(flags), pos) }.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Exercise both ways of delivering a composed Vietnamese syllable to
 /// our own replay window. No system input, hooks or clipboard access.
 #[cfg(windows)]

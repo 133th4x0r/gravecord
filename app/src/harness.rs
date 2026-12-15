@@ -243,8 +243,16 @@ pub async fn run(
                     let _ = writeln!(output, "pulse: {pulses}");
                 }
             }
-            // Native channel navigation in a headless replay. Wait for the
-            // new frame/focus before sending `native route release`.
+            #[cfg(windows)]
+            ["native", "click", x, y] => {
+                if let Some(position) = at(x, y) {
+                    let result = window
+                        .update(cx, |_, window, _| native::replay_click(window, position))
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                    let _ = writeln!(output, "native click {x} {y}: {result:?}");
+                }
+            }
             #[cfg(windows)]
             ["native", "telex", delivery] => {
                 let result = window
@@ -265,6 +273,8 @@ pub async fn run(
                 let _ = writeln!(output, "native telex result: {valid}");
             }
             #[cfg(windows)]
+            // Native channel navigation in a headless replay. Wait for the
+            // new frame/focus before sending `native route release`.
             ["native", "route", key] => {
                 let result = window
                     .update(cx, |_, window, _| native::route_shortcut(window, key))
