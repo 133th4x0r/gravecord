@@ -788,6 +788,8 @@ pub(crate) async fn run(
     let mut media_session_id: Option<String> = None;
     let mut ping_ms: Option<u64> = None;
     let mut loss_tracker = crate::outbound_loss::OutboundLossTracker::default();
+    let mut inbound_loss_at = Instant::now() + Duration::from_secs(1);
+    let mut inbound_loss = None;
     let mut last_audio_timestamp = 0u32;
     let mut last_sr_audio_packets = 0u64;
     let mut last_sr_video_packets = 0u64;
@@ -1564,8 +1566,16 @@ pub(crate) async fn run(
                         }
                     }
                 }
-                if let Some(percent) = loss_tracker.poll_emit(now, false) {
-                    emit(&events, Event::OutboundLoss { percent });
+                if let Some(update) = loss_tracker.poll_emit(now, false) {
+                    emit(&events, Event::OutboundLoss { percent: update.percent });
+                }
+                if now >= inbound_loss_at {
+                    inbound_loss_at = now + Duration::from_secs(1);
+                    let percent = receivers.sample_inbound_audio_loss(now);
+                    if inbound_loss != percent {
+                        inbound_loss = percent;
+                        emit(&events, Event::InboundAudioLoss { percent });
+                    }
                 }
                 if now >= tally_at {
                     let (numbered, unnumbered) = receivers.transport_counts();
@@ -1631,6 +1641,9 @@ pub(crate) async fn run(
                         known = tally[2],
                         decrypted = tally[3],
                         sent = tally[4],
+                        outbound_loss_pct = ?loss_tracker.current_percent(now),
+                        inbound_audio_loss_pct = ?inbound_loss,
+                        outbound_feedback = transport.as_ref().map_or(0, |t| t.sent.reports),
                         ready = dave.ready,
                         // Alone in a DAVE call nothing is keyed or sent until a peer joins: `waiting`, not stuck.
                         waiting = dave.waiting,
@@ -1977,8 +1990,8 @@ pub(crate) async fn run(
                                 }
                             }
                         }
-                        if saw_rr && let Some(percent) = loss_tracker.poll_emit(now, true) {
-                            emit(&events, Event::OutboundLoss { percent });
+                        if saw_rr && let Some(update) = loss_tracker.poll_emit(now, true) {
+                            emit(&events, Event::OutboundLoss { percent: update.percent });
                         }
                         // A viewer of our camera: keyframe requests, repairs and rate hints; and the transport-wide
                         // feedback of everything this connection sent.

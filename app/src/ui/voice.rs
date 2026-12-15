@@ -882,6 +882,11 @@ impl Root {
                     call.stats.set_loss(percent);
                 }
             }
+            dc_voice::Event::InboundAudioLoss { percent } => {
+                if let Some(call) = self.call.as_mut() {
+                    call.stats.set_inbound_loss(percent);
+                }
+            }
             dc_voice::Event::PrivacyCode(code) => {
                 if let Some(call) = self.call.as_mut() {
                     call.stats.set_privacy_code(code);
