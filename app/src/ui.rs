@@ -95,6 +95,7 @@ mod conjure_workspace;
 #[cfg(feature = "capture")]
 mod content_demo;
 mod context_menu;
+mod desktop_tabs;
 #[cfg(feature = "capture")]
 mod crawl_reset;
 mod create_channel;
@@ -2007,8 +2008,8 @@ pub struct Root {
     voice_hover: voice_badge::VoiceHover,
     /// The hover-opened popout the pointer can reach (modules 421773 and 502572).
     hover_popout: hover_popout::HoverPopout,
-    /// Module 687340 (`ChannelTabsStore`): open channel tabs (max 25, pin/unpin, active focus).
-    channel_tabs: context_menu::ChannelTabsState,
+    /// Native desktop navigation, scoped to the current account.
+    channel_tabs: desktop_tabs::ChannelTabsState,
     /// Module 698405 (`LurkerJoinPopout`): join-server CTA popout for lurked guilds.
     lurker_popout: Option<blocked::LurkerPopout>,
     /// Code blocks whose copy button was pressed (`code_copy`).
@@ -2720,7 +2721,7 @@ impl Root {
             header_popout: None,
             voice_hover: Default::default(),
             hover_popout: Default::default(),
-            channel_tabs: context_menu::ChannelTabsState::default(),
+            channel_tabs: desktop_tabs::ChannelTabsState::default(),
             lurker_popout: None,
             copied_code: HashSet::new(),
             bms_requested: HashSet::new(),
@@ -3314,6 +3315,22 @@ impl Root {
                     _ => {}
                 }
                 self.urgent_message_event(&name);
+                if matches!(
+                    name.as_str(),
+                    "CHANNEL_DELETE"
+                        | "THREAD_DELETE"
+                        | "CHANNEL_UPDATE"
+                        | "GUILD_ROLE_UPDATE"
+                        | "GUILD_ROLE_DELETE"
+                ) || (name == "GUILD_DELETE" && data["unavailable"].as_bool() != Some(true))
+                    || (name == "GUILD_MEMBER_UPDATE"
+                        && data["user"]["id"]
+                            .as_str()
+                            .and_then(|s| s.parse::<Id>().ok())
+                            == self.stores.me().map(|me| me.id))
+                {
+                    self.recheck_desktop_tabs(cx);
+                }
                 // PermissionVADStore's events (module 596339 `wf`): the check runs again while in a call.
                 if self.call.is_some()
                     && matches!(
@@ -9382,6 +9399,7 @@ impl Root {
     fn chat_title_gap(&self) -> Option<f32> {
         let layout = theme_layout()?;
         if !layout.shell.chat_header_bar
+            || self.channel_tabs.tabs.len() > 1
             || plugin_hooks::collapsible_ui::title_bar_collapsed()
             || !self.composer_reachable()
             || self.library_active()
@@ -9439,11 +9457,7 @@ impl Root {
             .into_any_element()
     }
 
-    fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        use dc_themes::layout::TitlePosition;
-        let layout = theme_layout().unwrap_or_default();
-        let left = layout.shell.title_position == TitlePosition::Left;
-        let subtle = layout.shell.subtle_title;
+    fn titlebar_label(&self, left: bool, subtle: bool, gap: f32) -> impl IntoElement {
         let title = match (self.current_guild(), self.channel) {
             _ if self.in_favorites() => dc_intl::tr("Favorites").to_owned(),
             // The title bar of /message-requests carries no title (golden message-requests/requests-empty), with a
@@ -9493,75 +9507,82 @@ impl Root {
             }
         });
         div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .when(left, |title| title.pl(px(gap)))
+            .when(!left, |title| title.justify_center())
+            .child(
+                // `title_LnjVAX`: `display: inline-flex; gap: 8px; max-width: 50vw`, the title in a
+                // `lineClamp: 1` text (`lineClamp1_MMUIw6`: one line, an ellipsis).
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(if left { 4. } else { 8. }))
+                    .min_w(px(0.))
+                    .max_w(gpui::relative(0.5))
+                    .children((!subtle).then(|| {
+                        if let Some(guild_icon) = guild_icon {
+                            guild_icon
+                        } else if in_dm {
+                            icon("title_direct_messages", 18., "--text-default").into_any_element()
+                        } else if self.discover_active() {
+                            icon("discover", 18., "--text-default").into_any_element()
+                        } else if self.nitro_open {
+                            icon("home_nitro", 16., "--text-default").into_any_element()
+                        } else if self.quests_active() {
+                            icon("home_quests", 18., "--text-default").into_any_element()
+                        } else if self.shop_active() {
+                            icon("home_shop", 18., "--text-default").into_any_element()
+                        } else if self.message_requests_active() || self.library_active() {
+                            div().into_any_element()
+                        } else {
+                            icon("home_friends", 16., "--text-default").into_any_element()
+                        }
+                    }))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(14.))
+                            .line_height(px(if subtle { 12.6 } else { 18. }))
+                            .font_weight(FontWeight(if subtle { 700. } else { 500. }))
+                            .text_color(color(if subtle {
+                                "--text-muted"
+                            } else {
+                                "--text-default"
+                            }))
+                            .child(title),
+                    ),
+            )
+    }
+
+    fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use dc_themes::layout::TitlePosition;
+        let layout = theme_layout().unwrap_or_default();
+        let hidden = layout.shell.title_position == TitlePosition::Hidden;
+        let tabs =
+            self.channel_tabs.tabs.len() > 1 || (!hidden && !self.channel_tabs.tabs.is_empty());
+        let left = layout.shell.title_position == TitlePosition::Left && !tabs;
+        div()
             .parity("titlebar")
             .relative()
             .flex_none()
             .h(px(32.))
             .w_full()
+            .flex()
+            .justify_end()
+            .items_center()
             .window_control_area(WindowControlArea::Drag)
             .when(!left, |bar| {
                 bar.child(self.history_button(true, cx))
                     .child(self.history_button(false, cx))
             })
-            .children(
-                (layout.shell.title_position != TitlePosition::Hidden).then(|| {
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .when(left, |title| title.pl(px(layout.gap)))
-                        .when(!left, |title| title.justify_center())
-                        .child(
-                            // `title_LnjVAX`: `display: inline-flex; gap: 8px; max-width: 50vw`, the title in a
-                            // `lineClamp: 1` text (`lineClamp1_MMUIw6`: one line, an ellipsis).
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(if left { 4. } else { 8. }))
-                                .min_w(px(0.))
-                                .max_w(gpui::relative(0.5))
-                                .children((!subtle).then(|| {
-                                    if let Some(guild_icon) = guild_icon {
-                                        guild_icon
-                                    } else if in_dm {
-                                        icon("title_direct_messages", 18., "--text-default")
-                                            .into_any_element()
-                                    } else if self.discover_active() {
-                                        icon("discover", 18., "--text-default").into_any_element()
-                                    } else if self.nitro_open {
-                                        icon("home_nitro", 16., "--text-default").into_any_element()
-                                    } else if self.quests_active() {
-                                        icon("home_quests", 18., "--text-default")
-                                            .into_any_element()
-                                    } else if self.shop_active() {
-                                        icon("home_shop", 18., "--text-default").into_any_element()
-                                    } else if self.message_requests_active()
-                                        || self.library_active()
-                                    {
-                                        div().into_any_element()
-                                    } else {
-                                        icon("home_friends", 16., "--text-default")
-                                            .into_any_element()
-                                    }
-                                }))
-                                .child(
-                                    div()
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .text_size(px(14.))
-                                        .line_height(px(if subtle { 12.6 } else { 18. }))
-                                        .font_weight(FontWeight(if subtle { 700. } else { 500. }))
-                                        .text_color(color(if subtle {
-                                            "--text-muted"
-                                        } else {
-                                            "--text-default"
-                                        }))
-                                        .child(title),
-                                ),
-                        )
-                }),
-            )
+            .when(!tabs && !hidden, |bar| {
+                bar.child(self.titlebar_label(left, layout.shell.subtle_title, layout.gap))
+            })
+            .when(tabs, |bar| bar.child(self.desktop_tab_strip(cx)))
             .child(self.titlebar_actions(false, cx))
     }
 
@@ -9570,7 +9591,6 @@ impl Root {
         div()
             .occlude()
             .flex_none()
-            .when(!embedded, |bar| bar.absolute().right(px(0.)).top(px(0.)))
             .flex()
             .items_center()
             // Only drawn when `2026-02-friends-list` gives `hasFriendList` (module 291445, read by
@@ -9765,7 +9785,17 @@ impl Root {
             .cursor_pointer()
             // Where Shift+F10 puts the server's menu (`keyboard/context_key.rs`).
             .child(self.anchor_probe(format!("stop-guild-{id}")))
-            .on_click(cx.listener(move |this, _, _, cx| this.go_guild(id, cx)));
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(Self::keep_input_for_background_tab),
+            )
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                let mods = event.modifiers();
+                if (mods.control || mods.platform) && this.background_tab(Some(id), None, cx) {
+                    return;
+                }
+                this.go_guild(id, cx);
+            }));
         let tile = self.group_stop(tile, "rail", keyboard::Nav::List, &row_key, selected, cx);
         let tile = match (live, image) {
             (Some(live), _) => tile.child(live),
@@ -10290,34 +10320,46 @@ impl Root {
                 .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                     this.hover_channel(Some(target), *inside, cx);
                 }))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if voice {
-                        // The clicked row keeps its action icons until a press lands elsewhere (`:focus-within`).
-                        this.vv.row_focus = true;
-                        // Not in the pinned client: VoiceChatDoubleClick joins on the second click
-                        // (`plugin_hooks/voice_chat_double_click.rs`).
-                        let connected = this
-                            .call
-                            .as_ref()
-                            .is_some_and(|call| call.channel == target);
-                        if !plugin_hooks::voice_chat_double_click(target, connected) {
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(Self::keep_input_for_background_tab),
+                )
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        let mods = event.modifiers();
+                        if (mods.control || mods.platform)
+                            && this.background_tab(this.guild, Some(target), cx)
+                        {
                             return;
                         }
-                        if let Some(guild) = this.guild {
-                            this.request_join_voice(guild, target, cx);
-                        }
-                    } else {
-                        let guild = this.guild;
-                        if let Some(guild) = guild {
-                            this.select(guild, Some(target));
-                            this.request_images();
-                            if this.composer_reachable() {
-                                this.focus_composer(window, cx);
+                        if voice {
+                            // The clicked row keeps its action icons until a press lands elsewhere (`:focus-within`).
+                            this.vv.row_focus = true;
+                            // Not in the pinned client: VoiceChatDoubleClick joins on the second click
+                            // (`plugin_hooks/voice_chat_double_click.rs`).
+                            let connected = this
+                                .call
+                                .as_ref()
+                                .is_some_and(|call| call.channel == target);
+                            if !plugin_hooks::voice_chat_double_click(target, connected) {
+                                return;
                             }
+                            if let Some(guild) = this.guild {
+                                this.request_join_voice(guild, target, cx);
+                            }
+                        } else {
+                            let guild = this.guild;
+                            if let Some(guild) = guild {
+                                this.select(guild, Some(target));
+                                this.request_images();
+                                if this.composer_reachable() {
+                                    this.focus_composer(window, cx);
+                                }
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
-                    }
-                }))
+                    }),
+                )
                 .group(group)
                 .h(px(if two_line {
                     48.
@@ -14287,6 +14329,15 @@ impl Root {
                         this.follow_link(&url, &label, cx);
                     }
                     if let Some(Some(channel)) = channels.get(piece).copied() {
+                        if (modifiers.control || modifiers.platform)
+                            && let channel_mention::Look::Pill {
+                                open: Some((guild, channel)),
+                                ..
+                            } = this.channel_mention_look(channel)
+                            && this.background_tab((guild != 0).then_some(guild), Some(channel), cx)
+                        {
+                            return;
+                        }
                         this.open_channel_mention(channel, cx);
                     }
                     if let Some(Some((name, id))) = commands.get(piece).cloned() {
@@ -19310,6 +19361,8 @@ impl Render for Root {
             )),
             window,
         );
+        self.sync_desktop_tabs();
+        self.update_desktop_tab_clock(cx);
         self.onboarding_note_focus(window, cx);
         self.activity_host_frame(window, cx);
         self.rest_captcha_frame(window, cx);

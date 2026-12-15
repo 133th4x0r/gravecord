@@ -3420,6 +3420,10 @@ pub async fn run(
                     root.update(cx, |root, cx| root.script_keyboard_explainer(command, cx));
                 let _ = writeln!(output, "keyboard-explainer: {report}");
             }
+            ["desktop-tabs", label] => {
+                let state = root.read_with(cx, |root, _| root.desktop_tab_report());
+                let _ = writeln!(output, "desktop-tabs {label}: {state}");
+            }
             // Which element has focus, by name and kind, for asserting keyboard focus in the run log.
             ["focus", label @ ..] => {
                 let report = window

@@ -27,7 +27,7 @@ use gpui::{
 use std::sync::Arc;
 
 /// What the Discover page shows (the router's `/discovery/servers`, `/discovery/applications` and an application's page).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Place {
     Servers,
     Apps,

@@ -1366,6 +1366,9 @@ impl Root {
         if self.channel_tabs_key(keystroke, facts.layers || facts.modal, cx) {
             return true;
         }
+        if !facts.layers && !facts.modal && self.desktop_tab_shortcut(keystroke, cx) {
+            return true;
+        }
         if self.quick_reply_key(keystroke, facts.layers || facts.modal, window, cx) {
             return true;
         }

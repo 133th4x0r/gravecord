@@ -670,7 +670,12 @@ impl Root {
                 .pt(px(1.))
                 .pl(px(9.))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::keep_input_for_background_tab))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    let mods = event.modifiers();
+                    if (mods.control || mods.platform) && this.background_tab(None, Some(id), cx) {
+                        return;
+                    }
                     this.select_home(Some(id));
                     if this.composer_reachable() {
                         this.focus_composer(window, cx);
