@@ -2067,6 +2067,8 @@ pub struct Root {
     sidebar_width_combined: f32,
     #[cfg(target_os = "windows")]
     window_material: crate::themes::BackgroundMaterial,
+    #[cfg(target_os = "windows")]
+    suppressed_caption: bool,
     /// Active drag state for the sidebar resize handle: `(start_x, start_combined_width)`.
     sidebar_resizing: Option<(f32, f32)>,
     /// Trimmed READY snapshot used to keep persisted private channels in sync for instant cold starts.
@@ -2767,6 +2769,8 @@ impl Root {
             snowfall_view: None,
             #[cfg(target_os = "windows")]
             window_material: crate::themes::BackgroundMaterial::Opaque,
+            #[cfg(target_os = "windows")]
+            suppressed_caption: false,
             sidebar_width_combined: if crate::storage::is_capture_run() {
                 375.
             } else {
@@ -19201,6 +19205,8 @@ impl Render for Root {
         self.font_loader_ensure_registered(window);
         self.themes_sync_runtime(window, cx);
         let frame_background = self.frame_background(window);
+        #[cfg(target_os = "windows")]
+        self.sync_glass_caption(window, cx);
         self.shiki_ensure_custom_theme();
         self.rich_presence_ensure_poller(cx);
         dc_gateway::set_json_encoding(equi_tweaks_json_gateway());

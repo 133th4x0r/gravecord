@@ -50,23 +50,25 @@ fn material_supported(material: themes::BackgroundMaterial) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn clear_mica(window: &Window) {
+fn native_handle(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::{
-        Foundation::HWND,
-        Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DwmSetWindowAttribute},
-    };
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
+    let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _))
+}
+
+#[cfg(target_os = "windows")]
+fn clear_mica(window: &Window) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE, DwmSetWindowAttribute};
+    let Some(hwnd) = native_handle(window) else {
         return;
     };
     // The GPUI Opaque and Blurred paths change the accent policy only.
     // SAFETY: the handle belongs to this live window and the typed value
     // remains alive for the synchronous DWM call.
     let value = DWMSBT_NONE;
-    let hwnd = HWND(handle.hwnd.get() as *mut _);
     let _ = unsafe {
         DwmSetWindowAttribute(
             hwnd,
@@ -77,8 +79,65 @@ fn clear_mica(window: &Window) {
     };
 }
 
+// GPUI extends the client into the caption. With a translucent frame Windows can
+// still paint its own buttons under ours. Keep WS_BORDER: removing both halves
+// of WS_CAPTION changes the client insets, even on a maximized window.
+#[cfg(target_os = "windows")]
+fn glass_style(style: u32, glass: bool, removed: bool) -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_BORDER, WS_DLGFRAME, WS_THICKFRAME};
+    let required = WS_BORDER.0 | WS_THICKFRAME.0;
+    if glass == removed || style & required != required {
+        return None;
+    }
+    let next = if glass {
+        style & !WS_DLGFRAME.0
+    } else {
+        style | WS_DLGFRAME.0
+    };
+    (next != style).then_some(next)
+}
+
 #[cfg(target_os = "windows")]
 impl Root {
+    pub(in crate::ui) fn sync_glass_caption(&self, window: &Window, cx: &mut Context<Self>) {
+        let glass = self.window_material != themes::BackgroundMaterial::Opaque;
+        if glass == self.suppressed_caption || window.is_fullscreen() {
+            return;
+        }
+        // Applying a frame change can synchronously send a resize. Do it outside
+        // the render pass and never modify GPUI's temporary fullscreen styles.
+        let root = self.weak.clone();
+        window.defer(cx, move |window, cx| {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GWL_STYLE, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos,
+            };
+            let Some(hwnd) = native_handle(window).filter(|_| !window.is_fullscreen()) else {
+                return;
+            };
+            let changed = root.update(cx, |this, _| {
+                let glass = this.window_material != themes::BackgroundMaterial::Opaque;
+                // SAFETY: synchronous style access for our live main window on its UI thread.
+                let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+                let Some(next) = glass_style(style, glass, this.suppressed_caption) else {
+                    return false;
+                };
+                // SAFETY: modify one style bit only. The original style is nonzero.
+                if unsafe { SetWindowLongW(hwnd, GWL_STYLE, next as i32) } == 0 {
+                    return false;
+                }
+                this.suppressed_caption = glass;
+                true
+            });
+            if changed.unwrap_or(false) {
+                // SAFETY: refresh the same frame without moving, resizing or activating it.
+                let flags =
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER;
+                let _ = unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) };
+            }
+        });
+    }
+
     fn sync_window_material(&mut self, window: &Window, translucent: bool) -> bool {
         use themes::BackgroundMaterial::{Acrylic, Mica, Opaque};
         use gpui::WindowBackgroundAppearance as Appearance;
@@ -1188,6 +1247,27 @@ fn decode_b64_field(body: &Value) -> Option<Vec<u8>> {
 mod material_tests {
     use super::frame_tint;
     use gpui::rgba;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn glass_hides_only_the_caption_and_restores_only_what_we_changed() {
+        use super::glass_style;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+            WS_SYSMENU, WS_THICKFRAME,
+        };
+        let controls = WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+        for state in [0, WS_MAXIMIZE.0] {
+            let normal = controls.0 | WS_CAPTION.0 | state;
+            let hidden = glass_style(normal, true, false).unwrap();
+            assert_eq!(normal ^ hidden, WS_DLGFRAME.0);
+            assert_eq!(hidden, controls.0 | WS_BORDER.0 | state);
+            assert_eq!(glass_style(hidden, true, true), None);
+            assert_eq!(glass_style(hidden, false, false), None);
+            assert_eq!(glass_style(hidden, false, true), Some(normal));
+            assert_eq!(glass_style(0, false, true), None);
+        }
+    }
 
     #[test]
     fn transparent_themes_have_a_readable_base_without_whitening_opaque_themes() {
