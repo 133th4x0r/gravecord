@@ -337,14 +337,9 @@ impl Root {
             || matches!(open.pending.avatar, Some(None)))
         .then(|| self.profile_editor_avatar_image(user))
         .flatten();
-        let effect = open
-            .pending
-            .profile_effect
-            .unwrap_or(open.saved.equipped.profile_effect);
-        let frame = open
-            .pending
-            .profile_frame
-            .unwrap_or(open.saved.equipped.profile_frame);
+        let equipped = open.preview_equipped();
+        let effect = equipped.profile_effect;
+        let frame = equipped.profile_frame;
         let styled_name = user.display_name_styles.is_some();
         let prompt = open.prompt;
         let (name, pronouns, bio) = (open.name.clone(), open.pronouns.clone(), open.bio.clone());
@@ -372,19 +367,6 @@ impl Root {
             Some(theme) => blend(theme.primary, theme.overlay),
             None => rgba((banner << 8) | 0xff),
         };
-        // `Y` of module 641318: interactive banner hover overlay (`N0bC3P` "Change Banner" or
-        // `O1sT5v` "Unlock Banner" with pencil / Nitro wheel icon).
-        let can_edit_banner = !guild_upsell;
-        let banner_label = if can_edit_banner {
-            dc_intl::t("N0bC3P")
-        } else {
-            dc_intl::t("O1sT5v")
-        };
-        let banner_icon = if can_edit_banner {
-            "clips_pencil"
-        } else {
-            "nitro_wheel"
-        };
         let banner_fill = div()
             .id("profile-editor-preview-banner")
             .group("profile-editor-preview-banner-group")
@@ -401,40 +383,56 @@ impl Root {
                     .h(px(140.))
                     .rounded_t(px(16.))
                     .object_fit(gpui::ObjectFit::Cover)
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded_t(px(16.))
-                    .bg(color("--opacity-black-40"))
-                    .opacity(0.)
-                    .group_hover("profile-editor-preview-banner-group", |s| s.opacity(1.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .child(
-                        gpui::svg()
-                            .path(format!("icons/{banner_icon}.svg"))
-                            .size(px(16.))
-                            .text_color(rgba(0xffffffff)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight(600.))
-                            .text_color(rgba(0xffffffff))
-                            .child(banner_label),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if can_edit_banner {
-                    this.profile_editor_pick_image(super::upload::Target::Banner, cx);
-                } else {
-                    this.profile_editor_open_guild_upsell(cx);
-                }
             }));
+        let banner_fill = if !nitro && !guild_upsell {
+            self.profile_editor_banner_control(banner_fill, cx)
+        } else {
+            let can_edit_banner = !guild_upsell;
+            let banner_label = if can_edit_banner {
+                dc_intl::t("N0bC3P")
+            } else {
+                dc_intl::t("O1sT5v")
+            };
+            let banner_icon = if can_edit_banner {
+                "clips_pencil"
+            } else {
+                "nitro_wheel"
+            };
+            banner_fill
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_t(px(16.))
+                        .bg(color("--opacity-black-40"))
+                        .opacity(0.)
+                        .group_hover("profile-editor-preview-banner-group", |s| s.opacity(1.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .child(
+                            gpui::svg()
+                                .path(format!("icons/{banner_icon}.svg"))
+                                .size(px(16.))
+                                .text_color(rgba(0xffffffff)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(rgba(0xffffffff))
+                                .child(banner_label),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if can_edit_banner {
+                        this.profile_editor_pick_image(super::upload::Target::Banner, cx);
+                    } else {
+                        this.profile_editor_open_guild_upsell(cx);
+                    }
+                }))
+        };
         let avatar_ring = card_fill(
             div()
                 .absolute()
@@ -531,6 +529,7 @@ impl Root {
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     if let Some(open) = this.profile_editor.as_mut() {
+                        open.banner_menu_open = false;
                         open.avatar_menu_open = !open.avatar_menu_open;
                     }
                     cx.notify();
@@ -1120,10 +1119,7 @@ impl Root {
     /// The frame the editor previews: the pending choice, else the saved one, once its product is in.
     fn profile_editor_frame(&self) -> Option<super::super::profile_frames::Frame> {
         let open = self.profile_editor.as_ref()?;
-        let sku = open
-            .pending
-            .profile_frame
-            .unwrap_or(open.saved.equipped.profile_frame)?;
+        let sku = open.preview_equipped().profile_frame?;
         self.frame_of_sku(&sku.to_string())
     }
 
@@ -1529,7 +1525,7 @@ impl Root {
         if !nitro && !changed {
             return None;
         }
-        let saving = open.saving;
+        let saving = open.saving.is_some();
         // 974504: Save is `disabled: !canSubmit`.
         let can_submit = self.profile_editor_can_submit();
         let save_error = (!nitro).then(|| open.error.clone()).flatten();
@@ -1680,6 +1676,7 @@ impl Root {
             open.pending = super::save::Pending::new(open.guild);
             open.avatar_image = None;
             open.banner_image = None;
+            open.banner_menu_open = false;
             open.picker = None;
             open.banner_color = None;
             open.tag_select_open = false;

@@ -7,6 +7,7 @@
 //! written when the save bar's button is pressed (module 631670, 159001 and 207803 build the requests).
 
 mod activity;
+mod banner;
 pub(super) mod colour;
 mod geometry;
 mod panel;
@@ -85,10 +86,40 @@ pub(super) struct Saved {
     pub accent_color: Option<u32>,
     pub theme_colors: Option<[u32; 2]>,
     pub equipped: Equipped,
+    /// Main-profile choices displayed when the server has no override.
+    pub inherited: Equipped,
     pub widgets: Vec<UserWidget>,
 }
 
+/// Switching profiles, closing the editor or completing a save retires
+/// any older GET. A late banner must never replace the new selection.
+#[derive(Default)]
+pub(super) struct ProfileFetch(Option<String>);
+
+impl ProfileFetch {
+    fn start(&mut self) -> String {
+        let key = format!("{FETCH_PREFIX}profile:{}", next_profile_request());
+        self.0 = Some(key.clone());
+        key
+    }
+
+    fn accept(&mut self, key: &str) -> bool {
+        if self.0.as_deref() != Some(key) {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+}
+
+fn next_profile_request() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(super) struct Open {
+    profile_fetch: ProfileFetch,
     /// `None` edits the main profile; `Some` a server profile.
     pub(super) guild: Option<Id>,
     pub(in crate::ui) pending: Pending,
@@ -123,6 +154,7 @@ pub(super) struct Open {
     guild_upsell: bool,
     /// Preview Avatar Actions popout menu (module 641318 `B`: Change Avatar / Change Decoration).
     avatar_menu_open: bool,
+    banner_menu_open: bool,
     /// The status bubble's prompt, drawn once per open from the prompt list (module 645507).
     prompt: &'static str,
     /// The editor's sizes for the window it is drawn in (`geometry.rs`), updated every frame.
@@ -130,7 +162,7 @@ pub(super) struct Open {
     /// Harness only: the widget suggestions' `maxWidgetOptions` in place of the account's experiment.
     #[cfg(feature = "capture")]
     suggestions: Option<usize>,
-    saving: bool,
+    saving: Option<Box<save::SaveBatch>>,
     error: Option<String>,
     owned: Vec<Product>,
     offers: Vec<Product>,
@@ -462,7 +494,10 @@ impl Root {
             }),
         ];
         let guild = None;
+        let mut profile_fetch = ProfileFetch::default();
+        let key = profile_fetch.start();
         self.profile_editor = Some(Open {
+            profile_fetch,
             guild,
             pending: Pending::new(guild),
             saved: Saved::default(),
@@ -491,11 +526,12 @@ impl Root {
             item_upsell: None,
             guild_upsell: false,
             avatar_menu_open: false,
+            banner_menu_open: false,
             prompt: preview::random_prompt(),
             geometry: geometry::Geometry::of(1280., 720.),
             #[cfg(feature = "capture")]
             suggestions: None,
-            saving: false,
+            saving: None,
             error: None,
             owned: Vec::new(),
             offers: Vec::new(),
@@ -510,10 +546,7 @@ impl Root {
             self.profile_editor_apply_profile(&cached, true, cx);
         }
         for (key, route) in [
-            (
-                format!("{FETCH_PREFIX}profile"),
-                profile_route(user_id, guild),
-            ),
+            (key, profile_route(user_id, guild)),
             (
                 format!("{FETCH_PREFIX}purchases"),
                 PURCHASES_ROUTE.to_owned(),
@@ -553,6 +586,9 @@ impl Root {
         };
         if open.guild_upsell {
             open.guild_upsell = false;
+        } else if open.banner_menu_open || open.avatar_menu_open {
+            open.banner_menu_open = false;
+            open.avatar_menu_open = false;
         } else if open.widget_confirm_remove.is_some() {
             open.widget_confirm_remove = None;
         } else if open.game_picker.is_some() {
@@ -687,10 +723,53 @@ impl Root {
 
     /// The answer to a request of this editor.
     pub(super) fn profile_editor_fetched(&mut self, key: &str, cx: &mut Context<Self>) {
+        let what = key.strip_prefix(FETCH_PREFIX).unwrap_or_default();
+        if what.starts_with("profile:") {
+            let Some(body) = self.fetched.remove(key) else {
+                return;
+            };
+            if !self
+                .profile_editor
+                .as_mut()
+                .is_some_and(|open| open.profile_fetch.accept(key))
+                || body["refused"] == true
+                || body["ok"] == false
+            {
+                return;
+            }
+            self.fetched
+                .insert(format!("{FETCH_PREFIX}profile"), body.clone());
+            self.profile_editor_apply_profile(&body, false, cx);
+            return;
+        }
+        if what.starts_with("save:") {
+            // Discard outdated acknowledgements, even after the editor closes.
+            let Some(mut reply) = self.fetched.remove(key) else {
+                return;
+            };
+            let Some(open) = self.profile_editor.as_mut() else {
+                return;
+            };
+            let Some(batch) = open.saving.as_mut() else {
+                return;
+            };
+            let Some(result) = batch.accept(key, &mut reply, open.guild.is_some()) else {
+                return;
+            };
+            open.saving = None;
+            match result {
+                Ok(saved) => self.profile_editor_commit_save(&saved, cx),
+                Err(msg) => {
+                    open.error = Some(msg.clone());
+                    self.put_app_toast(msg, false, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
         let Some(body) = self.fetched.get(key).cloned() else {
             return;
         };
-        let what = key.strip_prefix(FETCH_PREFIX).unwrap_or_default();
         match what {
             "outbox" | "apps" => self.profile_editor_activity_fetched(what),
             "wishlistprofile" | "wishlist" | "gifts" => self.profile_editor_wishlist_fetched(what),
@@ -721,22 +800,7 @@ impl Root {
                     .flat_map(|category| shop_data::parse_category(category).products)
                     .collect();
             }
-            "save" => {
-                let ok = body["ok"] == true || body["refused"] == true;
-                open.saving = false;
-                if ok {
-                    self.profile_editor_commit_save(&body["body"], cx);
-                } else {
-                    let is_guild = open.guild.is_some();
-                    let guild_tag_err = body["body"]["errors"]["guild_tag"]
-                        .as_array()
-                        .and_then(|a| a.first())
-                        .and_then(|v| v.as_str());
-                    let msg = profile_save_error_message(is_guild, guild_tag_err);
-                    open.error = Some(msg.clone());
-                    self.put_app_toast(msg, false, cx);
-                }
-            }
+
             _ => {}
         }
         cx.notify();
@@ -763,6 +827,10 @@ impl Root {
                 self.fetched.insert(format!("profile:{me}"), body.clone());
             }
             self.request_profile_images(me);
+        } else if let Some(me) = self.stores.current_user.as_ref().map(|user| user.id)
+            && let Some((key, url)) = super::profile_art::banner_source(me, guild, body)
+        {
+            self.request_image(key, url);
         }
         let main_widgets = guild
             .and_then(|_| self.stores.current_user.as_ref().map(|u| u.id))
@@ -788,15 +856,7 @@ impl Root {
         };
         open.saved.bio = profile["bio"].as_str().unwrap_or_default().to_owned();
         open.saved.pronouns = profile["pronouns"].as_str().unwrap_or_default().to_owned();
-        open.saved.banner = profile["banner"]
-            .as_str()
-            .or_else(|| {
-                guild
-                    .is_none()
-                    .then(|| body["user"]["banner"].as_str())
-                    .flatten()
-            })
-            .map(str::to_owned);
+        open.saved.banner = banner::banner_at(body, guild).map(str::to_owned);
         open.saved.accent_color = color(&profile["accent_color"]).or_else(|| {
             guild
                 .is_none()
@@ -806,35 +866,13 @@ impl Root {
         open.saved.theme_colors = profile["theme_colors"]
             .as_array()
             .and_then(|list| Some([color(list.first()?)?, color(list.get(1)?)?]));
-        open.saved.equipped = Equipped::default();
-        for entry in profile["collectibles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(
-                guild
-                    .is_none()
-                    .then(|| body["collectibles"].as_array())
-                    .flatten()
-                    .into_iter()
-                    .flatten(),
-            )
-        {
-            let sku = entry["sku_id"].as_str().and_then(|sku| sku.parse().ok());
-            match entry["type"].as_i64() {
-                Some(1) => open.saved.equipped.profile_effect = sku,
-                Some(3) => open.saved.equipped.profile_frame = sku,
-                _ => {}
-            }
-        }
-        if open.saved.equipped.profile_effect.is_none() {
-            open.saved.equipped.profile_effect = dc_state::profile_effects::Equipped::from_profile(
-                body,
-                guild,
-                super::profile_effects::wall_now_ms(),
-            )
-            .map(|effect| effect.sku_id);
-        }
+        let now = super::profile_effects::wall_now_ms();
+        open.saved.equipped = banner::equipped_at(body, guild, now);
+        open.saved.inherited = if guild.is_some() {
+            banner::equipped_at(body, None, now)
+        } else {
+            Equipped::default()
+        };
         if let Some(widgets) = parsed_widgets {
             if open.pending.widgets.is_none() {
                 open.board_widgets = widgets.clone();
@@ -868,6 +906,7 @@ impl Root {
             return;
         };
         let guild = open.guild;
+        open.profile_fetch = ProfileFetch::default();
         let pending = std::mem::replace(&mut open.pending, Pending::new(guild));
         if let Some(bio) = &pending.bio {
             open.saved.bio = bio.clone();
@@ -875,10 +914,18 @@ impl Root {
         if let Some(pronouns) = &pending.pronouns {
             open.saved.pronouns = pronouns.clone();
         }
-        if let Some(banner) = &pending.banner
-            && banner.is_none()
-        {
-            open.saved.banner = None;
+        match &pending.banner {
+            Some(None) => {
+                open.saved.banner = None;
+                open.banner_image = None;
+            }
+            Some(Some(_)) => {
+                // Keep the local preview until the next profile fetch.
+                if let Some(hash) = response_body["banner"].as_str() {
+                    open.saved.banner = Some(hash.to_owned());
+                }
+            }
+            None => {}
         }
         if let Some(accent) = pending.accent_color {
             open.saved.accent_color = accent;
@@ -902,7 +949,6 @@ impl Root {
             open.saved.widgets = committed.clone();
             open.board_widgets = committed;
         }
-        open.saving = false;
         open.error = None;
         open.widget_confirm_remove = None;
         open.game_picker = None;
@@ -986,6 +1032,14 @@ impl Root {
         }
 
         for key in [format!("profile:{me_id}"), format!("{FETCH_PREFIX}profile")] {
+            // A cached full profile may belong to a different server.
+            if let Some(guild_id) = guild
+                && let Some(body) = self.fetched.get(&key)
+                && let Some(other) = body["guild_member_profile"]["guild_id"].as_str()
+                && other.parse::<Id>().ok() != Some(guild_id)
+            {
+                continue;
+            }
             let entry = self
                 .fetched
                 .entry(key)
@@ -1052,7 +1106,7 @@ impl Root {
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
-        if open.saving || open.pending.is_empty() {
+        if open.saving.is_some() || open.pending.is_empty() {
             return;
         }
         if !self.profile_editor_can_submit() {
@@ -1066,17 +1120,28 @@ impl Root {
             return;
         }
         let writes: Vec<Write> = open.pending.writes(&open.saved.equipped);
-        open.saving = true;
-        open.error = None;
-        let last = writes.len().saturating_sub(1);
-        for (index, write) in writes.into_iter().enumerate() {
-            let _ = self.requests.send(Request::Rest {
-                key: (index == last).then(|| format!("{FETCH_PREFIX}save")),
-                method: write.method,
-                route: write.route,
-                body: Some(write.body),
-            });
+        if writes.is_empty() {
+            return;
         }
+        open.error = None;
+        let batch = save::SaveBatch::start(writes.len());
+        for (key, write) in batch.keys().zip(writes) {
+            if self
+                .requests
+                .send(Request::Rest {
+                    key: Some(key.clone()),
+                    method: write.method,
+                    route: write.route,
+                    body: Some(write.body),
+                })
+                .is_err()
+            {
+                open.error = Some(profile_save_error_message(open.guild.is_some(), None));
+                cx.notify();
+                return;
+            }
+        }
+        open.saving = Some(Box::new(batch));
         cx.notify();
     }
 
@@ -1296,12 +1361,19 @@ impl Root {
             .children(expand)
             .child(close)
             .children(self.profile_editor_banner_popout(cx))
+            .children(self.profile_editor_banner_actions(cx))
             .children(self.profile_editor_badge_popout(cx))
             .children(self.profile_editor_server_list(cx))
             .children(self.profile_editor_tag_select_popout(cx))
             .children(self.profile_editor_game_picker_popout(cx))
             .children(self.profile_editor_widget_modal(cx))
-            .children(self.profile_editor_remove_widget_modal(window, cx));
+            .children(self.profile_editor_remove_widget_modal(window, cx))
+            .when(
+                self.profile_editor
+                    .as_ref()
+                    .is_some_and(|open| open.saving.is_some()),
+                |root| root.child(div().absolute().inset_0().occlude()),
+            );
         // Over the whole window, not only the editor's box.
         let guild_upsell = self.profile_editor_guild_upsell_layer(cx);
         let layer = deferred(
@@ -1944,14 +2016,19 @@ impl Root {
     /// The saved profile's banner picture, once the account's profile and the picture arrived.
     pub(super) fn profile_editor_saved_banner(&self) -> Option<std::sync::Arc<gpui::Image>> {
         let open = self.profile_editor.as_ref()?;
-        if matches!(open.pending.banner, Some(None)) {
+        let removed = matches!(open.pending.banner, Some(None));
+        if removed && open.guild.is_none() {
             return None;
         }
         let me = self.stores.current_user.as_ref()?.id;
-        let guild = open.guild;
-        let body = guild
-            .and_then(|_| self.fetched.get(&format!("{FETCH_PREFIX}profile")))
-            .or_else(|| self.fetched.get(&format!("profile:{me}")))?;
+        let guild = open
+            .guild
+            .filter(|_| !removed && open.saved.banner.is_some());
+        let body = if guild.is_some() {
+            self.fetched.get(&format!("{FETCH_PREFIX}profile"))?
+        } else {
+            self.editor_main_profile()?
+        };
         let (key, _) = super::profile_art::banner_source(me, guild, body)?;
         self.images.get(&key).cloned()
     }
@@ -2014,7 +2091,20 @@ fn apply_saved_to_profile_json(
     }
     if matches!(pending.banner, Some(None)) {
         root[section_key]["banner"] = Value::Null;
+        // banner_source also consults the user when the profile has no
+        // banner. Don't resurrect the old image on closing the editor.
+        if guild.is_none() && root["user"].is_object() {
+            root["user"]["banner"] = Value::Null;
+        }
+    } else if matches!(pending.banner, Some(Some(_)))
+        && let Some(hash) = &saved.banner
+    {
+        root[section_key]["banner"] = serde_json::json!(hash);
+        if guild.is_none() && root["user"].is_object() {
+            root["user"]["banner"] = serde_json::json!(hash);
+        }
     }
+    banner::sync_equipped(root, section_key, pending);
     if guild.is_none()
         && let Some(name) = &pending.global_name
     {
@@ -2349,6 +2439,35 @@ impl Root {
                 };
                 return format!("profile-editor: avatar affordance {shown}");
             }
+            // The selection and intended change, without writing the profile
+            // or logging any of its picture data.
+            ["banner"] => {
+                let Some(open) = self.profile_editor.as_ref() else {
+                    return "profile-editor: closed".to_owned();
+                };
+                let shown = match self.profile_editor_banner_affordance() {
+                    None => "none",
+                    Some(true) => "reset",
+                    Some(false) => "remove",
+                };
+                let change = match &open.pending.banner {
+                    None => "unchanged",
+                    Some(None) => "clear",
+                    Some(Some(_)) => "upload",
+                };
+                let mode = if open.guild.is_some() {
+                    "server"
+                } else {
+                    "main"
+                };
+                let image =
+                    open.banner_image.is_some() || self.profile_editor_saved_banner().is_some();
+                return format!(
+                    "profile-editor: banner {mode} button {shown} change {change} menu {} image {image} dirty {}",
+                    open.banner_menu_open,
+                    open.has_changes()
+                );
+            }
             ["save"] => self.profile_editor_save(cx),
             ["reset"] => self.profile_editor_reset(cx),
             ["dismiss-upsell"] => self.profile_editor_dismiss_upsell(),
@@ -2501,6 +2620,19 @@ mod tests {
         assert_eq!(committed_bio(" \n "), "");
         // Not JavaScript white space: U+0085 and a zero-width space stay.
         assert_eq!(committed_bio("\u{85}hi\u{200b}"), "\u{85}hi\u{200b}");
+    }
+
+    #[test]
+    fn changing_profiles_and_saving_discard_late_responses() {
+        let mut current = super::ProfileFetch::default();
+        let main = current.start();
+        let guild = current.start();
+        assert!(!current.accept(&main));
+        assert!(current.accept(&guild));
+        assert!(!current.accept(&guild));
+        let old = current.start();
+        current = super::ProfileFetch::default();
+        assert!(!current.accept(&old));
     }
 
     #[test]

@@ -452,6 +452,7 @@ impl Root {
                 self.menu.is_some(),
                 self.context.open.is_some(),
                 self.plus_menu,
+                self.profile_editor_banner_menu_open(),
                 self.too_long.is_some(),
                 self.confirm_delete.is_some(),
                 self.menu_extra.reactions_confirm.is_some(),
@@ -794,7 +795,10 @@ impl Root {
         // A click on a menu row focuses the row; when that click closed the menu (or replaced it with a dialog) the
         // row is no longer drawn, and a focus handle that is not drawn receives no keys, Escape included.
         if menu_row_focus_is_gone(
-            self.menu.is_some() || self.context.open.is_some() || self.plus_menu,
+            self.menu.is_some()
+                || self.context.open.is_some()
+                || self.plus_menu
+                || self.profile_editor_banner_menu_open(),
             self.keys.stops.menu_had_focus.get(),
         ) {
             window.focus(&self.focus, cx);
@@ -2119,6 +2123,44 @@ mod root_tests {
         });
         cx.run_until_parked();
         (root, queue, cx)
+    }
+
+    #[test]
+    fn the_profile_banner_menu_keeps_its_arrow_key_focus_across_frames() {
+        with_window(banner_menu_focus_across_frames);
+    }
+
+    fn banner_menu_focus_across_frames(cx: &mut gpui::TestAppContext) {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| root.open_profile_editor(cx));
+        cx.run_until_parked();
+        root.update_in(cx, |root, window, cx| {
+            window.focus(&root.focus, cx);
+            root.profile_editor_open_banner_actions(cx);
+        });
+        cx.run_until_parked();
+        for key in ["up", "down"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            root.update_in(cx, |root, window, cx| {
+                assert!(root.profile_editor_banner_menu_open());
+                assert!(
+                    window
+                        .focused(cx)
+                        .is_some_and(|focus| root.keys.stops.in_group("menu", &focus)),
+                    "{}",
+                    root.focus_report(window, cx)
+                );
+            });
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert!(root.profile_editor.is_some());
+            assert!(!root.profile_editor_banner_menu_open());
+        });
     }
 
     fn composer_focused(root: &Entity<Root>, cx: &mut VisualTestContext) -> bool {

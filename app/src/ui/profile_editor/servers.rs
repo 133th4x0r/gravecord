@@ -88,7 +88,7 @@ impl Root {
             return;
         };
         open.select_open = false;
-        if open.guild == guild {
+        if open.guild == guild || open.saving.is_some() {
             cx.notify();
             return;
         }
@@ -103,7 +103,14 @@ impl Root {
         open.saved = super::Saved::default();
         open.saved.widgets = kept_widgets;
         open.avatar_image = None;
-        open.banner_image = None;
+        open.banner_image = open
+            .pending
+            .banner
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|picked| crate::ui::unread_dms::decode_data_image(&picked.image_uri));
+        open.banner_menu_open = false;
+        open.avatar_menu_open = false;
         open.picker = None;
         open.banner_color = None;
         open.styles = None;
@@ -127,7 +134,7 @@ impl Root {
         pronouns.update(cx, |editor, _| editor.set_text(&pronouns_text));
         let route = super::profile_route(me.id, guild);
         let _ = self.requests.send(Request::Fetch {
-            key: format!("{}profile", super::FETCH_PREFIX),
+            key: open.profile_fetch.start(),
             route,
         });
         cx.notify();
