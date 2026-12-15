@@ -308,6 +308,12 @@ impl Root {
             },
             Accuracy::Count,
         ));
+        let (items, bytes) = stores.presence.saved_activity_usage();
+        rows.push(row(
+            "store.presence.activity_bytes",
+            Size { items, bytes },
+            Accuracy::Exact,
+        ));
         rows.push(row(
             "store.relationships",
             Size {
