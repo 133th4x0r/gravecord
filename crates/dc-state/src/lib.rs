@@ -2275,9 +2275,16 @@ impl Message {
     pub fn forwarded_copy(&self) -> Option<Message> {
         let forwarded = self.forwarded.as_ref()?;
         let mut extra = self.extra.clone();
-        extra.has_components = !forwarded.components.is_empty();
-        extra.components = forwarded.components.clone();
-        extra.soundboard_sounds = forwarded.soundboard_sounds.clone();
+        if extra.has_components || !extra.components.is_empty() || !forwarded.components.is_empty()
+        {
+            extra.has_components = !forwarded.components.is_empty();
+            extra.components.clone_from(&forwarded.components);
+        }
+        if !extra.soundboard_sounds.is_empty() || !forwarded.soundboard_sounds.is_empty() {
+            extra
+                .soundboard_sounds
+                .clone_from(&forwarded.soundboard_sounds);
+        }
         Some(Message {
             content: forwarded.content.clone(),
             attachments: forwarded.attachments.clone(),
@@ -4994,7 +5001,11 @@ impl Stores {
         if let Some(flags) = data["flags"].as_u64() {
             known.flags = flags;
         }
-        if data["components"].is_array() {
+        if let Some(parts) = data["components"].as_array()
+            && (!parts.is_empty()
+                || known.extra.has_components
+                || !known.extra.components.is_empty())
+        {
             known.extra.components = components::parse(&data["components"]);
             known.extra.has_components = !known.extra.components.is_empty();
         }
@@ -7613,6 +7624,25 @@ mod tests {
         );
         stores.dispatch("MESSAGE_CREATE", &message("5", "x"));
         assert!(stores.typing_users(23, Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn component_edits_allocate_when_needed_and_detach_from_previews() {
+        let mut stores = Stores::default();
+        stores.dispatch("MESSAGE_CREATE", &message("5", "plain"));
+        let mut edit = json!({"id":"5", "channel_id":"23", "components":[]});
+        stores.dispatch("MESSAGE_UPDATE", &edit);
+        assert!(stores.messages[&23][0].extra.allocated_fields().is_none());
+        edit["components"] = json!([{"type": 10, "id": 1, "content": "notice"}]);
+        stores.dispatch("MESSAGE_UPDATE", &edit);
+        let preview = stores.messages[&23][0].clone();
+        assert!(preview.extra.has_components);
+        edit["components"] = json!([]);
+        stores.dispatch("MESSAGE_UPDATE", &edit);
+        let updated = &stores.messages[&23][0];
+        assert!(!updated.extra.has_components && updated.extra.components.is_empty());
+        assert_eq!(preview.extra.components.len(), 1);
+        assert!(preview.extra.has_components);
     }
 
     #[test]

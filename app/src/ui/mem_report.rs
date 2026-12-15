@@ -267,6 +267,18 @@ impl Root {
             shallow::<dc_state::Message>(messages),
             Accuracy::Shallow,
         ));
+        let details = stores
+            .messages
+            .values()
+            .flatten()
+            .filter_map(|message| message.extra.allocated_fields())
+            .map(std::ptr::from_ref)
+            .collect::<std::collections::HashSet<_>>();
+        rows.push(row(
+            "store.message_fields",
+            shallow::<dc_state::message_kinds::MessageFields>(details.len()),
+            Accuracy::Shallow,
+        ));
         rows.push(row(
             "store.message_previews",
             shallow::<dc_state::Message>(stores.previews.len()),
