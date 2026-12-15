@@ -809,7 +809,7 @@ impl Root {
                     .right(px(36.))
                     .top(px(0.))
                     .h(px(1.))
-                    .bg(color("--background-mod-subtle")),
+                    .bg(color("--border-subtle")),
             )
             .child(
                 div()
@@ -995,7 +995,7 @@ impl Root {
             .flex_none()
             .h(px(49.))
             .border_b_1()
-            .border_color(color("--background-mod-subtle"))
+            .border_color(color("--border-subtle"))
             .pl(px(22.))
             .pr(px(8.))
             .flex()
