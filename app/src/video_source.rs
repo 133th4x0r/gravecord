@@ -6,6 +6,7 @@
 //! bytes they need; the store never holds more than the file (at most [`crate::video_vod::MAX_VIDEO_BYTES`]) and the
 //! end piece (at most [`MAX_TAIL`]).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -271,6 +272,8 @@ pub(crate) struct Source {
     // The view may sample these while a decoder is waiting, converting a
     // packet or testing for cancellation. Never take the byte buffer lock
     // from the player lock. Only publish the Arc once the last byte is in.
+    received: AtomicUsize,
+    expected: AtomicUsize,
     completed: OnceLock<(std::time::Instant, Arc<Vec<u8>>)>,
 }
 
@@ -290,6 +293,8 @@ impl Source {
             let _ = completed.set((std::time::Instant::now(), Arc::clone(&state.front)));
         }
         Arc::new(Self {
+            received: AtomicUsize::new(state.front.len()),
+            expected: AtomicUsize::new(state.total.unwrap_or(0)),
             state: Mutex::new(state),
             grew: Condvar::new(),
             completed,
@@ -323,6 +328,17 @@ impl Source {
 
     pub(crate) fn total(&self) -> Option<usize> {
         self.state.lock().ok().and_then(|state| state.total)
+    }
+
+    /// Approximate transfer progress for the view. Never includes a disjoint tail
+    /// range (which may contain only the index), and never locks the download.
+    pub(crate) fn progress(&self) -> (usize, Option<f32>) {
+        let len = self.received.load(Ordering::Relaxed);
+        let total = self.expected.load(Ordering::Relaxed);
+        (
+            len,
+            (total > 0).then(|| len.min(total) as f32 / total as f32),
+        )
     }
 
     /// The whole file, once it is in.
@@ -466,6 +482,7 @@ impl Source {
         }
         let total = head.total.and_then(|total| usize::try_from(total).ok());
         state.total = total;
+        self.expected.store(total.unwrap_or(0), Ordering::Relaxed);
         state.ranges = head.partial;
         if let Some(front) = Arc::get_mut(&mut state.front) {
             front.reserve_exact(total.unwrap_or(0).min(max));
@@ -490,6 +507,7 @@ impl Source {
             return (false, None);
         };
         front.extend_from_slice(piece);
+        self.received.store(front.len(), Ordering::Relaxed);
         let mut tail = None;
         if !state.tail_asked && state.ranges {
             let place = moov_place(&state.front, state.total);
@@ -723,6 +741,22 @@ async fn end_piece(url: &str, source: &Arc<Source>, from: usize, to: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_progress_never_waits_for_the_downloader_or_counts_the_index_twice() {
+        let source = Source::pending();
+        assert_eq!(source.progress(), (0, None));
+        source.front_head(&ranged_head(20), 20);
+        source.front_piece(&[0; 5]);
+        let mut state = source.state.lock().unwrap();
+        state.tail = Some((18, vec![0; 2]));
+        assert_eq!(source.progress(), (5, Some(0.25)));
+        drop(state);
+        source.front_piece(&[0; 15]);
+        source.front_done(Ok(()));
+        assert_eq!(source.progress(), (20, Some(1.0)));
+        assert!(source.completed_at().is_some());
+    }
 
     #[test]
     fn an_empty_download_checks_playback_without_the_source_lock() {
