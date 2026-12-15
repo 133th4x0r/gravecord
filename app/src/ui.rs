@@ -21845,6 +21845,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();
             motion::set_window_active(active);
+            this.web_frames_activation(active, cx);
             this.notification_focus_changed(active, cx);
             // `APP_STATE_UPDATE` to active: the gateway and the call reset their backoff.
             if activation.observe(active, Instant::now()) {
