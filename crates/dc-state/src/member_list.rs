@@ -501,6 +501,21 @@ impl MemberLists {
         self.lists.values().flat_map(HashMap::values)
     }
 
+    /// Rows which the gateway has already delivered. A channel switch
+    /// may reuse these without a second SYNC, including after a trim.
+    pub(crate) fn populated_members(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
+        self.lists.iter().flat_map(|(&guild, lists)| {
+            lists.values().flat_map(move |list| {
+                list.rows
+                    .populated_values()
+                    .filter_map(move |row| match row {
+                        Row::Member { user, .. } => Some((guild, user.id)),
+                        _ => None,
+                    })
+            })
+        })
+    }
+
     /// Total number of cached `(guild, list_id)` member lists across all guilds.
     pub fn list_count(&self) -> usize {
         self.lists.values().map(HashMap::len).sum()

@@ -549,10 +549,36 @@ impl PresenceStore {
         active_guilds: &HashSet<Id>,
         protected_users: &HashSet<Id>,
     ) -> usize {
+        self.prune_with_rows(
+            max_entries,
+            active_guilds,
+            protected_users,
+            std::iter::empty(),
+        )
+    }
+
+    /// A cached member row may be displayed again without another gateway
+    /// update. Within the same priority tier, discard unlisted presences
+    /// first. Listed entries still count toward the limit and can be packed.
+    pub(crate) fn prune_with_rows(
+        &mut self,
+        max_entries: usize,
+        active_guilds: &HashSet<Id>,
+        protected_users: &HashSet<Id>,
+        rows: impl Iterator<Item = (Id, Id)>,
+    ) -> usize {
         let mut removed = 0;
         if self.entries.len() > max_entries {
             let excess = self.entries.len() - max_entries;
-            let mut candidates: Vec<(bool, u64, Id, Id)> = self
+            // Only allocate under pressure. Never collect the empty page
+            // slots of large guilds or rows which have no rich presence.
+            let listed: HashSet<_> = rows
+                .filter(|&(guild, user)| {
+                    !protected_users.contains(&user)
+                        && self.entries.contains_key(&(Some(guild), user))
+                })
+                .collect();
+            let mut candidates: Vec<_> = self
                 .entries
                 .iter()
                 .filter_map(|(&(scope, user), presence)| {
@@ -560,11 +586,17 @@ impl PresenceStore {
                     if self.me == Some(user) || protected_users.contains(&user) {
                         return None;
                     }
-                    Some((active_guilds.contains(&guild), presence.revision, guild, user))
+                    Some((
+                        active_guilds.contains(&guild),
+                        listed.contains(&(guild, user)),
+                        presence.revision,
+                        guild,
+                        user,
+                    ))
                 })
                 .collect();
             candidates.sort_unstable();
-            for (_, _, guild, user) in candidates.into_iter().take(excess) {
+            for (_, _, _, guild, user) in candidates.into_iter().take(excess) {
                 self.remove_entry(Some(guild), user);
                 removed += 1;
             }
@@ -851,6 +883,46 @@ pub fn activity_text(activity: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_member_rows_keep_games_before_unlisted_scopes_at_the_same_limit() {
+        let mut store = PresenceStore::default();
+        for (guild, user) in [(7, 1), (7, 2), (8, 1), (9, 1), (9, 3)] {
+            store.dispatch(
+                "PRESENCE_UPDATE",
+                &serde_json::json!({
+                    "guild_id":guild.to_string(),"user":{"id":user.to_string()},"status":"online",
+                    "activities":[{"type":0,"name":"Game"}]
+                }),
+            );
+        }
+        let none = HashSet::new();
+        let active = HashSet::from([9]);
+        let listed = [(7, 1), (7, 1), (7, 2), (7, 999)];
+        // An entry sharing a user ID on an unrelated server must not
+        // inherit the retention priority of that person's listed row.
+        assert_eq!(
+            store.prune_with_rows(4, &active, &none, listed.into_iter()),
+            1
+        );
+        assert_eq!(store.len(), 4);
+        assert!(store.get(1, Some(8)).is_none());
+        assert_eq!(store.saved_activity_usage().0, 2);
+        for user in [1, 2] {
+            let member = store.get(user, Some(7)).unwrap();
+            assert_eq!(member.visible_activities()[0]["name"], "Game");
+        }
+        // A listed row never displaces a user in the selected guild.
+        assert_eq!(
+            store.prune_with_rows(2, &active, &none, listed.into_iter()),
+            2
+        );
+        assert_eq!(store.len(), 2);
+        assert!(store.get(1, Some(9)).is_some());
+        assert!(store.get(3, Some(9)).is_some());
+        let unseen = std::iter::from_fn(|| panic!("no row scan below budget"));
+        assert_eq!(store.prune_with_rows(2, &active, &none, unseen), 0);
+    }
 
     #[test]
     fn packing_keeps_scope_priority_and_does_not_decode_on_status_queries() {

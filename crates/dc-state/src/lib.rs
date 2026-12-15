@@ -5679,9 +5679,12 @@ impl Stores {
         if let Some(sync) = self.spotify.syncing_with() {
             user_pins.insert(sync.user_id);
         }
-        report.presences_evicted =
-            self.presence
-                .prune_to(budget.max_presences, &pins.active_guilds, &user_pins);
+        report.presences_evicted = self.presence.prune_with_rows(
+            budget.max_presences,
+            &pins.active_guilds,
+            &user_pins,
+            self.member_lists.populated_members(),
+        );
         if self.presences.len() > budget.max_presences {
             let excess = self.presences.len() - budget.max_presences;
             let mut candidates: Vec<(bool, bool, u64, Id)> = self
