@@ -43,13 +43,13 @@ const WIDTH: f32 = 320.;
 const MIN_WIDTH: f32 = 200.;
 const MAX_WIDTH: f32 = 960.;
 /// `I` of module 457864: the edge offsets of the corners.
-pub(super) const TOP: f32 = 80.;
+const TOP: f32 = 80.;
 /// Origami spring constants for PiP follow (`PIP_DRAG_SPRING`) and corner docking (`PIP_DOCK_SPRING`).
 pub(super) const PIP_DRAG_SPRING: super::motion::SpringConfig =
     super::motion::SpringConfig::new(375., 25.);
 pub(super) const PIP_DOCK_SPRING: super::motion::SpringConfig =
     super::motion::SpringConfig::new(230.2, 22.);
-pub(super) const BOTTOM: f32 = 132.;
+const BOTTOM: f32 = 132.;
 const LEFT: f32 = 80.;
 const RIGHT: f32 = 80.;
 /// `resizeHandle_69M0s9`: 20 px, 7 px outside the window.
@@ -58,7 +58,7 @@ const HANDLE_OUT: f32 = 7.;
 /// `timeout: 1800` of the idle wrapper.
 const IDLE: Duration = Duration::from_millis(1800);
 /// `persistKey` of `PictureInPictureStore` (module 334463).
-const STORE: &str = "PictureInPictureStore";
+pub(super) const STORE: &str = "PictureInPictureStore";
 
 /// `CUs` of module 652215: where the window docks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -90,11 +90,11 @@ impl Corner {
         })
     }
 
-    fn right(self) -> bool {
+    pub(super) fn right(self) -> bool {
         matches!(self, Corner::TopRight | Corner::BottomRight)
     }
 
-    fn top(self) -> bool {
+    pub(super) fn top(self) -> bool {
         matches!(self, Corner::TopLeft | Corner::TopRight)
     }
 }

@@ -314,6 +314,8 @@ pub(super) fn bgra_fitted(
 pub(super) enum Shown {
     /// Fitted inside a box (`ObjectFit::Contain`).
     Contain(f32, f32),
+    /// Fill a preview without losing resolution on the cropped axis.
+    Cover(f32, f32),
     /// At a size this bookkeeping does not know: the picture is kept whole.
     Whole,
 }
@@ -375,6 +377,7 @@ impl ShownSizes {
             }
             let needed = match *shown {
                 Shown::Contain(w, h) => (w / pw).min(h / ph),
+                Shown::Cover(w, h) => (w / pw).max(h / ph),
                 Shown::Whole => return None,
             };
             scale = Some(scale.map_or(needed, |scale| scale.max(needed)));
@@ -823,6 +826,17 @@ mod tests {
         focus.click(1, TileKind::User);
         focus.grid();
         assert_eq!(focus.tile, None);
+    }
+
+    #[test]
+    fn a_tall_picture_fills_the_entire_camera_preview() {
+        let now = std::time::Instant::now();
+        let key = (1, VideoSource::Camera);
+        let mut sizes = ShownSizes::default();
+        sizes.note(key, Shown::Cover(160., 90.), now);
+        assert_eq!(sizes.fit(&key, 720, 960, now), Some((160, 214)));
+        sizes.note(key, Shown::Contain(720., 960.), now);
+        assert_eq!(sizes.fit(&key, 720, 960, now), None);
     }
 
     #[test]

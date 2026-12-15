@@ -1683,7 +1683,7 @@ impl Root {
     /// Focus mode (module 699707): the tile large in the middle, the others in a strip of 195x112 tiles above the
     /// bar. A click on the large tile, or Grid View, goes back to the grid.
     fn focus_body(
-        &self,
+        &mut self,
         people: &[Participant],
         index: usize,
         width: f32,
@@ -1736,37 +1736,44 @@ impl Root {
         self.vv
             .controls_bottom
             .set((72. - (height - main_height) / 2.).max(0.));
-        // With the strip away in Full Screen nothing else shows the cameras: they float over the focused tile, ours last.
-        let mut cameras: Vec<&Participant> = if self.vv.fullscreen && !strip_shown {
-            others
-                .iter()
-                .copied()
-                .filter(|person| video_tiles::shows_video(&person.tile))
-                .collect()
+        // 699707 and 947580. With no member strip, keep the focused
+        // participant's paired picture and our own camera in the call.
+        let cameras = if !strip_shown && !self.vv.outside && width >= 200. && height >= 200. {
+            let me = self.stores.current_user.as_ref().map(|user| user.id);
+            let order = super::call_cameras::companions(
+                &people[index].tile,
+                others.iter().map(|p| (&p.tile, p.hidden || p.ended)),
+                me,
+            );
+            let count = order.iter().flatten().count();
+            (count != 0).then(|| {
+                let layout = self.call_camera_layout(count, (width, height));
+                let clearance = layout.zoom_clearance((main_width, main_height));
+                self.vv
+                    .controls_bottom
+                    .set(self.vv.controls_bottom.get().max(clearance));
+                let small = GridLayout {
+                    tile_width: layout.tile.0,
+                    tile_height: layout.tile.1,
+                    ..big
+                };
+                let tiles = order
+                    .into_iter()
+                    .flatten()
+                    .map(|i| self.tile(others[i], small, true, cx))
+                    .collect();
+                self.call_cameras_layer(tiles, layout, cx)
+            })
         } else {
-            Vec::new()
+            None
         };
-        let me = self.stores.current_user.as_ref().map(|user| user.id);
-        cameras.sort_by_key(|person| Some(person.tile.user) == me);
-        let cameras = (!cameras.is_empty()).then(|| {
-            let view = (width, height);
-            let layout = super::call_cameras::Layout::new(cameras.len(), view);
-            let small = GridLayout {
-                tile_width: layout.tile.0,
-                tile_height: layout.tile.1,
-                ..big
-            };
-            // With more than fit, ours stays.
-            let tiles = cameras[cameras.len() - layout.shown..]
-                .iter()
-                .map(|person| self.tile(person, small, cx))
-                .collect();
-            self.call_cameras_layer(tiles, layout, view, cx)
-        });
+        if cameras.is_none() && !self.vv.outside {
+            self.call_cameras.cancel();
+        }
         let strip: Vec<AnyElement> = if strip_shown {
             others
                 .into_iter()
-                .map(|person| self.tile(person, small, cx))
+                .map(|person| self.tile(person, small, false, cx))
                 .collect()
         } else {
             Vec::new()
@@ -1784,7 +1791,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.tile(&people[index], big, cx)),
+                    .child(self.tile(&people[index], big, false, cx)),
             )
             .children(cameras)
             .when(!strip.is_empty(), |this| {
@@ -2175,58 +2182,11 @@ impl Root {
                     .iter()
                     .position(|person| person.tile.user == user && person.tile.kind == kind)
             });
-        let can_invite = self.current_channel().is_some_and(|channel| {
-            self.can_in_channel(channel, dc_state::permissions::CREATE_INSTANT_INVITE)
-        });
-        // Alone in the call with the right to invite: the invite card keeps the user's tile company (526369:
-        // `userLimit <= 0 || > 1`, one user, `canInvite`). A person's stream does not count as a user.
-        let card = user_count == 1 && can_invite && !outside;
-        // Module 804980: embedded activity instances running in this voice channel (rendered as grid tiles when
-        // not viewing the full `activity-stage`).
-        let channel_activities: Vec<super::activity_launch::Instance> = self
-            .activities
-            .in_channel(channel)
-            .into_iter()
-            .cloned()
-            .collect();
-        let count = (people.len() + channel_activities.len() + usize::from(card)).max(1);
-        let layout = grid_layout(count, width, height);
-        if card {
-            self.request_image(ART_URL.to_owned(), ART_URL.to_owned());
-        }
         if people.iter().any(|person| person.hidden) {
             self.request_image(HIDDEN_STREAM_ART.to_owned(), HIDDEN_STREAM_ART.to_owned());
         }
         if people.iter().any(|person| person.ended) {
             self.request_image(ENDED_STREAM_ART.to_owned(), ENDED_STREAM_ART.to_owned());
-        }
-        let mut tiles: Vec<AnyElement> = people
-            .iter()
-            .map(|person| self.tile(person, layout, cx))
-            .collect();
-        for inst in &channel_activities {
-            tiles.push(self.activity_grid_tile(inst, guild, channel, layout, cx));
-        }
-        if card {
-            tiles.push(self.voice_invite_card(layout, cx));
-        }
-        let mut rows = Vec::new();
-        while !tiles.is_empty() {
-            let take = layout.columns.min(tiles.len());
-            let row: Vec<AnyElement> = tiles.drain(..take).collect();
-            // Chromium paints a row centred on a half pixel (582.5 for one 490px tile in 889) at the next whole one.
-            let row_width = take as f32 * layout.tile_width + (take as f32 - 1.) * TILE_GAP;
-            let indent = row_indent(width, row_width);
-            rows.push(
-                div()
-                    .flex()
-                    .flex_none()
-                    .w_full()
-                    .pl(px(indent))
-                    .gap(px(TILE_GAP))
-                    .children(row)
-                    .into_any_element(),
-            );
         }
         let focus_head = focused.map(|index| self.focus_crumb(&people[index]));
         if !self.vv.outside {
@@ -2254,6 +2214,9 @@ impl Root {
         if self.call_volume_target().is_none() {
             self.call_volume.clear_hover();
         }
+        if !outside && (focused.is_none() || activity_stage) {
+            self.call_cameras.cancel();
+        }
         let grid = if activity_stage {
             // Module 12830 (`VoiceChannelAppSurface`): 16:9 embedded app stage over `--black`.
             self.render_voice_channel_app_surface(
@@ -2264,6 +2227,55 @@ impl Root {
         } else if people.is_empty() && hides_participants {
             self.no_video_view(width, height, cx)
         } else {
+            // Building a tile also requests the participant's video at
+            // that size. Only build the grid when it will be painted.
+            let can_invite = self.current_channel().is_some_and(|channel| {
+                self.can_in_channel(channel, dc_state::permissions::CREATE_INSTANT_INVITE)
+            });
+            // Alone in the call with the right to invite: the invite card keeps the user's tile company (526369:
+            // `userLimit <= 0 || > 1`, one user, `canInvite`). A person's stream does not count as a user.
+            let card = user_count == 1 && can_invite && !outside;
+            // Module 804980: embedded activity instances running in this voice channel (rendered as grid tiles when
+            // not viewing the full `activity-stage`).
+            let channel_activities: Vec<super::activity_launch::Instance> = self
+                .activities
+                .in_channel(channel)
+                .into_iter()
+                .cloned()
+                .collect();
+            let count = (people.len() + channel_activities.len() + usize::from(card)).max(1);
+            let layout = grid_layout(count, width, height);
+            if card {
+                self.request_image(ART_URL.to_owned(), ART_URL.to_owned());
+            }
+            let mut tiles: Vec<AnyElement> = people
+                .iter()
+                .map(|person| self.tile(person, layout, false, cx))
+                .collect();
+            for inst in &channel_activities {
+                tiles.push(self.activity_grid_tile(inst, guild, channel, layout, cx));
+            }
+            if card {
+                tiles.push(self.voice_invite_card(layout, cx));
+            }
+            let mut rows = Vec::new();
+            while !tiles.is_empty() {
+                let take = layout.columns.min(tiles.len());
+                let row: Vec<AnyElement> = tiles.drain(..take).collect();
+                // Chromium paints a row centred on a half pixel (582.5 for one 490px tile in 889) at the next whole one.
+                let row_width = take as f32 * layout.tile_width + (take as f32 - 1.) * TILE_GAP;
+                let indent = row_indent(width, row_width);
+                rows.push(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .w_full()
+                        .pl(px(indent))
+                        .gap(px(TILE_GAP))
+                        .children(row)
+                        .into_any_element(),
+                );
+            }
             div()
                 .absolute()
                 .inset_0()
@@ -2578,7 +2590,13 @@ impl Root {
             .into_any_element()
     }
 
-    fn tile(&self, person: &Participant, layout: GridLayout, cx: &mut Context<Self>) -> AnyElement {
+    fn tile(
+        &self,
+        person: &Participant,
+        layout: GridLayout,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let kind = person.tile.kind;
         let user_id = person.user.id;
         let stream_tile = kind == TileKind::Stream;
@@ -2623,7 +2641,14 @@ impl Root {
                     // `eb` of module 175203 (`titleIcon_7NOr2f`, size "xs" 16px, `currentColor`), user tiles only, drawn
                     // while idle too.
                     .children(mark.map(|mark| icon(mark, 16., "--white")))
-                    .when(!idle, |this| this.child(person.tile.name.clone())),
+                    .when(!idle, |this| {
+                        this.child(
+                            div()
+                                .max_w(px((layout.tile_width - 88.).max(16.)))
+                                .truncate()
+                                .child(person.tile.name.clone()),
+                        )
+                    }),
             );
         let options = div()
             .id(SharedString::from(format!("{tag}-options-{user_id}")))
@@ -2950,7 +2975,7 @@ impl Root {
                 ))
             })
             .when(!person.hidden && !person.ended, |this| {
-                this.child(self.tile_media(media, person, layout, cx))
+                this.child(self.tile_media(media, person, layout, preview, cx))
             })
             .when(person.hidden, |this| {
                 // `selected` is the strip's copy of the focused participant (module 163432); the focused tile
@@ -3151,16 +3176,23 @@ impl Root {
         media: TileMedia,
         person: &Participant,
         layout: GridLayout,
+        preview: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // The tile's own corners crop nothing: a camera's picture is rounded itself, unless it is the large one.
+        // The focused picture stays square. The image itself needs
+        // rounded corners in small tiles, including stream previews.
         let radius = match media {
-            TileMedia::Video((user, dc_voice::VideoSource::Camera))
-                if self.vv.focus.tile != Some((user, TileKind::User)) =>
-            {
+            TileMedia::Video((user, _)) if self.vv.focus.tile != Some((user, person.tile.kind)) => {
                 px(8.)
             }
             _ => px(0.),
+        };
+        // The companion row uses COVER (306852). Zoom and pan belong
+        // to the focused picture and should not affect the thumbnail.
+        let fit = if preview {
+            gpui::ObjectFit::Cover
+        } else {
+            gpui::ObjectFit::Contain
         };
         match media {
             TileMedia::None => div().into_any_element(),
@@ -3252,14 +3284,14 @@ impl Root {
             TileMedia::Video(key) if self.video.nv12.contains_key(&key) => {
                 let frame = self.video.nv12[&key].1.clone();
                 self.video_nv12_drawn(key);
-                let view = Self::video_nv12_view_rounded(frame, radius);
+                let view = Self::video_nv12_view_fitted(frame, radius, fit);
                 div()
                     .absolute()
                     .inset_0()
                     .rounded(radius)
                     .bg(rgba(0x000000ff))
                     .child(self.video_tile_probe(key))
-                    .child(if key.1 == dc_voice::VideoSource::Camera {
+                    .child(if preview || key.1 == dc_voice::VideoSource::Camera {
                         view.size_full().into_any_element()
                     } else {
                         // As the BGRA picture below: zoomed about the tile's centre, moved by the pan, cropped by
@@ -3303,18 +3335,21 @@ impl Root {
                     .child(
                         // A stream keeps its own shape inside the tile (`fit` of module 555148). The element takes
                         // the tile's ratio, or the layout gives it the picture's and the tile crops it.
-                        if key.1 == dc_voice::VideoSource::Camera {
+                        if preview || key.1 == dc_voice::VideoSource::Camera {
+                            use super::video_tiles::Shown;
+                            let (w, h) = (layout.tile_width, layout.tile_height);
                             self.video_shown(
                                 key,
-                                super::video_tiles::Shown::Contain(
-                                    layout.tile_width,
-                                    layout.tile_height,
-                                ),
+                                if preview {
+                                    Shown::Cover(w, h)
+                                } else {
+                                    Shown::Contain(w, h)
+                                },
                             );
                             img(image.clone())
                                 .size_full()
                                 .rounded(radius)
-                                .object_fit(gpui::ObjectFit::Contain)
+                                .object_fit(fit)
                         } else {
                             // `--custom-zoom-scale` and the pan: the picture grows about the tile's centre and
                             // moves by the pan; the tile crops it.
@@ -3356,6 +3391,7 @@ impl Root {
                                 .w(px(width))
                                 .h(px(height))
                                 .aspect_ratio(layout.tile_width / layout.tile_height)
+                                .rounded(radius)
                                 .object_fit(gpui::ObjectFit::Contain)
                         },
                     )
