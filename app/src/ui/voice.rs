@@ -1610,19 +1610,7 @@ impl Root {
                             .top(px(20.))
                             .child(super::icon("voice_member_camera", 14., "--text-strong")),
                     );
-                let icon_cell = if let Some(tip_text) =
-                    super::plugin_hooks::whos_watching::tooltip_text(&self.stores, &info.viewer_ids)
-                {
-                    self.with_tip(
-                        "whos-watching-icon-tip",
-                        Tip::body(Body::Text(tip_text.into()), Side::Top),
-                        icon_box,
-                        cx,
-                    )
-                    .into_any_element()
-                } else {
-                    icon_box.into_any_element()
-                };
+                let icon_cell = self.whos_watching_icon(Some(&info.viewer_ids), icon_box, cx);
                 div()
                     .ml(px(-1.))
                     .h(px(57.))
@@ -1676,9 +1664,9 @@ impl Root {
                     )
                     .child(stop)
             });
+        // A detected game replaces the source card, not the spectators.
         let whos_watching = own_stream
             .as_ref()
-            .filter(|_| self.panel_running_game().is_none())
             .and_then(|info| self.whos_watching_panel(&info.viewer_ids, cx));
         Some(
             div()

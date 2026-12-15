@@ -2010,10 +2010,17 @@ impl Root {
 
     /// Whether we are sending a stream (`getCurrentUserActiveStream() != null`).
     pub(in crate::ui) fn own_stream_active(&self) -> bool {
+        self.own_stream_viewers().is_some()
+    }
+
+    /// An empty list still means we are sharing. Game cards only need
+    /// the current viewers, not a copy of the whole stream description.
+    pub(super) fn own_stream_viewers(&self) -> Option<&[u64]> {
         self.video
             .streams
             .values()
-            .any(|live| live.last.role == Role::Send)
+            .find(|live| live.last.role == Role::Send)
+            .map(|live| live.last.viewer_ids.as_slice())
     }
 
     /// Whether anyone but us is in the call's channel.
