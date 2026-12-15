@@ -61,6 +61,7 @@ mod blocked;
 mod boost_apply;
 mod boost_purchase;
 mod call_background;
+mod call_cameras;
 mod call_idle;
 mod call_menus;
 mod call_popout;
@@ -1702,6 +1703,8 @@ pub struct Root {
     feedback_roll: Option<f64>,
     /// The voice panel's strip of people shows them all (`rtc_channel`, Show All Users).
     voice_users_expanded: bool,
+    /// The cameras over the focused tile of a Full Screen call (`call_cameras`).
+    call_cameras: call_cameras::CallCameras,
     /// The video picture-in-picture window (`video_pip`).
     video_pip: video_pip::VideoPip,
     /// The AV warnings of the call's streams and camera (`av_errors`).
@@ -2529,6 +2532,7 @@ impl Root {
             feedback: Default::default(),
             feedback_roll: None,
             voice_users_expanded: false,
+            call_cameras: Default::default(),
             video_pip: Default::default(),
             av_errors: Default::default(),
             stage_tile_menu: None,
