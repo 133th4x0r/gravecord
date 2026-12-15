@@ -584,7 +584,7 @@ impl Root {
             style.text = "--input-text-default".into();
             style.caret = "--input-text-default".into();
             style.placeholder = "--input-placeholder-text-default".into();
-            let mut editor = Editor::new(style, cx);
+            let mut editor = Editor::search(style, cx);
             editor.set_placeholder(dc_intl::tr("Search for Thread Name").to_owned());
             editor
         });

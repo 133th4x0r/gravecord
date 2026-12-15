@@ -387,10 +387,8 @@ impl Root {
             style.line_height = 22.;
             style.font.weight = FontWeight(500.);
             style.placeholder = "--input-placeholder-text-default".into();
-            let mut field = Editor::new(style, cx);
+            let mut field = Editor::search(style, cx);
             field.set_ellipsis_placeholder(true);
-            field.set_reports_all_edits(true);
-            field.set_single_line(true);
             // Enter leaves the query as typed, trailing space included (module 586944 `K` never edits it).
             field.set_keeps_text(true);
             field.set_token_fallback(tokens::lenient);

@@ -490,6 +490,33 @@ impl Focusable for Editor {
 }
 
 impl Editor {
+    /// Search results must follow keyboard edits (delete, paste, undo) as
+    /// well as text delivered by the input method. Callers still decide
+    /// whether Enter uses the search text or leaves it in the field.
+    pub fn search(style: EditorStyle, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(style, cx);
+        input.set_scrolling_single_line();
+        input.set_reports_all_edits(true);
+        input
+    }
+
+    /// The Editor handles presses on its text, including shift and double
+    /// clicks. Its parent handles the unused height, padding and search icon.
+    pub fn focus_on_padding(
+        field: &Entity<Self>,
+        cx: &App,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
+        let focus = field.read(cx).focus_handle(cx);
+        move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            window.focus(&focus, cx);
+            if !window.has_focused_text_input(&focus) {
+                window.refresh();
+            }
+        }
+    }
+
     pub fn new(style: EditorStyle, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         FIELDS.with(|fields| fields.borrow_mut().push(focus.downgrade()));
@@ -1522,6 +1549,9 @@ impl Render for Editor {
         div()
             .id("editor")
             .w_full()
+            .when(self.single_line_scroll.is_some(), |input| {
+                input.overflow_hidden()
+            })
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key))
@@ -2847,6 +2877,52 @@ mod navigation_tests {
             })
             .unwrap();
         assert_eq!(*events.borrow(), vec!["edited"]);
+    }
+
+    #[gpui::test]
+    fn a_search_field_reports_delete_and_undo_and_can_keep_its_query(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx.add_window(|_, cx| {
+            let mut editor = Editor::search(style(), cx);
+            editor.set_keeps_text(true);
+            editor.set_text("Iris!");
+            editor
+        });
+        let editor = window.root(cx).unwrap();
+        let events: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        let recorded = events.clone();
+        let _sub = window
+            .update(cx, |_, _, cx| {
+                cx.subscribe(&editor, move |this, _, event, _| {
+                    if matches!(event, EditorEvent::Edited) {
+                        recorded.borrow_mut().push(this.text().to_owned());
+                    }
+                })
+            })
+            .unwrap();
+        for key in ["backspace", "ctrl-z", "left", "delete", "enter"] {
+            window
+                .update(cx, |editor, window, cx| {
+                    editor.on_key(
+                        &KeyDownEvent {
+                            keystroke: gpui::Keystroke::parse(key).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap();
+        }
+        assert_eq!(*events.borrow(), ["Iris", "Iris!", "Iris"]);
+        window
+            .update(cx, |editor, _, _| {
+                assert_eq!(editor.text(), "Iris");
+                assert!(editor.buffer.is_single_line());
+            })
+            .unwrap();
     }
 
     #[gpui::test]

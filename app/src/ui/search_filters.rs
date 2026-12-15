@@ -274,7 +274,8 @@ impl Root {
             .unwrap_or_default();
         let field = |placeholder: String, cx: &mut Context<Self>| {
             let editor = cx.new(|cx| {
-                let mut editor = Editor::new(editor_style(), cx);
+                let mut editor = Editor::search(editor_style(), cx);
+                editor.set_keeps_text(true);
                 editor.set_placeholder(placeholder);
                 editor
             });
@@ -512,7 +513,8 @@ impl Root {
             return;
         }
         let text = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_text(&date_text(date));
             editor
         });

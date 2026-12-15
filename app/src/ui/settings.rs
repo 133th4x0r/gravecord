@@ -1864,6 +1864,11 @@ impl Root {
         let typed = !editor.read(cx).text().is_empty();
         let clear = editor.clone();
         div()
+            .cursor_text()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                crate::editor::Editor::focus_on_padding(&editor, cx),
+            )
             .h(px(40.))
             .pl(px(4.))
             .pr(px(4.))
