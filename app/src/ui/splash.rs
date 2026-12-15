@@ -748,7 +748,8 @@ impl Root {
         // The fade and the problems' slide move every frame. Otherwise the only change is the spinner's next frame (the
         // official `<video>` repaints at the clip's 60 fps, not at the display's rate): a redraw is asked for when it is
         // due, and none at all while the clip is not in, until the slide starts. Every redraw builds the whole window.
-        match next_redraw(elapsed, faded.is_some(), self.splash.clip.is_some()) {
+        let fading = faded.is_some() && !self.splash.hold;
+        match next_redraw(elapsed, fading, self.splash.clip.is_some()) {
             Redraw::EveryFrame => window.request_animation_frame(),
             Redraw::After(delay) => {
                 let due = Instant::now() + delay;
