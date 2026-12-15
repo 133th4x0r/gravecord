@@ -754,13 +754,13 @@ fn message_background(token: &str) -> gpui::Background {
     color(token).into()
 }
 
-fn message_marker(token: &str) -> gpui::Div {
+fn message_marker(token: &str, replying: bool) -> gpui::Div {
     let shell = theme_layout()
         .map(|layout| layout.shell)
         .unwrap_or_default();
     let custom = match token {
         "--icon-feedback-warning" => shell.mention_edge,
-        "--text-brand" => shell.reply_edge,
+        "--brand-500" if replying => shell.reply_edge,
         _ => None,
     };
     let tint = custom
@@ -15901,7 +15901,7 @@ impl Root {
                     (
                         Some("--message-highlight-background-default"),
                         message_background("--message-highlight-background-hover"),
-                        Some("--text-brand"),
+                        Some("--brand-500"),
                     )
                 } else if mentioned {
                     (
@@ -15948,17 +15948,21 @@ impl Root {
                         })
                     })
                     .when(selected, |this| this.bg(over))
-                    .children(bar.map(message_marker))
+                    .children(bar.map(|token| message_marker(token, replying)))
                     .pl(px(72.))
                     .pr(px(24.))
                     .pt(px(2.))
                     .pb(px(2.))
                     // `.mouse-mode.full-motion .message_SY_P2T:hover` (stylesheet 524434): no transition, and none with
                     // reduced motion. The hover bar is inside the message, so the pointer on it keeps the tint.
-                    .when(!motion::reduced() && !hover_locked, |this| {
-                        this.hover(move |style| style.bg(over))
-                            .when(pointer, |this| this.bg(over))
-                    })
+                    // Deleted rows register their own hover style below.
+                    .when(
+                        !deleted_overlay && !motion::reduced() && !hover_locked,
+                        |this| {
+                            this.hover(move |style| style.bg(over))
+                                .when(pointer, |this| this.bg(over))
+                        },
+                    )
                     // Not in the pinned client: MessageLogger's red overlay (`background-color: ... !important`).
                     .when(deleted_overlay, |this| {
                         let red = gpui::Rgba {

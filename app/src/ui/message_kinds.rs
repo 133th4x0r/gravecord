@@ -258,7 +258,7 @@ impl Root {
                             this.bg(super::message_background(
                                 "--message-mentioned-background-default",
                             ))
-                            .child(super::message_marker("--icon-feedback-warning"))
+                            .child(super::message_marker("--icon-feedback-warning", false))
                         })
                         .pl(px(72.))
                         .pr(px(24.))
