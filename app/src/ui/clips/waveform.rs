@@ -15,9 +15,81 @@ pub(super) fn is_voice(name: &str) -> bool {
     name.contains("voice")
 }
 
+/// Visit the selected tracks without allocating a full timeline. Stop
+/// between blocks if the user closes the editor during a resize.
+fn visit_mix(
+    mix: &mut dc_clips::preview_audio::PreviewMix,
+    length: usize,
+    cancelled: &std::sync::atomic::AtomicBool,
+    mut visit: impl FnMut(&[f32]),
+) -> bool {
+    let mut block = [0f32; 4096];
+    for start in (0..length).step_by(block.len()) {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let len = (length - start).min(block.len());
+        let mixed = &mut block[..len];
+        mix.read(start, mixed);
+        visit(mixed);
+    }
+    true
+}
+
+/// The worker in chunk 33197 sums the voice tracks and scales peaks over
+/// one before dividing samples into equal parts. Keep that order, including
+/// the incomplete last bar when calculating the peak.
+pub(super) fn preview_bars(
+    tracks: Vec<Arc<dc_clips::preview_audio::PreviewTrack>>,
+    width: f32,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Vec<f32> {
+    let count = (width / BLOCK).floor().max(0.) as usize;
+    let bounded = matches!(tracks.as_slice(),[track] if track.is_indexed());
+    let mut mix = dc_clips::preview_audio::PreviewMix::new(tracks);
+    let length = mix.len();
+    let per = length.checked_div(count).unwrap_or(0);
+    if per == 0 {
+        return Vec::new();
+    }
+    // An indexed Opus track already clamps each sample. A single voice
+    // track therefore only needs one pass when the user resizes.
+    let mut peak = 1.0f32;
+    if !bounded
+        && !visit_mix(&mut mix, length, cancelled, |block| {
+            peak = block.iter().fold(peak, |m, sample| m.max(sample.abs()));
+        })
+    {
+        return Vec::new();
+    }
+    let mut means = Vec::with_capacity(count);
+    let mut total = 0.0f32;
+    let mut left = per;
+    if !visit_mix(&mut mix, count * per, cancelled, |mut block| {
+        while !block.is_empty() {
+            let (part, rest) = block.split_at(left.min(block.len()));
+            total = part
+                .iter()
+                .fold(total, |sum, sample| sum + (sample / peak).abs());
+            left -= part.len();
+            if left == 0 {
+                means.push(total / per as f32);
+                left = per;
+                total = 0.;
+            }
+            block = rest;
+        }
+    }) {
+        return Vec::new();
+    }
+    let largest = means.iter().copied().fold(0.001, f32::max);
+    means.into_iter().map(|mean| mean / largest).collect()
+}
+
 /// Visit a mix in order without allocating a second full-length PCM
 /// buffer. Single-track voice recordings can be read directly.
-fn visit_mix(tracks: &[&[f32]], length: usize, mut visit: impl FnMut(&[f32])) {
+#[cfg(test)]
+fn visit_pcm(tracks: &[&[f32]], length: usize, mut visit: impl FnMut(&[f32])) {
     if let [only] = tracks {
         visit(&only[..length]);
         return;
@@ -41,7 +113,8 @@ fn visit_mix(tracks: &[&[f32]], length: usize, mut visit: impl FnMut(&[f32])) {
 /// The bars for a row `width` CSS pixels wide, each 0 to 1 (the worker's `a`): the tracks are summed and scaled down
 /// when they pass full scale, split into `floor(width / 2)` equal parts, and each part's mean magnitude is divided by
 /// the largest of them (`.001` at least).
-pub(super) fn bars(tracks: &[&[f32]], width: f32) -> Vec<f32> {
+#[cfg(test)]
+fn bars(tracks: &[&[f32]], width: f32) -> Vec<f32> {
     let count = (width / BLOCK).floor().max(0.) as usize;
     let length = tracks.iter().map(|track| track.len()).max().unwrap_or(0);
     let per = length.checked_div(count).unwrap_or(0);
@@ -51,13 +124,13 @@ pub(super) fn bars(tracks: &[&[f32]], width: f32) -> Vec<f32> {
     // The peak includes an incomplete last bar, as in the full-buffer
     // calculation. Keep the original order of the floating-point sums.
     let mut peak = 1.0f32;
-    visit_mix(tracks, length, |block| {
+    visit_pcm(tracks, length, |block| {
         peak = block.iter().fold(peak, |m, sample| m.max(sample.abs()));
     });
     let mut means = Vec::with_capacity(count);
     let mut total = 0.0f32;
     let mut left = per;
-    visit_mix(tracks, count * per, |mut block| {
+    visit_pcm(tracks, count * per, |mut block| {
         while !block.is_empty() {
             let (part, rest) = block.split_at(left.min(block.len()));
             total = part
@@ -113,6 +186,34 @@ pub(super) fn row(bars: Option<Arc<Vec<f32>>>, width: f32) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_and_resident_waveforms_match_after_resize_and_close_can_cancel() {
+        use dc_clips::{
+            preview_audio::PreviewTrack,
+            audio::{decode_track_mono, encode_stereo_packets},
+        };
+        let input = (0..192_000)
+            .map(|i| (i as f32 * 0.191).sin())
+            .collect::<Vec<f32>>();
+        let (skip, packets) = encode_stereo_packets(&input);
+        let expected = decode_track_mono(2, skip, &packets);
+        let track = PreviewTrack::build(2, skip, packets, || false).unwrap();
+        assert!(track.is_indexed());
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        for width in [671., 1080., 417.] {
+            assert_eq!(
+                preview_bars(vec![track.clone()], width, &cancelled),
+                bars(&[&expected], width)
+            );
+            assert_eq!(
+                preview_bars(vec![track.clone(), track.clone()], width, &cancelled),
+                bars(&[&expected, &expected], width)
+            );
+        }
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(preview_bars(vec![track], 671., &cancelled).is_empty());
+    }
 
     #[test]
     fn block_mixing_preserves_bar_heights_across_unequal_tracks_and_unshown_tails() {

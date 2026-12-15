@@ -124,10 +124,10 @@ pub(in crate::ui) struct Editor {
 fn editor_audio_tracks(
     tracks: &[player::AudioTrack],
     edit: &Edit,
-) -> Vec<Arc<dc_voice::voice_player::Clip>> {
+) -> Vec<Arc<dc_clips::preview_audio::PreviewTrack>> {
     tracks
         .iter()
-        .filter(|(name, clip)| edit.keeps_track(name) && !clip.samples().is_empty())
+        .filter(|(name, clip)| edit.keeps_track(name) && !clip.is_empty())
         .map(|(_, clip)| Arc::clone(clip))
         .collect()
 }
@@ -565,14 +565,12 @@ impl Editor {
                 return true;
             }
             self.waveform_pending = true;
+            let cancelled = self.player.shared.audio_cancelled.clone();
             let generation = self.generation;
             cx.spawn(async move |this, cx| {
                 let bars = cx
                     .background_executor()
-                    .spawn(async move {
-                        let sources: Vec<_> = voice.iter().map(|clip| clip.samples()).collect();
-                        waveform::bars(&sources, row as f32)
-                    })
+                    .spawn(async move { waveform::preview_bars(voice, row as f32, &cancelled) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(editor) = this.clips_editor_mut()
@@ -1008,7 +1006,7 @@ mod tests {
         let track = |name: &str, samples| {
             (
                 name.to_owned(),
-                Arc::new(dc_voice::voice_player::Clip::from_samples(samples)),
+                dc_clips::preview_audio::PreviewTrack::from_mono(samples),
             )
         };
         let tracks = [
