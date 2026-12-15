@@ -98,7 +98,8 @@ impl Root {
             open.pending = back;
         }
         open.guild = guild;
-        open.bio_edit = super::BioEdit::default();
+        open.bio_edit = super::InlineEdit::default();
+        open.name_edit = super::InlineEdit::default();
         let kept_widgets = std::mem::take(&mut open.saved.widgets);
         open.saved = super::Saved::default();
         open.saved.widgets = kept_widgets;
@@ -121,8 +122,9 @@ impl Root {
         open.widget_confirm_remove = None;
         open.error = None;
         let shown = match (&open.pending.global_name, &open.pending.nickname, guild) {
-            (_, Some(Some(pending)), Some(_)) => pending.clone(),
-            (Some(Some(pending)), _, None) => pending.clone(),
+            (_, Some(pending), Some(_)) | (Some(pending), _, None) => {
+                pending.clone().unwrap_or_default()
+            }
             (_, _, Some(_)) => nick.unwrap_or_else(|| me.display_name().to_owned()),
             _ => me.display_name().to_owned(),
         };

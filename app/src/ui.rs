@@ -20393,8 +20393,8 @@ impl Render for Root {
                     cx.notify();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.profile_editor.is_some() {
-                    // The bio field's own Escape cancels its edit and leaves the editor open.
-                    if !this.profile_editor_bio_focused(window, cx) {
+                    // An inline edit gets the first Escape, leaving the profile open.
+                    if !this.profile_editor_inline_focused(window, cx) {
                         this.profile_editor_escape(cx);
                         cx.stop_propagation();
                     }

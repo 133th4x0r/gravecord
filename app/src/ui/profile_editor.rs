@@ -172,10 +172,10 @@ pub(super) struct Open {
     stashed: std::collections::HashMap<Option<Id>, Pending>,
     banner_image: Option<std::sync::Arc<gpui::Image>>,
     pub(super) _events: Vec<Subscription>,
-    /// The bio's in-place edit (927071): what it was when the field took the focus, for Escape.
-    bio_edit: BioEdit,
-    /// Focus, blur, Enter and Escape on the bio field, watched once the editor is drawn in a window.
-    bio_watch: Vec<Subscription>,
+    /// In-place edits (927071) keep the value from focus for Escape.
+    bio_edit: InlineEdit,
+    name_edit: InlineEdit,
+    field_watch: Vec<Subscription>,
 }
 
 impl Open {
@@ -229,6 +229,7 @@ pub(super) fn profile_field_style(
 pub(super) fn configure_profile_field(editor: &mut Editor) {
     editor.set_single_line(true);
     editor.set_keeps_text(true);
+    editor.set_reports_all_edits(true);
 }
 
 /// The bio field is the multi-line Slate editor of module 786826, not a one-line input: a bio keeps its line breaks
@@ -260,16 +261,27 @@ pub(super) fn pending_bio(text: &str, saved: &str) -> Option<String> {
     (bio != saved).then(|| bio.to_owned())
 }
 
-/// The bio field's edit (927071 `tC`'s in-place editor): it begins when the field takes the focus, Enter or the
-/// focus leaving commits it (`handleCommit`), and Escape cancels it (`handleCancel`), the bio going back to what it
-/// was when the edit began.
+/// Compare against the value for this profile, not another profile's display
+/// name. A blank field removes an override; an inherited name is unchanged.
+fn pending_name(text: &str, saved: Option<&str>, fallback: &str) -> Option<Option<String>> {
+    let name = committed_bio(text);
+    if name.is_empty() {
+        saved.map(|_| None)
+    } else if name == saved.unwrap_or(fallback) {
+        None
+    } else {
+        Some(Some(name.to_owned()))
+    }
+}
+
+/// An in-place edit (927071) commits on Enter or blur. Escape restores the value from focus.
 #[derive(Debug, Default)]
-pub(super) struct BioEdit {
+pub(super) struct InlineEdit {
     started: Option<String>,
 }
 
-impl BioEdit {
-    /// The field took the focus, holding the committed bio (`handleStartEditing`: `setEditedValue(value)`).
+impl InlineEdit {
+    /// The field took focus with its current value.
     pub(super) fn start(&mut self, committed: &str) {
         if self.started.is_none() {
             self.started = Some(committed.to_owned());
@@ -281,7 +293,7 @@ impl BioEdit {
         self.started.take().is_some()
     }
 
-    /// Escape: the edit ends; the bio it began with, to put back.
+    /// Escape restores the value the edit began with.
     pub(super) fn cancel(&mut self) -> Option<String> {
         self.started.take()
     }
@@ -292,13 +304,13 @@ impl BioEdit {
 }
 
 impl Root {
-    /// Whether the bio field has the keyboard: its Escape cancels the edit (927071 `onInputKeyDown` stops the
-    /// key there) instead of closing the editor.
-    pub(super) fn profile_editor_bio_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub(super) fn profile_editor_inline_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         use gpui::Focusable as _;
-        self.profile_editor
-            .as_ref()
-            .is_some_and(|open| open.bio.read(cx).focus_handle(cx).is_focused(window))
+        self.profile_editor.as_ref().is_some_and(|open| {
+            [&open.bio, &open.name]
+                .into_iter()
+                .any(|field| field.read(cx).focus_handle(cx).is_focused(window))
+        })
     }
 }
 
@@ -339,20 +351,56 @@ pub(super) fn bio_length_error(bio: &str, max_length: usize) -> Option<String> {
 }
 
 impl Root {
-    /// Watches the bio field's focus and keys once a window draws the editor: focus begins an edit, Enter commits
-    /// it and leaves the field, Escape puts the bio back and leaves the field, and any blur ends it (927071
-    /// `onInputKeyDown`, `onBlur`).
-    pub(super) fn profile_editor_watch_bio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 927071: Enter or blur commits a field. Escape restores the value from focus.
+    fn profile_editor_watch_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.profile_editor.as_ref() else {
             return;
         };
-        if !open.bio_watch.is_empty() {
+        if !open.field_watch.is_empty() {
             return;
         }
         use gpui::Focusable as _;
+        let name = open.name.clone();
+        let name_focus = name.read(cx).focus_handle(cx);
         let bio = open.bio.clone();
         let handle = bio.read(cx).focus_handle(cx);
         let watch = vec![
+            cx.on_focus(&name_focus, window, |this, _, cx| {
+                if let Some(open) = this.profile_editor.as_mut() {
+                    open.name_edit.start(open.name.read(cx).text());
+                }
+                cx.notify();
+            }),
+            cx.on_blur(&name_focus, window, |this, _, cx| {
+                if let Some(open) = this.profile_editor.as_mut() {
+                    open.name_edit.commit();
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &name,
+                window,
+                |this, editor, event: &EditorEvent, window, cx| {
+                    let Some(open) = this.profile_editor.as_mut() else {
+                        return;
+                    };
+                    match event {
+                        EditorEvent::Submit(_) => {
+                            open.name_edit.commit();
+                            window.blur(cx);
+                        }
+                        EditorEvent::Cancel => {
+                            if let Some(before) = open.name_edit.cancel() {
+                                editor.update(cx, |editor, _| editor.set_text(&before));
+                                this.profile_editor_set_name(&before);
+                            }
+                            window.blur(cx);
+                        }
+                        EditorEvent::Edited => this.profile_editor_set_name(editor.read(cx).text()),
+                    }
+                    cx.notify();
+                },
+            ),
             cx.on_focus(&handle, window, |this, _, cx| {
                 if let Some(open) = this.profile_editor.as_mut() {
                     let committed = open
@@ -396,7 +444,7 @@ impl Root {
             ),
         ];
         if let Some(open) = self.profile_editor.as_mut() {
-            open.bio_watch = watch;
+            open.field_watch = watch;
         }
     }
 
@@ -463,13 +511,6 @@ impl Root {
         });
         name.update(cx, |editor, _| editor.set_text(me.display_name()));
         let events = vec![
-            cx.subscribe(&name, |this, editor, event: &EditorEvent, cx| {
-                if matches!(event, EditorEvent::Edited) {
-                    let text = editor.read(cx).text().to_owned();
-                    this.profile_editor_set_name(text);
-                }
-                cx.notify();
-            }),
             cx.subscribe(&pronouns, |this, editor, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::Edited) {
                     let text = editor.read(cx).text().to_owned();
@@ -539,8 +580,9 @@ impl Root {
             stashed: std::collections::HashMap::new(),
             banner_image: None,
             _events: events,
-            bio_edit: BioEdit::default(),
-            bio_watch: Vec::new(),
+            bio_edit: InlineEdit::default(),
+            name_edit: InlineEdit::default(),
+            field_watch: Vec::new(),
         });
         if let Some(cached) = self.fetched.get(&format!("profile:{user_id}")).cloned() {
             self.profile_editor_apply_profile(&cached, true, cx);
@@ -617,20 +659,30 @@ impl Root {
         true
     }
 
-    fn profile_editor_set_name(&mut self, text: String) {
+    fn profile_editor_set_name(&mut self, text: &str) {
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
-        let current = self
-            .stores
-            .current_user
-            .as_ref()
-            .map(|user| user.display_name().to_owned())
-            .unwrap_or_default();
-        let value = (!text.is_empty() && text != current).then_some(text);
+        let Some(me) = self.stores.current_user.as_ref() else {
+            return;
+        };
+        let saved = match open.guild {
+            Some(guild) => self
+                .stores
+                .members
+                .get(guild, me.id)
+                .and_then(|m| m.nick.as_deref()),
+            None => me.global_name.as_deref(),
+        };
+        let fallback = if open.guild.is_some() {
+            me.display_name()
+        } else {
+            &me.username
+        };
+        let value = pending_name(text, saved, fallback);
         match open.guild {
-            None => open.pending.global_name = value.map(Some),
-            Some(_) => open.pending.nickname = value.map(Some),
+            None => open.pending.global_name = value,
+            Some(_) => open.pending.nickname = value,
         }
     }
 
@@ -678,7 +730,8 @@ impl Root {
             };
             let guild_key = open.guild.map(|id| id.to_string()).unwrap_or_default();
             open.pending.bio = (preset.bio != open.saved.bio).then(|| preset.bio.clone());
-            open.bio_edit = BioEdit::default();
+            open.bio_edit = InlineEdit::default();
+            open.name_edit = InlineEdit::default();
             open.pending.pronouns =
                 (preset.pronouns != open.saved.pronouns).then(|| preset.pronouns.clone());
             open.pending.accent_color =
@@ -717,7 +770,7 @@ impl Root {
         name_ed.update(cx, |editor, _| editor.set_text(&preset.global_name));
         bio_ed.update(cx, |editor, _| editor.set_text(&preset.bio));
         pro_ed.update(cx, |editor, _| editor.set_text(&preset.pronouns));
-        self.profile_editor_set_name(preset.global_name.clone());
+        self.profile_editor_set_name(&preset.global_name);
         cx.notify();
     }
 
@@ -1248,7 +1301,7 @@ impl Root {
             panel_collapsed,
         );
         self.profile_editor.as_mut()?.geometry = geometry;
-        self.profile_editor_watch_bio(window, cx);
+        self.profile_editor_watch_fields(window, cx);
         let user = self.profile_editor_user();
         self.profile_editor_request_art(&user);
         // `modalHeaderButtons_ZhNJfE`: 8px from the top (below the title bar under 785px) and the right.
@@ -2539,7 +2592,7 @@ fn banner_popout_origin(
 #[cfg(test)]
 mod tests {
     use super::{
-        BioEdit, Pending, banner_popout_origin, bio_length_error, bio_max_length, bio_too_long,
+        InlineEdit, Pending, banner_popout_origin, bio_length_error, bio_max_length, bio_too_long,
         bios_fit, committed_bio, pending_bio, profile_route, profile_save_error_message,
     };
 
@@ -2591,7 +2644,7 @@ mod tests {
     /// and the field taking the focus again while an edit is open does not move its starting point.
     #[test]
     fn escape_puts_the_bio_back_and_enter_keeps_it() {
-        let mut edit = BioEdit::default();
+        let mut edit = InlineEdit::default();
         assert!(!edit.started.is_some());
         assert_eq!(edit.cancel(), None);
         edit.start("before");
@@ -2692,6 +2745,19 @@ mod bio_editor_tests {
             selection: gpui::black().into(),
             caret: gpui::white().into(),
         }
+    }
+
+    #[test]
+    fn name_edits_distinguish_a_server_nickname_from_the_global_fallback() {
+        use super::pending_name;
+        assert_eq!(pending_name(" Hazel ", None, "Hazel"), None);
+        assert_eq!(pending_name("", None, "Hazel"), None);
+        assert_eq!(pending_name("  ", Some("Fir"), "Hazel"), Some(None));
+        assert_eq!(pending_name("Fir", Some("Fir"), "Hazel"), None);
+        assert_eq!(
+            pending_name(" Hazel ", Some("Fir"), "Hazel"),
+            Some(Some("Hazel".to_owned()))
+        );
     }
 
     /// Enter in the name or pronouns field keeps what was typed there.
