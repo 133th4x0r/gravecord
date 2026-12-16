@@ -1187,7 +1187,7 @@ pub(crate) fn hand_over(
     }
     let mut offered = 0;
     for unit in ready {
-        if !dave.contains(unit.user) {
+        if !dave.admits(unit.user) {
             // The chain is broken for this user whatever comes next, but hold PLIs until DAVE knows them.
             receivers.handed.dave_unknown += 1;
             receivers.hold_keyframe_undecryptable(unit.user, now);

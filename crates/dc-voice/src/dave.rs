@@ -52,6 +52,8 @@ pub(crate) struct Dave {
     /// through untouched (`prepareSecureFramesTransition(0, 0)` then `executeSecureFramesTransition(0)` in
     /// `_handleSecureFramesInit` of module 921747), until a transition to version 1 executes.
     protocol: u16,
+    /// Latched on join before Op 4 (`_latchIsStageChannel` in module 921747).
+    stage: bool,
 }
 impl Dave {
     pub fn new(own: u64, channel: u64) -> Result<Self, &'static str> {
@@ -73,7 +75,13 @@ impl Dave {
             identity,
             pending_commit: None,
             protocol: 1,
+            stage: false,
         })
+    }
+    /// Marks this session as a Stage channel (`_latchIsStageChannel`, module 921747).
+    pub fn with_stage(mut self, stage: bool) -> Self {
+        self.stage = stage;
+        self
     }
     /// Op 4 named version 0 for a Stage channel: media passes through until an upgrade executes.
     pub fn start_unencrypted(&mut self) {
@@ -131,6 +139,14 @@ impl Dave {
     }
     pub fn contains(&self, user: u64) -> bool {
         self.participants.contains(&user)
+    }
+    /// Whether media signaling (`Op 5`, `Op 12`) or incoming frames for `user` are admitted:
+    /// either `user` was announced (`Op 11`), or this is a Stage channel (module 921747
+    /// `_shouldDropMediaEventForUser` checks `_latchIsStageChannel()`, independent of encryption).
+    /// In an encrypted call (`protocol != 0`), `decrypt` still requires a DAVE decryptor for `user`
+    /// so audio or video from someone without a decryptor never plays.
+    pub fn admits(&self, user: u64) -> bool {
+        self.stage || self.contains(user)
     }
     /// Other clients the voice server announced, for the call's debug log.
     pub fn announced_peers(&self) -> usize {
@@ -931,5 +947,52 @@ mod tests {
         assert!(!dave.contains(4), "not in the MLS group, so pruned at once");
         let crowd: Vec<u64> = (10..10 + MAX_PARTICIPANTS as u64).collect();
         assert!(dave.connect(&crowd).is_err(), "65 participants");
+    }
+
+    #[test]
+    fn stage_channel_admits_before_op4_and_encrypted_still_rejects_without_decryptor() {
+        let server = TestDelivery::new();
+        // Stage channel before Op 4: protocol starts at 1 (not unencrypted yet), no Op 11 yet.
+        let mut stage_dave = Dave::new(1, 9).unwrap().with_stage(true);
+        assert!(
+            stage_dave.admits(2),
+            "stage channel must admit Op 5/12 for unannounced speaker before Op 4 (module 921747)"
+        );
+        assert!(
+            stage_dave
+                .decrypt(2, davey::MediaType::AUDIO, &[1, 2, 3, 4])
+                .is_err(),
+            "audio from someone without a decryptor must never play while encrypted"
+        );
+
+        // Non-stage channel must still drop unannounced users.
+        let voice_dave = Dave::new(1, 9).unwrap();
+        assert!(!voice_dave.admits(2));
+
+        // Encrypted (v1) Stage channel with Alice (1) and Bob (2) in MLS group, Carol (3) without decryptor.
+        let mut bob = Dave::new(2, 9).unwrap().with_stage(true);
+        stage_dave
+            .session
+            .set_external_sender(&server.external)
+            .unwrap();
+        bob.session.set_external_sender(&server.external).unwrap();
+        stage_dave.connect(&[1, 2]).unwrap();
+        bob.connect(&[1, 2]).unwrap();
+        let bob_pkg = bob.key_package().unwrap();
+        let (commit, welcome) = server.add(&mut stage_dave, &bob_pkg);
+        let id = 1u16.to_be_bytes();
+        stage_dave
+            .group_changed(29, &[&id[..], &commit].concat())
+            .unwrap();
+        bob.group_changed(30, &[&id[..], &welcome].concat())
+            .unwrap();
+        stage_dave.execute(1).unwrap();
+        bob.execute(1).unwrap();
+        assert!(bob.admits(3), "encrypted stage channel still admits Op 5/12 for Carol");
+        assert!(
+            bob.decrypt(3, davey::MediaType::AUDIO, &[9, 8, 7, 6])
+                .is_err(),
+            "encrypted stage channel must never play audio from Carol without a decryptor"
+        );
     }
 }

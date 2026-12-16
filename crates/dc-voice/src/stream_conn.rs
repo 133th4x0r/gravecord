@@ -909,7 +909,7 @@ pub(crate) async fn run(
     )
     .await?;
 
-    let mut dave = Dave::new(own, join.channel_id)?;
+    let mut dave = Dave::new(own, join.channel_id)?.with_stage(stage);
     let mut mode: Option<Mode> = None;
     let mut transport: Option<Transport> = None;
     let mut secured_at: Option<Instant> = None;
@@ -2308,7 +2308,7 @@ pub(crate) async fn run(
                     rtp::OPUS_PAYLOAD_TYPE => {
                         receivers.observe_audio(rtp.ssrc, rtp.sequence, rtp.timestamp, arrived);
                         if let Some(p) = &playout {
-                            if stream_audio_ssrc == Some(rtp.ssrc) && dave.contains(owner) {
+                            if stream_audio_ssrc == Some(rtp.ssrc) && dave.admits(owner) {
                                 stream_audio_packets += 1;
                                 stream_audio_bytes += rtp.payload.len() as u64;
                                 match dave.decrypt(owner, davey::MediaType::AUDIO, &rtp.payload) {
@@ -2327,7 +2327,7 @@ pub(crate) async fn run(
                             }
                         } else {
                             let Some(user) = mixer.user(rtp.ssrc) else { continue };
-                            if !dave.contains(user) {
+                            if !dave.admits(user) {
                                 continue;
                             }
                             let Ok(opus) = dave.decrypt(user, davey::MediaType::AUDIO, &rtp.payload) else {
@@ -2628,7 +2628,7 @@ pub(crate) async fn run(
                             Some(VoiceOp::Speaking) => {
                                 // The owner's audio source (stream audio).
                                 let user = signal::id(data, "user_id")?;
-                                if !sending && user == owner && dave.contains(user) {
+                                if !sending && user == owner && dave.admits(user) {
                                     let value = u32::try_from(signal::number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
                                     if value != 0 {
                                         stream_audio_ssrc = Some(value);
@@ -2647,7 +2647,7 @@ pub(crate) async fn run(
                                     if let Some((height, fps)) = remote.quality {
                                         let _ = events.send(StreamEvent::Quality { height, fps });
                                     }
-                                    if remote.audio_ssrc != 0 && dave.contains(remote.user) {
+                                    if remote.audio_ssrc != 0 && dave.admits(remote.user) {
                                         stream_audio_ssrc = Some(remote.audio_ssrc);
                                         if let Some(p) = &playout {
                                             let _ = p.announce_stream_for(stream_gen, owner, remote.audio_ssrc, hub.stream_volume(owner));

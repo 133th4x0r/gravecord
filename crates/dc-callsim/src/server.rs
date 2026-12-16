@@ -237,6 +237,8 @@ struct State {
     keyframe_interval_ms: Option<u64>,
     /// `dave_protocol_version` of op 4: 1, or 0 for a Stage channel without end-to-end encryption (no MLS group).
     dave_version: u16,
+    /// When true, omits Op 11 (`CLIENTS_CONNECT`) announcements (simulates Stage channels).
+    suppress_client_connect: bool,
     /// HELLO's `heartbeat_interval`, ms.
     heartbeat_interval_ms: f64,
     /// Heartbeats go unanswered (a socket that went silent).
@@ -379,6 +381,7 @@ impl VoiceServer {
                 feedback: Feedback::default(),
                 keyframe_interval_ms: None,
                 dave_version: 1,
+                suppress_client_connect: false,
                 heartbeat_interval_ms: 13750.0,
                 acks_muted: false,
                 next_detach: 1,
@@ -507,6 +510,11 @@ impl VoiceServer {
 
     pub fn dave_version(&self) -> u16 {
         self.shared.lock().dave_version
+    }
+
+    /// Suppresses Op 11 (`CLIENTS_CONNECT`) announcements for testing Stage channels without Op 11.
+    pub fn set_suppress_client_connect(&self, suppress: bool) {
+        self.shared.lock().suppress_client_connect = suppress;
     }
 
     /// HELLO's heartbeat interval for connections from now on.
@@ -921,8 +929,29 @@ fn text_op(
             };
             let interval = state.keyframe_interval_ms;
             let dave_version = state.dave_version;
-            let room = {
+            let suppress_connect = state.suppress_client_connect;
+            let room = state.conns.get(&conn_id)?.room;
+            let others: Vec<u64> = state.rooms.get(&room).cloned().unwrap_or_default();
+            let other_users: Vec<(u64, u32, Option<Value>)> = others
+                .iter()
+                .filter_map(|other| state.conns.get(other))
+                .filter(|other| other.described)
+                .map(|other| {
+                    let video = other
+                        .video
+                        .as_ref()
+                        .map(|video| moved_rtx(video, other.rtx_ssrc, other.rtx_alias));
+                    (other.user, other.audio_ssrc, video)
+                })
+                .collect();
+            let newcomer = {
                 let conn = state.conns.get_mut(&conn_id)?;
+                // In Stage channels (suppress_connect), Op 12 for active speakers can arrive before Op 4.
+                if suppress_connect {
+                    for (user, audio, video) in &other_users {
+                        conn.send(12, announcement(*user, *audio, video.as_ref()));
+                    }
+                }
                 conn.crypto = Some(Crypto::new(mode, &conn.key));
                 let mut description = json!({
                     "mode": mode.name(),
@@ -936,47 +965,34 @@ fn text_op(
                     description["keyframe_interval"] = json!(ms);
                 }
                 conn.send(4, description);
-                conn.room
+                conn.described = true;
+                (conn.user, conn.audio_ssrc)
             };
             let external = (dave_version > 0)
                 .then(|| state.groups.0.get(&room).map(Group::external_sender))
                 .flatten();
-            let others: Vec<u64> = state.rooms.get(&room).cloned().unwrap_or_default();
-            let newcomer = {
-                let conn = state.conns.get_mut(&conn_id)?;
+            if let Some(conn) = state.conns.get_mut(&conn_id) {
                 if let Some(external) = external {
                     conn.send_binary(25, &external);
                 }
-                conn.described = true;
-                (conn.user, conn.audio_ssrc)
-            };
-            let other_users: Vec<(u64, u32, Option<Value>)> = others
-                .iter()
-                .filter_map(|other| state.conns.get(other))
-                .filter(|other| other.described)
-                .map(|other| {
-                    let video = other
-                        .video
-                        .as_ref()
-                        .map(|video| moved_rtx(video, other.rtx_ssrc, other.rtx_alias));
-                    (other.user, other.audio_ssrc, video)
-                })
-                .collect();
-            if let Some(conn) = state.conns.get_mut(&conn_id) {
-                if !other_users.is_empty() {
-                    let ids: Vec<String> = other_users
-                        .iter()
-                        .map(|(user, ..)| user.to_string())
-                        .collect();
-                    conn.send(11, json!({"user_ids": ids}));
-                }
-                for (user, audio, video) in &other_users {
-                    conn.send(12, announcement(*user, *audio, video.as_ref()));
+                if !suppress_connect {
+                    if !other_users.is_empty() {
+                        let ids: Vec<String> = other_users
+                            .iter()
+                            .map(|(user, ..)| user.to_string())
+                            .collect();
+                        conn.send(11, json!({"user_ids": ids}));
+                    }
+                    for (user, audio, video) in &other_users {
+                        conn.send(12, announcement(*user, *audio, video.as_ref()));
+                    }
                 }
             }
             for other in &others {
                 if let Some(conn) = state.conns.get_mut(other).filter(|c| c.described) {
-                    conn.send(11, json!({"user_ids": [newcomer.0.to_string()]}));
+                    if !suppress_connect {
+                        conn.send(11, json!({"user_ids": [newcomer.0.to_string()]}));
+                    }
                     conn.send(12, announcement(newcomer.0, newcomer.1, None));
                 }
             }

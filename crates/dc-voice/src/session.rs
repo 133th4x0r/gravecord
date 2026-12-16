@@ -798,7 +798,7 @@ pub(crate) async fn run(
     .await?;
     emit(&events, Event::State(RtcState::Authenticating));
 
-    let mut dave = Dave::new(own, credentials.channel_id)?;
+    let mut dave = Dave::new(own, credentials.channel_id)?.with_stage(credentials.stage);
     let mut mode: Option<Mode> = None;
     let mut transport: Option<Transport> = None;
     let mut secured_at: Option<Instant> = None;
@@ -2101,7 +2101,7 @@ pub(crate) async fn run(
                 tally[1] += 1;
                 let Some(user) = playout.user_for_ssrc(rtp.ssrc) else { continue };
                 tally[2] += 1;
-                if !dave.media_ready() || !dave.contains(user) || controls.borrow().self_deaf {
+                if !dave.media_ready() || !dave.admits(user) || controls.borrow().self_deaf {
                     continue;
                 }
                 let Ok(opus) = dave.decrypt(user, davey::MediaType::AUDIO, &rtp.payload) else {
@@ -2307,7 +2307,7 @@ pub(crate) async fn run(
                             Some(VoiceOp::Speaking) => {
                                 debug!(ssrc = data["ssrc"].as_u64(), "voice speaking op");
                                 let user = signal::id(data, "user_id")?;
-                                if user != own && dave.contains(user) {
+                                if user != own && dave.admits(user) {
                                     let value = u32::try_from(signal::number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
                                     if value != 0
                                         && let Err(error) = playout.announce_for(session_gen, user, value)
@@ -2477,7 +2477,7 @@ pub(crate) async fn run(
                                 let remote = signal::remote_video(data)?;
                                 if remote.user != own {
                                     if remote.audio_ssrc != 0
-                                        && dave.contains(remote.user)
+                                        && dave.admits(remote.user)
                                         && let Err(error) = playout.announce_for(session_gen, remote.user, remote.audio_ssrc)
                                     {
                                         warn!(error, "voice source refused");

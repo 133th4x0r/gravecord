@@ -595,3 +595,40 @@ fn a_colliding_audio_ssrc_is_refused_without_ending_the_call() {
         c.disconnect();
     });
 }
+
+#[test]
+fn stage_channel_admits_unannounced_speaker_while_unencrypted() {
+    let (runtime, server) = start();
+    server.set_dave_version(0);
+    server.set_suppress_client_connect(true);
+    dc_voice::sim::set_plan(
+        "session-stage-a",
+        dc_voice::sim::Plan {
+            tone_hz: Some(440.0),
+            level: 0.5,
+            ..Default::default()
+        },
+    );
+    dc_voice::sim::set_plan(
+        "session-stage-b",
+        dc_voice::sim::Plan {
+            listen_hz: vec![440.0],
+            ..Default::default()
+        },
+    );
+    runtime.block_on(async {
+        let (a, a_log) = join(&server, "stage-a", 3701, true);
+        let (b, b_log) = join(&server, "stage-b", 3702, true);
+        wait("both connect to stage", Duration::from_secs(20), || {
+            a_log.count(&Event::Connected) == 1 && b_log.count(&Event::Connected) == 1
+        })
+        .await;
+        // Without Op 11 CLIENTS_CONNECT, an unencrypted Stage channel must still admit Op 5, Op 12, and audio.
+        wait("b hears unannounced stage speaker a", Duration::from_secs(5), || {
+            dc_voice::sim::report("session-stage-b").audible > 20
+        })
+        .await;
+        a.disconnect();
+        b.disconnect();
+    });
+}
