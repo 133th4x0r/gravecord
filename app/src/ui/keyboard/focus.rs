@@ -2975,6 +2975,108 @@ mod root_tests {
     }
 
     #[test]
+    fn spotify_invite_from_dm_menu_uses_the_host_session_and_reports_failure() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update_in(cx, |root, window, cx| {
+                root.select(GUILD, Some(CHAT));
+                root.stores.session_id = Some("local".into());
+                root.stores.presence.set_own(
+                    "online",
+                    vec![json!({
+                        "type":2, "flags":16, "name":"Spotify", "party":{"id":"spotify:1"}
+                    })],
+                );
+                root.open_context_menu(
+                    crate::ui::context_menu::Target::Dm(DM),
+                    Default::default(),
+                    cx,
+                );
+                let result = root.script_context_run(dc_intl::t("5vvGpV"), window, cx);
+                assert!(result.starts_with("ran "), "{result}");
+            });
+            let (key, body) = take_listen_invite(&mut queue, DM).unwrap();
+            assert_eq!(
+                body["activity"],
+                json!({
+                    "type":3, "session_id":"local", "party_id":"spotify:1"
+                })
+            );
+            root.update(cx, |root, cx| {
+                root.update(
+                    crate::net::Update::Fetched {
+                        key,
+                        body: json!({"ok":false,"status":400}),
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    root.app_toast.as_ref().unwrap().message,
+                    dc_intl::t("jo5Vbl")
+                );
+                assert_eq!(root.channel, Some(CHAT));
+            });
+        });
+    }
+
+    fn take_listen_invite(
+        queue: &mut RequestQueue,
+        channel: u64,
+    ) -> Option<(String, serde_json::Value)> {
+        while let Some(request) = queue.try_recv() {
+            if let Request::Rest {
+                key,
+                method,
+                route,
+                body: Some(body),
+            } = request
+                && body.get("activity").is_some()
+            {
+                assert_eq!(method, reqwest::Method::POST);
+                assert_eq!(route, format!("/channels/{channel}/messages"));
+                return Some((key.unwrap(), body));
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn spotify_invite_waits_for_the_matching_dm_and_sends_once() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            root.update(cx, |root, cx| {
+                root.stores.session_id = Some("local".into());
+                root.send_listen_invite(21, Some("remote".into()), Some("spotify:1".into()), cx);
+                root.send_listen_invite(22, Some("remote".into()), Some("spotify:1".into()), cx);
+                root.select_home(Some(DM));
+            });
+            let first = pending_dm_request(&mut queue, 21);
+            let second = pending_dm_request(&mut queue, 22);
+            dm_response(&root, cx, second, 523, 23);
+            assert!(take_listen_invite(&mut queue, 523).is_none());
+            dm_response(&root, cx, first.clone(), 521, 21);
+            dm_response(&root, cx, first, 521, 21);
+            let (key, body) = take_listen_invite(&mut queue, 521).unwrap();
+            assert_eq!(body["activity"]["session_id"], "remote");
+            assert!(take_listen_invite(&mut queue, 521).is_none());
+            root.update(cx, |root, cx| {
+                root.update(
+                    crate::net::Update::Fetched {
+                        key,
+                        body: json!({"ok":true,"status":200}),
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    root.app_toast.as_ref().unwrap().message,
+                    dc_intl::t("PuLLzP")
+                );
+                assert_eq!(root.channel, Some(DM));
+            });
+        });
+    }
+
+    #[test]
     fn a_parallel_invite_cannot_steal_the_profile_message_destination() {
         with_window(|cx| {
             let (root, mut queue, cx) = root(cx);
