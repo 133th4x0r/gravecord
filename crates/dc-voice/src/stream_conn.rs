@@ -793,6 +793,7 @@ struct ForgetAudio {
     playout: Option<Arc<CallPlayout>>,
     owner: u64,
     audio_queue: u64,
+    stream_gen: u64,
     stream_key: String,
 }
 
@@ -800,10 +801,13 @@ impl Drop for ForgetAudio {
     fn drop(&mut self) {
         // A replacement connection that already began owns the queue, the playout slot and the telemetry.
         if !self.hub.forget_stream_audio(self.owner, self.audio_queue) {
+            if let Some(playout) = &self.playout {
+                let _ = playout.end_stream_session(self.owner, self.stream_gen);
+            }
             return;
         }
         if let Some(playout) = &self.playout {
-            playout.remove_stream(self.owner);
+            let _ = playout.end_stream_session(self.owner, self.stream_gen);
         }
         self.hub.stream_stats().remove(&self.stream_key);
     }
@@ -864,11 +868,13 @@ pub(crate) async fn run(
     let playout = hub.playout();
     // However this connection ends, the audio that waited for the call and telemetry go with it.
     let audio_queue = hub.begin_stream_audio(owner);
+    let stream_gen = playout.as_ref().map_or(0, |p| p.begin_stream_session(owner));
     let _audio = ForgetAudio {
         hub: hub.clone(),
         playout: playout.clone(),
         owner,
         audio_queue,
+        stream_gen,
         stream_key: stream_key_str.clone(),
     };
     let sending = join.role == Role::Send;
@@ -1813,7 +1819,7 @@ pub(crate) async fn run(
                         }
                     } else if let Some(p) = &playout {
                         if was_watch_active {
-                            p.clear_stream(owner);
+                            let _ = p.clear_stream_for(stream_gen, owner);
                             was_watch_active = false;
                         }
                     } else {
@@ -2306,7 +2312,16 @@ pub(crate) async fn run(
                                 stream_audio_packets += 1;
                                 stream_audio_bytes += rtp.payload.len() as u64;
                                 match dave.decrypt(owner, davey::MediaType::AUDIO, &rtp.payload) {
-                                    Ok(opus) => p.push_stream_packet(owner, rtp.ssrc, rtp.sequence, rtp.timestamp, &opus),
+                                    Ok(opus) => {
+                                        let _ = p.push_stream_packet_for(
+                                            stream_gen,
+                                            owner,
+                                            rtp.ssrc,
+                                            rtp.sequence,
+                                            rtp.timestamp,
+                                            &opus,
+                                        );
+                                    }
                                     Err(_) => decryption_failures += 1,
                                 }
                             }
@@ -2618,7 +2633,7 @@ pub(crate) async fn run(
                                     if value != 0 {
                                         stream_audio_ssrc = Some(value);
                                         if let Some(p) = &playout {
-                                            p.announce_stream(owner, value, hub.stream_volume(owner));
+                                            let _ = p.announce_stream_for(stream_gen, owner, value, hub.stream_volume(owner));
                                         } else {
                                             mixer.announce(user, value)?;
                                         }
@@ -2635,7 +2650,7 @@ pub(crate) async fn run(
                                     if remote.audio_ssrc != 0 && dave.contains(remote.user) {
                                         stream_audio_ssrc = Some(remote.audio_ssrc);
                                         if let Some(p) = &playout {
-                                            p.announce_stream(owner, remote.audio_ssrc, hub.stream_volume(owner));
+                                            let _ = p.announce_stream_for(stream_gen, owner, remote.audio_ssrc, hub.stream_volume(owner));
                                         } else {
                                             mixer.announce(remote.user, remote.audio_ssrc)?;
                                         }
@@ -2701,7 +2716,7 @@ pub(crate) async fn run(
                                 let user = signal::id(data, "user_id")?;
                                 if let Some(p) = &playout {
                                     if user == owner {
-                                        p.remove_stream(owner);
+                                        let _ = p.remove_stream_for(stream_gen, owner);
                                         stream_audio_ssrc = None;
                                     }
                                 } else {
@@ -2861,7 +2876,7 @@ pub(crate) async fn run(
                                             capture.force_keyframe();
                                         }
                                         if let Some(p) = &playout {
-                                            p.clear_stream(owner);
+                                            let _ = p.clear_stream_for(stream_gen, owner);
                                         } else {
                                             mixer.clear();
                                         }
@@ -2885,7 +2900,7 @@ pub(crate) async fn run(
                                             capture.force_keyframe();
                                         }
                                         if let Some(p) = &playout {
-                                            p.clear_stream(owner);
+                                            let _ = p.clear_stream_for(stream_gen, owner);
                                         } else {
                                             mixer.clear();
                                         }

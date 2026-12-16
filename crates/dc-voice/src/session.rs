@@ -738,13 +738,30 @@ pub(crate) fn emit(events: &mpsc::UnboundedSender<Event>, event: Event) {
 struct SessionGuard {
     playout: Arc<CallPlayout>,
     rtc_stats: Arc<RtcStatsStore>,
+    generation: u64,
+}
+
+impl SessionGuard {
+    fn enter(playout: Arc<CallPlayout>, rtc_stats: Arc<RtcStatsStore>) -> Self {
+        let generation = playout.begin_session();
+        Self {
+            playout,
+            rtc_stats,
+            generation,
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        self.playout.clear();
-        self.rtc_stats
-            .update(|snap| *snap = RtcStatsSnapshot::default());
+        if self.playout.end_session(self.generation) {
+            self.rtc_stats
+                .update(|snap| *snap = RtcStatsSnapshot::default());
+        }
     }
 }
 
@@ -763,11 +780,8 @@ pub(crate) async fn run(
     let mut system_seen = controls.borrow().system_seq;
     emit(&events, Event::State(RtcState::Connecting));
     let playout = Arc::clone(&shared.playout);
-    let _guard = SessionGuard {
-        playout: Arc::clone(&playout),
-        rtc_stats: Arc::clone(&shared.rtc_stats),
-    };
-    playout.clear();
+    let guard = SessionGuard::enter(Arc::clone(&playout), Arc::clone(&shared.rtc_stats));
+    let session_gen = guard.generation();
     playout.sync_user_mix_table(&shared.user_mix.lock().unwrap_or_else(|e| e.into_inner()));
     let own = credentials.user_id;
     let opened = open_with_stages("call", &url).await?;
@@ -1335,10 +1349,9 @@ pub(crate) async fn run(
                     sequence = sequence.wrapping_add(1);
                 }
                 let playout_active = enabled && !control.self_deaf;
-                if was_playout_active && !playout_active {
-                    playout.clear();
+                if was_playout_active && !playout_active && playout.clear_for(session_gen) {
                     remote_speaking.clear();
-                    playout.clear_all_streams();
+                    let _ = playout.clear_all_streams_for(session_gen);
                     hub.clear_stream_audio();
                 }
                 was_playout_active = playout_active;
@@ -1908,7 +1921,8 @@ pub(crate) async fn run(
                         .map(|a| a.to_string());
                     let mode_str = transport.as_ref().map(|t| t.mode_name().to_string());
 
-                    shared.rtc_stats.update(|snap| {
+                    if playout.is_current_session(session_gen) {
+                        shared.rtc_stats.update(|snap| {
                         snap.connected = enabled || waiting;
                         snap.transport = TransportStats {
                             hostname: Some(diag_host.clone()),
@@ -1938,7 +1952,8 @@ pub(crate) async fn run(
                         };
                         snap.camera = camera_stat;
                         snap.inbound = inbound;
-                    });
+                        });
+                    }
                     stats_at = now + Duration::from_millis(250);
                 }
             },
@@ -2095,7 +2110,7 @@ pub(crate) async fn run(
                 };
                 tally[3] += 1;
                 remote_speaking.on_audio_packet(user, &opus, arrived);
-                playout.push_packet(rtp.ssrc, rtp.sequence, rtp.timestamp, &opus);
+                let _ = playout.push_packet_for(session_gen, rtp.ssrc, rtp.sequence, rtp.timestamp, &opus);
             },
             event = async {
                 match ws.as_mut() {
@@ -2295,7 +2310,7 @@ pub(crate) async fn run(
                                 if user != own && dave.contains(user) {
                                     let value = u32::try_from(signal::number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
                                     if value != 0 {
-                                        playout.announce(user, value)?;
+                                        playout.announce_for(session_gen, user, value)?;
                                     }
                                     if !controls.borrow().self_deaf
                                         && let Some(voice_speaking) = activity::parse_speaking_voice(&data["speaking"])
@@ -2315,7 +2330,7 @@ pub(crate) async fn run(
                                         consented_clips.remove(&user_id);
                                         dc_clips::recorder().push_speaking(user_id, false);
                                     }
-                                    playout.set_user_clips(user_id, allow);
+                                    let _ = playout.set_user_clips_for(session_gen, user_id, allow);
                                     emit(&events, Event::Flags { user_id, flags });
                                 }
                             }
@@ -2332,18 +2347,18 @@ pub(crate) async fn run(
                                         dave.ready = true;
                                     } else {
                                         deadline = Some(Instant::now() + NEGOTIATION);
-                                        playout.clear();
+                                        let _ = playout.clear_for(session_gen);
                                         remote_speaking.clear();
                                     }
                                 }
                             }
                             Some(VoiceOp::ClientDisconnect) => {
                                 let user = signal::id(data, "user_id")?;
-                                playout.remove(user);
+                                let _ = playout.remove_for(session_gen, user);
                                 remote_speaking.remove(user);
                                 consented_clips.remove(&user);
                                 dc_clips::recorder().push_speaking(user, false);
-                                playout.set_user_clips(user, false);
+                                let _ = playout.set_user_clips_for(session_gen, user, false);
                                 receivers.remove(user);
                                 sources_changed = true;
                                 decoders.remove(user);
@@ -2361,7 +2376,7 @@ pub(crate) async fn run(
                                         }
                                     } else if was_group_member {
                                         deadline = Some(Instant::now() + RENEGOTIATION);
-                                        playout.clear();
+                                        let _ = playout.clear_for(session_gen);
                                         remote_speaking.clear();
                                     }
                                 }
@@ -2406,7 +2421,7 @@ pub(crate) async fn run(
                                     Err(_) => {
                                         ready_announced = false;
                                         waiting_announced = false;
-                                        playout.clear();
+                                        let _ = playout.clear_for(session_gen);
                                         remote_speaking.clear();
                                         if id != 0 {
                                             text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::invalid_commit_welcome(id)).await?;
@@ -2458,7 +2473,7 @@ pub(crate) async fn run(
                                 let remote = signal::remote_video(data)?;
                                 if remote.user != own {
                                     if remote.audio_ssrc != 0 && dave.contains(remote.user) {
-                                        playout.announce(remote.user, remote.audio_ssrc)?;
+                                        playout.announce_for(session_gen, remote.user, remote.audio_ssrc)?;
                                     }
                                     sources_changed = true;
                                     if let Err(error) = receivers.announce_camera(&remote, |user| decoders.remove(user)) {
@@ -2510,7 +2525,7 @@ pub(crate) async fn run(
                                     Err(_) => {
                                         ready_announced = false;
                                         waiting_announced = false;
-                                        playout.clear();
+                                        let _ = playout.clear_for(session_gen);
                                         remote_speaking.clear();
                                         dave.reset()?;
                                         deadline = Some(Instant::now() + RENEGOTIATION);
@@ -2536,7 +2551,7 @@ pub(crate) async fn run(
                                             deadline = None;
                                         } else {
                                             if !dave.ready {
-                                                playout.clear();
+                                                let _ = playout.clear_for(session_gen);
                                                 remote_speaking.clear();
                                             }
                                             deadline = Some(Instant::now() + RENEGOTIATION);
@@ -2552,7 +2567,7 @@ pub(crate) async fn run(
                                         text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::invalid_commit_welcome(id)).await?;
                                         dave.reset()?;
                                         send_or_resume(&mut ws, &mut reconnect, transport.is_some(), Message::Binary(dave.key_package()?.into())).await?;
-                                        playout.clear();
+                                        let _ = playout.clear_for(session_gen);
                                         remote_speaking.clear();
                                         deadline = Some(Instant::now() + RENEGOTIATION);
                                     }
@@ -2869,5 +2884,165 @@ mod tests {
             &mut deadline,
         ));
         assert!(deadline.is_none());
+    }
+
+    #[test]
+    fn rejoin_resets_playout_roster_preserves_mix_and_ignores_stale_session_drop() {
+        let shared = Shared::default();
+        let playout = Arc::clone(&shared.playout);
+        let rtc_stats = Arc::clone(&shared.rtc_stats);
+        let (mut reader, _) = playout.open_reader();
+
+        // Watched stream audio on the shared playout must survive a voice rejoin.
+        let stream_gen = playout.begin_stream_session(99);
+        assert!(playout.announce_stream_for(stream_gen, 99, 9901, 1.0));
+        // Saved user mixes: user 10 at 25% volume, user 11 locally muted.
+        playout.set_user_mix(10, 0.25, false);
+        playout.set_user_mix(11, 1.0, true);
+
+        // Session 1 starts and announces user 10 on SSRC 1001.
+        let guard1 = SessionGuard::enter(Arc::clone(&playout), Arc::clone(&rtc_stats));
+        let gen1 = guard1.generation();
+        assert_eq!(playout.announce_for(gen1, 10, 1001), Ok(true));
+        let mut half = [0.0f32; 960];
+        let _ = reader.pull_10ms(&mut half, true);
+
+        // Session 2 starts (voice server change / rejoin) BEFORE Session 1 finishes dropping.
+        let guard2 = SessionGuard::enter(Arc::clone(&playout), Arc::clone(&rtc_stats));
+        let gen2 = guard2.generation();
+        rtc_stats.update(|snap| snap.connected = true);
+
+        // The new server assigns SSRC 1001 to user 20 (previously user 10's SSRC) and new SSRCs to 10 and 11.
+        assert_eq!(
+            playout.announce_for(gen2, 20, 1001),
+            Ok(true),
+            "rejoin must clear old SSRC roster so new server can reuse SSRC 1001"
+        );
+        assert_eq!(playout.announce_for(gen2, 10, 2002), Ok(true));
+        assert_eq!(playout.announce_for(gen2, 11, 2003), Ok(true));
+
+        // Late roster mutations from old Session 1 while winding down must be refused.
+        assert_eq!(playout.announce_for(gen1, 10, 1001), Ok(false));
+        assert_eq!(playout.announce_for(gen1, 10, 3003), Ok(false));
+        assert!(!playout.remove_for(gen1, 20));
+        assert!(!playout.clear_for(gen1));
+
+        // Now old Session 1 finishes winding down and drops its guard.
+        drop(guard1);
+
+        // Session 2's state must remain intact: roster, rtc_stats, and audio playout.
+        assert_eq!(playout.user_for_ssrc(1001), Some(20));
+        assert_eq!(playout.user_for_ssrc(2002), Some(10));
+        assert_eq!(playout.user_for_ssrc(2003), Some(11));
+        assert_eq!(playout.user_for_ssrc(3003), None);
+        assert!(
+            rtc_stats.snapshot(Vec::new()).connected,
+            "stale session guard must not wipe new session rtc_stats"
+        );
+
+        // Encode 6 continuous frames of a tone and send on user 11 (muted) -> output stays silent.
+        let mut enc = Encoder::new(48_000, Channels::Mono, Application::Voip).unwrap();
+        let pkts: Vec<Vec<u8>> = (0..6)
+            .map(|k| {
+                let pcm: Frame =
+                    std::array::from_fn(|i| ((k * 960 + i) as f32 * 0.05).sin() * 0.4);
+                let mut out = [0u8; 1275];
+                let len = enc.encode_float(&pcm, &mut out).unwrap();
+                out[..len].to_vec()
+            })
+            .collect();
+        for (seq, pkt) in pkts.iter().enumerate() {
+            assert!(playout.push_packet_for(gen2, 2003, seq as u16, seq as u32 * 960, pkt));
+        }
+        for _ in 0..6 {
+            let _ = reader.pull_10ms(&mut half, true);
+            assert!(
+                half.iter().all(|&s| s == 0.0),
+                "muted user 11 must remain muted after rejoin"
+            );
+        }
+
+        // Send the same tone on user 10 (25% volume) vs user 20 (100% volume): user 10 must be quieter.
+        let rms = |buf: &[f32]| (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt();
+        for (seq, pkt) in pkts.iter().enumerate() {
+            assert!(playout.push_packet_for(gen2, 2002, seq as u16, seq as u32 * 960, pkt));
+        }
+        let mut rms_10 = 0.0f32;
+        for _ in 0..6 {
+            if reader.pull_10ms(&mut half, true) {
+                rms_10 = rms_10.max(rms(&half));
+            }
+        }
+        assert!(rms_10 > 0.01 && rms_10 < 0.15, "user 10 volume 0.25 rms={rms_10}");
+
+        // Flush user 10's buffered audio then test user 20 at unity volume.
+        assert!(playout.clear_for(gen2));
+        for (seq, pkt) in pkts.iter().enumerate() {
+            assert!(playout.push_packet_for(gen2, 1001, seq as u16, seq as u32 * 960, pkt));
+        }
+        let mut rms_20 = 0.0f32;
+        for _ in 0..6 {
+            if reader.pull_10ms(&mut half, true) {
+                rms_20 = rms_20.max(rms(&half));
+            }
+        }
+        assert!(
+            rms_20 > rms_10 * 2.5,
+            "user 20 at unity ({rms_20}) must be much louder than user 10 at 0.25 ({rms_10})"
+        );
+
+        // Watched stream 99 audio must have survived both Session 2's rejoin reset and Session 1's drop.
+        assert!(playout.clear_for(gen2));
+        for (seq, pkt) in pkts.iter().enumerate() {
+            assert!(playout.push_stream_packet_for(
+                stream_gen,
+                99,
+                9901,
+                seq as u16,
+                seq as u32 * 960,
+                pkt
+            ));
+        }
+        let mut rms_stream = 0.0f32;
+        for _ in 0..20 {
+            if reader.pull_10ms(&mut half, true) {
+                rms_stream = rms_stream.max(rms(&half));
+            }
+        }
+        assert!(
+            rms_stream > 0.05,
+            "watched stream audio must survive voice rejoin (rms={rms_stream})"
+        );
+        assert_eq!(
+            playout.stats_snapshot().stream_speakers.len(),
+            1,
+            "watched stream speaker slot must survive voice rejoin"
+        );
+
+        // Dropping the active session's guard cleans up voice state while leaving watched stream audio intact.
+        drop(guard2);
+        assert_eq!(playout.user_for_ssrc(1001), None);
+        assert!(!rtc_stats.snapshot(Vec::new()).connected);
+        for (seq, pkt) in pkts.iter().enumerate() {
+            assert!(playout.push_stream_packet_for(
+                stream_gen,
+                99,
+                9901,
+                (seq + 10) as u16,
+                (seq as u32 + 10) * 960,
+                pkt
+            ));
+        }
+        let mut rms_stream_after = 0.0f32;
+        for _ in 0..20 {
+            if reader.pull_10ms(&mut half, true) {
+                rms_stream_after = rms_stream_after.max(rms(&half));
+            }
+        }
+        assert!(
+            rms_stream_after > 0.05,
+            "watched stream audio must survive voice session drop (rms={rms_stream_after})"
+        );
+        assert_eq!(playout.stats_snapshot().stream_speakers.len(), 1);
     }
 }
