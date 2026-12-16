@@ -156,7 +156,29 @@ struct State {
     soundshare_failed: AtomicBool,
     /// Milliseconds since `origin` when the last fresh frame arrived from the capturer.
     last_fresh_ms: AtomicU64,
+    #[cfg(windows)]
+    capture_method: AtomicU8,
     origin: Instant,
+}
+
+#[cfg(windows)]
+fn capture_method_to_u8(method: super::duplication::Method) -> u8 {
+    match method {
+        super::duplication::Method::GraphicsCapture => 0,
+        super::duplication::Method::Duplication => 1,
+        super::duplication::Method::GdiDisplay => 2,
+        super::duplication::Method::WindowFallback => 3,
+    }
+}
+
+#[cfg(all(test, windows))]
+fn u8_to_capture_method(raw: u8) -> super::duplication::Method {
+    match raw {
+        1 => super::duplication::Method::Duplication,
+        2 => super::duplication::Method::GdiDisplay,
+        3 => super::duplication::Method::WindowFallback,
+        _ => super::duplication::Method::GraphicsCapture,
+    }
 }
 
 pub struct Worker {
@@ -199,6 +221,33 @@ impl Worker {
         video: impl FnMut(EncodedFrame) + Send + 'static,
         audio: impl FnMut(AudioChunk) + Send + 'static,
     ) -> Result<Self> {
+        #[cfg(windows)]
+        let policy = super::capture::CapturePolicy::from_env();
+        #[cfg(not(windows))]
+        let policy = ();
+        Self::start_inner(settings, bitrate, stop, policy, video, audio)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn start_with_policy(
+        settings: Settings,
+        stop: Arc<AtomicBool>,
+        policy: super::capture::CapturePolicy,
+        video: impl FnMut(EncodedFrame) + Send + 'static,
+        audio: impl FnMut(AudioChunk) + Send + 'static,
+    ) -> Result<Self> {
+        Self::start_inner(settings, settings.bitrate, stop, policy, video, audio)
+    }
+
+    fn start_inner(
+        settings: Settings,
+        bitrate: u32,
+        stop: Arc<AtomicBool>,
+        #[cfg(windows)] policy: super::capture::CapturePolicy,
+        #[cfg(not(windows))] _policy: (),
+        video: impl FnMut(EncodedFrame) + Send + 'static,
+        audio: impl FnMut(AudioChunk) + Send + 'static,
+    ) -> Result<Self> {
         settings.validate()?;
         if stop.load(Ordering::Acquire) {
             return Err(Error::unavailable("Screen capture cancelled"));
@@ -229,15 +278,28 @@ impl Worker {
             drop_every: AtomicU32::new(0),
             soundshare_failed: AtomicBool::new(false),
             last_fresh_ms: AtomicU64::new(0),
+            #[cfg(windows)]
+            capture_method: AtomicU8::new(0),
             origin: Instant::now(),
         });
         let (started_send, started) = mpsc::sync_channel::<Result<()>>(1);
         let worker = state.clone();
+        #[cfg(windows)]
+        let caller_desktop = super::gdi::ThreadDesktop::current();
         let thread = std::thread::Builder::new()
             .name("dc-media-screen".into())
             .spawn(move || {
+                #[cfg(windows)]
+                let _attached_desktop = caller_desktop.attach();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&worker, settings, video, &started_send)
+                    #[cfg(windows)]
+                    {
+                        run(&worker, settings, policy, video, &started_send)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        run(&worker, settings, video, &started_send)
+                    }
                 }))
                 .unwrap_or_else(|_| Err(Error::failed("screen worker panicked")));
                 if let Err(error) = result {
@@ -395,6 +457,11 @@ impl Worker {
     /// Frames the capture API delivered that the pacing gate accepted.
     pub fn captured(&self) -> u64 {
         self.state.captured.load(Ordering::Acquire)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn capture_method(&self) -> super::duplication::Method {
+        u8_to_capture_method(self.state.capture_method.load(Ordering::Acquire))
     }
 
     /// How long has elapsed since the capturer delivered a fresh frame.
@@ -788,6 +855,7 @@ fn should_admit_frame(
 fn run(
     state: &Arc<State>,
     settings: Settings,
+    #[cfg(windows)] policy: super::capture::CapturePolicy,
     mut video: impl FnMut(EncodedFrame),
     started: &mpsc::SyncSender<Result<()>>,
 ) -> Result<()> {
@@ -798,29 +866,34 @@ fn run(
     // full-resolution staging allocation when zero-copy NV12 mode activates.
     let ready = Arc::new(AtomicBool::new(!cfg!(windows)));
     let gpu_active = Arc::new(AtomicBool::new(false));
-    let gate = state.clone();
-    let ready_gate = ready.clone();
-    let gpu_gate = gpu_active.clone();
-    let pending_gate = handoff.clone();
-    let want = move || {
-        should_admit_frame(
-            ready_gate.load(Ordering::Acquire),
-            gate.stop.load(Ordering::Acquire),
-            gate.held.load(Ordering::Acquire),
-            gpu_gate.load(Ordering::Acquire),
-            pending_gate.has_pending(),
-            &gate.cadence,
-            micros(gate.origin).max(1),
-        )
-    };
-    let delivered = state.clone();
-    let newer = handoff.clone();
-    let deliver = move |frame: Frame| {
-        delivered.captured.fetch_add(1, Ordering::AcqRel);
-        if frame.hdr {
-            delivered.hdr_frames.fetch_add(1, Ordering::AcqRel);
+    let make_want = || {
+        let gate = state.clone();
+        let ready_gate = ready.clone();
+        let gpu_gate = gpu_active.clone();
+        let pending_gate = handoff.clone();
+        move || {
+            should_admit_frame(
+                ready_gate.load(Ordering::Acquire),
+                gate.stop.load(Ordering::Acquire),
+                gate.held.load(Ordering::Acquire),
+                gpu_gate.load(Ordering::Acquire),
+                pending_gate.has_pending(),
+                &gate.cadence,
+                micros(gate.origin).max(1),
+            )
         }
-        newer.deliver(frame, &frames_send);
+    };
+    let make_deliver = || {
+        let delivered = state.clone();
+        let newer = handoff.clone();
+        let send = frames_send.clone();
+        move |frame: Frame| {
+            delivered.captured.fetch_add(1, Ordering::AcqRel);
+            if frame.hdr {
+                delivered.hdr_frames.fetch_add(1, Ordering::AcqRel);
+            }
+            newer.deliver(frame, &send);
+        }
     };
     // Close events are recorded by `Capture` and classified on this worker loop via `source_state` so a
     // `GraphicsCaptureItem::Closed` on a still-existing window or display is not mistaken for a normal stop.
@@ -828,18 +901,33 @@ fn run(
     // Declared BEFORE `last_frame` and `encoder` so reverse declaration drop order ALWAYS releases `encoder` (which
     // borrows `capture`'s `IMFDXGIDeviceManager`) and any pooled GPU `last_frame` strictly before `capture` drops.
     #[cfg(windows)]
-    let prepare = Capture::prepare;
+    let mut capture = Capture::prepare_with_policy(
+        super::capture::StartParams {
+            source: settings.source,
+            cursor: settings.cursor,
+            fps: settings.fps,
+            policy,
+        },
+        &state.stop,
+        make_want(),
+        make_deliver(),
+        on_closed,
+    )?;
     #[cfg(not(windows))]
-    let prepare = Capture::start;
-    let mut capture = prepare(
+    let mut capture = Capture::start(
         settings.source,
         settings.cursor,
         settings.fps,
         &state.stop,
-        want,
-        deliver,
+        make_want(),
+        make_deliver(),
         on_closed,
     )?;
+    #[cfg(windows)]
+    state.capture_method.store(
+        capture_method_to_u8(capture.method()),
+        Ordering::Release,
+    );
     state
         .hdr_capable
         .store(capture.hdr_capable(), Ordering::Release);
@@ -866,6 +954,9 @@ fn run(
     let yuv_len = settings.width as usize * settings.height as usize * 3 / 2;
     let mut yuv: Vec<u8> = Vec::new();
     let mut last_frame: Option<Frame> = None;
+    // Whether this share ever showed a picture. `last_frame` is dropped after a failed readback, this is not.
+    #[cfg(windows)]
+    let mut delivered_once = false;
     let mut encoder: Option<Encoder> = None;
     #[cfg(windows)]
     let mut gpu_mode = false;
@@ -972,6 +1063,8 @@ fn run(
         stale_step(elapsed, taken)
     };
     let mut stale_taken = 0u32;
+    #[cfg(windows)]
+    let mut wgc_silent = super::capture::WgcSilentTimer::default();
     let mut window = WindowDrop::default();
 
     while !state.stop.load(Ordering::Acquire) {
@@ -1042,12 +1135,24 @@ fn run(
         let captured_at = fresh.as_ref().map_or_else(Instant::now, |frame| frame.at);
         let frame = match fresh {
             Some(frame) => {
+                #[cfg(windows)]
+                if let Some(gpu) = frame.gpu.as_ref()
+                    && !super::capture::gpu_frame_belongs_to_capture(gpu.capture_id, capture.id())
+                {
+                    // Stale GPU frame from a torn-down capture device: drop before touching `last_frame` or encoder.
+                    continue;
+                }
                 keyframe_wait = None;
                 last_fresh = Instant::now();
                 state
                     .last_fresh_ms
                     .store(state.origin.elapsed().as_millis() as u64, Ordering::Release);
                 stale_taken = 0;
+                #[cfg(windows)]
+                {
+                    wgc_silent.reset();
+                    delivered_once = true;
+                }
                 last_frame = Some(frame);
                 if !window.fresh(state.drop_every.load(Ordering::Acquire)) {
                     continue;
@@ -1093,7 +1198,70 @@ fn run(
                     }
                 }
                 // Held frames are skipped on purpose; only a source that stopped delivering is stale.
-                if state.held.load(Ordering::Acquire) {
+                let held_now = state.held.load(Ordering::Acquire);
+                #[cfg(windows)]
+                let mut fallback_reason: Option<&'static str> = None;
+                #[cfg(windows)]
+                if capture.method() == super::duplication::Method::GraphicsCapture {
+                    let ever_delivered = delivered_once;
+                    let alive = capture.is_source_alive();
+                    let hidden = capture.is_source_hidden();
+                    if ever_delivered || held_now || hidden || !alive {
+                        wgc_silent.reset();
+                    } else {
+                        let elapsed = wgc_silent.advance(Instant::now());
+                        if super::capture::should_fallback_from_wgc(
+                            capture.method(),
+                            ever_delivered,
+                            elapsed,
+                            alive,
+                            hidden,
+                            held_now,
+                        ) {
+                            fallback_reason = Some("wgc_no_frame_timeout");
+                        }
+                    }
+                }
+                #[cfg(windows)]
+                if let Some(reason) = fallback_reason {
+                    ready.store(false, Ordering::Release);
+                    if gpu_mode {
+                        gpu_mode = false;
+                        gpu_active.store(false, Ordering::Release);
+                        capture.set_gpu_output(None);
+                    }
+                    encoder = None;
+                    last_frame = None;
+                    capture.stop_delivery();
+                    handoff.drain(&frames);
+                    capture.replace_with_fallback(
+                        super::capture::StartParams {
+                            source: settings.source,
+                            cursor: settings.cursor,
+                            fps: settings.fps,
+                            policy,
+                        },
+                        reason,
+                        &state.stop,
+                        make_want(),
+                        make_deliver(),
+                        on_closed,
+                    )?;
+                    state.capture_method.store(
+                        capture_method_to_u8(capture.method()),
+                        Ordering::Release,
+                    );
+                    state
+                        .hdr_capable
+                        .store(capture.hdr_capable(), Ordering::Release);
+                    state.keyframe.store(true, Ordering::Release);
+                    stale_taken = 0;
+                    last_fresh = Instant::now();
+                    wgc_silent.reset();
+                    ready.store(true, Ordering::Release);
+                    continue;
+                }
+                if held_now {
                     last_fresh = Instant::now();
                 } else if let Some(step) =
                     recovery(last_fresh.elapsed(), stale_taken, last_frame.is_none())
@@ -1107,6 +1275,49 @@ fn run(
                     if !capture.refresh(step) {
                         match capture.source_state(state.stop.load(Ordering::Acquire)) {
                             SourceState::Alive => {
+                                #[cfg(windows)]
+                                if capture.method()
+                                    == super::duplication::Method::GraphicsCapture
+                                    && !capture.is_source_hidden()
+                                    && !delivered_once
+                                {
+                                    ready.store(false, Ordering::Release);
+                                    if gpu_mode {
+                                        gpu_mode = false;
+                                        gpu_active.store(false, Ordering::Release);
+                                        capture.set_gpu_output(None);
+                                    }
+                                    encoder = None;
+                                    last_frame = None;
+                                    capture.stop_delivery();
+                                    handoff.drain(&frames);
+                                    capture.replace_with_fallback(
+                                        super::capture::StartParams {
+                                            source: settings.source,
+                                            cursor: settings.cursor,
+                                            fps: settings.fps,
+                                            policy,
+                                        },
+                                        "wgc_refresh_failed",
+                                        &state.stop,
+                                        make_want(),
+                                        make_deliver(),
+                                        on_closed,
+                                    )?;
+                                    state.capture_method.store(
+                                        capture_method_to_u8(capture.method()),
+                                        Ordering::Release,
+                                    );
+                                    state
+                                        .hdr_capable
+                                        .store(capture.hdr_capable(), Ordering::Release);
+                                    state.keyframe.store(true, Ordering::Release);
+                                    stale_taken = 0;
+                                    last_fresh = Instant::now();
+                                    wgc_silent.reset();
+                                    ready.store(true, Ordering::Release);
+                                    continue;
+                                }
                                 return Err(Error::unavailable(
                                     "screen capture could not refresh a live source",
                                 ));
@@ -1416,7 +1627,11 @@ fn run(
                 }
             }
             let encoding = Instant::now();
-            let encode_tex = capture.prepare_encode_gpu(gpu);
+            let Some(encode_tex) = capture.prepare_encode_gpu(gpu) else {
+                last_frame = None;
+                state.keyframe.store(true, Ordering::Release);
+                continue;
+            };
             let encoded = encoder_ref.encode_d3d11_at(&encode_tex, force, at);
             capture.finish_encode_gpu(gpu);
             match encoded {
@@ -1919,19 +2134,163 @@ impl ShareStats {
 }
 
 /// One picture of `source`, for the picker: a single capture frame cut down to fit `max_width` x `max_height`.
+#[cfg(windows)]
 pub(super) fn thumbnail(
     source: super::SourceId,
     max_width: u32,
     max_height: u32,
 ) -> Result<Picture> {
-    // Minimized or cloaked windows produce no WGC frames until restored; fail immediately instead of stalling the
-    // picker's sequential thumbnail loop for 3 seconds per minimized application.
-    #[cfg(windows)]
-    if let super::SourceId::Window(hwnd) = source
-        && super::enumerate::is_window_minimized_or_cloaked(hwnd)
-    {
-        return Err(Error::unavailable("minimized window has no live preview"));
+    thumbnail_with_policy(
+        source,
+        max_width,
+        max_height,
+        super::capture::CapturePolicy::from_env(),
+    )
+}
+
+#[cfg(windows)]
+pub(super) fn thumbnail_with_policy(
+    source: super::SourceId,
+    max_width: u32,
+    max_height: u32,
+    policy: super::capture::CapturePolicy,
+) -> Result<Picture> {
+    use super::capture;
+    use super::gdi;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+
+    const WGC_THUMBNAIL_TIMEOUT: Duration = Duration::from_millis(500);
+
+    match source {
+        super::SourceId::Window(hwnd_raw) => {
+            if super::enumerate::is_window_minimized_or_cloaked(hwnd_raw) {
+                return Err(Error::unavailable("minimized window has no live preview"));
+            }
+            let hwnd = HWND(hwnd_raw as usize as _);
+            let expected_identity = gdi::window_identity(hwnd)
+                .ok_or_else(|| Error::unavailable("Selected window is no longer available"))?;
+            if !gdi::window_display_affinity_allowed(hwnd) {
+                return Err(Error::unavailable("window does not allow screen capture"));
+            }
+
+            let verify_identity = || -> Result<()> {
+                if gdi::window_matches_identity(gdi::window_identity(hwnd), expected_identity) {
+                    Ok(())
+                } else {
+                    Err(Error::unavailable("Selected window was closed or replaced"))
+                }
+            };
+
+            let mut black_fallback: Option<(Vec<u8>, u32, u32)> = None;
+            let mut gdi_reason = "gdi_disabled";
+
+            if !policy.fail_gdi {
+                match gdi::print_window_once(hwnd, gdi::PRINT_WINDOW_THUMBNAIL_TIMEOUT) {
+                    Ok((bgra, w, h)) => {
+                        verify_identity()?;
+                        if !gdi::is_all_black_bgra(&bgra, w, h) {
+                            return thumbnail_from(&bgra, w, h, max_width, max_height);
+                        }
+                        // Preserve legitimate GDI black frames (classic GDI leaves alpha 0) in case no other method
+                        // produces a non-black picture, while still trying BitBlt/DXGI/WGC first.
+                        black_fallback = Some((bgra, w, h));
+                        let mut dib = None;
+                        if let Ok((blt, bw, bh)) = gdi::capture_window_bitblt(hwnd, false, &mut dib)
+                            && !gdi::is_all_black_bgra(&blt, bw, bh)
+                        {
+                            verify_identity()?;
+                            return thumbnail_from(&blt, bw, bh, max_width, max_height);
+                        }
+                        gdi_reason = "printwindow_black";
+                    }
+                    Err(gdi::PrintWindowError::DisplayAffinity) => {
+                        return Err(Error::unavailable("window does not allow screen capture"));
+                    }
+                    Err(_) => {
+                        let mut dib = None;
+                        if let Ok((bgra, w, h)) = gdi::capture_window_bitblt(hwnd, false, &mut dib)
+                        {
+                            verify_identity()?;
+                            if !gdi::is_all_black_bgra(&bgra, w, h) {
+                                return thumbnail_from(&bgra, w, h, max_width, max_height);
+                            }
+                            black_fallback = Some((bgra, w, h));
+                        }
+                        gdi_reason = "printwindow_failed";
+                    }
+                }
+            }
+
+            let mut saw_access_denied = false;
+            match capture::capture_wgc_once(source, WGC_THUMBNAIL_TIMEOUT, policy) {
+                Ok((bgra, w, h)) => {
+                    verify_identity()?;
+                    tracing::info!(
+                        method = "graphics_capture",
+                        source = "window",
+                        reason = gdi_reason,
+                        "captured picker thumbnail via fallback"
+                    );
+                    return thumbnail_from(&bgra, w, h, max_width, max_height);
+                }
+                Err(Error::WindowsCaptureDenied) => saw_access_denied = true,
+                Err(_) => {}
+            }
+
+            if let Some((bgra, w, h)) = black_fallback {
+                verify_identity()?;
+                return thumbnail_from(&bgra, w, h, max_width, max_height);
+            }
+            if saw_access_denied {
+                Err(Error::WindowsCaptureDenied)
+            } else {
+                Err(Error::unavailable("the source produced no picture"))
+            }
+        }
+        super::SourceId::Display(monitor_raw) => {
+            let monitor = HMONITOR(monitor_raw as usize as _);
+            if !policy.fail_gdi {
+                let mut dib = None;
+                if let Ok((bgra, w, h)) = gdi::capture_display_bitblt(monitor, false, &mut dib) {
+                    return thumbnail_from(&bgra, w, h, max_width, max_height);
+                }
+            }
+            if !policy.fail_duplication
+                && let Ok((bgra, w, h)) = capture::capture_display_duplication_once(monitor)
+            {
+                tracing::info!(
+                    method = "duplication",
+                    source = "display",
+                    reason = "gdi_failed",
+                    "captured picker thumbnail via fallback"
+                );
+                return thumbnail_from(&bgra, w, h, max_width, max_height);
+            }
+            match capture::capture_wgc_once(source, WGC_THUMBNAIL_TIMEOUT, policy) {
+                Ok((bgra, w, h)) => {
+                    tracing::info!(
+                        method = "graphics_capture",
+                        source = "display",
+                        reason = "gdi_and_dxgi_failed",
+                        "captured picker thumbnail via fallback"
+                    );
+                    thumbnail_from(&bgra, w, h, max_width, max_height)
+                }
+                Err(Error::WindowsCaptureDenied) => Err(Error::WindowsCaptureDenied),
+                Err(_) => Err(Error::unavailable("the source produced no picture")),
+            }
+        }
     }
+}
+
+/// One picture of `source`, for the picker: a single capture frame cut down to fit `max_width` x `max_height`.
+#[cfg(not(windows))]
+pub(super) fn thumbnail(
+    source: super::SourceId,
+    max_width: u32,
+    max_height: u32,
+) -> Result<Picture> {
     let (send, receive) = mpsc::sync_channel::<Frame>(1);
     let cancel = AtomicBool::new(false);
     let captured = Arc::new(AtomicBool::new(false));
@@ -2040,6 +2399,14 @@ impl<T> Handoff<T> {
     /// The picture that came while the channel was full, if any.
     fn newer(&self) -> Option<T> {
         self.newest.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Drops every buffered frame from both `channel` and `newest`, used before tearing down a replaced D3D11 device.
+    #[cfg(any(windows, test))]
+    fn drain(&self, channel: &mpsc::Receiver<T>) {
+        while channel.try_recv().is_ok() {}
+        let _ = self.newer();
+        self.pending.store(false, Ordering::Release);
     }
 }
 
@@ -2605,5 +2972,417 @@ mod tests {
             classify_source_state(false, true, true, duplication_or_linux, settled),
             SourceState::Closed
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn picker_thumbnail_captures_covered_window_without_wgc_and_without_leaking_handles() {
+        use super::super::capture::CapturePolicy;
+        use super::super::gdi;
+        use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+
+        let _guard = gdi::gdi_test_lock();
+        gdi::tests::on_hidden_desktop(move || {
+            // Green target window covered by a red window on top.
+            let host = gdi::tests::PumpedWindowHost::spawn(vec![
+                gdi::tests::TestWindowSpec {
+                    x: 40,
+                    y: 40,
+                    w: 160,
+                    h: 120,
+                    rgb: (0, 220, 0),
+                    ex_style: WS_EX_NOACTIVATE,
+                },
+                gdi::tests::TestWindowSpec {
+                    x: 40,
+                    y: 40,
+                    w: 160,
+                    h: 120,
+                    rgb: (220, 0, 0),
+                    ex_style: WS_EX_NOACTIVATE,
+                },
+            ]);
+            let target = super::super::SourceId::Window(host.hwnds[0].0 as usize as u64);
+            let deny_wgc = CapturePolicy {
+                deny_wgc: true,
+                fail_duplication: false,
+                ..CapturePolicy::default()
+            };
+            let first = thumbnail_with_policy(target, 160, 120, deny_wgc).expect("first thumbnail");
+            let rgba = first.cpu_bytes().expect("rgba bytes");
+            let center = ((first.height / 2) * first.width + (first.width / 2)) as usize * 4;
+            let (r, g, b) = (rgba[center], rgba[center + 1], rgba[center + 2]);
+            assert!(
+                g > 180 && r < 40 && b < 40,
+                "expected green target thumbnail, got RGBA=({r},{g},{b})"
+            );
+
+            // Even with `fail_duplication: false`, disabling GDI + WGC fails for both covered and uncovered windows
+            // (proving window thumbnails never use cropped DXGI desktop duplication).
+            let gdi_fail_dxgi_enabled = CapturePolicy {
+                deny_wgc: true,
+                fail_duplication: false,
+                fail_gdi: true,
+                ..CapturePolicy::default()
+            };
+            let uncovered = super::super::SourceId::Window(host.hwnds[1].0 as usize as u64);
+            for window_source in [target, uncovered] {
+                let err = thumbnail_with_policy(window_source, 160, 120, gdi_fail_dxgi_enabled)
+                    .unwrap_err();
+                if super::super::duplication::os_build()
+                    >= super::super::duplication::GRAPHICS_CAPTURE_MIN_BUILD
+                {
+                    assert!(
+                        matches!(err, Error::WindowsCaptureDenied),
+                        "expected WindowsCaptureDenied, got {err:?}"
+                    );
+                }
+            }
+
+            // Repeated thumbnails must not grow the process GDI handle count.
+            let before = gdi::process_gdi_object_count();
+            for _ in 0..80 {
+                let pic = thumbnail_with_policy(target, 160, 120, deny_wgc).expect("thumbnail");
+                assert_eq!((pic.width, pic.height), (160, 120));
+            }
+            let after = gdi::process_gdi_object_count();
+            assert!(
+                after <= before + 16,
+                "GDI handles grew across 80 picker thumbnails: before={before}, after={after}"
+            );
+
+            // A window with display affinity is never captured (unconditional — no vacuous `if`).
+            let _excluded = gdi::TestDisplayAffinityGuard::exclude(host.hwnds[0]);
+            assert!(thumbnail_with_policy(target, 160, 120, deny_wgc).is_err());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn worker_encodes_cpu_frames_from_window_fallback_on_hidden_desktop() {
+        use super::super::capture::CapturePolicy;
+        use super::super::gdi;
+        use super::super::{Resolution, Source, SourceId};
+        use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+
+        gdi::tests::on_hidden_desktop(|| {
+            let host = gdi::tests::PumpedWindowHost::spawn(vec![gdi::tests::TestWindowSpec {
+                x: 40,
+                y: 40,
+                w: 320,
+                h: 240,
+                rgb: (30, 190, 90),
+                ex_style: WS_EX_NOACTIVATE,
+            }]);
+            let source = Source {
+                id: SourceId::Window(host.hwnds[0].0 as usize as u64),
+                name: "Fallback test".into(),
+                width: 320,
+                height: 240,
+                refresh_hz: 60,
+                icon: None,
+            };
+            let settings = Settings::new(&source, Resolution::P480, 15, false, false).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let policy = CapturePolicy {
+                deny_wgc: true,
+                fail_duplication: true,
+                ..CapturePolicy::default()
+            };
+            let encoded_count = Arc::new(AtomicU64::new(0));
+            let seen = Arc::clone(&encoded_count);
+            let worker = Worker::start_with_policy(
+                settings,
+                stop,
+                policy,
+                move |frame| {
+                    if !frame.data.is_empty() {
+                        seen.fetch_add(1, Ordering::AcqRel);
+                    }
+                },
+                |_| {},
+            )
+            .expect("worker should start on window fallback when WGC is denied");
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while encoded_count.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                encoded_count.load(Ordering::Acquire) >= 1,
+                "expected encoded H.264 output from CPU fallback path"
+            );
+            assert!(worker.captured() >= 1);
+
+            // Pause (hold) stops admitting new frames; drop stops cleanly.
+            worker.hold(true);
+            std::thread::sleep(Duration::from_millis(120));
+            let captured_while_held = worker.captured();
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!(worker.captured(), captured_while_held);
+            drop(worker);
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_window_that_never_delivers_on_wgc_switches_to_fallback_after_five_seconds() {
+        use super::super::capture::CapturePolicy;
+        use super::super::duplication::Method;
+        use super::super::gdi;
+        use super::super::{Resolution, Source, SourceId};
+        use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+
+        gdi::tests::on_hidden_desktop(|| {
+            let host = gdi::tests::PumpedWindowHost::spawn(vec![gdi::tests::TestWindowSpec {
+                x: 40,
+                y: 40,
+                w: 320,
+                h: 240,
+                rgb: (10, 140, 220),
+                ex_style: WS_EX_NOACTIVATE,
+            }]);
+            let source = Source {
+                id: SourceId::Window(host.hwnds[0].0 as usize as u64),
+                name: "Silent WGC test".into(),
+                width: 320,
+                height: 240,
+                refresh_hz: 60,
+                icon: None,
+            };
+            let settings = Settings::new(&source, Resolution::P480, 15, false, false).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let policy = CapturePolicy {
+                fail_duplication: true,
+                simulate_wgc_silent: true,
+                ..CapturePolicy::default()
+            };
+            let encoded_count = Arc::new(AtomicU64::new(0));
+            let seen = Arc::clone(&encoded_count);
+            let worker = Worker::start_with_policy(
+                settings,
+                stop,
+                policy,
+                move |frame| {
+                    if !frame.data.is_empty() {
+                        seen.fetch_add(1, Ordering::AcqRel);
+                    }
+                },
+                |_| {},
+            )
+            .expect("worker starts in simulated WGC");
+
+            assert_eq!(worker.capture_method(), Method::GraphicsCapture);
+            // Before 5 s the worker stays on WGC.
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!(worker.capture_method(), Method::GraphicsCapture);
+            assert_eq!(worker.captured(), 0);
+
+            // After 5 s without any frame on an alive visible window, the same stream switches to WindowFallback.
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while (worker.capture_method() != Method::WindowFallback
+                || encoded_count.load(Ordering::Acquire) == 0)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(worker.capture_method(), Method::WindowFallback);
+            assert!(worker.captured() >= 1);
+            assert!(encoded_count.load(Ordering::Acquire) >= 1);
+            assert!(!worker.finished());
+            assert_eq!(worker.error(), None);
+            drop(worker);
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_still_window_that_already_delivered_stays_on_wgc_past_five_seconds() {
+        use super::super::capture::CapturePolicy;
+        use super::super::duplication::Method;
+        use super::super::gdi;
+        use super::super::{Resolution, Source, SourceId};
+        use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+
+        gdi::tests::on_hidden_desktop(|| {
+            let host = gdi::tests::PumpedWindowHost::spawn(vec![gdi::tests::TestWindowSpec {
+                x: 40,
+                y: 40,
+                w: 320,
+                h: 240,
+                rgb: (180, 120, 40),
+                ex_style: WS_EX_NOACTIVATE,
+            }]);
+            let source = Source {
+                id: SourceId::Window(host.hwnds[0].0 as usize as u64),
+                name: "Still WGC test".into(),
+                width: 320,
+                height: 240,
+                refresh_hz: 60,
+                icon: None,
+            };
+            let settings = Settings::new(&source, Resolution::P480, 15, false, false).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let policy = CapturePolicy {
+                fail_duplication: true,
+                simulate_wgc_one_frame: true,
+                ..CapturePolicy::default()
+            };
+            let encoded_count = Arc::new(AtomicU64::new(0));
+            let seen = Arc::clone(&encoded_count);
+            let worker = Worker::start_with_policy(
+                settings,
+                stop,
+                policy,
+                move |frame| {
+                    if !frame.data.is_empty() {
+                        seen.fetch_add(1, Ordering::AcqRel);
+                    }
+                },
+                |_| {},
+            )
+            .expect("worker starts in simulated WGC");
+
+            let first_deadline = Instant::now() + Duration::from_secs(3);
+            while worker.captured() == 0 && Instant::now() < first_deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(worker.captured(), 1);
+            assert_eq!(worker.capture_method(), Method::GraphicsCapture);
+
+            // Wait past the 5 s stale threshold while the window stays still: must NOT switch to fallback.
+            std::thread::sleep(Duration::from_millis(5_400));
+            assert_eq!(worker.capture_method(), Method::GraphicsCapture);
+            assert_eq!(worker.captured(), 1);
+            assert!(
+                encoded_count.load(Ordering::Acquire) >= 2,
+                "idle repeats should keep the stream alive"
+            );
+            assert!(!worker.finished());
+            assert_eq!(worker.error(), None);
+            drop(worker);
+        });
+    }
+
+    #[test]
+    fn handoff_drain_drops_buffered_and_overflow_frames_before_teardown() {
+        struct DropCount(Arc<AtomicU64>);
+        impl Drop for DropCount {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        let dropped = Arc::new(AtomicU64::new(0));
+        let (tx, rx) = mpsc::sync_channel::<DropCount>(1);
+        let handoff = Handoff::default();
+        handoff.deliver(DropCount(Arc::clone(&dropped)), &tx);
+        handoff.deliver(DropCount(Arc::clone(&dropped)), &tx);
+        assert!(handoff.has_pending());
+        assert_eq!(dropped.load(Ordering::Acquire), 0);
+
+        handoff.drain(&rx);
+        assert!(!handoff.has_pending());
+        assert_eq!(dropped.load(Ordering::Acquire), 2);
+        assert!(handoff.take(&rx, Duration::from_millis(1)).unwrap().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failing_wgc_refresh_at_two_seconds_switches_to_fallback_instead_of_killing_stream() {
+        use super::super::capture::CapturePolicy;
+        use super::super::duplication::Method;
+        use super::super::gdi;
+        use super::super::{Resolution, Source, SourceId};
+        use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+
+        gdi::tests::on_hidden_desktop(|| {
+            let host = gdi::tests::PumpedWindowHost::spawn(vec![gdi::tests::TestWindowSpec {
+                x: 40,
+                y: 40,
+                w: 320,
+                h: 240,
+                rgb: (20, 180, 140),
+                ex_style: WS_EX_NOACTIVATE,
+            }]);
+            let source = Source {
+                id: SourceId::Window(host.hwnds[0].0 as usize as u64),
+                name: "Refresh fail WGC test".into(),
+                width: 320,
+                height: 240,
+                refresh_hz: 60,
+                icon: None,
+            };
+            let settings = Settings::new(&source, Resolution::P480, 15, false, false).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let policy = CapturePolicy {
+                fail_duplication: true,
+                simulate_wgc_silent: true,
+                simulate_wgc_refresh_fail: true,
+                ..CapturePolicy::default()
+            };
+            let encoded_count = Arc::new(AtomicU64::new(0));
+            let seen = Arc::clone(&encoded_count);
+            let worker = Worker::start_with_policy(
+                settings,
+                stop,
+                policy,
+                move |frame| {
+                    if !frame.data.is_empty() {
+                        seen.fetch_add(1, Ordering::AcqRel);
+                    }
+                },
+                |_| {},
+            )
+            .expect("worker starts in simulated WGC");
+
+            // At t = 2 s, `opening_window_step` triggers `Stale::Reset`, whose `refresh` returns `false`: the worker
+            // must switch to `WindowFallback` instead of terminating with an error.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while (worker.capture_method() != Method::WindowFallback
+                || encoded_count.load(Ordering::Acquire) == 0)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(worker.capture_method(), Method::WindowFallback);
+            assert!(encoded_count.load(Ordering::Acquire) >= 1);
+            assert!(!worker.finished());
+            assert_eq!(worker.error(), None);
+            drop(worker);
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn genuinely_black_gdi_window_produces_black_thumbnail() {
+        use super::super::capture::CapturePolicy;
+        use super::super::gdi;
+        use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+
+        gdi::tests::on_hidden_desktop(|| {
+            let host = gdi::tests::PumpedWindowHost::spawn(vec![gdi::tests::TestWindowSpec {
+                x: 40,
+                y: 40,
+                w: 160,
+                h: 120,
+                rgb: (0, 0, 0),
+                ex_style: WS_EX_NOACTIVATE,
+            }]);
+            let target = super::super::SourceId::Window(host.hwnds[0].0 as usize as u64);
+            let policy = CapturePolicy {
+                deny_wgc: true,
+                fail_duplication: true,
+                ..CapturePolicy::default()
+            };
+            let pic = thumbnail_with_policy(target, 160, 120, policy)
+                .expect("a genuinely black GDI window must still produce a black thumbnail");
+            let rgba = pic.cpu_bytes().expect("rgba bytes");
+            assert_eq!((pic.width, pic.height), (160, 120));
+            assert!(
+                rgba.chunks_exact(4).all(|px| px == [0, 0, 0, 255]),
+                "expected solid opaque black RGBA thumbnail"
+            );
+        });
     }
 }

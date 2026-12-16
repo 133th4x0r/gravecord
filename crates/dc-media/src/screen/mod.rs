@@ -28,6 +28,8 @@ pub use capture::{StreamPick, claim_pick};
 mod duplication;
 #[cfg(windows)]
 mod enumerate;
+#[cfg(windows)]
+mod gdi;
 #[cfg(target_os = "linux")]
 #[path = "enumerate_linux.rs"]
 mod enumerate;
