@@ -755,7 +755,12 @@ impl Root {
                     name_styles::Display::Animated,
                 ))
         } else {
-            div().id("profile-editor-name-field").h(px(32.)).child(name)
+            div()
+                .id("profile-editor-name-field")
+                .min_w(px(0.))
+                .h(px(32.))
+                .overflow_hidden()
+                .child(name)
         };
         // `usernameAndPronounsRow_C2XpHA.hasPronouns_C2XpHA` (6px apart, wrapping 4px apart): the handle, `dotSpacer`
         // (4px, 1px aside), the pronouns field that hugs its text (`hugContents_CJLDJI`: 5px of padding, `-5px`
@@ -787,9 +792,10 @@ impl Root {
                 div()
                     .w(pronouns_width + px(10.))
                     .max_w_full()
+                    .min_w(px(0.))
                     .mx(px(-5.))
                     .px(px(5.))
-                    .child(pronouns),
+                    .child(div().w_full().min_w(px(0.)).overflow_hidden().child(pronouns)),
             )
             .children(server_tag)
             .children(badge_pill)
@@ -1519,7 +1525,13 @@ impl Root {
                         .items_center()
                         .gap(px(8.))
                         .child(tinted_icon("search", 16., color("--icon-subtle")))
-                        .child(div().flex_1().min_w(px(0.)).child(search_editor)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .child(search_editor),
+                        ),
                 )
                 .child(
                     div()

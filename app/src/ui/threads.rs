@@ -905,6 +905,7 @@ impl Root {
         self.thread_browser = None;
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::tr("New Thread").to_owned());
             editor
         });
@@ -1988,7 +1989,13 @@ impl Root {
                                 .bg(color("--input-background-default"))
                                 .flex()
                                 .items_center()
-                                .child(div().w_full().child(form.name.clone())),
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .child(form.name.clone()),
+                                ),
                         )
                         .children(starter)
                         .when(!from_message, |this| {

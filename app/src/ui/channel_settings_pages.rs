@@ -1906,6 +1906,7 @@ impl Root {
         }
         let field = cx.new(|cx| {
             let mut editor = crate::editor::Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
             editor.set_placeholder("Role/Member".to_owned());
             editor
         });
@@ -2111,7 +2112,13 @@ impl Root {
                             .pr(px(8.))
                             .flex()
                             .items_center()
-                            .child(div().flex_1().min_w(px(0.)).child(field.clone())),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .child(field.clone()),
+                            ),
                     ),
             )
             .child(

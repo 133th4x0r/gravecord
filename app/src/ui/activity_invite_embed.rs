@@ -1163,6 +1163,7 @@ impl Root {
     ) {
         let query = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
+            ed.set_scrolling_single_line();
             ed.set_placeholder(dc_intl::t("5h0QOP").to_owned());
             ed
         });
@@ -1669,7 +1670,13 @@ impl Root {
                         .items_center()
                         .gap(px(8.))
                         .child(icon("search", 16., "--text-muted"))
-                        .child(div().flex_1().min_w_0().child(modal.query.clone())),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(modal.query.clone()),
+                        ),
                 ),
             )
             .child(

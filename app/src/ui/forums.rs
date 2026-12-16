@@ -630,7 +630,7 @@ impl Root {
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .child(div().h(px(32.)).child(form.title.clone()))
+                                .child(div().min_h(px(32.)).child(form.title.clone()))
                                 .child(div().min_h(px(80.)).child(form.body.clone())),
                         ),
                 )
@@ -765,6 +765,7 @@ impl Root {
                 style.line_height = 28.;
                 style.font.weight = FontWeight(600.);
                 let mut editor = Editor::new(style, cx);
+                editor.set_scrolling_single_line();
                 editor.set_reports_all_edits(true);
                 editor.set_placeholder(
                     if can_post {

@@ -261,6 +261,7 @@ impl Root {
         if tab == FriendsTab::Add && self.add_friend.is_none() {
             let name = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
+                editor.set_scrolling_single_line();
                 editor.set_placeholder_message("Enter a username");
                 editor
             });
@@ -1259,17 +1260,17 @@ impl Root {
                             .py(px(4.))
                             .flex()
                             .items_center()
-                            .child(div().w_full().child(form.name.clone())),
+                            .child(div().w_full().min_w(px(0.)).overflow_hidden().child(form.name.clone())),
                     )
                     .child(send),
             )
             .child(
                 div()
-                    .h(px(91.))
+                    .min_h(px(91.))
                     .border_t_1()
                     .border_color(color("--border-subtle"))
                     .pt(px(12.))
-                    .child(div().h(px(41.)).child(form.note.clone()))
+                    .child(div().min_h(px(41.)).child(form.note.clone()))
                     .child(
                         div()
                             .mt(px(3.))

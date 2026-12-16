@@ -227,7 +227,7 @@ pub(super) fn profile_field_style(
 /// The name, pronouns and bio fields: one line, and Enter leaves the text where it is (the field commits it, as
 /// 927071's in-place editors do, rather than sending and clearing it like a message box).
 pub(super) fn configure_profile_field(editor: &mut Editor) {
-    editor.set_single_line(true);
+    editor.set_scrolling_single_line();
     editor.set_keeps_text(true);
     editor.set_reports_all_edits(true);
 }
@@ -505,7 +505,7 @@ impl Root {
                 color("--input-placeholder-text-default").into(),
             );
             let mut editor = Editor::new(style, cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t!("5h0QOP").to_owned());
             editor
         });

@@ -1705,7 +1705,14 @@ impl Root {
                                 .text_color(color("--input-text-default")),
                         ),
                 )
-                .child(div().flex_1().min_w(px(0.)).pr(px(12.)).child(search)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .pr(px(12.))
+                        .child(search),
+                ),
         );
         // Keep the search editor mounted through the first fetch. Replacing
         // the field with the spinner left Enter targeting the chat draft.

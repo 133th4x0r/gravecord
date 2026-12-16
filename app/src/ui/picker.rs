@@ -3066,6 +3066,7 @@ impl Root {
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
+                                .overflow_hidden()
                                 .pr(px(12.))
                                 .child(search.clone()),
                         ),

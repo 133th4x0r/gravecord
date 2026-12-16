@@ -912,7 +912,7 @@ impl Root {
     ) {
         let label = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(label_from_path(&path));
             // `value: label`: the stored label only; "Main" or the folder name is the placeholder.
             if let Some(label) = locations.stored_label(&path) {
@@ -1058,7 +1058,7 @@ impl Root {
                 .items_center()
                 .text_size(px(16.))
                 .line_height(px(20.))
-                .child(content)
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(content))
         };
         let label = |text: &'static str| {
             div()
