@@ -8893,9 +8893,10 @@ impl Root {
                         }
                         super::live_activity::ActivityMenuAction::InviteToListen {
                             target_user,
+                            session_id,
                             party_id,
                         } => {
-                            self.send_activity_invite(target_user, None, 3, None, party_id, cx);
+                            self.send_listen_invite(target_user, session_id, party_id, cx);
                         }
                         super::live_activity::ActivityMenuAction::Join {
                             user_id,
