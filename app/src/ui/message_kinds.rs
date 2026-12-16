@@ -38,14 +38,13 @@ fn icon_image(icon: LineIcon) -> Option<(&'static str, &'static str)> {
 pub(super) fn wanted(messages: &[Message]) -> Vec<(String, String)> {
     let mut images = Vec::new();
     for message in messages {
-        // AutoMod's alert cards (module 117096): the avatar of an incident notification and, for a rule alert, the
-        // avatar of the author whose message it names.
-        if super::automod_alert::is_alert_card(message) {
+        // Both AutoMod card types share the official header and hover avatar.
+        if let Some(embed) = message_kinds::automod_embed(message) {
+            if embed.kind == "auto_moderation_message" {
+                images.push(super::avatar_source(&message.author));
+            }
             images
                 .extend(super::automod_alert::AVATARS.map(|url| (url.to_owned(), url.to_owned())));
-            if let Some(avatar) = super::automod_alert::rule_alert_avatar(message) {
-                images.push((avatar.clone(), avatar));
-            }
             continue;
         }
         if message_kinds::presentation(message) != message_kinds::Presentation::System {
@@ -259,7 +258,7 @@ impl Root {
                             this.bg(super::message_background(
                                 "--message-mentioned-background-default",
                             ))
-                            .child(super::message_marker("--icon-feedback-warning"))
+                            .child(super::message_marker("--icon-feedback-warning", false))
                         })
                         .pl(px(72.))
                         .pr(px(24.))

@@ -494,7 +494,12 @@ pub enum Event {
     },
     /// What the server reports losing of what this client sends, in percent (`OutboundLossRate`).
     OutboundLoss {
-        percent: f32,
+        /// None when the server is no longer reporting delivery.
+        percent: Option<f32>,
+    },
+    /// Missing packets from incoming Opus sources over the last three seconds.
+    InboundAudioLoss {
+        percent: Option<f32>,
     },
     ClientConnected {
         user_id: u64,
