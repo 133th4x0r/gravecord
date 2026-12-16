@@ -662,6 +662,12 @@ pub(crate) fn leave_login_theme() {
     THEME_OVERRIDES_SUSPENDED.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Restores an opaque backdrop and standard caption style on screens without a `Root` (such as the login screen).
+#[cfg(target_os = "windows")]
+pub(crate) fn sync_opaque_window(window: &Window, cx: &mut gpui::App) {
+    settings::sync_opaque_window(window, cx);
+}
+
 pub(crate) fn set_saturation(factor: f32) {
     SATURATION.store(
         factor.clamp(0., 1.).to_bits(),
@@ -2065,10 +2071,6 @@ pub struct Root {
     snowfall_view: Option<Entity<plugin_hooks::snowfall::SnowfallView>>,
     /// Combined rail (72px) + sidebar width in `[264.0, 432.0]` (default `375.0`).
     sidebar_width_combined: f32,
-    #[cfg(target_os = "windows")]
-    window_material: crate::themes::BackgroundMaterial,
-    #[cfg(target_os = "windows")]
-    suppressed_caption: bool,
     /// Active drag state for the sidebar resize handle: `(start_x, start_combined_width)`.
     sidebar_resizing: Option<(f32, f32)>,
     /// Trimmed READY snapshot used to keep persisted private channels in sync for instant cold starts.
@@ -2767,10 +2769,6 @@ impl Root {
             forums: HashMap::new(),
             regions: regions::Regions::default(),
             snowfall_view: None,
-            #[cfg(target_os = "windows")]
-            window_material: crate::themes::BackgroundMaterial::Opaque,
-            #[cfg(target_os = "windows")]
-            suppressed_caption: false,
             sidebar_width_combined: if crate::storage::is_capture_run() {
                 375.
             } else {

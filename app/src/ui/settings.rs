@@ -56,6 +56,8 @@ mod system;
 pub(in crate::ui) mod theme_mix_tokens;
 mod theme_state;
 mod themes;
+#[cfg(target_os = "windows")]
+pub(in crate::ui) use themes::sync_opaque_window;
 mod voice;
 #[cfg(feature = "capture")]
 pub(in crate::ui) use voice::{Talk, set_push_to_talk_held};
