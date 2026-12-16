@@ -3394,6 +3394,10 @@ const DUPLICATION_WAIT_MS: u32 = 100;
 const DUPLICATION_RETRY: Duration = Duration::from_millis(100);
 /// How long a duplicated display may be missing from every adapter before the share ends.
 const DUPLICATION_OUTPUT_GONE: Duration = Duration::from_secs(2);
+/// How long a new duplication may stay without its first picture before the display is read once with GDI.
+const DUPLICATION_FIRST_PICTURE: Duration = Duration::from_millis(300);
+/// How often the display is read with GDI while duplication has still not handed over any picture.
+const DUPLICATION_STILL_REFRESH: Duration = Duration::from_secs(1);
 
 impl Capture {
     /// Starts capturing `source` with the method [`duplication::method`] picks.
@@ -5730,6 +5734,9 @@ fn prepare_duplication(
 /// delivered picture, as `SetMinUpdateInterval` makes Windows Graphics Capture do. A lost duplication (mode change,
 /// desktop switch, secure desktop) is made again; a display missing from every adapter for
 /// [`DUPLICATION_OUTPUT_GONE`] closes the capture.
+///
+/// Duplication reports changes, so a display where nothing moves can stay without a first picture for as long as it is
+/// still. Until the first one arrives the display is read with GDI, and viewers see it instead of nothing.
 #[allow(clippy::too_many_arguments)]
 fn run_duplication(
     reader: &SharedReader,
@@ -5750,6 +5757,7 @@ fn run_duplication(
     let mut composed: Option<ID3D11Texture2D> = None;
     let mut unsent: Option<Instant> = None;
     let mut missing_since: Option<Instant> = None;
+    let mut still_due = Some(Instant::now() + DUPLICATION_FIRST_PICTURE);
     while !stop.load(Ordering::Acquire) {
         let Some(active) = duplicator.as_mut() else {
             std::thread::sleep(DUPLICATION_RETRY);
@@ -5784,10 +5792,24 @@ fn run_duplication(
                 duplicator = None;
                 continue;
             }
-            Acquired::Frame { texture, .. } => Some(texture),
+            Acquired::Frame { texture, .. } => {
+                still_due = None;
+                Some(texture)
+            }
         };
+        let mut still = None;
         if acquired.is_none() && unsent.is_none() {
-            continue;
+            if still_due.is_none_or(|due| Instant::now() < due) {
+                continue;
+            }
+            still_due = Some(Instant::now() + DUPLICATION_STILL_REFRESH);
+            match gdi::capture_display_bitblt(monitor, false, &mut None) {
+                Ok(picture) => still = Some(picture),
+                Err(err) => {
+                    tracing::debug!("the still display could not be read: {err}");
+                    continue;
+                }
+            }
         }
         let wanted = want();
         let mut guard = reader.lock().unwrap_or_else(|e| e.into_inner());
@@ -5803,6 +5825,15 @@ fn run_duplication(
                 Ok(()) => unsent = Some(Instant::now()),
                 Err(err) => {
                     tracing::debug!("desktop duplication frame dropped: {err}");
+                    continue;
+                }
+            }
+        } else if let Some((bgra, width, height)) = still {
+            // SAFETY: the reader lock serializes the immediate context; the picture is `width` x `height` BGRA.
+            match unsafe { upload_still(state, &mut composed, &bgra, width, height) } {
+                Ok(()) => unsent = Some(Instant::now()),
+                Err(err) => {
+                    tracing::debug!("the still display could not be used: {err}");
                     continue;
                 }
             }
@@ -5857,41 +5888,76 @@ unsafe fn copy_desktop(
             duplicator.release();
             return Err(e_fail());
         }
-        let (width, height) = (desc.Width, desc.Height);
-        let fits = composed.as_ref().is_some_and(|texture| {
-            let mut current = D3D11_TEXTURE2D_DESC::default();
-            texture.GetDesc(&mut current);
-            current.Width == width && current.Height == height
-        });
-        if !fits {
-            if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
-                pipeline.clear_input_views();
+        let target = match fit_composed(reader, composed, desc.Width, desc.Height) {
+            Ok(target) => target,
+            Err(err) => {
+                drop(desktop);
+                duplicator.release();
+                return Err(err);
             }
-            *composed = None;
-            match duplication::composed_texture(&reader.device, width, height) {
-                Ok(texture) => *composed = Some(texture),
-                Err(err) => {
-                    drop(desktop);
-                    duplicator.release();
-                    return Err(err);
-                }
-            }
-            reader.last_size = SizeInt32 {
-                Width: width as i32,
-                Height: height as i32,
-            };
-        }
-        let Some(target) = composed.as_ref() else {
-            drop(desktop);
-            duplicator.release();
-            return Err(e_fail());
         };
-        reader.context.CopyResource(target, &desktop);
+        reader.context.CopyResource(&target, &desktop);
         reader.context.Flush();
         drop(desktop);
         duplicator.release();
         Ok(())
     }
+}
+
+/// The `composed` texture at `width` x `height`, made again when the size changed.
+///
+/// # Safety
+/// The caller holds the reader lock, and `composed` belongs to `reader.device`.
+unsafe fn fit_composed(
+    reader: &mut Reader,
+    composed: &mut Option<ID3D11Texture2D>,
+    width: u32,
+    height: u32,
+) -> windows::core::Result<ID3D11Texture2D> {
+    if let Some(texture) = composed.as_ref() {
+        let mut current = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: read-only descriptor query.
+        unsafe { texture.GetDesc(&mut current) };
+        if current.Width == width && current.Height == height {
+            return Ok(texture.clone());
+        }
+    }
+    if let Some(pipeline) = reader.gpu_pipeline.as_mut() {
+        pipeline.clear_input_views();
+    }
+    *composed = None;
+    let texture = duplication::composed_texture(&reader.device, width, height)?;
+    *composed = Some(texture.clone());
+    reader.last_size = SizeInt32 {
+        Width: width as i32,
+        Height: height as i32,
+    };
+    Ok(texture)
+}
+
+/// Puts a tightly packed BGRA picture of the display into `composed`.
+///
+/// # Safety
+/// The caller holds the reader lock, and `composed` belongs to `reader.device`.
+unsafe fn upload_still(
+    reader: &mut Reader,
+    composed: &mut Option<ID3D11Texture2D>,
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> windows::core::Result<()> {
+    if width == 0 || height == 0 || bgra.len() < width as usize * height as usize * 4 {
+        return Err(e_fail());
+    }
+    // SAFETY: `bgra` holds `height` rows of `width * 4` bytes, checked above; the caller serializes the context.
+    unsafe {
+        let target = fit_composed(reader, composed, width, height)?;
+        reader
+            .context
+            .UpdateSubresource(&target, 0, None, bgra.as_ptr().cast(), width * 4, 0);
+        reader.context.Flush();
+    }
+    Ok(())
 }
 
 /// Reads `composed` the way [`read_frame`] reads a Windows Graphics Capture frame: into an NV12 slot when the GPU

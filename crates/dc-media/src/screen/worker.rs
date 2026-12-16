@@ -3008,10 +3008,22 @@ mod tests {
                 fail_duplication: false,
                 ..CapturePolicy::default()
             };
-            let first = thumbnail_with_policy(target, 160, 120, deny_wgc).expect("first thumbnail");
-            let rgba = first.cpu_bytes().expect("rgba bytes");
-            let center = ((first.height / 2) * first.width + (first.width / 2)) as usize * 4;
-            let (r, g, b) = (rgba[center], rgba[center + 1], rgba[center + 2]);
+            let center_of = || {
+                let first =
+                    thumbnail_with_policy(target, 160, 120, deny_wgc).expect("first thumbnail");
+                let rgba = first.cpu_bytes().expect("rgba bytes");
+                let center = ((first.height / 2) * first.width + (first.width / 2)) as usize * 4;
+                (rgba[center], rgba[center + 1], rgba[center + 2])
+            };
+            // A busy machine may paint the new windows a little later; until then they are black.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (r, g, b) = loop {
+                let color = center_of();
+                if color != (0, 0, 0) || Instant::now() >= deadline {
+                    break color;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
             assert!(
                 g > 180 && r < 40 && b < 40,
                 "expected green target thumbnail, got RGBA=({r},{g},{b})"

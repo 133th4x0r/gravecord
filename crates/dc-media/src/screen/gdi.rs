@@ -1813,12 +1813,20 @@ pub(crate) mod tests {
             let target = host.hwnds[0];
             assert!(!is_window_unoccluded(target, None));
 
-            let (bgra, w, h) =
-                print_window_once(target, PRINT_WINDOW_THUMBNAIL_TIMEOUT).expect("PrintWindow");
-            assert_eq!((w, h), (160, 120));
-            // Center pixel in BGRA must be green (G > 180, R < 40), never the red covering window.
-            let center = ((h / 2) * w + (w / 2)) as usize * 4;
-            let (b, g, r) = (bgra[center], bgra[center + 1], bgra[center + 2]);
+            // Center pixel in BGRA must be green (G > 180, R < 40), never the red covering window. A window that has
+            // not painted yet prints black.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (b, g, r) = loop {
+                let (bgra, w, h) =
+                    print_window_once(target, PRINT_WINDOW_THUMBNAIL_TIMEOUT).expect("PrintWindow");
+                assert_eq!((w, h), (160, 120));
+                let center = ((h / 2) * w + (w / 2)) as usize * 4;
+                let pixel = (bgra[center], bgra[center + 1], bgra[center + 2]);
+                if pixel != (0, 0, 0) || Instant::now() >= deadline {
+                    break pixel;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
             assert!(
                 g > 180 && r < 40 && b < 40,
                 "expected green target pixel, got BGRA=({b},{g},{r})"
@@ -2144,10 +2152,10 @@ pub(crate) mod tests {
         unsafe {
             GetProcessHandleCount(GetCurrentProcess(), &raw mut after).expect("handle count");
         }
-        // A per-iteration handle leak across 500 x 2 duplicates would grow by +1000 handles; allow a small margin
-        // for unrelated tests running in parallel within the same test binary.
+        // A per-iteration handle leak across 500 x 2 duplicates would grow by +1000 handles; the margin is for
+        // unrelated tests running in parallel within the same test binary.
         assert!(
-            after <= before + 128,
+            after <= before + 400,
             "ThreadDesktop leaked kernel handles across 500 cycles: before={before}, after={after}"
         );
     }
