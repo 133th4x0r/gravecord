@@ -1907,6 +1907,7 @@ impl Root {
     /// `HU`: the new location is stored (the official action then reloads the clips found there).
     fn clips_set_location(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.clips.store.settings.storage_location = path.to_string_lossy().into_owned();
+        self.clips.engine.clear_auto_error();
         self.clips.save();
         self.clips_reload_directory(cx);
         #[cfg(windows)]

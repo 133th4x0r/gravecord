@@ -62,6 +62,9 @@ pub(in crate::ui) struct Engine {
     pub in_flight: u32,
     /// `L`: the last engine error, shown in the entry points' tooltip.
     pub last_error: Option<String>,
+    /// Whether an auto-clip failure (bad location or write error) has already been reported once
+    /// since the last successful save or location change.
+    pub auto_error_reported: bool,
     /// The account is listed for Clips (Nitro): the settings the recorder gets depend on it.
     listed: std::cell::Cell<bool>,
     #[cfg(windows)]
@@ -125,6 +128,22 @@ impl Engine {
             .map(|clip| (clip.meta.id.clone(), clip))
             .collect();
         self.has_clips = !self.clips.is_empty();
+    }
+
+    /// Records an auto-clip failure and returns `true` only once until cleared by a successful
+    /// save or storage-location update.
+    pub(super) fn report_auto_error(&mut self, message: String) -> bool {
+        self.last_error = Some(message);
+        if self.auto_error_reported {
+            false
+        } else {
+            self.auto_error_reported = true;
+            true
+        }
+    }
+
+    pub(super) fn clear_auto_error(&mut self) {
+        self.auto_error_reported = false;
     }
 
     /// `CLIPS_SAVE_CLIP`: the counter goes down, the clip is stored with its new-clip mark.
@@ -250,6 +269,14 @@ fn run_save(
             size_bytes: size,
         },
     })
+}
+
+/// Quiet toast shown when an auto clip finishes saving.
+fn auto_clip_toast(kind: dc_clips::SignalKind) -> &'static str {
+    match kind {
+        dc_clips::SignalKind::Shouting => "Auto Clip saved (Shouting)",
+        dc_clips::SignalKind::Laughter => "Auto Clip saved (LOL)",
+    }
 }
 
 /// Whether manual clip saving has an eligible source: clipping is enabled, and either our own
@@ -386,6 +413,9 @@ impl Root {
     #[cfg(windows)]
     pub(in crate::ui) fn clips_sync_capture(&mut self, cx: &mut Context<Self>) {
         self.clips_sync_engine();
+        if self.clips_autoclip_active() && !crate::storage::is_capture_run() {
+            self.clips_ensure_ticking(cx);
+        }
         let quality = &self.clips.store.settings.clips_quality;
         let wanted_quality = (
             quality.resolution.height() as u32,
@@ -612,6 +642,9 @@ impl Root {
         self.clips_sync_engine();
         self.sync_clips_hook();
         self.clips_reload_directory(cx);
+        if self.clips_autoclip_active() && !crate::storage::is_capture_run() {
+            self.clips_ensure_ticking(cx);
+        }
     }
 
     /// Loads the clips of `dir` into the library as the folder scan does, without saving it as the location.
@@ -789,7 +822,7 @@ impl Root {
                 .spawn(async move { run_save(dir, meta, None) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.clips_save_finished(&watched, result, Some(sound), false, cx);
+                this.clips_save_finished(&watched, result, Some(sound), None, cx);
             });
         })
         .detach();
@@ -812,10 +845,20 @@ impl Root {
 
     /// Polls the real-time Nitro Auto Clipping detector on the 1-second tick and triggers a silent save when due.
     fn clips_poll_autoclip(&mut self, cx: &mut Context<Self>) {
-        if !self.clips_autoclip_active() || self.clips.engine.in_flight >= MAX_SAVES_IN_FLIGHT {
+        if !self.clips_autoclip_active() {
             return;
         }
-        let Some(trigger) = dc_clips::recorder().take_due_autoclip() else {
+        let recorder = dc_clips::recorder();
+        if self.clips.engine.in_flight >= MAX_SAVES_IN_FLIGHT {
+            if recorder.note_autoclip_deferred_in_flight() {
+                tracing::debug!(
+                    in_flight = self.clips.engine.in_flight,
+                    "autoclip: detection waiting (save in flight)"
+                );
+            }
+            return;
+        }
+        let Some(trigger) = recorder.take_due_autoclip() else {
             return;
         };
         self.clips_save_auto(trigger, cx);
@@ -826,13 +869,24 @@ impl Root {
     fn clips_save_auto(&mut self, trigger: dc_clips::AutoClipTrigger, cx: &mut Context<Self>) {
         let location = self.clips.store.settings.storage_location.clone();
         if location == DEFAULT_LOCATION || location.is_empty() {
+            tracing::debug!("autoclip: detection skipped (no storage location)");
+            tracing::warn!("autoclip: cannot save clip because no clips storage location is set");
+            self.clips
+                .engine
+                .note("CLIPS_SAVE_CLIP_ERROR clipMethod=auto reason=no_storage_location");
+            if self
+                .clips
+                .engine
+                .report_auto_error("No clips storage location is configured".to_owned())
+                && !crate::storage::is_capture_run()
+            {
+                self.show_app_toast("Auto Clip failed: choose a clips storage folder", cx);
+            }
+            cx.notify();
             return;
         }
         self.clips.engine.in_flight += 1;
-        let toast_msg = match trigger.kind {
-            dc_clips::SignalKind::Shouting => "Auto Clip captured (Shouting)",
-            dc_clips::SignalKind::Laughter => "Auto Clip captured (LOL)",
-        };
+        let toast_msg = auto_clip_toast(trigger.kind);
         self.clips.engine.note(format!(
             "CLIPS_SAVE_CLIP_START clipMethod=auto signal={}",
             trigger.kind.as_str()
@@ -857,7 +911,6 @@ impl Root {
         }
         let id = meta.id.clone();
         let dir = PathBuf::from(location);
-        let debug_toast = self.clips.store.settings.debug_tooltips_enabled;
         cx.spawn(async move |this, cx| {
             let watched = id.clone();
             let result = cx
@@ -865,10 +918,7 @@ impl Root {
                 .spawn(async move { run_save(dir, meta, Some(trigger)) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.clips_save_finished(&watched, result, None, true, cx);
-                if debug_toast && !crate::storage::is_capture_run() {
-                    this.show_app_toast(toast_msg, cx);
-                }
+                this.clips_save_finished(&watched, result, None, Some(toast_msg), cx);
             });
         })
         .detach();
@@ -924,9 +974,10 @@ impl Root {
         id: &str,
         result: Result<Saved, SaveFailure>,
         sound: Option<dc_voice::sound::Handle>,
-        is_auto: bool,
+        auto_toast: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
+        let is_auto = auto_toast.is_some();
         match result {
             Ok(Saved { clip }) => {
                 self.clips.engine.note(format!(
@@ -936,8 +987,14 @@ impl Root {
                     clip.meta.length
                 ));
                 self.clips.engine.clip_saved(clip);
-                if is_auto {
+                if let Some(toast_msg) = auto_toast {
+                    self.clips.engine.clear_auto_error();
+                    self.clips.engine.last_error = None;
                     self.clips_prune_auto_clips(cx);
+                    self.clips_after_save(cx);
+                    if !crate::storage::is_capture_run() {
+                        self.show_app_toast(toast_msg, cx);
+                    }
                 } else {
                     self.clips_after_save(cx);
                     if !crate::storage::is_capture_run() {
@@ -955,12 +1012,14 @@ impl Root {
                     "CLIPS_SAVE_CLIP_NO_OP reason={}",
                     NoOp::BufferWarmingUp.code()
                 ));
-                if !is_auto && !crate::storage::is_capture_run() {
+                if is_auto {
+                    tracing::debug!("autoclip: save skipped (buffer warming up)");
+                } else if !crate::storage::is_capture_run() {
                     self.show_app_toast("Clip buffer is still warming up", cx);
                 }
             }
             Err(SaveFailure::Error(message)) => {
-                // `CLIPS_SAVE_CLIP_ERROR`: the sound stops, `clip_error` plays, "Unable to save clip" is shown.
+                // `CLIPS_SAVE_CLIP_ERROR`: the sound stops, `clip_error` plays for manual clips.
                 if let Some(sound) = sound {
                     sound.stop();
                 }
@@ -968,7 +1027,14 @@ impl Root {
                 self.clips
                     .engine
                     .note(format!("CLIPS_SAVE_CLIP_ERROR {message}"));
-                if !is_auto {
+                if is_auto {
+                    tracing::warn!("autoclip: failed to save clip: {message}");
+                    if self.clips.engine.report_auto_error(message)
+                        && !crate::storage::is_capture_run()
+                    {
+                        self.show_app_toast("Unable to save auto clip", cx);
+                    }
+                } else {
                     crate::sounds::play_with("clip_error", SAVE_SOUND_VOLUME, Output::Default);
                     self.clips.engine.note("sound clip_error volume=0.5");
                     self.clips
@@ -1145,5 +1211,28 @@ mod tests {
         // No stream with option on: eligible only when a game capture is actually running.
         assert!(!save_eligible(true, false, true, false));
         assert!(save_eligible(true, false, true, true));
+    }
+
+    #[test]
+    fn auto_clip_errors_report_once_until_cleared() {
+        let mut engine = Engine::default();
+        assert!(engine.report_auto_error("no folder".into()));
+        assert_eq!(engine.last_error.as_deref(), Some("no folder"));
+        assert!(!engine.report_auto_error("still no folder".into()));
+        assert_eq!(engine.last_error.as_deref(), Some("still no folder"));
+
+        // Clearing (after picking a location or a successful save) allows reporting again if a new error happens.
+        engine.clear_auto_error();
+        assert!(engine.report_auto_error("disk full".into()));
+        assert_eq!(engine.last_error.as_deref(), Some("disk full"));
+
+        assert_eq!(
+            auto_clip_toast(dc_clips::SignalKind::Shouting),
+            "Auto Clip saved (Shouting)"
+        );
+        assert_eq!(
+            auto_clip_toast(dc_clips::SignalKind::Laughter),
+            "Auto Clip saved (LOL)"
+        );
     }
 }
