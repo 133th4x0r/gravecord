@@ -340,6 +340,44 @@ pub fn scroll_to_caret(
     }
 }
 
+/// The caret and text length a scrolling box last followed.
+type CaretSeen = Rc<std::cell::Cell<Option<(usize, usize)>>>;
+
+/// Keeps the caret of `editor` in view inside the scrolling box `handle` follows after the caret moved or the text
+/// changed, as a browser does for a focused text field; a wheel scroll is left alone while the caret stays put. Painted
+/// after the editor, whose paint lays the caret's line out for the frame.
+pub(crate) fn caret_follow(
+    editor: Entity<Editor>,
+    handle: gpui::ScrollHandle,
+    seen: CaretSeen,
+) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            let Some(line) = editor.read(cx).caret_line() else {
+                return;
+            };
+            if seen.replace(Some((line.caret, line.len))) == Some((line.caret, line.len)) {
+                return;
+            }
+            let view = handle.bounds();
+            let offset = handle.offset();
+            if let Some(next) = scroll_to_caret(
+                f32::from(offset.y),
+                f32::from(view.top()),
+                f32::from(view.bottom()),
+                f32::from(line.top),
+                f32::from(line.height),
+            ) {
+                handle.set_offset(gpui::point(offset.x, px(next)));
+                window.refresh();
+            }
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 /// The bullet a masked field shows for each character.
 const MASK: char = '\u{2022}';
 
@@ -508,6 +546,8 @@ pub struct Editor {
     align_end: bool,
     /// Opt-in horizontal panning for a single-line input in a clipped parent.
     single_line_scroll: Option<std::cell::Cell<Pixels>>,
+    /// The height past which a text area scrolls inside itself.
+    scroll_box: Option<(Pixels, gpui::ScrollHandle, CaretSeen)>,
     /// Keeps the visual column across short lines and the side of a soft-wrap boundary.
     vertical: Option<VerticalMove>,
     tab_stop: bool,
@@ -589,6 +629,7 @@ impl Editor {
             keeps_text: false,
             align_end: false,
             single_line_scroll: None,
+            scroll_box: None,
             spell: None,
             markdown: false,
             tokens: None,
@@ -963,6 +1004,16 @@ impl Editor {
     pub fn set_scrolling_single_line(&mut self) {
         self.set_single_line(true);
         self.single_line_scroll = Some(std::cell::Cell::new(px(0.)));
+    }
+
+    /// Grow with the text up to `height`, then scroll and follow the caret.
+    pub fn set_max_height(&mut self, height: Pixels) {
+        match &mut self.scroll_box {
+            Some((max, ..)) => *max = height,
+            None => {
+                self.scroll_box = Some((height, gpui::ScrollHandle::new(), Rc::default()));
+            }
+        }
     }
 
     fn scrolled_input_bounds(
@@ -1624,9 +1675,17 @@ impl Render for Editor {
                     RIGHT_CLICK.with(|click| *click.borrow_mut() = Some((editor, event.position)));
                 }),
             )
+            .when_some(self.scroll_box.as_ref(), |input, (max, handle, _)| {
+                input.max_h(*max).overflow_y_scroll().track_scroll(handle)
+            })
             .child(EditorElement {
                 editor: cx.entity(),
             })
+            .children(
+                self.scroll_box.as_ref().map(|(_, handle, seen)| {
+                    caret_follow(cx.entity(), handle.clone(), seen.clone())
+                }),
+            )
     }
 }
 
@@ -2642,6 +2701,42 @@ mod navigation_tests {
                     assert!(x >= px(0.) && x < px(140.), "caret at {x:?}");
                     assert_eq!(laid.index_at(at), caret);
                     assert_eq!(bounds.origin.x < px(0.), caret != 0);
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn a_text_area_grows_to_its_limit_then_scrolls_to_the_caret(cx: &mut gpui::TestAppContext) {
+        let window = cx.open_window(size(px(140.), px(300.)), |_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_max_height(px(60.));
+            editor
+        });
+        let text = "one two three four five six seven eight nine ten eleven twelve thirteen";
+        for (text, caret) in [("one", 3), (text, text.len()), (text, 0)] {
+            window
+                .update(cx, |editor, window, cx| {
+                    window.focus(&editor.focus.clone(), cx);
+                    editor.set_text(text);
+                    editor.buffer.set_caret(caret);
+                    cx.notify();
+                })
+                .unwrap();
+            // The frame that lays the text out asks for the one that scrolls to it.
+            for _ in 0..3 {
+                window.update(cx, |_, window, _| window.refresh()).unwrap();
+                cx.run_until_parked();
+            }
+            window
+                .update(cx, |editor, _, _| {
+                    let view = editor.scroll_box.as_ref().unwrap().1.bounds();
+                    let line = editor.caret_line().unwrap();
+                    assert!(line.top >= view.top(), "{text}: {line:?} in {view:?}");
+                    assert!(line.top + line.height <= view.bottom());
+                    let tall = editor.laid.borrow().bounds.unwrap().size.height;
+                    assert!(view.size.height <= px(60.), "{view:?}");
+                    assert_eq!(tall > px(60.), text.len() > 3);
                 })
                 .unwrap();
         }

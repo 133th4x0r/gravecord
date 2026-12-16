@@ -17425,7 +17425,7 @@ impl Root {
                             .pr(px(if attach.is_some() { 92. } else { 56. }))
                             .py(px(17.))
                             .child(editor.clone())
-                            .child(caret_follow(editor.clone(), scroll, seen)),
+                            .child(crate::editor::caret_follow(editor.clone(), scroll, seen)),
                     )
                     .when_some(attach, |this, (attach_ch, attach_msg)| {
                         this.child(
@@ -18480,7 +18480,7 @@ impl Root {
                                                 )
                                             }),
                                     )
-                                    .child(caret_follow(
+                                    .child(crate::editor::caret_follow(
                                         self.composer.clone(),
                                         self.composer_scroll.clone(),
                                         self.composer_caret_seen.clone(),
@@ -18534,41 +18534,6 @@ impl Root {
                     .id("panel-frame-input")
             })
     }
-}
-
-/// Keeps the caret of `editor` in view inside the scrolling box `handle` follows after the caret moved or the text
-/// changed, as a browser does for a focused text field; a wheel scroll is left alone while the caret stays put. Painted
-/// after the editor, whose paint lays the caret's line out for the frame.
-fn caret_follow(
-    editor: Entity<Editor>,
-    handle: gpui::ScrollHandle,
-    seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |_, _, window, cx| {
-            let Some(line) = editor.read(cx).caret_line() else {
-                return;
-            };
-            if seen.replace(Some((line.caret, line.len))) == Some((line.caret, line.len)) {
-                return;
-            }
-            let view = handle.bounds();
-            let offset = handle.offset();
-            if let Some(next) = crate::editor::scroll_to_caret(
-                f32::from(offset.y),
-                f32::from(view.top()),
-                f32::from(view.bottom()),
-                f32::from(line.top),
-                f32::from(line.height),
-            ) {
-                handle.set_offset(gpui::point(offset.x, px(next)));
-                window.refresh();
-            }
-        },
-    )
-    .absolute()
-    .size_0()
 }
 
 /// Records where the header title's text ends (`boxed: false`, inside the text) and where its clipping box ends
