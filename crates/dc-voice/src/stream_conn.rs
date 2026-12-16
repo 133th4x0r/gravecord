@@ -764,18 +764,18 @@ fn ticks(elapsed: Duration) -> u32 {
     (elapsed.as_micros() * 48 / 1000) as u32
 }
 
-/// Clears `deadline` whenever stream DAVE negotiation is settled or waiting alone.
-/// Keeps `deadline` armed during a Stage v0 -> v1 upgrade, after an ignored commit with no
-/// Welcome, or while a prepared transition awaits execution so the stream recovers instead of
-/// staying silent.
+/// Clears `deadline` whenever stream DAVE negotiation is settled or waiting alone and no Resume is
+/// under way. Keeps `deadline` armed during a Stage v0 -> v1 upgrade, after an ignored commit with
+/// no Welcome, while a prepared transition awaits execution, or while a Resume is unanswered.
 fn update_stream_negotiation_state(
     dave: &Dave,
     transport_ready: bool,
+    resuming: bool,
     deadline: &mut Option<Instant>,
 ) {
     let settled = dave.settled() && transport_ready;
     let waiting = dave.waiting && transport_ready;
-    if settled || waiting {
+    if (settled || waiting) && !resuming {
         *deadline = None;
     }
 }
@@ -1327,6 +1327,7 @@ pub(crate) async fn run(
                 update_stream_negotiation_state(
                     &dave,
                     transport_ready,
+                    resuming,
                     &mut deadline,
                 );
                 if (enabled || waiting) && !connected {
@@ -2743,7 +2744,7 @@ pub(crate) async fn run(
                                     if was_ready {
                                         // Keep the epoch-N MLS group intact until the SFU commits removal (including 2 -> 1).
                                         dave.ready = true;
-                                        if dave.settled() {
+                                        if dave.settled() && !resuming {
                                             deadline = None;
                                         }
                                     } else if was_group_member {
@@ -2765,12 +2766,14 @@ pub(crate) async fn run(
                                 if id == 0 {
                                     if dave.session.is_ready() {
                                         dave.execute(0)?;
-                                        if dave.settled() {
+                                        if dave.settled() && !resuming {
                                             deadline = None;
                                         }
                                     } else if dave.alone() {
                                         dave.enter_sole_member_waiting()?;
-                                        deadline = None;
+                                        if !resuming {
+                                            deadline = None;
+                                        }
                                     } else {
                                         dave.cancel_protocol(0);
                                         dave.ready = false;
@@ -2787,7 +2790,7 @@ pub(crate) async fn run(
                                 info!(transition = id, ok = executed.is_ok(), ready = dave.ready, "stream DAVE transition executed");
                                 match executed {
                                     Ok(true) => {
-                                        if dave.settled() {
+                                        if dave.settled() && !resuming {
                                             deadline = None;
                                         }
                                     }
@@ -2870,7 +2873,9 @@ pub(crate) async fn run(
                                             text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::transition_ready(id)).await?;
                                         }
                                         if dave.settled() {
-                                            deadline = None;
+                                            if !resuming {
+                                                deadline = None;
+                                            }
                                         } else {
                                             deadline = Some(Instant::now() + RENEGOTIATION);
                                         }
@@ -3367,7 +3372,7 @@ mod tests {
         let mut deadline = Some(Instant::now() + RENEGOTIATION);
 
         // Initial unencrypted stage stream settles and clears its deadline.
-        update_stream_negotiation_state(&dave, true, &mut deadline);
+        update_stream_negotiation_state(&dave, true, false, &mut deadline);
         assert!(deadline.is_none());
 
         // Op 24 initiates v0 -> v1 upgrade: media_ready stays true, but DAVE is not settled.
@@ -3381,7 +3386,7 @@ mod tests {
         assert_eq!(dave.group_changed(29, &[0, 5, 1, 2, 3]), Ok(None));
 
         // Stream ticks must NOT clear deadline while upgrade is unsettled.
-        update_stream_negotiation_state(&dave, true, &mut deadline);
+        update_stream_negotiation_state(&dave, true, false, &mut deadline);
         assert_eq!(deadline, Some(armed));
     }
 
@@ -3391,20 +3396,20 @@ mod tests {
         dave.start_unencrypted();
         let mut deadline = Some(Instant::now() + RENEGOTIATION);
 
-        update_stream_negotiation_state(&dave, true, &mut deadline);
+        update_stream_negotiation_state(&dave, true, false, &mut deadline);
         assert!(deadline.is_none());
 
         dave.prepare_protocol(5);
         assert!(dave.transitioning() && !dave.settled());
         let armed = Instant::now() + RENEGOTIATION;
         deadline = Some(armed);
-        update_stream_negotiation_state(&dave, true, &mut deadline);
+        update_stream_negotiation_state(&dave, true, false, &mut deadline);
         assert_eq!(deadline, Some(armed));
 
         dave.prepare_protocol(6);
         assert_eq!(dave.execute(6), Ok(true));
         assert!(!dave.transitioning() && dave.settled());
-        update_stream_negotiation_state(&dave, true, &mut deadline);
+        update_stream_negotiation_state(&dave, true, false, &mut deadline);
         assert!(deadline.is_none());
     }
 
@@ -3421,7 +3426,7 @@ mod tests {
             assert!(dave.should_wait_for_peer());
             dave.enter_sole_member_waiting().unwrap();
             let mut deadline = Some(now + NEGOTIATION);
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
             assert!(deadline.is_none());
 
             dave.reinitialize().unwrap();
@@ -3430,7 +3435,7 @@ mod tests {
             now += Duration::from_millis(20);
             assert!(now >= secured_at + PEER_GRACE && dave.should_wait_for_peer());
             dave.enter_sole_member_waiting().unwrap();
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
 
             now += Duration::from_secs(35);
             assert!(
@@ -3449,7 +3454,7 @@ mod tests {
             let mut now = secured_at + PEER_GRACE + Duration::from_millis(20);
             dave.enter_sole_member_waiting().unwrap();
             let mut deadline = Some(now + NEGOTIATION);
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
             assert!(deadline.is_none());
 
             assert!(dave.connect(&[2]).unwrap());
@@ -3459,7 +3464,7 @@ mod tests {
             now += Duration::from_millis(20);
             assert!(now >= secured_at + PEER_GRACE && dave.should_wait_for_peer());
             dave.enter_sole_member_waiting().unwrap();
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
 
             now += Duration::from_secs(35);
             assert!(
@@ -3473,7 +3478,7 @@ mod tests {
             let (mut dave, _peer) = Dave::test_established_pair(9);
             let mut now = Instant::now();
             let mut deadline = Some(now + NEGOTIATION);
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
             assert!(deadline.is_none());
 
             dave.prepare_protocol(5);
@@ -3484,7 +3489,7 @@ mod tests {
             assert!(dave.settled());
 
             now += Duration::from_millis(20);
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
 
             now += Duration::from_secs(35);
             assert!(
@@ -3502,13 +3507,13 @@ mod tests {
             dave.start_unencrypted();
             let mut now = Instant::now();
             let mut deadline = Some(now + RENEGOTIATION);
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
             dave.reinitialize().unwrap();
             deadline = Some(now + RENEGOTIATION);
             assert_eq!(dave.group_changed(29, &[0, 5, 1, 2, 3]), Ok(None));
 
             now += Duration::from_millis(20);
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
             now += Duration::from_secs(35);
             assert!(
                 deadline.is_some_and(|d| now >= d),
@@ -3521,17 +3526,66 @@ mod tests {
             let (mut dave, _peer) = Dave::test_established_pair(9);
             let mut now = Instant::now();
             let mut deadline = Some(now + RENEGOTIATION);
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
             dave.prepare_protocol(5);
             deadline = Some(now + RENEGOTIATION);
 
             now += Duration::from_millis(20);
-            update_stream_negotiation_state(&dave, true, &mut deadline);
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
             now += Duration::from_secs(35);
             assert!(
                 deadline.is_some_and(|d| now >= d),
                 "stream prepared transition that never executes must still expire the recovery deadline"
             );
+        }
+    }
+
+    #[test]
+    fn stream_resume_deadline_stays_armed_until_resumed() {
+        // Case 1: settled stream loses its control socket and begins Resume.
+        {
+            let (dave, _peer) = Dave::test_established_pair(9);
+            assert!(dave.settled());
+            let mut now = Instant::now();
+            let resume_deadline = now + RENEGOTIATION;
+            let mut deadline = Some(resume_deadline);
+
+            now += Duration::from_millis(20);
+            update_stream_negotiation_state(&dave, true, true, &mut deadline);
+            assert_eq!(
+                deadline,
+                Some(resume_deadline),
+                "ticks while Resume is in flight must not wipe the stream Resume deadline"
+            );
+            now += Duration::from_secs(35);
+            assert!(deadline.is_some_and(|d| now >= d));
+
+            // Once Op 9 Resumed answers, resuming becomes false and the deadline clears.
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
+            assert!(deadline.is_none());
+        }
+
+        // Case 2: lone waiting stream loses its control socket and begins Resume.
+        {
+            let mut dave = Dave::new(1, 9).unwrap();
+            dave.session
+                .set_external_sender(&Dave::test_external_sender())
+                .unwrap();
+            dave.enter_sole_member_waiting().unwrap();
+            assert!(dave.waiting);
+            let mut now = Instant::now();
+            let resume_deadline = now + RENEGOTIATION;
+            let mut deadline = Some(resume_deadline);
+
+            now += Duration::from_millis(20);
+            update_stream_negotiation_state(&dave, true, true, &mut deadline);
+            assert_eq!(
+                deadline,
+                Some(resume_deadline),
+                "ticks while Resume is in flight on a lone stream must not wipe the Resume deadline"
+            );
+            update_stream_negotiation_state(&dave, true, false, &mut deadline);
+            assert!(deadline.is_none());
         }
     }
 }
