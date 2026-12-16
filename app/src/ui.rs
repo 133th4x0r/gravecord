@@ -1229,6 +1229,8 @@ pub struct Root {
     hovered_nameplate: Option<Id>,
     /// The group DM member list row under the pointer.
     hovered_group_member: Option<Id>,
+    /// The invite settings revoke button under the pointer (`revokeInvite_k0kUi1`, module 422542).
+    hovered_invite_revoke: Option<SharedString>,
     /// The pointer is over the bottom-left user panel row (renders animated nameplate + username roll).
     account_panel_hovered: bool,
     /// The pointer is on a DM's welcome block (891522 animates the styled name then).
@@ -2233,6 +2235,7 @@ impl Root {
             onboarding_prompts: Default::default(),
             hovered_nameplate: None,
             hovered_group_member: None,
+            hovered_invite_revoke: None,
             account_panel_hovered: false,
             hovered_welcome: false,
             group_header_hover: false,
@@ -5793,6 +5796,7 @@ impl Root {
         self.hovered_rail_dm = None;
         self.hovered_nameplate = None;
         self.hovered_group_member = None;
+        self.hovered_invite_revoke = None;
         self.account_panel_hovered = false;
         self.group_header_hover = false;
         self.hovered_welcome = false;
