@@ -41,11 +41,12 @@ const KEYBIND_STORED: &str = "KeybindsStore.SAVE_CLIP";
 
 pub(super) const ENABLE: &str = "clips_enable";
 pub(super) const DECOUPLED: &str = "clips_decoupled";
+pub(super) const DECOUPLED_MIC: &str = "clips_decoupled_mic";
 pub(super) const AUTOCLIP: &str = "clips_enable_autoclipping";
 pub(super) const REMINDERS: &str = "clips_enable_reminders";
 
 pub(super) fn is_clips_setting(key: &str) -> bool {
-    key == ENABLE || key == DECOUPLED || key == AUTOCLIP || key == REMINDERS
+    key == ENABLE || key == DECOUPLED || key == DECOUPLED_MIC || key == AUTOCLIP || key == REMINDERS
 }
 const GENERAL_CATEGORY: &str = "clips_general_category";
 const CAPTURE_CATEGORY: &str = "clips_capture_settings_category";
@@ -277,6 +278,7 @@ pub(super) struct ClipsSettings {
     pub clips_length: ClipLength,
     pub reminders_enabled: bool,
     pub decoupled_clips_enabled: bool,
+    pub decoupled_clips_mic_enabled: bool,
     pub max_auto_clips: u64,
     pub clip_signals: ClipSignals,
     pub debug_tooltips_enabled: bool,
@@ -298,6 +300,7 @@ impl Default for ClipsSettings {
             clips_length: ClipLength::Seconds30,
             reminders_enabled: true,
             decoupled_clips_enabled: false,
+            decoupled_clips_mic_enabled: false,
             max_auto_clips: 20,
             clip_signals: ClipSignals {
                 enable_distributed_signals: true,
@@ -423,6 +426,10 @@ impl ClipsStore {
                 .unwrap_or(defaults.clips_length),
             reminders_enabled: flag(&settings["remindersEnabled"], defaults.reminders_enabled),
             decoupled_clips_enabled,
+            decoupled_clips_mic_enabled: flag(
+                &settings["decoupledClipsMicEnabled"],
+                defaults.decoupled_clips_mic_enabled,
+            ),
             max_auto_clips: number(&settings["maxAutoClips"]).unwrap_or(defaults.max_auto_clips),
             clip_signals: ClipSignals {
                 enable_distributed_signals: flag(
@@ -474,6 +481,10 @@ impl ClipsStore {
             "decoupledClipsEnabled".into(),
             json!(settings.decoupled_clips_enabled),
         );
+        fields.insert(
+            "decoupledClipsMicEnabled".into(),
+            json!(settings.decoupled_clips_mic_enabled),
+        );
         fields.insert("maxAutoClips".into(), json!(settings.max_auto_clips));
         fields.insert(
             "clipSignals".into(),
@@ -515,6 +526,11 @@ impl ClipsStore {
     pub(super) fn set_decoupled_enabled(&mut self, enabled: bool) {
         self.settings.decoupled_clips_enabled = enabled;
         self.decoupled_migrated = true;
+    }
+
+    /// Sets whether the user's own microphone is recorded into no-stream clips outside a voice call.
+    pub(super) fn set_decoupled_mic_enabled(&mut self, enabled: bool) {
+        self.settings.decoupled_clips_mic_enabled = enabled;
     }
 }
 
@@ -852,6 +868,10 @@ const DECOUPLED_DESCRIPTION: Runs = &[(
     "Record clips whenever a game is detected. When off, clips are only recorded while you're streaming.",
     false,
 )];
+const DECOUPLED_MIC_DESCRIPTION: Runs = &[(
+    "Adds your own voice to these clips when you're not in a call.",
+    false,
+)];
 const LENGTH_DESCRIPTION: Runs = &[("By default, clips are 30 seconds long.", false)];
 const FRAME_RATE_DESCRIPTION: Runs = &[(
     "This is the maximum frame rate your clips will be recorded at.",
@@ -975,6 +995,26 @@ impl Root {
         let _ = cx;
     }
 
+    /// Whether the user's own microphone is recorded into no-stream clips outside a voice call.
+    pub(in crate::ui) fn clips_decoupled_mic_enabled(&self) -> bool {
+        self.clips.store.settings.decoupled_clips_mic_enabled
+    }
+
+    /// Updates the standalone clip microphone setting and applies it immediately without a restart.
+    pub(super) fn set_clips_decoupled_mic_enabled(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.clips.store.set_decoupled_mic_enabled(enabled);
+        self.clips.save();
+        self.clips_sync_engine();
+        #[cfg(windows)]
+        self.clips_sync_capture(cx);
+        #[cfg(not(windows))]
+        let _ = cx;
+    }
+
     fn clips_on_page(&self) -> bool {
         self.settings
             .as_ref()
@@ -1075,6 +1115,27 @@ impl Root {
                         window,
                         cx,
                     ))
+                    .child(
+                        div()
+                            .ml(px(4.))
+                            .pl(px(14.))
+                            .border_l_2()
+                            .border_color(color("--border-subtle"))
+                            .when(!enabled || !self.clips_decoupled_enabled(), |this| {
+                                this.cursor_not_allowed()
+                            })
+                            .child(self.switch_row(
+                                DECOUPLED_MIC,
+                                "Record my microphone",
+                                false,
+                                DECOUPLED_MIC_DESCRIPTION,
+                                self.clips_decoupled_mic_enabled(),
+                                !enabled || !self.clips_decoupled_enabled(),
+                                PANEL - 42. - 20.,
+                                window,
+                                cx,
+                            )),
+                    )
                     .child(div().h(px(1.)).bg(color("--border-subtle")))
                     .child(self.switch_row(
                         AUTOCLIP,
@@ -1917,7 +1978,12 @@ impl Root {
     /// The Enable Clipping and Enable Reminders switches (`yO`, `Mt`): a click on the generated switch row wrote
     /// its new value into `setting_choices`; it moves into the store. True when `key` is one of these.
     pub(in crate::ui) fn clips_setting_changed(&mut self, key: &'static str) -> bool {
-        if key != ENABLE && key != DECOUPLED && key != AUTOCLIP && key != REMINDERS {
+        if key != ENABLE
+            && key != DECOUPLED
+            && key != DECOUPLED_MIC
+            && key != AUTOCLIP
+            && key != REMINDERS
+        {
             return false;
         }
         let on = matches!(self.setting_choices.remove(key), Some(Choice::On(true)));
@@ -1930,6 +1996,8 @@ impl Root {
             }
         } else if key == DECOUPLED {
             self.clips.store.set_decoupled_enabled(on);
+        } else if key == DECOUPLED_MIC {
+            self.clips.store.set_decoupled_mic_enabled(on);
         } else if key == AUTOCLIP {
             if self.stores.account.premium_type == Some(2) {
                 self.clips.store.settings.enable_autoclipping = Some(on);
@@ -2173,6 +2241,18 @@ impl Root {
                 cx.notify();
                 "enabled".to_owned()
             }
+            ["decoupled", state] if *state == "on" || *state == "off" => {
+                let on = *state == "on";
+                self.set_clips_decoupled_enabled(on, cx);
+                cx.notify();
+                format!("decoupled {state}")
+            }
+            ["mic", state] if *state == "on" || *state == "off" => {
+                let on = *state == "on";
+                self.set_clips_decoupled_mic_enabled(on, cx);
+                cx.notify();
+                format!("mic {state}")
+            }
             // The save keybind, as the hook would deliver it (the harness cannot press a global key).
             ["save"] => {
                 let outcome = match self.clips_save(cx) {
@@ -2285,6 +2365,7 @@ mod tests {
         assert_eq!(settings.clips_length.millis(), 30_000);
         assert!(settings.reminders_enabled);
         assert!(!settings.decoupled_clips_enabled);
+        assert!(!settings.decoupled_clips_mic_enabled);
         assert_eq!(settings.max_auto_clips, 20);
         assert!(settings.clip_signals.enable_distributed_signals);
         assert!(settings.clip_signals.enable_game_signals);
@@ -2554,5 +2635,63 @@ mod tests {
         assert_eq!(state.apply_raw_modifier(true, 160, false), (false, false));
         assert_eq!(state.apply_raw_modifier(true, 161, false), (false, true));
         assert!(!state.recording);
+    }
+
+    #[test]
+    fn decoupled_mic_defaults_off_for_new_and_existing_stores_and_survives_parent_toggle() {
+        // Fresh store defaults off.
+        let fresh = ClipsStore::default();
+        assert!(!fresh.settings.decoupled_clips_mic_enabled);
+
+        // Existing migrated store without the new field defaults off.
+        let existing = json!({
+            "clipsSettings": {
+                "clipsEnabled": true,
+                "decoupledClipsEnabled": true,
+            },
+            "clipsDefaultSettingsState": {
+                "clipsEnabledSource": "user",
+                "version": 0,
+            },
+            DECOUPLED_MIGRATED_KEY: true,
+        });
+        let (loaded, migrated) = ClipsStore::from_value_with_migration(&existing);
+        assert!(!migrated);
+        assert!(loaded.settings.decoupled_clips_enabled);
+        assert!(!loaded.settings.decoupled_clips_mic_enabled);
+
+        // Legacy pre-migration store migrates the parent on, never the microphone switch.
+        let legacy = json!({
+            "clipsSettings": {
+                "clipsEnabled": true,
+                "decoupledClipsEnabled": false,
+            },
+            "clipsDefaultSettingsState": {
+                "clipsEnabledSource": "user",
+                "version": 0,
+            },
+        });
+        let (legacy_store, did_migrate) = ClipsStore::from_value_with_migration(&legacy);
+        assert!(did_migrate);
+        assert!(legacy_store.settings.decoupled_clips_enabled);
+        assert!(!legacy_store.settings.decoupled_clips_mic_enabled);
+
+        // Turning the child on persists and survives turning the parent off and back on.
+        let mut store = loaded;
+        store.set_decoupled_mic_enabled(true);
+        let value = store.to_value();
+        assert_eq!(value["clipsSettings"]["decoupledClipsMicEnabled"], true);
+        let restored = ClipsStore::from_value(&value);
+        assert!(restored.settings.decoupled_clips_mic_enabled);
+
+        store.set_decoupled_enabled(false);
+        let while_parent_off = ClipsStore::from_value(&store.to_value());
+        assert!(!while_parent_off.settings.decoupled_clips_enabled);
+        assert!(while_parent_off.settings.decoupled_clips_mic_enabled);
+
+        store.set_decoupled_enabled(true);
+        let after_parent_on = ClipsStore::from_value(&store.to_value());
+        assert!(after_parent_on.settings.decoupled_clips_enabled);
+        assert!(after_parent_on.settings.decoupled_clips_mic_enabled);
     }
 }

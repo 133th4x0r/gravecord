@@ -51,6 +51,7 @@ const CLIPS_TITLES: &[&str] = &[
     "Enable Clipping",
     "Clipping Keybind",
     "Record clips without streaming",
+    "Record my microphone",
     "Auto Clipping",
     "Capture Settings",
     "Clip Length",
@@ -226,5 +227,12 @@ mod tests {
             "Gravecord",
             "record clips without streaming"
         ));
+    }
+
+    #[test]
+    fn record_my_microphone_finds_clips_page() {
+        assert!(page_matches(Page::Clips, "Clips", "record my microphone"));
+        assert!(page_matches(Page::Clips, "Clips", "microphone"));
+        assert!(!page_matches(Page::Mods, "Gravecord", "record my microphone"));
     }
 }

@@ -324,6 +324,7 @@ impl Root {
     /// hub and playout that running Go Live streams were given (a fresh one left their sound on a playout no longer
     /// played).
     fn open_call_with(&mut self, guild: Id, channel: Id, controls: dc_voice::Controls) {
+        self.clips_stop_mic();
         controls.set_self_mute(self.engine_mute());
         controls.set_self_deaf(self.self_deaf);
         self.give_call_the_mix(&controls);
@@ -483,6 +484,7 @@ impl Root {
     /// for frames of the in-call screens. Nothing leaves the process.
     #[cfg(feature = "capture")]
     pub(super) fn fake_dm_call(&mut self, channel: Id, cx: &mut Context<Self>) {
+        self.clips_stop_mic();
         let rtc_users = self.fake_call_rtc_users(0, channel);
         self.call = Some(Call {
             stats: Default::default(),
@@ -516,6 +518,7 @@ impl Root {
     /// process (`ch call <channel>`).
     #[cfg(feature = "capture")]
     pub(super) fn fake_guild_call(&mut self, guild: Id, channel: Id) {
+        self.clips_stop_mic();
         let rtc_users = self.fake_call_rtc_users(guild, channel);
         let dave_version = u16::from(!self.is_stage_voice_channel(guild, channel));
         self.call = Some(Call {
@@ -672,6 +675,7 @@ impl Root {
         self.close_rtc_debug(cx);
         super::voice_panel::rtc_debug::clear_live_rtc_stats(cx);
         self.sync_dm_call_idle_timer(cx);
+        self.clips_sync_mic(cx);
         self.sync_ptt_hook();
         cx.notify();
     }
@@ -699,6 +703,7 @@ impl Root {
     /// call (`inVoiceChannel` in `Sa`).
     fn after_voice_toggle(&mut self, before: (bool, bool), cx: &mut Context<Self>) {
         super::local_audio::save_self_voice(self.self_mute, self.self_deaf);
+        self.clips_sync_mic_muted();
         // Deafened, nothing the soundboard plays is heard.
         if self.self_deaf {
             self.soundboard_stop();
