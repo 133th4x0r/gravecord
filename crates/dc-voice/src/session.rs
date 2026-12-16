@@ -837,14 +837,14 @@ impl ReceiveDropDiag {
     }
 }
 
-struct SessionGuard {
+pub(crate) struct SessionGuard {
     playout: Arc<CallPlayout>,
     rtc_stats: Arc<RtcStatsStore>,
     generation: u64,
 }
 
 impl SessionGuard {
-    fn enter(playout: Arc<CallPlayout>, rtc_stats: Arc<RtcStatsStore>) -> Self {
+    pub(crate) fn enter(playout: Arc<CallPlayout>, rtc_stats: Arc<RtcStatsStore>) -> Self {
         let generation = playout.begin_session();
         Self {
             playout,
@@ -853,7 +853,7 @@ impl SessionGuard {
         }
     }
 
-    fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
 }
@@ -872,9 +872,12 @@ pub(crate) async fn run(
     mut controls: watch::Receiver<ControlState>,
     events: mpsc::UnboundedSender<Event>,
     shared: Arc<Shared>,
+    guard: SessionGuard,
 ) -> Result<DisconnectReason, &'static str> {
     #[cfg(feature = "sim")]
     let _live = crate::sim::Live::call();
+    let session_gen = guard.generation();
+    let _guard = guard;
     let url = signal::endpoint_url(&credentials.endpoint)?;
     if controls.borrow_and_update().disconnect {
         return Ok(DisconnectReason::Requested);
@@ -882,8 +885,6 @@ pub(crate) async fn run(
     let mut system_seen = controls.borrow().system_seq;
     emit(&events, Event::State(RtcState::Connecting));
     let playout = Arc::clone(&shared.playout);
-    let guard = SessionGuard::enter(Arc::clone(&playout), Arc::clone(&shared.rtc_stats));
-    let session_gen = guard.generation();
     playout.sync_user_mix_table(&shared.user_mix.lock().unwrap_or_else(|e| e.into_inner()));
     let own = credentials.user_id;
     let opened = open_with_stages("call", &url).await?;

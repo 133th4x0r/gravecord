@@ -788,7 +788,7 @@ fn update_stream_negotiation_state(
 }
 
 /// Drops a watched stream's audio queue, playout slot, and stream telemetry when its connection ends.
-struct ForgetAudio {
+pub(crate) struct ForgetAudio {
     hub: VideoHub,
     playout: Option<Arc<CallPlayout>>,
     owner: u64,
@@ -797,19 +797,42 @@ struct ForgetAudio {
     stream_key: String,
 }
 
+impl ForgetAudio {
+    pub(crate) fn enter(hub: VideoHub, owner: u64, stream_key: String) -> Self {
+        let (audio_queue, playout, stream_gen) = hub.begin_stream_session(owner);
+        Self {
+            hub,
+            playout,
+            owner,
+            audio_queue,
+            stream_gen,
+            stream_key,
+        }
+    }
+
+    pub(crate) fn playout(&self) -> Option<Arc<CallPlayout>> {
+        self.playout.clone()
+    }
+
+    pub(crate) fn audio_queue(&self) -> u64 {
+        self.audio_queue
+    }
+
+    pub(crate) fn stream_gen(&self) -> u64 {
+        self.stream_gen
+    }
+}
+
 impl Drop for ForgetAudio {
     fn drop(&mut self) {
         // A replacement connection that already began owns the queue, the playout slot and the telemetry.
-        if !self.hub.forget_stream_audio(self.owner, self.audio_queue) {
-            if let Some(playout) = &self.playout {
-                let _ = playout.end_stream_session(self.owner, self.stream_gen);
-            }
-            return;
-        }
+        let removed_audio = self.hub.forget_stream_audio(self.owner, self.audio_queue);
         if let Some(playout) = &self.playout {
             let _ = playout.end_stream_session(self.owner, self.stream_gen);
         }
-        self.hub.stream_stats().remove(&self.stream_key);
+        if removed_audio {
+            self.hub.stream_stats().remove(&self.stream_key);
+        }
     }
 }
 
@@ -857,26 +880,20 @@ pub(crate) async fn run(
     mut controls: watch::Receiver<StreamControlState>,
     hub: VideoHub,
     events: mpsc::UnboundedSender<StreamEvent>,
+    audio: ForgetAudio,
 ) -> Result<DisconnectReason, &'static str> {
     #[cfg(feature = "sim")]
     let _live = crate::sim::Live::stream();
+    let playout = audio.playout();
+    let audio_queue = audio.audio_queue();
+    let stream_gen = audio.stream_gen();
+    // However this connection ends, the audio that waited for the call and telemetry go with it.
+    let _audio = audio;
     let url = signal::endpoint_url(&join.endpoint)?;
     let own = join.user_id;
     let stage = join.stage;
     let owner = join.key.owner();
     let stream_key_str = join.key.to_string();
-    let playout = hub.playout();
-    // However this connection ends, the audio that waited for the call and telemetry go with it.
-    let audio_queue = hub.begin_stream_audio(owner);
-    let stream_gen = playout.as_ref().map_or(0, |p| p.begin_stream_session(owner));
-    let _audio = ForgetAudio {
-        hub: hub.clone(),
-        playout: playout.clone(),
-        owner,
-        audio_queue,
-        stream_gen,
-        stream_key: stream_key_str.clone(),
-    };
     let sending = join.role == Role::Send;
     if sending && source.is_none() {
         return Err(NO_SOURCE);
