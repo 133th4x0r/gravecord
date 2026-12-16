@@ -2634,8 +2634,8 @@ pub(crate) async fn run(
                                         stream_audio_ssrc = Some(value);
                                         if let Some(p) = &playout {
                                             let _ = p.announce_stream_for(stream_gen, owner, value, hub.stream_volume(owner));
-                                        } else {
-                                            mixer.announce(user, value)?;
+                                        } else if let Err(error) = mixer.announce(user, value) {
+                                            warn!(error, "stream voice source refused");
                                         }
                                     }
                                 }
@@ -2651,8 +2651,8 @@ pub(crate) async fn run(
                                         stream_audio_ssrc = Some(remote.audio_ssrc);
                                         if let Some(p) = &playout {
                                             let _ = p.announce_stream_for(stream_gen, owner, remote.audio_ssrc, hub.stream_volume(owner));
-                                        } else {
-                                            mixer.announce(remote.user, remote.audio_ssrc)?;
+                                        } else if let Err(error) = mixer.announce(remote.user, remote.audio_ssrc) {
+                                            warn!(error, "stream voice source refused");
                                         }
                                     }
                                     let before = receivers.source_of(remote.user);

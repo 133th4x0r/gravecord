@@ -717,6 +717,17 @@ impl VoiceServer {
             group.skip_next_transition(next_id);
         }
     }
+
+    /// Sends one raw voice signaling op to every connection labelled `label`.
+    pub fn send_text(&self, label: &str, op: u8, d: Value) -> usize {
+        let mut state = self.shared.lock();
+        let mut sent = 0;
+        for conn in state.conns.values_mut().filter(|c| c.label == label) {
+            conn.send(op, d.clone());
+            sent += 1;
+        }
+        sent
+    }
 }
 
 fn op_of(text: &str) -> Option<(u64, Value)> {

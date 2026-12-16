@@ -512,3 +512,86 @@ fn superseded_transition_does_not_block_call_sending_or_watched_stream() {
         }),
     );
 }
+
+#[test]
+fn a_colliding_audio_ssrc_is_refused_without_ending_the_call() {
+    let (runtime, server) = start();
+    dc_voice::sim::set_plan(
+        "session-col-a",
+        dc_voice::sim::Plan {
+            tone_hz: Some(440.0),
+            level: 0.5,
+            ..Default::default()
+        },
+    );
+    dc_voice::sim::set_plan(
+        "session-col-b",
+        dc_voice::sim::Plan {
+            listen_hz: vec![440.0],
+            ..Default::default()
+        },
+    );
+    runtime.block_on(async {
+        let (a, a_log) = join(&server, "col-a", 3601, false);
+        let (b, b_log) = join(&server, "col-b", 3602, false);
+        let (c, c_log) = join(&server, "col-c", 3603, false);
+        wait("all three connect", Duration::from_secs(20), || {
+            a_log.count(&Event::Connected) == 1
+                && b_log.count(&Event::Connected) == 1
+                && c_log.count(&Event::Connected) == 1
+        })
+        .await;
+        wait("b hears a before collision", Duration::from_secs(10), || {
+            dc_voice::sim::report("session-col-b").audible > 10
+        })
+        .await;
+        let alice_ssrc = server
+            .reports()
+            .into_iter()
+            .find(|r| r.label == "col-a")
+            .expect("alice report")
+            .audio_ssrc;
+        assert_ne!(alice_ssrc, 0);
+
+        // Deliver both Op 5 and Op 12 claiming Carol owns Alice's audio SSRC.
+        assert_eq!(
+            server.send_text(
+                "col-b",
+                5,
+                serde_json::json!({"user_id": "3603", "ssrc": alice_ssrc, "speaking": 1}),
+            ),
+            1
+        );
+        assert_eq!(
+            server.send_text(
+                "col-b",
+                12,
+                serde_json::json!({
+                    "user_id": "3603",
+                    "audio_ssrc": alice_ssrc,
+                    "video_ssrc": 0,
+                    "rtx_ssrc": 0,
+                    "streams": [],
+                }),
+            ),
+            1
+        );
+
+        let before = dc_voice::sim::report("session-col-b").audible;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(
+            !b_log.any(|e| matches!(e, Event::Disconnected { .. })),
+            "colliding SSRC must not end the call: {:?}",
+            b_log.events.lock().unwrap()
+        );
+        assert_eq!(b_log.connects(), 1);
+        assert!(
+            dc_voice::sim::report("session-col-b").audible > before + 5,
+            "alice must stay audible after colliding SSRC is refused"
+        );
+
+        a.disconnect();
+        b.disconnect();
+        c.disconnect();
+    });
+}

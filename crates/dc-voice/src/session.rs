@@ -2309,8 +2309,12 @@ pub(crate) async fn run(
                                 let user = signal::id(data, "user_id")?;
                                 if user != own && dave.contains(user) {
                                     let value = u32::try_from(signal::number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
-                                    if value != 0 {
-                                        playout.announce_for(session_gen, user, value)?;
+                                    if value != 0
+                                        && let Err(error) = playout.announce_for(session_gen, user, value)
+                                    {
+                                        // Modules 510098 `createUser` and 695212 `UPDATE_SSRC`: refuse a colliding
+                                        // audio SSRC without ending the call.
+                                        warn!(error, "voice source refused");
                                     }
                                     if !controls.borrow().self_deaf
                                         && let Some(voice_speaking) = activity::parse_speaking_voice(&data["speaking"])
@@ -2472,8 +2476,11 @@ pub(crate) async fn run(
                                 // Another participant's sources: their audio SSRC, and their camera if they send one.
                                 let remote = signal::remote_video(data)?;
                                 if remote.user != own {
-                                    if remote.audio_ssrc != 0 && dave.contains(remote.user) {
-                                        playout.announce_for(session_gen, remote.user, remote.audio_ssrc)?;
+                                    if remote.audio_ssrc != 0
+                                        && dave.contains(remote.user)
+                                        && let Err(error) = playout.announce_for(session_gen, remote.user, remote.audio_ssrc)
+                                    {
+                                        warn!(error, "voice source refused");
                                     }
                                     sources_changed = true;
                                     if let Err(error) = receivers.announce_camera(&remote, |user| decoders.remove(user)) {
