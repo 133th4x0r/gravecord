@@ -640,6 +640,35 @@ pub(crate) fn transient_receive(error: &std::io::Error) -> bool {
         ))
 }
 
+/// Updates negotiation announcement flags and clears `deadline` once DAVE has settled (or entered
+/// sole-member waiting). Returns `true` when the privacy code should be emitted. Keeping this
+/// gated on `dave.settled()` rather than `dave.media_ready()` keeps `deadline` armed during a
+/// Stage v0 -> v1 upgrade or after an ignored commit with no Welcome.
+fn update_negotiation_state(
+    dave: &Dave,
+    transport_ready: bool,
+    ready_announced: &mut bool,
+    waiting_announced: &mut bool,
+    deadline: &mut Option<Instant>,
+) -> bool {
+    let settled = dave.settled() && transport_ready;
+    let waiting = dave.waiting && transport_ready;
+    if (!settled && *ready_announced) || (!waiting && *waiting_announced) {
+        *ready_announced = false;
+        *waiting_announced = false;
+    }
+    if waiting && !*waiting_announced {
+        *deadline = None;
+        *waiting_announced = true;
+    }
+    if settled && !*ready_announced {
+        *deadline = None;
+        *ready_announced = true;
+        return true;
+    }
+    false
+}
+
 fn negotiation_timeout(
     hello: bool,
     transport: bool,
@@ -1158,22 +1187,18 @@ pub(crate) async fn run(
                     dave.enter_sole_member_waiting()?;
                 }
                 // Media (UDP + DAVE) stays live while the control WebSocket resumes in the background (`921747.js`).
-                let enabled = dave.media_ready() && transport.is_some() && !discovering;
-                let waiting = dave.waiting && transport.is_some() && !discovering;
-                if (!enabled && ready_announced) || (!waiting && waiting_announced) {
-                    ready_announced = false;
-                    waiting_announced = false;
-                }
-                if waiting && !waiting_announced {
-                    deadline = None;
-                    waiting_announced = true;
-                }
-                if enabled && !ready_announced {
-                    deadline = None;
-                    ready_announced = true;
-                    if let Some(code) = dave.session.voice_privacy_code() {
-                        emit(&events, Event::PrivacyCode(code.to_owned()));
-                    }
+                let transport_ready = transport.is_some() && !discovering;
+                let enabled = dave.media_ready() && transport_ready;
+                let waiting = dave.waiting && transport_ready;
+                if update_negotiation_state(
+                    &dave,
+                    transport_ready,
+                    &mut ready_announced,
+                    &mut waiting_announced,
+                    &mut deadline,
+                ) && let Some(code) = dave.session.voice_privacy_code()
+                {
+                    emit(&events, Event::PrivacyCode(code.to_owned()));
                 }
                 if (enabled || waiting) && !connected {
                     connected = true;
@@ -2482,15 +2507,30 @@ pub(crate) async fn run(
                                 }
                             }
                             op if op == VoiceOp::MlsPrepareCommitTransition as u8 || op == VoiceOp::MlsWelcome as u8 => {
-                                ready_announced = false;
-                                waiting_announced = false;
                                 match dave.group_changed(op, frame.payload) {
-                                    Ok(id) => {
+                                    Ok(None) => {
+                                        debug!(op, "DAVE commit ignored while awaiting welcome");
+                                        if !dave.settled() {
+                                            deadline.get_or_insert_with(|| Instant::now() + RENEGOTIATION);
+                                        }
+                                    }
+                                    Ok(Some(id)) => {
+                                        ready_announced = false;
+                                        waiting_announced = false;
                                         if id != 0 {
                                             text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::transition_ready(id)).await?;
                                         }
+                                        if dave.ready {
+                                            deadline = None;
+                                        } else {
+                                            playout.clear();
+                                            remote_speaking.clear();
+                                            deadline = Some(Instant::now() + RENEGOTIATION);
+                                        }
                                     }
                                     Err(_) => {
+                                        ready_announced = false;
+                                        waiting_announced = false;
                                         let [first, second, ..] = *frame.payload else {
                                             return Err("Truncated DAVE transition");
                                         };
@@ -2498,14 +2538,10 @@ pub(crate) async fn run(
                                         text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::invalid_commit_welcome(id)).await?;
                                         dave.reset()?;
                                         send_or_resume(&mut ws, &mut reconnect, transport.is_some(), Message::Binary(dave.key_package()?.into())).await?;
+                                        playout.clear();
+                                        remote_speaking.clear();
+                                        deadline = Some(Instant::now() + RENEGOTIATION);
                                     }
-                                }
-                                if dave.ready {
-                                    deadline = None;
-                                } else {
-                                    playout.clear();
-                                    remote_speaking.clear();
-                                    deadline = Some(Instant::now() + RENEGOTIATION);
                                 }
                             }
                             // `Unhandled op`: logged, never fatal.
@@ -2726,5 +2762,52 @@ mod tests {
                 "leaked sensitive string {forbidden} in {joined}"
             );
         }
+    }
+
+    #[test]
+    fn ignored_commit_without_welcome_keeps_deadline_armed_during_stage_upgrade() {
+        let mut dave = Dave::new(2, 9).unwrap();
+        dave.start_unencrypted();
+        let mut ready_announced = false;
+        let mut waiting_announced = false;
+        let mut deadline = Some(Instant::now() + RENEGOTIATION);
+
+        // Initial unencrypted stage call settles and clears the negotiation deadline.
+        assert!(update_negotiation_state(
+            &dave,
+            true,
+            &mut ready_announced,
+            &mut waiting_announced,
+            &mut deadline,
+        ));
+        assert!(deadline.is_none());
+
+        // Op 24 initiates v0 -> v1 upgrade: v0 media stays ready, but DAVE is no longer settled.
+        dave.reinitialize().unwrap();
+        assert!(dave.media_ready());
+        assert!(!dave.settled());
+        let armed = Instant::now() + RENEGOTIATION;
+        deadline = Some(armed);
+
+        // An ignored Op 29 commit arrives while PENDING with no Welcome after it.
+        assert_eq!(dave.group_changed(29, &[0, 5, 1, 2, 3]), Ok(None));
+
+        // Subsequent 20 ms ticks must keep the deadline armed so recovery triggers if no Welcome arrives.
+        assert!(!update_negotiation_state(
+            &dave,
+            true,
+            &mut ready_announced,
+            &mut waiting_announced,
+            &mut deadline,
+        ));
+        assert_eq!(deadline, Some(armed));
+        assert!(!update_negotiation_state(
+            &dave,
+            true,
+            &mut ready_announced,
+            &mut waiting_announced,
+            &mut deadline,
+        ));
+        assert_eq!(deadline, Some(armed));
     }
 }

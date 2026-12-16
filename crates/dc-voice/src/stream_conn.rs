@@ -764,6 +764,29 @@ fn ticks(elapsed: Duration) -> u32 {
     (elapsed.as_micros() * 48 / 1000) as u32
 }
 
+/// Clears `deadline` once stream DAVE negotiation has settled (or entered sole-member waiting).
+/// Keeps `deadline` armed during a Stage v0 -> v1 upgrade or after an ignored commit with no
+/// Welcome so the stream recovers instead of staying silent.
+fn update_stream_negotiation_state(
+    dave: &Dave,
+    transport_ready: bool,
+    waiting_announced: &mut bool,
+    deadline: &mut Option<Instant>,
+) {
+    let settled = dave.settled() && transport_ready;
+    let waiting = dave.waiting && transport_ready;
+    if waiting && !*waiting_announced {
+        *deadline = None;
+        *waiting_announced = true;
+    }
+    if settled {
+        *deadline = None;
+    }
+    if !waiting && !settled {
+        *waiting_announced = false;
+    }
+}
+
 /// Drops a watched stream's audio queue, playout slot, and stream telemetry when its connection ends.
 struct ForgetAudio {
     hub: VideoHub,
@@ -1283,18 +1306,15 @@ pub(crate) async fn run(
                     dave.enter_sole_member_waiting()?;
                 }
                 // Media (UDP + DAVE) stays live while the control WebSocket resumes in the background (`921747.js`).
-                let enabled = dave.media_ready() && transport.is_some() && !discovering;
-                let waiting = dave.waiting && transport.is_some() && !discovering;
-                if waiting && !waiting_announced {
-                    deadline = None;
-                    waiting_announced = true;
-                }
-                if enabled {
-                    deadline = None;
-                }
-                if !waiting && !enabled {
-                    waiting_announced = false;
-                }
+                let transport_ready = transport.is_some() && !discovering;
+                let enabled = dave.media_ready() && transport_ready;
+                let waiting = dave.waiting && transport_ready;
+                update_stream_negotiation_state(
+                    &dave,
+                    transport_ready,
+                    &mut waiting_announced,
+                    &mut deadline,
+                );
                 if (enabled || waiting) && !connected {
                     connected = true;
                     let _ = events.send(StreamEvent::Connected);
@@ -2802,15 +2822,40 @@ pub(crate) async fn run(
                                 }
                             }
                             op if op == VoiceOp::MlsPrepareCommitTransition as u8 || op == VoiceOp::MlsWelcome as u8 => {
-                                waiting_announced = false;
                                 match dave.group_changed(op, frame.payload) {
-                                    Ok(id) => {
+                                    Ok(None) => {
+                                        debug!(op, "stream DAVE commit ignored while awaiting welcome");
+                                        if !dave.settled() {
+                                            deadline.get_or_insert_with(|| Instant::now() + RENEGOTIATION);
+                                        }
+                                    }
+                                    Ok(Some(id)) => {
+                                        waiting_announced = false;
                                         info!(op, transition = id, epochs = dave.epochs(), ready = dave.ready, "stream DAVE group changed");
                                         if id != 0 {
                                             text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::transition_ready(id)).await?;
                                         }
+                                        if dave.ready {
+                                            deadline = None;
+                                        } else {
+                                            deadline = Some(Instant::now() + RENEGOTIATION);
+                                        }
+                                        // The epoch changed: pictures and audio of the old one are gone.
+                                        if let Some(sender) = sender.as_mut() {
+                                            sender.clear();
+                                        }
+                                        if let Some(capture) = &capture {
+                                            send_watch.forced(Force::DaveEpoch);
+                                            capture.force_keyframe();
+                                        }
+                                        if let Some(p) = &playout {
+                                            p.clear_stream(owner);
+                                        } else {
+                                            mixer.clear();
+                                        }
                                     }
                                     Err(error) => {
+                                        waiting_announced = false;
                                         warn!(op, error, "stream DAVE group change refused; the session starts over");
                                         let [first, second, ..] = *frame.payload else {
                                             return Err("Truncated DAVE transition");
@@ -2819,25 +2864,20 @@ pub(crate) async fn run(
                                         text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::invalid_commit_welcome(id)).await?;
                                         dave.reset()?;
                                         send_or_resume(&mut ws, &mut reconnect, transport.is_some(), Message::Binary(dave.key_package()?.into())).await?;
+                                        deadline = Some(Instant::now() + RENEGOTIATION);
+                                        if let Some(sender) = sender.as_mut() {
+                                            sender.clear();
+                                        }
+                                        if let Some(capture) = &capture {
+                                            send_watch.forced(Force::DaveEpoch);
+                                            capture.force_keyframe();
+                                        }
+                                        if let Some(p) = &playout {
+                                            p.clear_stream(owner);
+                                        } else {
+                                            mixer.clear();
+                                        }
                                     }
-                                }
-                                if dave.ready {
-                                    deadline = None;
-                                } else {
-                                    deadline = Some(Instant::now() + RENEGOTIATION);
-                                }
-                                // The epoch changed: pictures and audio of the old one are gone.
-                                if let Some(sender) = sender.as_mut() {
-                                    sender.clear();
-                                }
-                                if let Some(capture) = &capture {
-                                    send_watch.forced(Force::DaveEpoch);
-                                    capture.force_keyframe();
-                                }
-                                if let Some(p) = &playout {
-                                    p.clear_stream(owner);
-                                } else {
-                                    mixer.clear();
                                 }
                             }
                             op => debug!(op, "stream binary op ignored"),
@@ -3285,5 +3325,31 @@ mod tests {
         sync_stream_qos(None, &mut flow, &mut wanted, false);
         assert_eq!(wanted, None);
         assert!(flow.is_none());
+    }
+
+    #[test]
+    fn ignored_commit_without_welcome_keeps_stream_deadline_armed_during_stage_upgrade() {
+        let mut dave = Dave::new(2, 9).unwrap();
+        dave.start_unencrypted();
+        let mut waiting_announced = false;
+        let mut deadline = Some(Instant::now() + RENEGOTIATION);
+
+        // Initial unencrypted stage stream settles and clears its deadline.
+        update_stream_negotiation_state(&dave, true, &mut waiting_announced, &mut deadline);
+        assert!(deadline.is_none());
+
+        // Op 24 initiates v0 -> v1 upgrade: media_ready stays true, but DAVE is not settled.
+        dave.reinitialize().unwrap();
+        assert!(dave.media_ready());
+        assert!(!dave.settled());
+        let armed = Instant::now() + RENEGOTIATION;
+        deadline = Some(armed);
+
+        // Ignored Op 29 commit with no Welcome after it.
+        assert_eq!(dave.group_changed(29, &[0, 5, 1, 2, 3]), Ok(None));
+
+        // Stream ticks must NOT clear deadline while upgrade is unsettled.
+        update_stream_negotiation_state(&dave, true, &mut waiting_announced, &mut deadline);
+        assert_eq!(deadline, Some(armed));
     }
 }

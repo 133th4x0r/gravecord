@@ -90,6 +90,11 @@ impl Dave {
     pub fn media_ready(&self) -> bool {
         self.ready || self.unencrypted()
     }
+    /// DAVE negotiation has finished (distinct from `media_ready`, which stays true during a
+    /// Stage v0 -> v1 upgrade so v0 media keeps playing while negotiation runs under a deadline).
+    pub fn settled(&self) -> bool {
+        self.ready
+    }
     /// Pictures may flow: as [`Self::media_ready`], and no MLS transition is half done.
     pub fn media_secure(&self) -> bool {
         self.unencrypted() || (self.ready && self.session.is_ready() && !self.transitioning())
@@ -326,10 +331,26 @@ impl Dave {
             }
         }
     }
-    /// Op 29 (announce commit) or 30 (welcome); returns the transition id.
-    pub fn group_changed(&mut self, opcode: u8, payload: &[u8]) -> Result<u16, &'static str> {
+    /// Op 29 (announce commit) or 30 (welcome); returns `Ok(Some(transition_id))` when applied, or
+    /// `Ok(None)` when an Op 29 commit arrived before we joined a group and must be ignored.
+    pub fn group_changed(&mut self, opcode: u8, payload: &[u8]) -> Result<Option<u16>, &'static str> {
         if payload.len() < 3 || payload.len() > MAX_SIGNAL {
             return Err("Truncated DAVE group transition");
+        }
+        if opcode == VoiceOp::MlsPrepareCommitTransition as u8 {
+            let awaiting_group = matches!(
+                self.session.status(),
+                davey::SessionStatus::INACTIVE | davey::SessionStatus::PENDING
+            );
+            let other_initial_commit = self.session.status() == davey::SessionStatus::AWAITING_RESPONSE
+                && self.session.epoch().is_some_and(|epoch| epoch.as_u64() == 0)
+                && !self.session.is_ready()
+                && self.pending_commit.as_deref() != Some(&payload[2..]);
+            if awaiting_group || other_initial_commit {
+                // Modules 510098 `prepareMLSCommitTransition` and 695212 (libdave `Session::ProcessCommit`):
+                // ignore commits before joining an active group so our key package stays intact for Welcome.
+                return Ok(None);
+            }
         }
         // Davey keeps the previous epoch's decryption keys for ten seconds, so an
         // established call keeps its media flowing through a member change.
@@ -364,7 +385,7 @@ impl Dave {
         } else {
             self.ready = was_ready;
         }
-        Ok(transition)
+        Ok(Some(transition))
     }
     /// Departed members stay authenticated only while the MLS group still contains them.
     fn prune(&mut self) {
@@ -451,6 +472,157 @@ impl Drop for Dave {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openmls::prelude::tls_codec::Serialize as _;
+    use openmls::prelude::*;
+    use openmls_basic_credential::SignatureKeyPair;
+    use openmls_rust_crypto::OpenMlsRustCrypto;
+
+    struct TestDelivery {
+        signer: SignatureKeyPair,
+        external: Vec<u8>,
+    }
+
+    impl TestDelivery {
+        fn new() -> Self {
+            let signer = SignatureKeyPair::new(SignatureScheme::ECDSA_SECP256R1_SHA256).unwrap();
+            let external = ExternalSender::new(
+                signer.public().to_vec().into(),
+                BasicCredential::new(b"local test voice server".to_vec()).into(),
+            )
+            .tls_serialize_detached()
+            .unwrap();
+            Self { signer, external }
+        }
+
+        fn add(&self, committer: &mut Dave, key_package: &[u8]) -> (Vec<u8>, Vec<u8>) {
+            assert_eq!(key_package[0], 26);
+            let package = KeyPackageIn::tls_deserialize_exact_bytes(&key_package[1..]).unwrap();
+            let provider = OpenMlsRustCrypto::default();
+            let package = package
+                .validate(provider.crypto(), ProtocolVersion::Mls10)
+                .unwrap();
+            let group = committer.session.group().unwrap();
+            let proposal = ExternalProposal::new_add::<OpenMlsRustCrypto>(
+                package,
+                group.group_id().clone(),
+                group.epoch(),
+                &self.signer,
+                SenderExtensionIndex::new(0),
+            )
+            .unwrap()
+            .tls_serialize_detached()
+            .unwrap();
+            let mut payload = vec![0];
+            payload.extend(VLBytes::new(proposal).tls_serialize_detached().unwrap());
+            let result = committer.proposals(&payload).unwrap().unwrap();
+            assert_eq!(result[0], 28);
+            let (_, welcome) = MlsMessageIn::tls_deserialize_bytes(&result[1..]).unwrap();
+            let commit_len = result.len() - 1 - welcome.len();
+            (result[1..1 + commit_len].to_vec(), welcome.to_vec())
+        }
+    }
+
+    #[test]
+    fn commit_received_while_pending_welcome_is_ignored_without_losing_key_package() {
+        let server = TestDelivery::new();
+        let mut alice = Dave::new(1, 9).unwrap();
+        let mut bob = Dave::new(2, 9).unwrap();
+        alice.session.set_external_sender(&server.external).unwrap();
+        bob.session.set_external_sender(&server.external).unwrap();
+        alice.connect(&[1, 2]).unwrap();
+        bob.connect(&[1, 2]).unwrap();
+        let bob_pkg = bob.key_package().unwrap();
+        let (commit, welcome) = server.add(&mut alice, &bob_pkg);
+        let id = 7u16.to_be_bytes();
+        // Bob is still PENDING (awaiting Welcome) when the SFU broadcasts Op 29 for transition 7.
+        // Without ignoring it, session.rs sends Op 31 and resets Bob's key package so Op 30 fails.
+        let commit_res = bob.group_changed(29, &[&id[..], &commit].concat());
+        assert_eq!(
+            commit_res,
+            Ok(None),
+            "pending member must ignore Op 29 commit"
+        );
+        assert_eq!(bob.epochs(), 0);
+        assert!(!bob.transitioning());
+        // The Welcome that follows must succeed using Bob's intact key package.
+        assert_eq!(
+            bob.group_changed(30, &[&id[..], &welcome].concat()),
+            Ok(Some(7))
+        );
+        bob.execute(7).unwrap();
+        assert!(bob.ready);
+        assert_eq!(
+            alice.group_changed(29, &[&id[..], &commit].concat()),
+            Ok(Some(7))
+        );
+        alice.execute(7).unwrap();
+        let encrypted = alice
+            .encrypt(davey::MediaType::AUDIO, davey::Codec::OPUS, &[1, 2, 3, 4])
+            .unwrap();
+        let decrypted = bob
+            .decrypt(1, davey::MediaType::AUDIO, &encrypted)
+            .unwrap();
+        assert_eq!(decrypted, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn other_peers_epoch_zero_commit_while_awaiting_response_is_ignored_and_broken_active_commit_recovers() {
+        let server = TestDelivery::new();
+        let mut alice = Dave::new(1, 9).unwrap();
+        let mut bob = Dave::new(2, 9).unwrap();
+        alice.session.set_external_sender(&server.external).unwrap();
+        bob.session.set_external_sender(&server.external).unwrap();
+        alice.connect(&[1, 2]).unwrap();
+        bob.connect(&[1, 2]).unwrap();
+        let alice_pkg = alice.key_package().unwrap();
+        let bob_pkg = bob.key_package().unwrap();
+
+        // Both Alice and Bob propose commits from epoch 0 (simultaneous join / Op 24 race).
+        let (alice_commit, alice_welcome) = server.add(&mut alice, &bob_pkg);
+        let (_bob_commit, _bob_welcome) = server.add(&mut bob, &alice_pkg);
+        assert_eq!(bob.session.status(), davey::SessionStatus::AWAITING_RESPONSE);
+        assert_eq!(bob.session.epoch().map(|e| e.as_u64()), Some(0));
+        assert!(!bob.session.is_ready());
+
+        // SFU picks Alice's commit and broadcasts Op 29 to Bob before Op 30 Welcome.
+        let id = 7u16.to_be_bytes();
+        assert_eq!(
+            bob.group_changed(29, &[&id[..], &alice_commit].concat()),
+            Ok(None),
+            "another peer's epoch-0 commit while AWAITING_RESPONSE must be ignored"
+        );
+        assert_eq!(bob.epochs(), 0);
+        assert!(!bob.transitioning());
+
+        // The Welcome that follows must still join the group using Bob's intact key package.
+        assert_eq!(
+            bob.group_changed(30, &[&id[..], &alice_welcome].concat()),
+            Ok(Some(7))
+        );
+        bob.execute(7).unwrap();
+        assert!(bob.ready);
+        assert_eq!(
+            alice.group_changed(29, &[&id[..], &alice_commit].concat()),
+            Ok(Some(7))
+        );
+        alice.execute(7).unwrap();
+
+        let encrypted = alice
+            .encrypt(davey::MediaType::AUDIO, davey::Codec::OPUS, &[5, 6, 7, 8])
+            .unwrap();
+        assert_eq!(
+            bob.decrypt(1, davey::MediaType::AUDIO, &encrypted).unwrap(),
+            vec![5, 6, 7, 8]
+        );
+
+        // Once established (epoch > 0), a broken commit must still return Err to trigger recovery.
+        let id8 = 8u16.to_be_bytes();
+        assert!(
+            bob.group_changed(29, &[&id8[..], &[0xde, 0xad, 0xbe, 0xef]].concat())
+                .is_err(),
+            "broken commit in an established group must still fail for recovery"
+        );
+    }
 
     #[test]
     fn key_package_frame_and_failed_transitions_stay_closed() {
