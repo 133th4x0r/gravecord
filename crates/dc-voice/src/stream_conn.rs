@@ -2595,11 +2595,13 @@ pub(crate) async fn run(
                                 let user = signal::id(data, "user_id")?;
                                 if !sending && user == owner && dave.contains(user) {
                                     let value = u32::try_from(signal::number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
-                                    stream_audio_ssrc = Some(value);
-                                    if let Some(p) = &playout {
-                                        p.announce_stream(owner, value, hub.stream_volume(owner));
-                                    } else {
-                                        mixer.announce(user, value)?;
+                                    if value != 0 {
+                                        stream_audio_ssrc = Some(value);
+                                        if let Some(p) = &playout {
+                                            p.announce_stream(owner, value, hub.stream_volume(owner));
+                                        } else {
+                                            mixer.announce(user, value)?;
+                                        }
                                     }
                                 }
                             }

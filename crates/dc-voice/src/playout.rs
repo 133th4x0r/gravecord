@@ -638,6 +638,10 @@ impl CallPlayout {
     }
 
     pub(crate) fn announce(&self, user: u64, ssrc: u32) -> Result<(), &'static str> {
+        // SSRC 0 is never a real media stream (modules 31595, 510098 `createUser`, 695212 `UPDATE_SSRC`).
+        if ssrc == 0 {
+            return Ok(());
+        }
         self.reap_garbage();
         let mut roster = self.roster.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&owner) = roster.ssrc_to_user.get(&ssrc)
@@ -1248,5 +1252,19 @@ mod tests {
                 "0% user volume must remain silent even after 320 queued mix controls"
             );
         }
+    }
+
+    #[test]
+    fn announcing_zero_ssrc_keeps_known_ssrc_and_never_collides() {
+        let playout = CallPlayout::new(Arc::new(AtomicU32::new(0)));
+        playout.announce(1, 1001).unwrap();
+        // Op 5 with ssrc == 0 must not overwrite the known SSRC or claim 0 for user 1.
+        playout.announce(1, 0).unwrap();
+        assert_eq!(playout.user_for_ssrc(1001), Some(1));
+        assert_eq!(playout.user_for_ssrc(0), None);
+        // A second user announcing ssrc == 0 must not collide with user 1.
+        playout.announce(2, 0).unwrap();
+        assert_eq!(playout.user_for_ssrc(1001), Some(1));
+        assert_eq!(playout.user_for_ssrc(0), None);
     }
 }

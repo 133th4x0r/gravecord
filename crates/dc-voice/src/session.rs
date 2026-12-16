@@ -2269,7 +2269,9 @@ pub(crate) async fn run(
                                 let user = signal::id(data, "user_id")?;
                                 if user != own && dave.contains(user) {
                                     let value = u32::try_from(signal::number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
-                                    playout.announce(user, value)?;
+                                    if value != 0 {
+                                        playout.announce(user, value)?;
+                                    }
                                     if !controls.borrow().self_deaf
                                         && let Some(voice_speaking) = activity::parse_speaking_voice(&data["speaking"])
                                     {
