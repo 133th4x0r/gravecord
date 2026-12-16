@@ -72,6 +72,34 @@ impl TextBuffer {
 
     pub fn set_single_line(&mut self, single_line: bool) {
         self.single_line = single_line;
+        if single_line && self.text.contains(['\r', '\n']) {
+            let map = |at: usize| -> usize {
+                let bytes = self.text.as_bytes();
+                let limit = at.min(bytes.len());
+                let (mut i, mut out) = (0, 0);
+                while i < limit {
+                    if bytes[i] == b'\r' {
+                        out += 1;
+                        i += if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                            2
+                        } else {
+                            1
+                        };
+                    } else if bytes[i] == b'\n' {
+                        out += 1;
+                        i += 1;
+                    } else {
+                        let step = self.text[i..].chars().next().map_or(1, char::len_utf8);
+                        out += step;
+                        i += step;
+                    }
+                }
+                out
+            };
+            self.selection = map(self.selection.start)..map(self.selection.end);
+            self.marked = self.marked.as_ref().map(|r| map(r.start)..map(r.end));
+            self.text = self.text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        }
     }
 
     pub fn is_single_line(&self) -> bool {

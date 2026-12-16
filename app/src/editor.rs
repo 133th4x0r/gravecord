@@ -354,7 +354,14 @@ pub(crate) fn caret_follow(
     gpui::canvas(
         |_, _, _| {},
         move |_, _, window, cx| {
-            let Some(line) = editor.read(cx).caret_line() else {
+            let (focused, line) = {
+                let editor = editor.read(cx);
+                (editor.focus.is_focused(window), editor.caret_line())
+            };
+            if !focused {
+                return;
+            }
+            let Some(line) = line else {
                 return;
             };
             if seen.replace(Some((line.caret, line.len))) == Some((line.caret, line.len)) {
@@ -2076,10 +2083,40 @@ impl Element for EditorElement {
             });
             let line_height = px(editor.read(cx).style.line_height);
             let lines = shape(editor.read(cx), width, window);
-            let height: Pixels = lines
+            let mut height: Pixels = lines
                 .iter()
                 .map(|(line, _)| line.height(line_height))
                 .fold(px(0.), |sum, height| sum + height);
+            {
+                let editor = editor.read(cx);
+                if editor.buffer.is_empty()
+                    && editor.enter_inserts_newline
+                    && !editor.ellipsis_placeholder
+                    && let Some(wrap_width) = width
+                {
+                    let hint = match editor.placeholder_message {
+                        Some(message) => SharedString::from(dc_intl::tr(message)),
+                        None => editor.placeholder.clone(),
+                    };
+                    if !hint.is_empty() {
+                        let mut font = editor.style.font.clone();
+                        if editor.style.placeholder_italic {
+                            font.style = gpui::FontStyle::Italic;
+                        }
+                        let runs = [run(hint.len(), &font, editor.style.placeholder.resolve(), false)];
+                        if let Ok(mut wrapped) = window.text_system().shape_text(
+                            hint,
+                            px(editor.style.size),
+                            &runs,
+                            Some(wrap_width),
+                            None,
+                        ) && let Some(line) = wrapped.pop()
+                        {
+                            height = height.max(line.size(line_height).height);
+                        }
+                    }
+                }
+            }
             let measured: Size<Pixels> = size(width.unwrap_or(px(0.)), height.max(line_height));
             measured
         });
@@ -2144,12 +2181,29 @@ impl Element for EditorElement {
             )
         };
         let signature = self.editor.read(cx).blink_signature();
+        let raw_bounds = bounds;
         let lines = shape(self.editor.read(cx), Some(bounds.size.width), window);
         // Keep the input method, hit tests and drawing at the same origin.
         let bounds =
             self.editor
                 .read(cx)
                 .scrolled_input_bounds(bounds, &lines, focus.is_focused(window));
+        // `text-align: end`: everything below is drawn from an origin moved right by the free width
+        // (leaving room for the 1px caret so an overflowing single-line clip does not hide it).
+        let bounds = if align_end && !multiline && bounds.origin.x == raw_bounds.origin.x {
+            let width = lines
+                .iter()
+                .map(|(line, _)| line.width(px(style.line_height)))
+                .fold(px(0.), Pixels::max);
+            let available = (raw_bounds.size.width - px(1.)).max(px(0.));
+            let shift = (available - width).max(px(0.));
+            Bounds::new(
+                raw_bounds.origin + point(shift, px(0.)),
+                size((raw_bounds.size.width - shift).max(px(0.)), raw_bounds.size.height),
+            )
+        } else {
+            bounds
+        };
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -2166,21 +2220,6 @@ impl Element for EditorElement {
                 window.invalidate_character_coordinates();
             }
         }
-
-        // `text-align: end`: everything below is drawn from an origin moved right by the free width.
-        let bounds = if align_end && !multiline {
-            let width = lines
-                .iter()
-                .map(|(line, _)| line.width(px(style.line_height)))
-                .fold(px(0.), Pixels::max);
-            let shift = (bounds.size.width - width).max(px(0.));
-            Bounds::new(
-                bounds.origin + point(shift, px(0.)),
-                size(bounds.size.width - shift, bounds.size.height),
-            )
-        } else {
-            bounds
-        };
         {
             let mut laid = laid.borrow_mut();
             laid.lines = lines;
@@ -2279,13 +2318,13 @@ impl Element for EditorElement {
                     &runs,
                     None,
                 );
-                if ellipsis && shaped.width > bounds.size.width {
+                if ellipsis && shaped.width > raw_bounds.size.width {
                     let (text, runs) = window
                         .text_system()
                         .line_wrapper(placeholder_font, px(style.size))
                         .truncate_line(
                             placeholder,
-                            bounds.size.width,
+                            raw_bounds.size.width,
                             "…",
                             &runs,
                             gpui::TruncateFrom::End,
@@ -2295,9 +2334,15 @@ impl Element for EditorElement {
                         .shape_line(text, px(style.size), &runs, None);
                 }
                 // A box too narrow even for the ellipsis shows no hint (the official clips it).
-                if !ellipsis || shaped.width <= bounds.size.width {
+                if !ellipsis || shaped.width <= raw_bounds.size.width {
+                    let origin = if align_end {
+                        let shift = (raw_bounds.size.width - shaped.width).max(px(0.));
+                        raw_bounds.origin + point(shift, px(0.))
+                    } else {
+                        bounds.origin
+                    };
                     let _ = shaped.paint(
-                        bounds.origin,
+                        origin,
                         px(style.line_height),
                         TextAlign::Left,
                         None,
@@ -2740,6 +2785,235 @@ mod navigation_tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[gpui::test]
+    fn single_line_sanitizes_prefilled_newlines_before_first_paint(cx: &mut gpui::TestAppContext) {
+        let window = cx.open_window(size(px(120.), px(100.)), |_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_text("hello\r\nworld and more text to overflow");
+            editor.set_scrolling_single_line();
+            editor
+        });
+        window
+            .update(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |editor, _, _| {
+                assert_eq!(editor.text(), "hello world and more text to overflow");
+                let laid = editor.laid.borrow();
+                assert_eq!(laid.lines.len(), 1);
+                let bounds = laid.bounds.unwrap();
+                assert_eq!(bounds.size.height, px(style().line_height));
+                assert!(bounds.origin.x < px(0.), "expected horizontal pan: {bounds:?}");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn unfocused_prefilled_text_area_starts_scrolled_at_the_top(cx: &mut gpui::TestAppContext) {
+        let long = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen";
+        let window = cx.open_window(size(px(140.), px(300.)), |_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_max_height(px(60.));
+            editor.set_text(long);
+            editor
+        });
+        for _ in 0..3 {
+            window.update(cx, |_, window, _| window.refresh()).unwrap();
+            cx.run_until_parked();
+        }
+        window
+            .update(cx, |editor, _, _| {
+                let offset = editor.scroll_box.as_ref().unwrap().1.offset();
+                assert_eq!(offset.y, px(0.), "unfocused textarea must stay at top");
+            })
+            .unwrap();
+        window
+            .update(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                cx.notify();
+            })
+            .unwrap();
+        for _ in 0..3 {
+            window.update(cx, |_, window, _| window.refresh()).unwrap();
+            cx.run_until_parked();
+        }
+        window
+            .update(cx, |editor, _, _| {
+                let offset = editor.scroll_box.as_ref().unwrap().1.offset();
+                assert!(offset.y < px(0.), "focused textarea should scroll to caret: {offset:?}");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn empty_multiline_text_area_reserves_height_for_wrapping_placeholder(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx.open_window(size(px(140.), px(300.)), |_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_enter_inserts_newline(true);
+            editor.set_max_height(px(80.));
+            editor.set_placeholder(
+                "Describe your server so members know what this community is about".to_owned(),
+            );
+            editor
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |editor, _, _| {
+                let bounds = editor.laid.borrow().bounds.unwrap();
+                assert!(
+                    bounds.size.height > px(style().line_height),
+                    "wrapping placeholder height should exceed one line: {bounds:?}"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn right_aligned_scrolling_single_line_tracks_ime_and_pans_overflow(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx.open_window(size(px(100.), px(40.)), |_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_scrolling_single_line();
+            editor.set_align_end(true);
+            editor.set_text("45\u{b0}");
+            editor
+        });
+        window
+            .update(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |editor, _, _| {
+                let laid = editor.laid.borrow();
+                let bounds = laid.bounds.unwrap();
+                let caret = editor.buffer.caret();
+                assert!(bounds.origin.x > px(0.), "short end-aligned text must shift right: {bounds:?}");
+                assert_eq!(IME_SPOT.with(|spot| spot.get()), Some((bounds.origin, caret)));
+                let at = laid.position(caret).unwrap();
+                let caret_x = bounds.origin.x + at.x;
+                assert!(caret_x <= px(100.), "right-aligned caret must stay inside clip box: {caret_x:?}");
+            })
+            .unwrap();
+
+        window
+            .update(cx, |editor, _, cx| {
+                editor.set_text("123456789012345678901234567890");
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |editor, _, _| {
+                let laid = editor.laid.borrow();
+                let bounds = laid.bounds.unwrap();
+                let at = laid.position(editor.buffer.caret()).unwrap();
+                let caret_x = bounds.origin.x + at.x;
+                assert!(bounds.origin.x < px(0.), "overflowing end-aligned text must pan left: {bounds:?}");
+                assert!(caret_x >= px(0.) && caret_x < px(100.), "panned caret at {caret_x:?}");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn masked_scrolling_single_line_flattens_paste_pans_and_submits_on_enter(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let submitted: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        let submitted_clone = submitted.clone();
+        let window = cx.open_window(size(px(100.), px(40.)), |_, cx| {
+            let mut editor = Editor::new(style(), cx);
+            editor.set_scrolling_single_line();
+            editor.set_masked(true);
+            editor.set_keeps_text(true);
+            let sub = cx.subscribe(&cx.entity(), move |_, _, ev: &EditorEvent, _| {
+                if let EditorEvent::Submit(text) = ev {
+                    submitted_clone.borrow_mut().push(text.clone());
+                }
+            });
+            sub.detach();
+            editor
+        });
+        window
+            .update(cx, |editor, window, cx| {
+                window.focus(&editor.focus_handle(cx), cx);
+                editor.replace_text_in_range(
+                    None,
+                    "hunter2\nvery_long_secret_password_value",
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |editor, window, cx| {
+                assert_eq!(editor.text(), "hunter2 very_long_secret_password_value");
+                let laid = editor.laid.borrow();
+                let bounds = laid.bounds.unwrap();
+                let at = laid.position(editor.buffer.caret()).unwrap();
+                let caret_x = bounds.origin.x + at.x;
+                assert_eq!(bounds.size.height, px(style().line_height));
+                assert!(bounds.origin.x < px(0.), "masked long secret must pan horizontally: {bounds:?}");
+                assert!(caret_x >= px(0.) && caret_x < px(100.), "masked caret at {caret_x:?}");
+                drop(laid);
+                editor.on_key(
+                    &KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        assert_eq!(*submitted.borrow(), vec![String::new()]);
+        assert_eq!(
+            window
+                .read_with(cx, |editor, _| editor.text().to_owned())
+                .unwrap(),
+            "hunter2 very_long_secret_password_value"
+        );
+        // Without `keeps_text`, Enter emits the full unmasked secret and clears the field.
+        window
+            .update(cx, |editor, window, cx| {
+                editor.set_keeps_text(false);
+                editor.on_key(
+                    &KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        assert_eq!(
+            *submitted.borrow(),
+            vec![
+                String::new(),
+                "hunter2 very_long_secret_password_value".to_owned()
+            ]
+        );
+        assert_eq!(
+            window
+                .read_with(cx, |editor, _| editor.text().to_owned())
+                .unwrap(),
+            ""
+        );
     }
 
     #[gpui::test]
