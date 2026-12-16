@@ -23,6 +23,29 @@ fn protocol_version() -> NonZeroU16 {
     NonZeroU16::MIN // DAVE protocol version 1
 }
 
+/// Why DAVE could not decrypt an incoming frame, for anonymous drop diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecryptFailure {
+    NoDecryptor,
+    UnencryptedFrame,
+    NoValidCryptor,
+}
+
+impl From<davey::errors::DecryptError> for DecryptFailure {
+    fn from(error: davey::errors::DecryptError) -> Self {
+        use davey::errors::{DecryptError, DecryptorDecryptError};
+        match error {
+            DecryptError::NoDecryptorForUser => Self::NoDecryptor,
+            DecryptError::DecryptionFailed(
+                DecryptorDecryptError::UnencryptedWhenPassthroughDisabled,
+            ) => Self::UnencryptedFrame,
+            DecryptError::DecryptionFailed(DecryptorDecryptError::NoValidCryptorFound { .. }) => {
+                Self::NoValidCryptor
+            }
+        }
+    }
+}
+
 /// Ephemeral DAVE identity for one call; never persisted or formatted.
 struct Identity(SigningKeyPair);
 impl Drop for Identity {
@@ -129,13 +152,22 @@ impl Dave {
         user: u64,
         media: davey::MediaType,
         packet: &[u8],
-    ) -> Result<Vec<u8>, &'static str> {
+    ) -> Result<Vec<u8>, DecryptFailure> {
         if self.unencrypted() {
             return Ok(packet.to_vec());
         }
         self.session
             .decrypt(user, media, packet)
-            .map_err(|_| "DAVE decryption failed")
+            .map_err(DecryptFailure::from)
+    }
+    /// Number of remote members that currently have a DAVE decryptor.
+    pub fn decryptor_count(&self) -> usize {
+        if !self.session.is_ready() {
+            return 0;
+        }
+        self.session
+            .get_user_ids()
+            .map_or(0, |ids| ids.into_iter().filter(|&id| id != self.own).count())
     }
     pub fn contains(&self, user: u64) -> bool {
         self.participants.contains(&user)
@@ -993,6 +1025,37 @@ mod tests {
             bob.decrypt(3, davey::MediaType::AUDIO, &[9, 8, 7, 6])
                 .is_err(),
             "encrypted stage channel must never play audio from Carol without a decryptor"
+        );
+    }
+
+    #[test]
+    fn decrypt_failure_reasons_and_decryptor_count_are_reported() {
+        let server = TestDelivery::new();
+        let mut alice = Dave::new(1, 9).unwrap();
+        let mut bob = Dave::new(2, 9).unwrap();
+        assert_eq!(bob.decryptor_count(), 0);
+        alice.session.set_external_sender(&server.external).unwrap();
+        bob.session.set_external_sender(&server.external).unwrap();
+        alice.connect(&[1, 2]).unwrap();
+        bob.connect(&[1, 2]).unwrap();
+        let bob_pkg = bob.key_package().unwrap();
+        let (commit, welcome) = server.add(&mut alice, &bob_pkg);
+        let id = 1u16.to_be_bytes();
+        alice
+            .group_changed(29, &[&id[..], &commit].concat())
+            .unwrap();
+        bob.group_changed(30, &[&id[..], &welcome].concat())
+            .unwrap();
+        alice.execute(1).unwrap();
+        bob.execute(1).unwrap();
+        assert_eq!(bob.decryptor_count(), 1);
+        assert_eq!(
+            bob.decrypt(1, davey::MediaType::AUDIO, &[10, 20, 30, 40]),
+            Err(DecryptFailure::UnencryptedFrame)
+        );
+        assert_eq!(
+            bob.decrypt(999, davey::MediaType::AUDIO, &[10, 20, 30, 40]),
+            Err(DecryptFailure::NoDecryptor)
         );
     }
 }

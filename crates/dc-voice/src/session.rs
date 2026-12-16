@@ -13,7 +13,7 @@ use crate::{
     audio::Audio,
     capture::{Captured, SendPacer, Step},
     clock,
-    dave::Dave,
+    dave::{Dave, DecryptFailure},
     playout::CallPlayout,
     rtc_stats::{
         CameraStats, InboundAudioStats, InboundUserStats, InboundVideoStats, OutboundAudioStats,
@@ -35,7 +35,7 @@ use dc_proto::voice_op::{VoiceOp, close};
 use futures_util::{SinkExt, StreamExt};
 use opus2::{Application, Bitrate, Channels, Encoder, SoftClip};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     net::SocketAddr,
     sync::{
         Arc, Mutex,
@@ -56,7 +56,7 @@ use tokio_tungstenite::{
         protocol::{WebSocketConfig, frame::coding::CloseCode},
     },
 };
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
 pub(crate) type Socket = WebSocketStream<dc_http::Upgraded>;
@@ -735,6 +735,108 @@ pub(crate) fn emit(events: &mpsc::UnboundedSender<Event>, event: Event) {
     let _ = events.send(event);
 }
 
+/// Rate limit for anonymous `info!` audio receive drop diagnostics.
+const RECEIVE_DROP_LOG_INTERVAL: Duration = Duration::from_secs(10);
+/// Upper bound on distinct unknown SSRCs tracked per call for diagnostics.
+const MAX_TRACKED_UNKNOWN_SSRCS: usize = 256;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ReceiveDropCounts {
+    unknown_ssrc: u64,
+    unknown_ssrc_distinct: usize,
+    not_dave_member: u64,
+    decrypt_no_decryptor: u64,
+    decrypt_unencrypted: u64,
+    decrypt_no_cryptor: u64,
+}
+
+impl ReceiveDropCounts {
+    fn total(self) -> u64 {
+        self.unknown_ssrc
+            + self.not_dave_member
+            + self.decrypt_no_decryptor
+            + self.decrypt_unencrypted
+            + self.decrypt_no_cryptor
+    }
+}
+
+/// Rate-limited, anonymous counters of dropped inbound audio packets for user log files.
+struct ReceiveDropDiag {
+    counts: ReceiveDropCounts,
+    unknown_ssrcs: HashSet<u32>,
+    last_logged: Option<ReceiveDropCounts>,
+    next_log_at: Instant,
+}
+
+impl ReceiveDropDiag {
+    fn new(now: Instant) -> Self {
+        Self {
+            counts: ReceiveDropCounts::default(),
+            unknown_ssrcs: HashSet::new(),
+            last_logged: None,
+            next_log_at: now + RECEIVE_DROP_LOG_INTERVAL,
+        }
+    }
+
+    fn record_unknown_ssrc(&mut self, ssrc: u32) {
+        self.counts.unknown_ssrc = self.counts.unknown_ssrc.saturating_add(1);
+        if self.unknown_ssrcs.len() < MAX_TRACKED_UNKNOWN_SSRCS {
+            self.unknown_ssrcs.insert(ssrc);
+            self.counts.unknown_ssrc_distinct = self.unknown_ssrcs.len();
+        }
+    }
+
+    fn record_not_dave_member(&mut self) {
+        self.counts.not_dave_member = self.counts.not_dave_member.saturating_add(1);
+    }
+
+    fn record_decrypt_failure(&mut self, reason: DecryptFailure) {
+        match reason {
+            DecryptFailure::NoDecryptor => {
+                self.counts.decrypt_no_decryptor = self.counts.decrypt_no_decryptor.saturating_add(1);
+            }
+            DecryptFailure::UnencryptedFrame => {
+                self.counts.decrypt_unencrypted = self.counts.decrypt_unencrypted.saturating_add(1);
+            }
+            DecryptFailure::NoValidCryptor => {
+                self.counts.decrypt_no_cryptor = self.counts.decrypt_no_cryptor.saturating_add(1);
+            }
+        }
+    }
+
+    /// Emits at most one `info!` line per 10 s, only when something was dropped and the counts changed.
+    /// Logs counts only: never a user id, SSRC, key, name, or token.
+    fn maybe_log(
+        &mut self,
+        now: Instant,
+        call_users: usize,
+        known_ssrcs: usize,
+        decryptors: usize,
+    ) -> bool {
+        if now < self.next_log_at
+            || self.counts.total() == 0
+            || self.last_logged == Some(self.counts)
+        {
+            return false;
+        }
+        self.last_logged = Some(self.counts);
+        self.next_log_at = now + RECEIVE_DROP_LOG_INTERVAL;
+        info!(
+            unknown_ssrc = self.counts.unknown_ssrc,
+            unknown_ssrc_distinct = self.counts.unknown_ssrc_distinct,
+            not_dave_member = self.counts.not_dave_member,
+            decrypt_no_decryptor = self.counts.decrypt_no_decryptor,
+            decrypt_unencrypted = self.counts.decrypt_unencrypted,
+            decrypt_no_cryptor = self.counts.decrypt_no_cryptor,
+            call_users,
+            known_ssrcs,
+            decryptors,
+            "voice audio receive drops"
+        );
+        true
+    }
+}
+
 struct SessionGuard {
     playout: Arc<CallPlayout>,
     rtc_stats: Arc<RtcStatsStore>,
@@ -811,6 +913,7 @@ pub(crate) async fn run(
     let mut last_audio: HashMap<u32, (u16, Instant)> = HashMap::new();
     let mut arrival_gap_max = Duration::ZERO;
     let mut tally_at = Instant::now() + Duration::from_secs(5);
+    let mut receive_drops = ReceiveDropDiag::new(Instant::now());
     let mut udp: Option<UdpSocket> = None;
     let mut udp_peer: Option<SocketAddr> = None;
     // Declared after `udp`, so the flow is taken out of qWAVE before the socket closes.
@@ -1717,6 +1820,12 @@ pub(crate) async fn run(
                     arrival_gap_max = Duration::ZERO;
                     tally_at = now + Duration::from_secs(5);
                 }
+                receive_drops.maybe_log(
+                    now,
+                    clients.len() + 1,
+                    playout.known_ssrc_count(),
+                    dave.decryptor_count(),
+                );
                 let local_speaking_changed = (local_activity > 0) != last_speakers.contains(&own);
                 if local_speaking_changed || now >= speakers_at {
                     playout.speaking_users(&mut speaking_buf);
@@ -2099,14 +2208,27 @@ pub(crate) async fn run(
                 *inbound_audio_packets.entry(rtp.ssrc).or_default() += 1;
                 *inbound_audio_bytes.entry(rtp.ssrc).or_default() += rtp.payload.len() as u64;
                 tally[1] += 1;
-                let Some(user) = playout.user_for_ssrc(rtp.ssrc) else { continue };
+                let Some(user) = playout.user_for_ssrc(rtp.ssrc) else {
+                    if !controls.borrow().self_deaf {
+                        receive_drops.record_unknown_ssrc(rtp.ssrc);
+                    }
+                    continue;
+                };
                 tally[2] += 1;
-                if !dave.media_ready() || !dave.admits(user) || controls.borrow().self_deaf {
+                if controls.borrow().self_deaf || !dave.media_ready() {
                     continue;
                 }
-                let Ok(opus) = dave.decrypt(user, davey::MediaType::AUDIO, &rtp.payload) else {
-                    decryption_failures += 1;
+                if !dave.admits(user) {
+                    receive_drops.record_not_dave_member();
                     continue;
+                }
+                let opus = match dave.decrypt(user, davey::MediaType::AUDIO, &rtp.payload) {
+                    Ok(opus) => opus,
+                    Err(reason) => {
+                        decryption_failures += 1;
+                        receive_drops.record_decrypt_failure(reason);
+                        continue;
+                    }
                 };
                 tally[3] += 1;
                 remote_speaking.on_audio_packet(user, &opus, arrived);
@@ -3051,5 +3173,104 @@ mod tests {
             "watched stream audio must survive voice session drop (rms={rms_stream_after})"
         );
         assert_eq!(playout.stats_snapshot().stream_speakers.len(), 1);
+    }
+
+    #[test]
+    fn receive_drop_diagnostics_log_at_info_rate_limited_without_identifiers() {
+        struct InfoCapture(Arc<Mutex<Vec<String>>>);
+        impl tracing::Subscriber for InfoCapture {
+            fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+                *meta.level() == tracing::Level::INFO
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                if *event.metadata().level() != tracing::Level::INFO {
+                    return;
+                }
+                struct Visitor(String);
+                impl tracing::field::Visit for Visitor {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        use std::fmt::Write;
+                        let _ = write!(self.0, "{}={:?} ", field.name(), value);
+                    }
+                }
+                let mut visitor = Visitor(String::new());
+                event.record(&mut visitor);
+                self.0.lock().unwrap().push(visitor.0);
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(InfoCapture(Arc::clone(&captured)));
+
+        let t0 = Instant::now();
+        let mut diag = ReceiveDropDiag::new(t0);
+
+        // Nothing dropped -> never logs even after 10 s.
+        assert!(!diag.maybe_log(t0 + Duration::from_secs(10), 4, 3, 3));
+        assert!(captured.lock().unwrap().is_empty());
+
+        // Record drops with distinctive SSRC values that must never appear in logs.
+        diag.record_unknown_ssrc(777_888_999);
+        diag.record_unknown_ssrc(777_888_999);
+        diag.record_unknown_ssrc(666_555_444);
+        diag.record_not_dave_member();
+        diag.record_decrypt_failure(DecryptFailure::NoDecryptor);
+        diag.record_decrypt_failure(DecryptFailure::UnencryptedFrame);
+        diag.record_decrypt_failure(DecryptFailure::NoValidCryptor);
+        diag.record_decrypt_failure(DecryptFailure::NoValidCryptor);
+
+        // Before 10 s -> rate-limited, no log yet.
+        assert!(!diag.maybe_log(t0 + Duration::from_secs(9), 4, 2, 1));
+        assert!(captured.lock().unwrap().is_empty());
+
+        // At 10 s -> emits one INFO line with all counts.
+        assert!(diag.maybe_log(t0 + Duration::from_secs(10), 4, 2, 1));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+
+        // Within the next 10 s -> suppressed even if new drops arrive.
+        diag.record_unknown_ssrc(555_444_333);
+        assert!(!diag.maybe_log(t0 + Duration::from_secs(19), 4, 2, 1));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+
+        // At 20 s -> new drop causes a second INFO line.
+        assert!(diag.maybe_log(t0 + Duration::from_secs(20), 4, 2, 1));
+        assert_eq!(captured.lock().unwrap().len(), 2);
+
+        // At 30 s with no new drops -> suppressed even when call_users changes.
+        assert!(!diag.maybe_log(t0 + Duration::from_secs(30), 3, 2, 1));
+        assert_eq!(captured.lock().unwrap().len(), 2);
+
+        let lines = captured.lock().unwrap();
+        let first = &lines[0];
+        for expected in [
+            "unknown_ssrc=3",
+            "unknown_ssrc_distinct=2",
+            "not_dave_member=1",
+            "decrypt_no_decryptor=1",
+            "decrypt_unencrypted=1",
+            "decrypt_no_cryptor=2",
+            "call_users=4",
+            "known_ssrcs=2",
+            "decryptors=1",
+        ] {
+            assert!(first.contains(expected), "missing {expected} in {first}");
+        }
+        for forbidden in ["777888999", "666555444", "555444333"] {
+            assert!(
+                !lines.iter().any(|l| l.contains(forbidden)),
+                "leaked SSRC {forbidden} in {lines:?}"
+            );
+        }
     }
 }

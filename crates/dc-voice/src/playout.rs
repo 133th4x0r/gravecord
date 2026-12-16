@@ -646,6 +646,14 @@ impl CallPlayout {
             .copied()
     }
 
+    pub(crate) fn known_ssrc_count(&self) -> usize {
+        self.roster
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ssrc_to_user
+            .len()
+    }
+
     pub(crate) fn is_current_session(&self, generation: u64) -> bool {
         self.roster
             .lock()
