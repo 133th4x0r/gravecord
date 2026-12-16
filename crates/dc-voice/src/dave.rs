@@ -560,6 +560,36 @@ mod tests {
     use openmls_basic_credential::SignatureKeyPair;
     use openmls_rust_crypto::OpenMlsRustCrypto;
 
+    impl Dave {
+        pub(crate) fn test_external_sender() -> Vec<u8> {
+            TestDelivery::new().external
+        }
+
+        pub(crate) fn test_established_pair(channel: u64) -> (Self, Self) {
+            let server = TestDelivery::new();
+            let mut alice = Self::new(1, channel).unwrap();
+            let mut bob = Self::new(2, channel).unwrap();
+            alice.session.set_external_sender(&server.external).unwrap();
+            bob.session.set_external_sender(&server.external).unwrap();
+            alice.connect(&[1, 2]).unwrap();
+            bob.connect(&[1, 2]).unwrap();
+            let bob_pkg = bob.key_package().unwrap();
+            let (commit, welcome) = server.add(&mut alice, &bob_pkg);
+            let id = 1u16.to_be_bytes();
+            assert_eq!(
+                bob.group_changed(30, &[&id[..], &welcome].concat()),
+                Ok(Some(1))
+            );
+            assert_eq!(
+                alice.group_changed(29, &[&id[..], &commit].concat()),
+                Ok(Some(1))
+            );
+            alice.execute(1).unwrap();
+            bob.execute(1).unwrap();
+            (alice, bob)
+        }
+    }
+
     struct TestDelivery {
         signer: SignatureKeyPair,
         external: Vec<u8>,

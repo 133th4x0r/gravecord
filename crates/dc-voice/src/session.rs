@@ -640,29 +640,25 @@ pub(crate) fn transient_receive(error: &std::io::Error) -> bool {
         ))
 }
 
-/// Updates negotiation announcement flags and clears `deadline` once DAVE has settled (or entered
-/// sole-member waiting). Returns `true` when the privacy code should be emitted. Keeping this
-/// gated on `dave.settled()` rather than `dave.media_ready()` keeps `deadline` armed during a
-/// Stage v0 -> v1 upgrade or after an ignored commit with no Welcome.
+/// Updates the privacy-code announcement edge and clears `deadline` whenever DAVE has settled or
+/// entered sole-member waiting and no Resume is under way. Keeping this gated on `dave.settled()`
+/// rather than `dave.media_ready()` keeps `deadline` armed during a Stage v0 -> v1 upgrade, after
+/// an ignored commit with no Welcome, or while a prepared transition awaits execution.
 fn update_negotiation_state(
     dave: &Dave,
     transport_ready: bool,
+    resuming: bool,
     ready_announced: &mut bool,
-    waiting_announced: &mut bool,
     deadline: &mut Option<Instant>,
 ) -> bool {
     let settled = dave.settled() && transport_ready;
     let waiting = dave.waiting && transport_ready;
-    if (!settled && *ready_announced) || (!waiting && *waiting_announced) {
+    if (settled || waiting) && !resuming {
+        *deadline = None;
+    }
+    if !settled {
         *ready_announced = false;
-        *waiting_announced = false;
-    }
-    if waiting && !*waiting_announced {
-        *deadline = None;
-        *waiting_announced = true;
-    }
-    if settled && !*ready_announced {
-        *deadline = None;
+    } else if !*ready_announced {
         *ready_announced = true;
         return true;
     }
@@ -969,7 +965,6 @@ pub(crate) async fn run(
     let mut last_healthy_at = Instant::now();
     let mut deadline = Some(Instant::now() + NEGOTIATION);
     let mut ready_announced = false;
-    let mut waiting_announced = false;
     let mut connected = false;
     let mut resuming = false;
     let mut resume_attempts = 0u8;
@@ -1311,8 +1306,8 @@ pub(crate) async fn run(
                 if update_negotiation_state(
                     &dave,
                     transport_ready,
+                    resuming,
                     &mut ready_announced,
-                    &mut waiting_announced,
                     &mut deadline,
                 ) && let Some(code) = dave.session.voice_privacy_code()
                 {
@@ -2498,7 +2493,7 @@ pub(crate) async fn run(
                                     if was_ready {
                                         // The rest still share the current epoch until the SFU commits removal (including 2 -> 1).
                                         dave.ready = true;
-                                        if dave.settled() {
+                                        if dave.settled() && !resuming {
                                             deadline = None;
                                         }
                                     } else if was_group_member {
@@ -2521,10 +2516,14 @@ pub(crate) async fn run(
                                 if id == 0 {
                                     if dave.session.is_ready() {
                                         dave.execute(0)?;
+                                        if dave.settled() && !resuming {
+                                            deadline = None;
+                                        }
                                     } else if dave.alone() {
                                         dave.enter_sole_member_waiting()?;
-                                        deadline = None;
-                                        waiting_announced = true;
+                                        if !resuming {
+                                            deadline = None;
+                                        }
                                         ready_announced = false;
                                     } else {
                                         dave.cancel_protocol(0);
@@ -2540,14 +2539,13 @@ pub(crate) async fn run(
                                 let id = signal::transition(data)?;
                                 match dave.execute(id) {
                                     Ok(true) => {
-                                        if dave.settled() {
+                                        if dave.settled() && !resuming {
                                             deadline = None;
                                         }
                                     }
                                     Ok(false) => {}
                                     Err(_) => {
                                         ready_announced = false;
-                                        waiting_announced = false;
                                         let _ = playout.clear_for(session_gen);
                                         remote_speaking.clear();
                                         if id != 0 {
@@ -2654,7 +2652,6 @@ pub(crate) async fn run(
                                     Ok(None) => {}
                                     Err(_) => {
                                         ready_announced = false;
-                                        waiting_announced = false;
                                         let _ = playout.clear_for(session_gen);
                                         remote_speaking.clear();
                                         dave.reset()?;
@@ -2673,12 +2670,13 @@ pub(crate) async fn run(
                                     }
                                     Ok(Some(id)) => {
                                         ready_announced = false;
-                                        waiting_announced = false;
                                         if id != 0 {
                                             text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::transition_ready(id)).await?;
                                         }
                                         if dave.settled() {
-                                            deadline = None;
+                                            if !resuming {
+                                                deadline = None;
+                                            }
                                         } else {
                                             if !dave.ready {
                                                 let _ = playout.clear_for(session_gen);
@@ -2689,7 +2687,6 @@ pub(crate) async fn run(
                                     }
                                     Err(_) => {
                                         ready_announced = false;
-                                        waiting_announced = false;
                                         let [first, second, ..] = *frame.payload else {
                                             return Err("Truncated DAVE transition");
                                         };
@@ -2928,15 +2925,14 @@ mod tests {
         let mut dave = Dave::new(2, 9).unwrap();
         dave.start_unencrypted();
         let mut ready_announced = false;
-        let mut waiting_announced = false;
         let mut deadline = Some(Instant::now() + RENEGOTIATION);
 
         // Initial unencrypted stage call settles and clears the negotiation deadline.
         assert!(update_negotiation_state(
             &dave,
             true,
+            false,
             &mut ready_announced,
-            &mut waiting_announced,
             &mut deadline,
         ));
         assert!(deadline.is_none());
@@ -2955,16 +2951,16 @@ mod tests {
         assert!(!update_negotiation_state(
             &dave,
             true,
+            false,
             &mut ready_announced,
-            &mut waiting_announced,
             &mut deadline,
         ));
         assert_eq!(deadline, Some(armed));
         assert!(!update_negotiation_state(
             &dave,
             true,
+            false,
             &mut ready_announced,
-            &mut waiting_announced,
             &mut deadline,
         ));
         assert_eq!(deadline, Some(armed));
@@ -2975,14 +2971,13 @@ mod tests {
         let mut dave = Dave::new(2, 9).unwrap();
         dave.start_unencrypted();
         let mut ready_announced = false;
-        let mut waiting_announced = false;
         let mut deadline = Some(Instant::now() + RENEGOTIATION);
 
         assert!(update_negotiation_state(
             &dave,
             true,
+            false,
             &mut ready_announced,
-            &mut waiting_announced,
             &mut deadline,
         ));
         assert!(deadline.is_none());
@@ -2996,8 +2991,8 @@ mod tests {
         assert!(!update_negotiation_state(
             &dave,
             true,
+            false,
             &mut ready_announced,
-            &mut waiting_announced,
             &mut deadline,
         ));
         assert_eq!(deadline, Some(armed));
@@ -3009,11 +3004,187 @@ mod tests {
         assert!(update_negotiation_state(
             &dave,
             true,
+            false,
             &mut ready_announced,
-            &mut waiting_announced,
             &mut deadline,
         ));
         assert!(deadline.is_none());
+    }
+
+    #[test]
+    fn healthy_call_never_hits_dave_deadline_after_reinit_quick_peer_or_zero_transition() {
+        // 1. Op 24 epoch 1 while alone past PEER_GRACE.
+        {
+            let mut dave = Dave::new(1, 9).unwrap();
+            dave.session
+                .set_external_sender(&Dave::test_external_sender())
+                .unwrap();
+            let secured_at = Instant::now();
+            let mut now = secured_at + PEER_GRACE + Duration::from_millis(20);
+            assert!(dave.should_wait_for_peer());
+            dave.enter_sole_member_waiting().unwrap();
+            let mut ready_announced = false;
+            let mut deadline = Some(now + NEGOTIATION);
+            assert!(!update_negotiation_state(
+                &dave,
+                true,
+                false,
+                &mut ready_announced,
+                &mut deadline,
+            ));
+            assert!(deadline.is_none());
+
+            // Op 24 (epoch: 1) reinitializes and arms RENEGOTIATION while alone.
+            dave.reinitialize().unwrap();
+            deadline = Some(now + RENEGOTIATION);
+
+            // Next 20 ms tick re-enters sole-member waiting before updating negotiation state.
+            now += Duration::from_millis(20);
+            assert!(now >= secured_at + PEER_GRACE && dave.should_wait_for_peer());
+            dave.enter_sole_member_waiting().unwrap();
+            assert!(!update_negotiation_state(
+                &dave,
+                true,
+                false,
+                &mut ready_announced,
+                &mut deadline,
+            ));
+
+            // More than 30 simulated seconds pass: healthy lone call must never time out.
+            now += Duration::from_secs(35);
+            assert!(
+                !deadline.is_some_and(|d| now >= d),
+                "Op 24 epoch 1 while alone must not leave DAVE deadline armed"
+            );
+        }
+
+        // 2. Peer joins (Op 11) and leaves (Op 13) inside one tick while alone.
+        {
+            let mut dave = Dave::new(1, 9).unwrap();
+            dave.session
+                .set_external_sender(&Dave::test_external_sender())
+                .unwrap();
+            let secured_at = Instant::now();
+            let mut now = secured_at + PEER_GRACE + Duration::from_millis(20);
+            dave.enter_sole_member_waiting().unwrap();
+            let mut ready_announced = false;
+            let mut deadline = Some(now + NEGOTIATION);
+            update_negotiation_state(&dave, true, false, &mut ready_announced, &mut deadline);
+            assert!(deadline.is_none());
+
+            // Op 11 [2] then Op 13 (2) within the same 20 ms tick.
+            assert!(dave.connect(&[2]).unwrap());
+            deadline = Some(now + NEGOTIATION);
+            assert!(dave.disconnect(2).unwrap());
+
+            now += Duration::from_millis(20);
+            assert!(now >= secured_at + PEER_GRACE && dave.should_wait_for_peer());
+            dave.enter_sole_member_waiting().unwrap();
+            update_negotiation_state(&dave, true, false, &mut ready_announced, &mut deadline);
+
+            now += Duration::from_secs(35);
+            assert!(
+                !deadline.is_some_and(|d| now >= d),
+                "join and leave within one tick while alone must not leave DAVE deadline armed"
+            );
+        }
+
+        // 3. Op 21 with non-zero id followed by Op 21 id 0 inside one tick on an established call.
+        {
+            let (mut dave, _peer) = Dave::test_established_pair(9);
+            let mut now = Instant::now();
+            let mut ready_announced = false;
+            let mut deadline = Some(now + NEGOTIATION);
+            assert!(update_negotiation_state(
+                &dave,
+                true,
+                false,
+                &mut ready_announced,
+                &mut deadline,
+            ));
+            assert!(deadline.is_none());
+
+            // Op 21 id 5 arms deadline, then Op 21 id 0 executes before the next tick.
+            dave.prepare_protocol(5);
+            deadline.get_or_insert_with(|| now + RENEGOTIATION);
+            dave.prepare_protocol(0);
+            assert!(dave.session.is_ready());
+            assert_eq!(dave.execute(0), Ok(true));
+            assert!(dave.settled());
+
+            now += Duration::from_millis(20);
+            assert!(
+                !update_negotiation_state(
+                    &dave,
+                    true,
+                    false,
+                    &mut ready_announced,
+                    &mut deadline,
+                ),
+                "already-announced privacy code must not re-emit"
+            );
+
+            now += Duration::from_secs(35);
+            assert!(
+                !deadline.is_some_and(|d| now >= d),
+                "Op 21 id 5 followed by Op 21 id 0 within one tick must not leave DAVE deadline armed"
+            );
+
+            // While Resume is under way, the deadline must stay armed even though DAVE is settled.
+            let resume_deadline = now + RENEGOTIATION;
+            deadline = Some(resume_deadline);
+            assert!(!update_negotiation_state(
+                &dave,
+                true,
+                true,
+                &mut ready_announced,
+                &mut deadline,
+            ));
+            assert_eq!(deadline, Some(resume_deadline));
+        }
+    }
+
+    #[test]
+    fn call_recoveries_still_hit_deadline_after_30s() {
+        // Recovery 1: ignored commit with no Welcome after it.
+        {
+            let mut dave = Dave::new(2, 9).unwrap();
+            dave.start_unencrypted();
+            let mut now = Instant::now();
+            let mut ready_announced = false;
+            let mut deadline = Some(now + RENEGOTIATION);
+            update_negotiation_state(&dave, true, false, &mut ready_announced, &mut deadline);
+            dave.reinitialize().unwrap();
+            deadline = Some(now + RENEGOTIATION);
+            assert_eq!(dave.group_changed(29, &[0, 5, 1, 2, 3]), Ok(None));
+
+            now += Duration::from_millis(20);
+            update_negotiation_state(&dave, true, false, &mut ready_announced, &mut deadline);
+            now += Duration::from_secs(35);
+            assert!(
+                deadline.is_some_and(|d| now >= d),
+                "ignored commit with no Welcome must still expire the recovery deadline"
+            );
+        }
+
+        // Recovery 2: prepared transition that never executes.
+        {
+            let (mut dave, _peer) = Dave::test_established_pair(9);
+            let mut now = Instant::now();
+            let mut ready_announced = false;
+            let mut deadline = Some(now + RENEGOTIATION);
+            update_negotiation_state(&dave, true, false, &mut ready_announced, &mut deadline);
+            dave.prepare_protocol(5);
+            deadline = Some(now + RENEGOTIATION);
+
+            now += Duration::from_millis(20);
+            update_negotiation_state(&dave, true, false, &mut ready_announced, &mut deadline);
+            now += Duration::from_secs(35);
+            assert!(
+                deadline.is_some_and(|d| now >= d),
+                "prepared transition that never executes must still expire the recovery deadline"
+            );
+        }
     }
 
     #[test]
