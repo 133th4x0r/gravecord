@@ -40,11 +40,12 @@ const DECOUPLED_MIGRATED_KEY: &str = "gravecordDecoupledClipsMigrated";
 const KEYBIND_STORED: &str = "KeybindsStore.SAVE_CLIP";
 
 pub(super) const ENABLE: &str = "clips_enable";
+pub(super) const DECOUPLED: &str = "clips_decoupled";
 pub(super) const AUTOCLIP: &str = "clips_enable_autoclipping";
 pub(super) const REMINDERS: &str = "clips_enable_reminders";
 
 pub(super) fn is_clips_setting(key: &str) -> bool {
-    key == ENABLE || key == AUTOCLIP || key == REMINDERS
+    key == ENABLE || key == DECOUPLED || key == AUTOCLIP || key == REMINDERS
 }
 const GENERAL_CATEGORY: &str = "clips_general_category";
 const CAPTURE_CATEGORY: &str = "clips_capture_settings_category";
@@ -847,6 +848,10 @@ const KEYBIND_DESCRIPTION: Runs = &[(
     "Set up your keybind to capture clips. The default is ALT + C.",
     false,
 )];
+const DECOUPLED_DESCRIPTION: Runs = &[(
+    "Record clips whenever a game is detected. When off, clips are only recorded while you're streaming.",
+    false,
+)];
 const LENGTH_DESCRIPTION: Runs = &[("By default, clips are 30 seconds long.", false)];
 const FRAME_RATE_DESCRIPTION: Runs = &[(
     "This is the maximum frame rate your clips will be recorded at.",
@@ -1058,6 +1063,18 @@ impl Root {
                     .flex_col()
                     .gap(px(12.))
                     .child(self.clips_keybind_row(enabled, PANEL - 42., window, cx))
+                    .child(div().h(px(1.)).bg(color("--border-subtle")))
+                    .child(self.switch_row(
+                        DECOUPLED,
+                        "Record clips without streaming",
+                        false,
+                        DECOUPLED_DESCRIPTION,
+                        self.clips_decoupled_enabled(),
+                        !enabled,
+                        PANEL - 42.,
+                        window,
+                        cx,
+                    ))
                     .child(div().h(px(1.)).bg(color("--border-subtle")))
                     .child(self.switch_row(
                         AUTOCLIP,
@@ -1899,7 +1916,7 @@ impl Root {
     /// The Enable Clipping and Enable Reminders switches (`yO`, `Mt`): a click on the generated switch row wrote
     /// its new value into `setting_choices`; it moves into the store. True when `key` is one of these.
     pub(in crate::ui) fn clips_setting_changed(&mut self, key: &'static str) -> bool {
-        if key != ENABLE && key != AUTOCLIP && key != REMINDERS {
+        if key != ENABLE && key != DECOUPLED && key != AUTOCLIP && key != REMINDERS {
             return false;
         }
         let on = matches!(self.setting_choices.remove(key), Some(Choice::On(true)));
@@ -1910,6 +1927,8 @@ impl Root {
                 self.clips.recording_held.clear();
                 self.clips.open = None;
             }
+        } else if key == DECOUPLED {
+            self.clips.store.set_decoupled_enabled(on);
         } else if key == AUTOCLIP {
             if self.stores.account.premium_type == Some(2) {
                 self.clips.store.settings.enable_autoclipping = Some(on);

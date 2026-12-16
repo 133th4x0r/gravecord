@@ -518,23 +518,6 @@ impl Root {
                 .children(overview)
                 .into_any_element(),
         ];
-        if self.clips_listed() {
-            let decoupled = render::plain_switch_with(
-                "mods-clips-decoupled".into(),
-                self.clips_decoupled_enabled(),
-                false,
-                |this, on, cx| this.set_clips_decoupled_enabled(on, cx),
-                cx,
-            )
-            .into_any_element();
-            sections.push(divider());
-            sections.push(heading("Clips"));
-            sections.push(row(
-                "Record clips without streaming",
-                "Keep a rolling clip buffer whenever a game is detected. Off records clips only while you are streaming.",
-                decoupled,
-            ));
-        }
         sections.push(divider());
         sections.push(heading("Updates"));
         sections.push(
