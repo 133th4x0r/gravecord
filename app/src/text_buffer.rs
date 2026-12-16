@@ -78,8 +78,17 @@ impl TextBuffer {
         self.single_line
     }
 
+    /// `text` with the line ends the field keeps. A text area has only `\n`, as in a browser: a pasted `\r` would
+    /// stay behind when its `\n` is deleted and break the line inside the row that is drawn.
     fn sanitized_text<'a>(&self, text: &'a str, composing: bool) -> Cow<'a, str> {
-        if !self.single_line || !text.contains(['\r', '\n']) {
+        if !self.single_line {
+            return if text.contains('\r') {
+                Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+            } else {
+                Cow::Borrowed(text)
+            };
+        }
+        if !text.contains(['\r', '\n']) {
             return Cow::Borrowed(text);
         }
         Cow::Owned(if composing {
@@ -481,6 +490,18 @@ mod tests {
         lines.insert("one two\nthree");
         lines.select_line_at(9);
         assert_eq!(lines.selected_text(), "three");
+    }
+
+    #[test]
+    fn joining_pasted_lines_leaves_no_line_end_behind() {
+        let mut buffer = TextBuffer::default();
+        buffer.insert("hello\r\n\twell\rdone");
+        assert_eq!(buffer.text(), "hello\n\twell\ndone");
+        buffer.set_caret("hello\n\t".len());
+        buffer.backspace();
+        buffer.backspace();
+        assert_eq!(buffer.text(), "hellowell\ndone");
+        assert_eq!(buffer.caret(), 5);
     }
 
     #[test]

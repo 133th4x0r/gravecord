@@ -2328,7 +2328,7 @@ mod root_tests {
         cx.write_to_clipboard(ClipboardItem::new_string(copied.to_owned()));
         cx.simulate_keystrokes("ctrl-v");
         assert!(composer_focused(&root, cx), "{}", state(&root, cx));
-        assert_eq!(composer_text(&root, cx), copied);
+        assert_eq!(composer_text(&root, cx), copied.replace("\r\n", "\n"));
         cx.simulate_keystrokes("enter");
         (sent(&mut queue), composer_text(&root, cx))
     }
@@ -2339,14 +2339,10 @@ mod root_tests {
         assert_eq!(left, "");
     }
 
-    /// Text copied on Windows ends its lines with CR LF.
+    /// Text copied on Windows ends its lines with CR LF; the message box keeps LF (`insertText` of module 68059).
     fn enter_sends_pasted_lines_in(cx: &mut gpui::TestAppContext) {
         let (sent, left) = paste_then_enter("first line\r\nsecond line", cx);
-        let lines: Vec<(u64, Vec<&str>)> = sent
-            .iter()
-            .map(|(channel, content)| (*channel, content.lines().collect()))
-            .collect();
-        assert_eq!(lines, vec![(DM, vec!["first line", "second line"])]);
+        assert_eq!(sent, vec![(DM, "first line\nsecond line".to_owned())]);
         assert_eq!(left, "");
     }
 
