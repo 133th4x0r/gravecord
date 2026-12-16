@@ -205,7 +205,7 @@ pub(crate) enum ActivityInviteVariant {
     Spotify {
         track: String,
         artist: String,
-        party_size: u32,
+        members: Vec<Id>,
         max_party_size: Option<u32>,
         expired: bool,
         host_user: Option<Id>,
@@ -239,6 +239,41 @@ pub(crate) enum ActivityInviteVariant {
 pub(crate) struct ActivityInviteCard {
     pub id: String,
     pub variant: ActivityInviteVariant,
+}
+
+/// Keep the cover's two leading tones legible under white text. For monochrome
+/// covers, mix in a neutral shade so the diagonal is still visible.
+fn spotify_invite_colors(palette: &[[u8; 3]]) -> [[u8; 3]; 2] {
+    let Some(&first) = palette.first() else {
+        return [[21, 93, 61], [30, 35, 43]];
+    };
+    let tone = |rgb| crate::palette::inventory_overlay_color(rgb, 1.);
+    let primary = tone(first);
+    let secondary = palette
+        .iter()
+        .skip(1)
+        .copied()
+        .map(tone)
+        .find(|rgb| rgb.iter().zip(primary).any(|(a, b)| a.abs_diff(b) >= 24))
+        .unwrap_or_else(|| {
+            if primary.iter().all(|&v| v < 48) {
+                primary.map(|v| v + 26)
+            } else {
+                primary.map(|v| v / 2)
+            }
+        });
+    [primary, secondary]
+}
+
+fn spotify_invite_title(track: &str, artist: &str) -> String {
+    dc_intl::format(
+        "JCvHtx",
+        &[
+            ("track", Arg::Str(Cow::Borrowed(track))),
+            ("artist", Arg::Str(Cow::Borrowed(artist))),
+        ],
+    )
+    .replace('\n', " ")
 }
 
 fn party_status_text(listening: bool, size: u32, max: Option<u32>) -> String {
@@ -317,14 +352,18 @@ impl Root {
                         .filter(|s| !s.is_empty())
                         .map(|s| s.replace("; ", ", "))
                         .unwrap_or(requester);
-                    let party_size = act["party"]["id"]
+                    let mut members = act["party"]["id"]
                         .as_str()
-                        .map(|pid| self.stores.presence.party_members(pid).len().max(1) as u32)
-                        .unwrap_or(1);
+                        .map(|pid| self.stores.presence.party_members(pid))
+                        .unwrap_or_default();
+                    members.retain(|&id| {
+                        id != host_id && !self.is_blocked(id) && !self.stores.is_ignored(id)
+                    });
+                    members.insert(0, host_id);
                     ActivityInviteVariant::Spotify {
                         track,
                         artist,
-                        party_size,
+                        members,
                         max_party_size: None,
                         expired: false,
                         host_user: Some(host_id),
@@ -334,7 +373,7 @@ impl Root {
                     ActivityInviteVariant::Spotify {
                         track: app_name.clone(),
                         artist: requester,
-                        party_size: 0,
+                        members: Vec::new(),
                         max_party_size: None,
                         expired: true,
                         host_user: None,
@@ -417,6 +456,49 @@ impl Root {
         Some(self.render_activity_invite_card(&card, Some(message.channel_id), cx))
     }
 
+    fn spotify_invite_listeners(
+        &self,
+        members: &[Id],
+        max: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .items_center()
+            .h(px(16.))
+            .children(members.iter().take(4).enumerate().filter_map(|(i, &id)| {
+                let user = self
+                    .stores
+                    .users
+                    .get(&id)
+                    .or_else(|| self.stores.current_user.as_ref().filter(|u| u.id == id))?;
+                let (key, url) = super::avatar_source(user);
+                let avatar = div()
+                    .size(px(16.))
+                    .flex_none()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .when(i > 0, |d| d.ml(px(-4.)));
+                Some(if let Some(pic) = self.images.get(&key) {
+                    avatar.child(gpui::img(pic.clone()).size(px(16.)).rounded_full())
+                } else {
+                    self.want_image(key, url, cx);
+                    avatar
+                        .bg(rgba(0xffffff33))
+                        .text_size(px(10.))
+                        .text_center()
+                        .child(user.display_name().chars().take(1).collect::<String>())
+                })
+            }))
+            .child(
+                div()
+                    .ml(px(4.))
+                    .truncate()
+                    .font_weight(FontWeight(500.))
+                    .child(party_status_text(true, members.len() as u32, max)),
+            )
+    }
+
     pub(super) fn render_activity_invite_card(
         &self,
         card: &ActivityInviteCard,
@@ -427,154 +509,181 @@ impl Root {
             ActivityInviteVariant::Spotify {
                 track,
                 artist,
-                party_size,
+                members,
                 max_party_size,
                 expired,
                 host_user,
                 live_activity,
             } => {
+                let card_id = &card.id;
                 let header =
                     dc_intl::format("/8czH4", &[("name", Arg::Str(Cow::Borrowed("Spotify")))]);
-                let bg = linear_gradient(
-                    135.,
-                    linear_color_stop(rgba(0x1db95433), 0.),
-                    linear_color_stop(rgba(0x191414ee), 1.),
-                );
-                let subtitle = if *expired {
-                    dc_intl::t("84qx9r").to_owned()
-                } else {
-                    dc_intl::format(
-                        "JCvHtx",
-                        &[
-                            ("track", Arg::Str(Cow::Borrowed(track))),
-                            ("artist", Arg::Str(Cow::Borrowed(artist))),
-                        ],
-                    )
-                };
-                let party = party_status_text(true, *party_size, *max_party_size);
-                let card_id = card.id.clone();
-                div()
+                let activity = live_activity.as_ref();
+                let cover = activity
+                    .and_then(|act| super::live_activity::asset_url(act, "large_image"))
+                    .and_then(|url| {
+                        if let Some(pic) = self.images.get(&url) {
+                            Some((pic.clone(), super::profile_theme::cached_palette(&url, pic)))
+                        } else {
+                            self.want_image(url.clone(), url, cx);
+                            None
+                        }
+                    });
+                let palette = cover
+                    .as_ref()
+                    .map_or(&[][..], |(_, colors)| colors.as_slice());
+                let [from, to] = spotify_invite_colors(palette)
+                    .map(|[r, g, b]| rgba(u32::from_be_bytes([r, g, b, 255])));
+                let body = div()
                     .id(format!("act-spotify-{card_id}"))
-                    .w(px(400.))
+                    .w(px(343.))
                     .max_w_full()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(color("--border-subtle"))
-                    .bg(bg)
+                    .rounded(px(12.))
+                    .bg(linear_gradient(
+                        45.,
+                        linear_color_stop(from, 0.),
+                        linear_color_stop(to, 1.),
+                    ))
                     .overflow_hidden()
+                    .p(px(12.))
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .px(px(14.))
-                            .py(px(12.))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(44.))
-                                    .rounded(px(8.))
-                                    .bg(rgba(0x1db95444))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon("active_now_spotify", 24., "--white")),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight(700.))
-                                            .text_color(color("--text-muted"))
-                                            .child(header.to_uppercase()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .line_height(px(19.))
-                                            .font_weight(FontWeight(600.))
-                                            .text_color(color("--text-strong"))
-                                            .child(subtitle),
-                                    ),
-                            ),
-                    )
-                    .when(!expired, |el| {
-                        el.child(
+                    .gap(px(12.))
+                    .text_color(rgba(0xffffffbf))
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight(600.))
+                    .child(div().truncate().child(header));
+                if *expired {
+                    return body
+                        .child(
                             div()
-                                .px(px(14.))
-                                .py(px(10.))
-                                .bg(rgba(0x00000033))
                                 .flex()
                                 .items_center()
-                                .justify_between()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .text_size(px(12.))
-                                        .text_color(color("--text-default"))
-                                        .child(icon("activity_music", 14., "--status-positive"))
-                                        .child(party),
-                                )
-                                .child({
-                                    let join_host = *host_user;
-                                    let join_activity = live_activity.clone();
-                                    let me = self.stores.current_user.as_ref().map_or(0, |u| u.id);
-                                    let join_disabled = join_host
-                                        .zip(join_activity.as_ref())
-                                        .is_some_and(|(uid, act)| {
-                                            self.stores.spotify.controls(me, uid, act).sync_disabled()
-                                        });
-                                    div()
-                                        .id(format!("act-spotify-join-{card_id}"))
-                                        .when(!join_disabled, |d| d.cursor_pointer())
-                                        .when(join_disabled, |d| d.opacity(0.5).cursor_not_allowed())
-                                        .px(px(14.))
-                                        .h(px(30.))
-                                        .rounded(px(6.))
-                                        .bg(color("--status-positive"))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
-                                        .child(dc_intl::t("VJlc0S"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if join_disabled {
-                                                return;
-                                            }
-                                            if let (Some(uid), Some(act)) =
-                                                (join_host, join_activity.as_ref())
-                                            {
-                                                this.spotify_clicked(
-                                                    uid,
-                                                    act,
-                                                    true,
-                                                    super::live_activity::Surface::Popout,
-                                                    cx,
-                                                );
-                                            } else {
-                                                this.put_app_toast(
-                                                    dc_intl::t("VJlc0S").to_owned(),
-                                                    true,
-                                                    cx,
-                                                );
-                                            }
-                                        }))
-                                }),
+                                .gap(px(8.))
+                                .text_color(rgba(0xffffffff))
+                                .child(icon("active_now_spotify", 20., "--white"))
+                                .child(dc_intl::t("84qx9r")),
                         )
+                        .into_any_element();
+                }
+
+                let art = div()
+                    .flex_none()
+                    .size(px(64.))
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center();
+                let art = match cover {
+                    Some((pic, _)) => art.child(gpui::img(pic).size(px(64.)).rounded(px(12.))),
+                    None => {
+                        art.bg(rgba(0x00000033))
+                            .child(icon("active_now_spotify", 32., "--white"))
+                    }
+                };
+                let timer = activity.and_then(|act| {
+                    let times = &act["timestamps"];
+                    let start = super::live_activity::millis(&times["start"]).filter(|&t| t > 0)?;
+                    let end = super::live_activity::millis(&times["end"]).filter(|&t| t >= start);
+                    // Avoid counting past the end while waiting for the next presence update.
+                    let timer = match end {
+                        Some(end) if end as u64 <= super::elapsed::now_ms() => div()
+                            .font_family(super::MONO)
+                            .child(super::elapsed::text(start as u64, end as u64)),
+                        _ => self
+                            .elapsed_timer(start as u64, cx)
+                            .text_color(rgba(0xffffffbf)),
+                    };
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(icon("activity_music", 12., "--white"))
+                            .child(timer),
+                    )
+                });
+                let track_id = activity
+                    .and_then(|act| act["sync_id"].as_str())
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                let info = div()
+                    .id(format!("act-spotify-track-{card_id}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .when_some(track_id, |d, id| {
+                        d.cursor_pointer().on_click(move |_, _, cx| {
+                            if let Some(url) =
+                                super::full_profile_recent::spotify_open_url("track", &id)
+                            {
+                                cx.open_url(&url);
+                            }
+                        })
                     })
-                    .into_any_element()
+                    .child(art)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight(400.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(16.))
+                                    .line_height(px(20.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(rgba(0xffffffff))
+                                    .child(spotify_invite_title(track, artist)),
+                            )
+                            .children(timer)
+                            .child(self.spotify_invite_listeners(members, *max_party_size, cx)),
+                    );
+
+                let me = self.stores.me().map_or(0, |u| u.id);
+                let target = host_user.zip(activity);
+                let controls = target.map(|(uid, act)| self.stores.spotify.controls(me, uid, act));
+                let joined = controls.is_some_and(|c| c.own || c.same_user || c.same_party);
+                let disabled = controls.is_some_and(|c| c.sync_disabled());
+                let join = div()
+                    .id(format!("act-spotify-join-{card_id}"))
+                    .w_full()
+                    .h(px(40.))
+                    .rounded(px(8.))
+                    .bg(rgba(0xffffffff))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(16.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(rgba(0x19191eff))
+                    .child(dc_intl::t(if joined { "DPfdsq" } else { "VJlc0S" }))
+                    .when(disabled, |d| d.opacity(0.5).cursor_not_allowed())
+                    .when(!disabled, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(rgba(0xffffffe6)))
+                            .when_some(target, |d, (uid, act)| {
+                                let act = act.clone();
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.spotify_clicked(
+                                        uid,
+                                        &act,
+                                        true,
+                                        super::live_activity::Surface::Popout,
+                                        cx,
+                                    );
+                                }))
+                            })
+                    });
+                body.child(info).child(join).into_any_element()
             }
             ActivityInviteVariant::StreamRequest {
                 app_name,
@@ -1031,11 +1140,13 @@ impl Root {
                         variant: ActivityInviteVariant::Spotify {
                             track: "Midnight City".to_owned(),
                             artist: "M83".to_owned(),
-                            party_size: 3,
+                            members: vec![1, 2, 3],
                             max_party_size: Some(6),
                             expired: false,
                             host_user: None,
-                            live_activity: None,
+                            live_activity: Some(
+                                json!({ "timestamps": { "start": super::elapsed::now_ms().saturating_sub(7000) } }),
+                            ),
                         },
                     },
                     ActivityInviteCard {
@@ -1043,7 +1154,7 @@ impl Root {
                         variant: ActivityInviteVariant::Spotify {
                             track: "Midnight City".to_owned(),
                             artist: "M83".to_owned(),
-                            party_size: 0,
+                            members: Vec::new(),
                             max_party_size: None,
                             expired: true,
                             host_user: None,
@@ -1734,6 +1845,32 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotify_gradient_follows_the_cover_and_preserves_dark_tones() {
+        let brown = [[29, 21, 16], [72, 59, 40]];
+        assert_eq!(spotify_invite_colors(&brown), brown);
+        let red = [[204, 0, 51], [48, 55, 69]];
+        assert_eq!(spotify_invite_colors(&red), red);
+        assert_ne!(spotify_invite_colors(&[]), red);
+    }
+
+    #[test]
+    fn spotify_gradient_handles_bright_and_monochrome_art() {
+        for palette in [vec![[255; 3]], vec![[0; 3]], vec![[40; 3], [41; 3]]] {
+            let [from, to] = spotify_invite_colors(&palette);
+            assert_ne!(from, to);
+            assert!(from.into_iter().chain(to).all(|v| v < 128));
+        }
+    }
+
+    #[test]
+    fn spotify_invite_uses_a_single_localized_title_and_both_button_labels() {
+        let title = spotify_invite_title("Midnight City", "M83");
+        assert!(title.contains("Midnight City") && title.contains("M83"));
+        assert!(!title.contains('\n'));
+        assert!(dc_intl::has_key("DPfdsq") && dc_intl::has_key("VJlc0S"));
+    }
 
     #[test]
     fn activity_invite_modal_196492_request_and_keys() {
