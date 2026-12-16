@@ -2720,7 +2720,9 @@ pub(crate) async fn run(
                                     if was_ready {
                                         // Keep the epoch-N MLS group intact until the SFU commits removal (including 2 -> 1).
                                         dave.ready = true;
-                                        deadline = None;
+                                        if dave.settled() {
+                                            deadline = None;
+                                        }
                                     } else if was_group_member {
                                         deadline = Some(Instant::now() + RENEGOTIATION);
                                     }
@@ -2745,10 +2747,12 @@ pub(crate) async fn run(
                                         deadline = None;
                                         waiting_announced = true;
                                     } else {
-                                        dave.pending_protocol = None;
+                                        dave.cancel_protocol(0);
                                         dave.ready = false;
+                                        deadline.get_or_insert_with(|| Instant::now() + RENEGOTIATION);
                                     }
                                 } else {
+                                    deadline.get_or_insert_with(|| Instant::now() + RENEGOTIATION);
                                     text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::transition_ready(id)).await?;
                                 }
                             }
@@ -2756,14 +2760,22 @@ pub(crate) async fn run(
                                 let id = signal::transition(data)?;
                                 let executed = dave.execute(id);
                                 info!(transition = id, ok = executed.is_ok(), ready = dave.ready, "stream DAVE transition executed");
-                                if executed.is_err() {
-                                    waiting_announced = false;
-                                    if id != 0 {
-                                        text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::invalid_commit_welcome(id)).await?;
+                                match executed {
+                                    Ok(true) => {
+                                        if dave.settled() {
+                                            deadline = None;
+                                        }
                                     }
-                                    dave.reset()?;
-                                    deadline = Some(Instant::now() + RENEGOTIATION);
-                                    send_or_resume(&mut ws, &mut reconnect, transport.is_some(), Message::Binary(dave.key_package()?.into())).await?;
+                                    Ok(false) => {}
+                                    Err(_) => {
+                                        waiting_announced = false;
+                                        if id != 0 {
+                                            text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::invalid_commit_welcome(id)).await?;
+                                        }
+                                        dave.reset()?;
+                                        deadline = Some(Instant::now() + RENEGOTIATION);
+                                        send_or_resume(&mut ws, &mut reconnect, transport.is_some(), Message::Binary(dave.key_package()?.into())).await?;
+                                    }
                                 }
                             }
                             Some(VoiceOp::DavePrepareEpoch) => {
@@ -2788,7 +2800,7 @@ pub(crate) async fn run(
                                 resuming = false;
                                 resume_attempts = 0;
                                 last_healthy_at = Instant::now();
-                                if dave.ready || dave.waiting {
+                                if dave.settled() || dave.waiting {
                                     deadline = None;
                                 }
                                 text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::speaking_flags(if audio_speaking { 2 } else { 0 }, ssrc)).await?;
@@ -2835,7 +2847,7 @@ pub(crate) async fn run(
                                         if id != 0 {
                                             text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::transition_ready(id)).await?;
                                         }
-                                        if dave.ready {
+                                        if dave.settled() {
                                             deadline = None;
                                         } else {
                                             deadline = Some(Instant::now() + RENEGOTIATION);
@@ -3351,5 +3363,29 @@ mod tests {
         // Stream ticks must NOT clear deadline while upgrade is unsettled.
         update_stream_negotiation_state(&dave, true, &mut waiting_announced, &mut deadline);
         assert_eq!(deadline, Some(armed));
+    }
+
+    #[test]
+    fn unexecuted_transition_keeps_stream_deadline_armed_until_executed() {
+        let mut dave = Dave::new(2, 9).unwrap();
+        dave.start_unencrypted();
+        let mut waiting_announced = false;
+        let mut deadline = Some(Instant::now() + RENEGOTIATION);
+
+        update_stream_negotiation_state(&dave, true, &mut waiting_announced, &mut deadline);
+        assert!(deadline.is_none());
+
+        dave.prepare_protocol(5);
+        assert!(dave.transitioning() && !dave.settled());
+        let armed = Instant::now() + RENEGOTIATION;
+        deadline = Some(armed);
+        update_stream_negotiation_state(&dave, true, &mut waiting_announced, &mut deadline);
+        assert_eq!(deadline, Some(armed));
+
+        dave.prepare_protocol(6);
+        assert_eq!(dave.execute(6), Ok(true));
+        assert!(!dave.transitioning() && dave.settled());
+        update_stream_negotiation_state(&dave, true, &mut waiting_announced, &mut deadline);
+        assert!(deadline.is_none());
     }
 }

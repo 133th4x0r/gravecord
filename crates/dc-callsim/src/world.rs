@@ -478,6 +478,20 @@ impl Sim {
         );
         lines
     }
+
+    /// Forces the next call DAVE transition ID to `next_id` and omits its Op 22 execution.
+    pub fn skip_next_call_transition(&self, next_id: u16) {
+        self.inner
+            .call_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .skip_next_transition(next_id);
+    }
+
+    /// Forces the next stream DAVE transition ID to `next_id` and omits its Op 22 execution.
+    pub fn skip_next_stream_transition(&self, next_id: u16) {
+        self.inner.stream_server.skip_next_transition(next_id);
+    }
 }
 
 impl Drop for Sim {

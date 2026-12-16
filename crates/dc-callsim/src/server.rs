@@ -709,6 +709,14 @@ impl VoiceServer {
     pub fn log(&self) -> Vec<String> {
         self.shared.lock().log.clone()
     }
+
+    /// Forces the next prepared DAVE transition ID to `next_id` and skips its Op 22 execution.
+    pub fn skip_next_transition(&self, next_id: u16) {
+        let mut state = self.shared.lock();
+        for group in state.groups.0.values_mut() {
+            group.skip_next_transition(next_id);
+        }
+    }
 }
 
 fn op_of(text: &str) -> Option<(u64, Value)> {

@@ -421,3 +421,94 @@ fn audio_only_call_measures_outbound_packet_loss_from_twcc_and_rr() {
         b.disconnect();
     });
 }
+
+#[test]
+fn superseded_transition_does_not_block_call_sending_or_watched_stream() {
+    use dc_callsim::world::{Setup, Sim};
+
+    let sim = Sim::start(
+        Setup {
+            me: 1900,
+            my_session: "test-superseded".into(),
+            guild: 0,
+            channel: 3900,
+            people: vec![3901, 3902, 3903, 3904],
+        },
+        Arc::new(|_, _| {}),
+    )
+    .unwrap();
+    let poll = |what: &str, limit: Duration, mut done: Box<dyn FnMut() -> bool>| {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < limit, "{what} within {limit:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    sim.peer_add("a", false);
+    sim.peer_add("b", false);
+    poll(
+        "a and b connect",
+        Duration::from_secs(15),
+        Box::new(|| sim.peer_connected("a") && sim.peer_connected("b")),
+    );
+
+    // a sends camera video and b goes live while a watches.
+    sim.peer_camera("a", true);
+    sim.peer_stream_start("b", 320, 180, 30, dc_media::sim::Content::Motion);
+    std::thread::sleep(Duration::from_millis(300));
+    sim.peer_watch("a", "b");
+    poll(
+        "initial camera and stream frames arrive",
+        Duration::from_secs(15),
+        Box::new(|| {
+            sim.peer_summary("b", "a", "camera", Duration::from_secs(60))
+                .is_some_and(|s| s.pictures > 5)
+                && sim
+                    .peer_summary("a", "b", "stream", Duration::from_secs(60))
+                    .is_some_and(|s| s.pictures > 5)
+        }),
+    );
+
+    // Call: prepare transition 5 (skip Op 22), then prepare and execute transition 6.
+    sim.skip_next_call_transition(5);
+    sim.peer_add("c", false);
+    std::thread::sleep(Duration::from_millis(500));
+    sim.peer_add("d", false);
+    poll(
+        "c and d connect after transition 6 executes",
+        Duration::from_secs(15),
+        Box::new(|| sim.peer_connected("c") && sim.peer_connected("d")),
+    );
+    let cam_before = sim
+        .peer_summary("b", "a", "camera", Duration::from_secs(60))
+        .map_or(0, |s| s.pictures);
+    poll(
+        "a's camera sending keeps flowing after superseded call transition 5",
+        Duration::from_secs(10),
+        Box::new(|| {
+            sim.peer_summary("b", "a", "camera", Duration::from_secs(60))
+                .is_some_and(|s| s.pictures > cam_before + 10)
+        }),
+    );
+
+    // Watched stream: prepare transition 5 (skip Op 22), then prepare and execute transition 6.
+    sim.skip_next_stream_transition(5);
+    sim.peer_watch("c", "b");
+    std::thread::sleep(Duration::from_millis(500));
+    sim.peer_watch("d", "b");
+    let stream_before = sim
+        .peer_summary("a", "b", "stream", Duration::from_secs(60))
+        .map_or(0, |s| s.pictures);
+    poll(
+        "watched stream keeps flowing after superseded stream transition 5",
+        Duration::from_secs(15),
+        Box::new(|| {
+            sim.peer_summary("a", "b", "stream", Duration::from_secs(60))
+                .is_some_and(|s| s.pictures > stream_before + 10)
+                && sim
+                    .peer_summary("d", "b", "stream", Duration::from_secs(60))
+                    .is_some_and(|s| s.pictures > 5)
+        }),
+    );
+}

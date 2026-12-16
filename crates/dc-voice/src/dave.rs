@@ -10,6 +10,7 @@ use openmls::prelude::{
     SenderExtensionIndex,
     tls_codec::{DeserializeBytes, VLBytes},
 };
+use std::collections::VecDeque;
 use std::num::NonZeroU16;
 use zeroize::Zeroize;
 
@@ -39,8 +40,9 @@ pub(crate) struct Dave {
     announced: Vec<u64>,
     pub waiting: bool,
     channel: u64,
-    pub pending: Option<u16>,
-    pub pending_protocol: Option<u16>,
+    pending: VecDeque<(u64, u16)>,
+    pending_protocol: VecDeque<(u64, u16)>,
+    transition_seq: u64,
     pub ready: bool,
     pub resets: u8,
     epochs: u16,
@@ -62,8 +64,9 @@ impl Dave {
             announced: vec![own],
             waiting: false,
             channel,
-            pending: None,
-            pending_protocol: None,
+            pending: VecDeque::new(),
+            pending_protocol: VecDeque::new(),
+            transition_seq: 0,
             ready: false,
             resets: 0,
             epochs: 0,
@@ -90,10 +93,9 @@ impl Dave {
     pub fn media_ready(&self) -> bool {
         self.ready || self.unencrypted()
     }
-    /// DAVE negotiation has finished (distinct from `media_ready`, which stays true during a
-    /// Stage v0 -> v1 upgrade so v0 media keeps playing while negotiation runs under a deadline).
+    /// DAVE negotiation has finished and no prepared transition awaits execution.
     pub fn settled(&self) -> bool {
-        self.ready
+        self.ready && !self.transitioning()
     }
     /// Pictures may flow: as [`Self::media_ready`], and no MLS transition is half done.
     pub fn media_secure(&self) -> bool {
@@ -204,8 +206,8 @@ impl Dave {
         if !self.alone() || self.session.epoch().is_none_or(|epoch| epoch.as_u64() != 0) {
             return Err("Unexpected sole-member DAVE transition");
         }
-        self.pending = None;
-        self.pending_protocol = None;
+        self.pending.clear();
+        self.pending_protocol.clear();
         self.ready = false;
         self.waiting = true;
         Ok(())
@@ -234,8 +236,8 @@ impl Dave {
         self.transition_budget()?;
         self.ready = false;
         self.waiting = false;
-        self.pending = None;
-        self.pending_protocol = None;
+        self.pending.clear();
+        self.pending_protocol.clear();
         self.pending_commit = None;
         self.session
             .reinit(
@@ -379,7 +381,8 @@ impl Dave {
         self.validate_group()?;
         self.pending_commit = None;
         self.prune();
-        self.pending = Some(transition);
+        self.transition_seq = self.transition_seq.wrapping_add(1);
+        Self::push_transition(&mut self.pending, self.transition_seq, transition);
         if transition == 0 {
             self.execute(transition)?;
         } else {
@@ -429,37 +432,69 @@ impl Dave {
     }
     /// A transition Discord has prepared but not yet executed.
     pub fn transitioning(&self) -> bool {
-        self.pending.is_some() || self.pending_protocol.is_some()
+        !self.pending.is_empty() || !self.pending_protocol.is_empty()
+    }
+    fn push_transition(queue: &mut VecDeque<(u64, u16)>, seq: u64, id: u16) {
+        queue.retain(|&(_, existing)| existing != id);
+        if queue.len() >= MAX_PARTICIPANTS {
+            queue.pop_front();
+        }
+        queue.push_back((seq, id));
     }
     /// Serein, unverified: Discord can prepare protocol version 1 before the MLS group exists.
     pub fn prepare_protocol(&mut self, id: u16) {
-        self.pending_protocol = Some(id);
+        self.transition_seq = self.transition_seq.wrapping_add(1);
+        Self::push_transition(&mut self.pending_protocol, self.transition_seq, id);
     }
-    pub fn execute(&mut self, id: u16) -> Result<(), &'static str> {
-        let is_protocol = self.pending_protocol == Some(id);
-        let is_mls = self.pending == Some(id);
-        if !is_protocol && !is_mls {
-            return Err("Unexpected DAVE encryption transition");
+    pub fn cancel_protocol(&mut self, id: u16) {
+        self.pending_protocol.retain(|&(_, existing)| existing != id);
+    }
+    /// Executes a prepared transition (module 510098 `executeSecureFramesTransition`, module 31595
+    /// wrapping window). Unknown IDs are logged and ignored without resetting decryptors.
+    /// Epochs only advance, so executing a transition also retires any transition prepared at or
+    /// before it (in preparation order, safe across 16-bit ID wraparound).
+    pub fn execute(&mut self, id: u16) -> Result<bool, &'static str> {
+        let protocol_seq = self
+            .pending_protocol
+            .iter()
+            .find(|&&(_, existing)| existing == id)
+            .map(|&(seq, _)| seq);
+        let mls_seq = self
+            .pending
+            .iter()
+            .find(|&&(_, existing)| existing == id)
+            .map(|&(seq, _)| seq);
+        let Some(cutoff) = protocol_seq.max(mls_seq) else {
+            tracing::warn!(transition = id, "DAVE transition id not found, ignoring");
+            return Ok(false);
+        };
+        let is_protocol = protocol_seq.is_some();
+        let is_mls = mls_seq.is_some();
+        while self.pending.front().is_some_and(|&(seq, _)| seq <= cutoff) {
+            self.pending.pop_front();
         }
-        if is_protocol {
-            self.pending_protocol = None;
+        while self
+            .pending_protocol
+            .front()
+            .is_some_and(|&(seq, _)| seq <= cutoff)
+        {
+            self.pending_protocol.pop_front();
         }
         if !self.session.is_ready() {
             return if is_protocol {
-                Ok(())
+                Ok(true)
             } else {
                 Err("Unexpected DAVE encryption transition")
             };
         }
-        if !is_mls && self.pending.is_some() {
-            return Ok(());
+        if !is_mls && !self.pending.is_empty() {
+            return Ok(true);
         }
         self.validate_group()?;
-        self.pending = None;
         self.ready = true;
         // The upgrade of a Stage channel that started at version 0 (only version 1 is ever prepared here).
         self.protocol = 1;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -625,10 +660,228 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_transitions_execute_and_unknown_execute_is_ignored() {
+        let server = TestDelivery::new();
+        let mut alice = Dave::new(1, 9).unwrap();
+        let mut bob = Dave::new(2, 9).unwrap();
+        let mut carol = Dave::new(3, 9).unwrap();
+        alice.session.set_external_sender(&server.external).unwrap();
+        bob.session.set_external_sender(&server.external).unwrap();
+        carol.session.set_external_sender(&server.external).unwrap();
+        alice.connect(&[1, 2, 3]).unwrap();
+        bob.connect(&[1, 2, 3]).unwrap();
+        carol.connect(&[1, 2, 3]).unwrap();
+
+        // Transition 5 adds Bob.
+        let bob_pkg = bob.key_package().unwrap();
+        let (commit5, welcome5) = server.add(&mut alice, &bob_pkg);
+        let id5 = 5u16.to_be_bytes();
+        alice
+            .group_changed(29, &[&id5[..], &commit5].concat())
+            .unwrap();
+        bob.group_changed(30, &[&id5[..], &welcome5].concat())
+            .unwrap();
+
+        // Before Op 22 (5) executes, transition 6 adds Carol (overlapping transition).
+        let carol_pkg = carol.key_package().unwrap();
+        let group = alice.session.group().unwrap();
+        let package = KeyPackageIn::tls_deserialize_exact_bytes(&carol_pkg[1..])
+            .unwrap()
+            .validate(OpenMlsRustCrypto::default().crypto(), ProtocolVersion::Mls10)
+            .unwrap();
+        let proposal = ExternalProposal::new_add::<OpenMlsRustCrypto>(
+            package,
+            group.group_id().clone(),
+            group.epoch(),
+            &server.signer,
+            SenderExtensionIndex::new(0),
+        )
+        .unwrap()
+        .tls_serialize_detached()
+        .unwrap();
+        let mut prop_payload = vec![0];
+        prop_payload.extend(VLBytes::new(proposal).tls_serialize_detached().unwrap());
+        let commit_welcome6 = alice.proposals(&prop_payload).unwrap().unwrap();
+        // Bob must also hold the proposal that Alice's commit references.
+        let _ = bob.proposals(&prop_payload).unwrap();
+        let (_, welcome6) = MlsMessageIn::tls_deserialize_bytes(&commit_welcome6[1..]).unwrap();
+        let commit6_len = commit_welcome6.len() - 1 - welcome6.len();
+        let commit6 = &commit_welcome6[1..1 + commit6_len];
+        let id6 = 6u16.to_be_bytes();
+        alice
+            .group_changed(29, &[&id6[..], commit6].concat())
+            .unwrap();
+        bob.group_changed(29, &[&id6[..], commit6].concat())
+            .unwrap();
+
+        // Executing transition 5 must still succeed even though transition 6 was prepared.
+        assert_eq!(bob.execute(5), Ok(true), "transition 5 must not be overwritten");
+        assert_eq!(bob.execute(6), Ok(true), "transition 6 must execute");
+        assert!(bob.ready && !bob.transitioning());
+
+        // An unknown transition id (e.g. from an earlier ignored commit) must be ignored without error.
+        assert_eq!(bob.execute(99), Ok(false), "unknown transition id must be ignored");
+        assert!(bob.ready);
+
+        alice.execute(5).unwrap();
+        alice.execute(6).unwrap();
+        let encrypted = alice
+            .encrypt(davey::MediaType::AUDIO, davey::Codec::OPUS, &[9, 8, 7])
+            .unwrap();
+        assert_eq!(
+            bob.decrypt(1, davey::MediaType::AUDIO, &encrypted).unwrap(),
+            vec![9, 8, 7]
+        );
+    }
+
+    #[test]
+    fn superseded_transition_retires_earlier_ids_across_wraparound_and_keeps_lists_separate() {
+        let server = TestDelivery::new();
+        let mut alice = Dave::new(1, 9).unwrap();
+        let mut bob = Dave::new(2, 9).unwrap();
+        let mut carol = Dave::new(3, 9).unwrap();
+        let mut dave_peer = Dave::new(4, 9).unwrap();
+        for peer in [&mut alice, &mut bob, &mut carol, &mut dave_peer] {
+            peer.session.set_external_sender(&server.external).unwrap();
+            peer.connect(&[1, 2, 3, 4]).unwrap();
+        }
+
+        // Transition 5 adds Bob, then transition 6 adds Carol before Op 22 (5) ever arrives.
+        let bob_pkg = bob.key_package().unwrap();
+        let (commit5, welcome5) = server.add(&mut alice, &bob_pkg);
+        let id5 = 5u16.to_be_bytes();
+        alice
+            .group_changed(29, &[&id5[..], &commit5].concat())
+            .unwrap();
+        bob.group_changed(30, &[&id5[..], &welcome5].concat())
+            .unwrap();
+
+        let carol_pkg = carol.key_package().unwrap();
+        let group = alice.session.group().unwrap();
+        let package = KeyPackageIn::tls_deserialize_exact_bytes(&carol_pkg[1..])
+            .unwrap()
+            .validate(OpenMlsRustCrypto::default().crypto(), ProtocolVersion::Mls10)
+            .unwrap();
+        let proposal = ExternalProposal::new_add::<OpenMlsRustCrypto>(
+            package,
+            group.group_id().clone(),
+            group.epoch(),
+            &server.signer,
+            SenderExtensionIndex::new(0),
+        )
+        .unwrap()
+        .tls_serialize_detached()
+        .unwrap();
+        let mut prop_payload = vec![0];
+        prop_payload.extend(VLBytes::new(proposal).tls_serialize_detached().unwrap());
+        let commit_welcome6 = alice.proposals(&prop_payload).unwrap().unwrap();
+        let _ = bob.proposals(&prop_payload).unwrap();
+        let (_, welcome6) = MlsMessageIn::tls_deserialize_bytes(&commit_welcome6[1..]).unwrap();
+        let commit6 = &commit_welcome6[1..commit_welcome6.len() - welcome6.len()];
+        let id6 = 6u16.to_be_bytes();
+        alice
+            .group_changed(29, &[&id6[..], commit6].concat())
+            .unwrap();
+        bob.group_changed(29, &[&id6[..], commit6].concat())
+            .unwrap();
+
+        // Only transition 6 executes (5 was superseded): neither sender nor receiver stays blocked.
+        assert_eq!(alice.execute(6), Ok(true));
+        assert_eq!(bob.execute(6), Ok(true));
+        assert!(
+            alice.media_secure() && !alice.transitioning() && alice.settled(),
+            "superseded transition 5 must not leave sender blocked"
+        );
+        assert!(
+            bob.media_secure() && !bob.transitioning() && bob.settled(),
+            "superseded transition 5 must not leave receiver blocked"
+        );
+        let frame = alice
+            .encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &[11, 22, 33])
+            .unwrap();
+        assert_eq!(
+            bob.decrypt(1, davey::MediaType::VIDEO, &frame).unwrap(),
+            vec![11, 22, 33]
+        );
+
+        // 16-bit wraparound: prepare 65535 (protocol) and 1 (MLS adding Dave), then execute only 1.
+        // Also verify separate lists: preparing protocol 10 before MLS 11 and executing only 10 leaves 11 pending.
+        let dave_pkg = dave_peer.key_package().unwrap();
+        let group = alice.session.group().unwrap();
+        let package = KeyPackageIn::tls_deserialize_exact_bytes(&dave_pkg[1..])
+            .unwrap()
+            .validate(OpenMlsRustCrypto::default().crypto(), ProtocolVersion::Mls10)
+            .unwrap();
+        let proposal = ExternalProposal::new_add::<OpenMlsRustCrypto>(
+            package,
+            group.group_id().clone(),
+            group.epoch(),
+            &server.signer,
+            SenderExtensionIndex::new(0),
+        )
+        .unwrap()
+        .tls_serialize_detached()
+        .unwrap();
+        let mut prop_payload = vec![0];
+        prop_payload.extend(VLBytes::new(proposal).tls_serialize_detached().unwrap());
+        let commit_welcome_wrap = alice.proposals(&prop_payload).unwrap().unwrap();
+        let _ = bob.proposals(&prop_payload).unwrap();
+        let (_, welcome_wrap) =
+            MlsMessageIn::tls_deserialize_bytes(&commit_welcome_wrap[1..]).unwrap();
+        let commit_wrap = &commit_welcome_wrap[1..commit_welcome_wrap.len() - welcome_wrap.len()];
+
+        // Prepare protocol 65535, then MLS 1: executing 65535 alone must NOT retire newer MLS 1.
+        alice.prepare_protocol(u16::MAX);
+        let id_wrap = 1u16.to_be_bytes();
+        alice
+            .group_changed(29, &[&id_wrap[..], commit_wrap].concat())
+            .unwrap();
+        assert_eq!(alice.execute(u16::MAX), Ok(true));
+        assert!(
+            alice.transitioning(),
+            "executing earlier protocol transition must leave newer MLS transition pending"
+        );
+        assert_eq!(alice.execute(1), Ok(true));
+        assert!(alice.media_secure() && !alice.transitioning());
+
+        // On Bob: prepare MLS 65535 (via protocol + MLS wraparound), then execute only 1 -> both retired.
+        bob.prepare_protocol(u16::MAX);
+        bob.group_changed(29, &[&id_wrap[..], commit_wrap].concat())
+            .unwrap();
+        assert_eq!(bob.execute(1), Ok(true));
+        assert!(
+            bob.media_secure() && !bob.transitioning(),
+            "executing wrapped id 1 must retire earlier prepared id 65535"
+        );
+
+        // An unexecuted earlier MLS transition followed by a protocol transition that executes must also clear.
+        let mut stage_peer = Dave::new(5, 9).unwrap();
+        stage_peer.start_unencrypted();
+        stage_peer.session.set_external_sender(&server.external).unwrap();
+        stage_peer.connect(&[1, 2, 3, 4, 5]).unwrap();
+        alice.connect(&[5]).unwrap();
+        stage_peer.reinitialize().unwrap();
+        let stage_pkg = stage_peer.key_package().unwrap();
+        let (commit_stage, welcome_stage) = server.add(&mut alice, &stage_pkg);
+        let _ = commit_stage;
+        let id_old = 65535u16.to_be_bytes();
+        stage_peer
+            .group_changed(30, &[&id_old[..], &welcome_stage].concat())
+            .unwrap();
+        stage_peer.prepare_protocol(7);
+        assert_eq!(stage_peer.execute(7), Ok(true));
+        assert!(
+            stage_peer.ready && stage_peer.protocol() == 1 && !stage_peer.transitioning(),
+            "executing later protocol transition must retire earlier unexecuted MLS transition"
+        );
+    }
+
+    #[test]
     fn key_package_frame_and_failed_transitions_stay_closed() {
         let mut dave = Dave::new(1, 3).unwrap();
         assert!(!dave.ready);
-        assert!(dave.execute(0).is_err(), "nothing was prepared");
+        assert_eq!(dave.execute(0), Ok(false), "nothing was prepared");
+        assert!(!dave.ready);
         // Op 26, then the TLS KeyPackage: MLS 1.0 (0x0001), DAVE ciphersuite 2 (P-256).
         let package = dave.key_package().unwrap();
         assert_eq!(&package[..5], &[26, 0, 1, 0, 2]);
