@@ -12354,7 +12354,7 @@ impl Root {
     /// 14/18 medium, `--text-muted`, one line cut with an ellipsis). A right press opens module 834881 with Copy Topic.
     /// A topic with markup goes through the markdown text (`parseTruncatedTopic` of module 46054).
     /// A click opens Channel Topic (module 181094, `handleOpenTopic`), unless it was on a link, a mention or an emoji
-    /// of the topic. Renders the linked lobby badge when `linked_lobby_application_id` is set.
+    /// of the topic. A linked lobby's game comes first, as a plain label (`es` of module 353428 has no click).
     fn header_topic(&self, leading_bar: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.guild?;
         // `showTopic: !h && !u` of module 289287: no topic beside the Favorites breadcrumb.
@@ -12386,10 +12386,6 @@ impl Root {
                 .line_height(px(18.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-strong"))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_game_profile(app_id.to_string(), cx);
-                }))
                 .children(
                     self.images
                         .get(&format!("app-icon:{app_id}"))
