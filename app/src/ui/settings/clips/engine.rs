@@ -215,11 +215,12 @@ fn run_save(
         let decision = trigger.decision_json(snapshot.end_ms);
         timeline.push(decision.clone());
         meta.decision = Some(decision);
-        meta.audio_events = Some(trigger.audio_events_json(snapshot.start_ms, snapshot.duration_ms));
+        meta.audio_events =
+            Some(trigger.audio_events_json(snapshot.start_ms, snapshot.duration_ms));
         let duration_s = snapshot.duration_ms as f64 / 1000.0;
         let start_s = trigger.trim_start_ms.saturating_sub(snapshot.start_ms) as f64 / 1000.0;
-        let end_s = (trigger.trim_end_ms.saturating_sub(snapshot.start_ms) as f64 / 1000.0)
-            .min(duration_s);
+        let end_s =
+            (trigger.trim_end_ms.saturating_sub(snapshot.start_ms) as f64 / 1000.0).min(duration_s);
         if end_s >= start_s + 5.0 && (start_s > 0.5 || end_s + 0.5 < duration_s) {
             meta.edit_metadata = Some(serde_json::json!({
                 "start": start_s,
@@ -249,6 +250,17 @@ fn run_save(
             size_bytes: size,
         },
     })
+}
+
+/// Whether manual clip saving has an eligible source: clipping is enabled, and either our own
+/// stream is active or no-stream game recording is enabled with an active game capture.
+pub(super) fn save_eligible(
+    clips_enabled: bool,
+    streaming: bool,
+    decoupled_enabled: bool,
+    has_game_capture: bool,
+) -> bool {
+    clips_enabled && (streaming || (decoupled_enabled && has_game_capture))
 }
 
 impl Root {
@@ -383,11 +395,12 @@ impl Root {
         let location = &self.clips.store.settings.storage_location;
         let location_set = !location.is_empty() && location != DEFAULT_LOCATION;
         let enabled = self.clips_enabled();
+        let decoupled = self.clips_decoupled_enabled();
         let own_stream = self.own_stream_active() && dc_clips::recorder().is_stream_attached();
         let engine = &mut self.clips.engine;
         // The timer also services reminders. It needn't enumerate windows or
         // query fullscreen state when no standalone capture can run.
-        let standalone = enabled && location_set && !own_stream;
+        let standalone = enabled && decoupled && location_set && !own_stream;
         if !standalone && engine.capture.is_none() {
             return;
         }
@@ -409,6 +422,7 @@ impl Root {
         );
         let plan = crate::clips_capture::plan(&crate::clips_capture::Situation {
             enabled,
+            decoupled,
             own_stream,
             location_set,
             game: planned_game,
@@ -484,9 +498,9 @@ impl Root {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // A slow device can finish opening after the user has switched
-                // clipping off. Drop it here instead of running until the next tick.
+                // clipping or no-stream game recording off. Drop it here instead of running until the next tick.
                 this.clips.engine.capture_starting = false;
-                if !this.clips_enabled() {
+                if !this.clips_enabled() || !this.clips_decoupled_enabled() {
                     return;
                 }
                 let mut started_ok = false;
@@ -707,13 +721,19 @@ impl Root {
             return noop(self, NoOp::MaxConcurrentSaves);
         }
         // The native module is part of this client, so it is always loaded. A source: the account is clipping and
-        // streaming (`F`), or clipping with a visible game whose window is being captured (`B`).
+        // streaming (`F`), or clipping with no-stream game recording enabled and a visible game being captured (`B`).
         let streaming = self.own_stream_active();
         #[cfg(windows)]
-        let decoupled = self.clips.engine.game.is_some() && self.clips.engine.capture.is_some();
+        let has_game_capture =
+            self.clips.engine.game.is_some() && self.clips.engine.capture.is_some();
         #[cfg(not(windows))]
-        let decoupled = false;
-        if !self.clips_enabled() || !(streaming || decoupled) {
+        let has_game_capture = false;
+        if !save_eligible(
+            self.clips_enabled(),
+            streaming,
+            self.clips_decoupled_enabled(),
+            has_game_capture,
+        ) {
             return noop(self, NoOp::NoEligibleSource);
         }
         let recorder = dc_clips::recorder();
@@ -1106,5 +1126,24 @@ mod tests {
         // Invalid or non-keyframe input returns empty string cleanly.
         assert!(thumbnail(&[]).is_empty());
         assert!(thumbnail(&[0, 0, 0, 1, 0x41, 0x9a]).is_empty());
+    }
+
+    #[test]
+    fn save_gate_requires_stream_or_enabled_decoupled_game_capture() {
+        // Clipping off: never eligible.
+        assert!(!save_eligible(false, true, true, true));
+        assert!(!save_eligible(false, false, true, true));
+
+        // Streaming: eligible regardless of the no-stream option or game capture state.
+        assert!(save_eligible(true, true, false, false));
+        assert!(save_eligible(true, true, true, false));
+
+        // No stream with option off: never eligible, even if a capture handle were still present.
+        assert!(!save_eligible(true, false, false, false));
+        assert!(!save_eligible(true, false, false, true));
+
+        // No stream with option on: eligible only when a game capture is actually running.
+        assert!(!save_eligible(true, false, true, false));
+        assert!(save_eligible(true, false, true, true));
     }
 }

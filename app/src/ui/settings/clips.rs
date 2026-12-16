@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 
 /// The store's persist key (`ClipsStore.persistKey`).
 pub(in crate::ui) const STORED: &str = "ClipsStore";
+/// Marker persisted once the one-time no-stream clips default migration has run.
+const DECOUPLED_MIGRATED_KEY: &str = "gravecordDecoupledClipsMigrated";
 /// Where the `SAVE_CLIP` entry of the `KeybindsStore` is kept.
 const KEYBIND_STORED: &str = "KeybindsStore.SAVE_CLIP";
 
@@ -338,6 +340,8 @@ impl EnabledSource {
 pub(super) struct ClipsStore {
     pub settings: ClipsSettings,
     pub enabled_source: EnabledSource,
+    /// Whether the one-time migration for `decoupled_clips_enabled` has already been applied.
+    pub decoupled_migrated: bool,
 }
 
 impl Default for ClipsStore {
@@ -345,6 +349,7 @@ impl Default for ClipsStore {
         Self {
             settings: ClipsSettings::default(),
             enabled_source: EnabledSource::Unset,
+            decoupled_migrated: true,
         }
     }
 }
@@ -352,7 +357,14 @@ impl Default for ClipsStore {
 impl ClipsStore {
     /// What `ClipsStore` persists. A missing or malformed field reads as its default, as the store's migrations
     /// fill them in (a quality that is a bare number or null becomes the default one, a 15 FPS rate becomes 30).
+    #[cfg(test)]
     pub(super) fn from_value(saved: &Value) -> Self {
+        Self::from_value_with_migration(saved).0
+    }
+
+    /// Reads `saved` and applies the one-time no-stream clipping migration when the marker is absent.
+    /// Returns `(store, migrated)` so startup can persist the migrated value immediately.
+    pub(super) fn from_value_with_migration(saved: &Value) -> (Self, bool) {
         let defaults = ClipsSettings::default();
         let settings = &saved["clipsSettings"];
         let quality = &settings["clipsQuality"];
@@ -373,9 +385,33 @@ impl ClipsStore {
         } else {
             defaults.clips_quality
         };
+        let enabled_source = EnabledSource::from_name(
+            saved["clipsDefaultSettingsState"]["clipsEnabledSource"]
+                .as_str()
+                .unwrap_or(""),
+        );
+        let clips_enabled = flag(&settings["clipsEnabled"], defaults.clips_enabled);
+        let already_migrated = saved[DECOUPLED_MIGRATED_KEY].as_bool().unwrap_or(false);
+        // Previously `decoupledClipsEnabled` was always written as `false` while gating nothing.
+        // Run once: users who turned Clips on themselves keep no-stream recording. Clips that are off, or on only by
+        // the old default, become stream-only.
+        let (decoupled_clips_enabled, migrated) = if already_migrated {
+            (
+                flag(
+                    &settings["decoupledClipsEnabled"],
+                    defaults.decoupled_clips_enabled,
+                ),
+                false,
+            )
+        } else {
+            (
+                clips_enabled && enabled_source == EnabledSource::User,
+                true,
+            )
+        };
         let signals = &settings["clipSignals"];
         let settings = ClipsSettings {
-            clips_enabled: flag(&settings["clipsEnabled"], defaults.clips_enabled),
+            clips_enabled,
             storage_location: settings["storageLocation"]
                 .as_str()
                 .filter(|location| !location.is_empty())
@@ -385,10 +421,7 @@ impl ClipsStore {
                 .and_then(ClipLength::from_millis)
                 .unwrap_or(defaults.clips_length),
             reminders_enabled: flag(&settings["remindersEnabled"], defaults.reminders_enabled),
-            decoupled_clips_enabled: flag(
-                &settings["decoupledClipsEnabled"],
-                defaults.decoupled_clips_enabled,
-            ),
+            decoupled_clips_enabled,
             max_auto_clips: number(&settings["maxAutoClips"]).unwrap_or(defaults.max_auto_clips),
             clip_signals: ClipSignals {
                 enable_distributed_signals: flag(
@@ -410,14 +443,14 @@ impl ClipsStore {
                 defaults.show_pov_clips_in_gallery,
             ),
         };
-        Self {
-            settings,
-            enabled_source: EnabledSource::from_name(
-                saved["clipsDefaultSettingsState"]["clipsEnabledSource"]
-                    .as_str()
-                    .unwrap_or(""),
-            ),
-        }
+        (
+            Self {
+                settings,
+                enabled_source,
+                decoupled_migrated: true,
+            },
+            migrated,
+        )
     }
 
     pub(super) fn to_value(&self) -> Value {
@@ -467,6 +500,7 @@ impl ClipsStore {
                 "version": 0,
                 "enableAutoclipping": Value::Null,
             },
+            DECOUPLED_MIGRATED_KEY: self.decoupled_migrated,
         })
     }
 
@@ -474,6 +508,12 @@ impl ClipsStore {
     pub(super) fn set_enabled(&mut self, enabled: bool) {
         self.settings.clips_enabled = enabled;
         self.enabled_source = EnabledSource::User;
+    }
+
+    /// Sets whether detected games are recorded into the clip buffer without an active stream.
+    pub(super) fn set_decoupled_enabled(&mut self, enabled: bool) {
+        self.settings.decoupled_clips_enabled = enabled;
+        self.decoupled_migrated = true;
     }
 }
 
@@ -644,12 +684,16 @@ impl ClipsState {
 
     /// At start: the stored settings, with the default location resolved as the store does.
     pub(in crate::ui) fn restore() -> Self {
-        let (mut store, keybind) = if storage::is_capture_run() {
-            (ClipsStore::default(), None)
+        let (mut store, mut dirty, keybind) = if storage::is_capture_run() {
+            (ClipsStore::default(), false, None)
         } else {
+            let (store, migrated) = storage::get(STORED).map_or_else(
+                || (ClipsStore::default(), false),
+                |saved| ClipsStore::from_value_with_migration(&saved),
+            );
             (
-                storage::get(STORED)
-                    .map_or_else(ClipsStore::default, |saved| ClipsStore::from_value(&saved)),
+                store,
+                migrated,
                 storage::get(KEYBIND_STORED).and_then(|saved| keybind_from_value(&saved)),
             )
         };
@@ -662,8 +706,11 @@ impl ClipsState {
             };
             if let Some(location) = location {
                 store.settings.storage_location = location;
-                storage::set(STORED, store.to_value());
+                dirty = true;
             }
+        }
+        if dirty {
+            storage::set(STORED, store.to_value());
         }
         Self {
             store,
@@ -907,6 +954,22 @@ impl Root {
         self.clips_listed() && self.clips.store.settings.clips_enabled
     }
 
+    /// Whether detected games may record into the clip buffer without an active stream.
+    pub(in crate::ui) fn clips_decoupled_enabled(&self) -> bool {
+        self.clips.store.settings.decoupled_clips_enabled
+    }
+
+    /// Updates the no-stream game clipping setting and applies it immediately without a restart.
+    pub(super) fn set_clips_decoupled_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.clips.store.set_decoupled_enabled(enabled);
+        self.clips.save();
+        self.clips_sync_engine();
+        #[cfg(windows)]
+        self.clips_sync_capture(cx);
+        #[cfg(not(windows))]
+        let _ = cx;
+    }
+
     fn clips_on_page(&self) -> bool {
         self.settings
             .as_ref()
@@ -950,7 +1013,13 @@ impl Root {
             .into_any_element();
         // The card: a header holding Enable Clipping and a body holding the keybind, in a 12px rounded frame.
         let has_nitro = self.stores.account.premium_type == Some(2);
-        let autoclip_on = has_nitro && self.clips.store.settings.enable_autoclipping.unwrap_or(false);
+        let autoclip_on = has_nitro
+            && self
+                .clips
+                .store
+                .settings
+                .enable_autoclipping
+                .unwrap_or(false);
         let card = div()
             .parity_with_border("clips-card", 1.)
             .flex()
@@ -2259,6 +2328,84 @@ mod tests {
         store.set_enabled(true);
         assert!(store.settings.clips_enabled);
         assert_eq!(store.enabled_source, EnabledSource::User);
+        // Fresh users turning Clips on stay stream-only until they opt into no-stream recording.
+        assert!(!store.settings.decoupled_clips_enabled);
+        let (reloaded, migrated) = ClipsStore::from_value_with_migration(&store.to_value());
+        assert!(!migrated);
+        assert!(!reloaded.settings.decoupled_clips_enabled);
+    }
+
+    #[test]
+    fn decoupled_migration_preserves_user_enabled_and_defaults_others_to_stream_only_once() {
+        // Legacy User store (no migration marker, flag written as false): migrates to true once.
+        let legacy_user = json!({
+            "clipsSettings": {
+                "clipsEnabled": true,
+                "decoupledClipsEnabled": false,
+            },
+            "clipsDefaultSettingsState": {
+                "clipsEnabledSource": "user",
+                "version": 0,
+            },
+        });
+        let (mut store, migrated) = ClipsStore::from_value_with_migration(&legacy_user);
+        assert!(migrated);
+        assert!(store.settings.decoupled_clips_enabled);
+        assert!(store.decoupled_migrated);
+
+        // Running migration a second time on the saved store is a no-op and keeps true.
+        let (second, migrated_again) = ClipsStore::from_value_with_migration(&store.to_value());
+        assert!(!migrated_again);
+        assert!(second.settings.decoupled_clips_enabled);
+
+        // Later turning the option off is never overridden by the migration on reload.
+        store.set_decoupled_enabled(false);
+        let (after_off, migrated_after_off) =
+            ClipsStore::from_value_with_migration(&store.to_value());
+        assert!(!migrated_after_off);
+        assert!(!after_off.settings.decoupled_clips_enabled);
+        assert_eq!(after_off.enabled_source, EnabledSource::User);
+
+        // A user who turned Clips off has no no-stream recording to keep.
+        let mut legacy_off = legacy_user.clone();
+        legacy_off["clipsSettings"]["clipsEnabled"] = json!(false);
+        let (off, migrated) = ClipsStore::from_value_with_migration(&legacy_off);
+        assert!(migrated);
+        assert!(!off.settings.decoupled_clips_enabled);
+
+        // Legacy Default and Unset stores become stream-only (false), even if the old flag was set.
+        for source in ["default", "unset", ""] {
+            for old_flag in [false, true] {
+                let legacy = json!({
+                    "clipsSettings": {
+                        "clipsEnabled": true,
+                        "decoupledClipsEnabled": old_flag,
+                    },
+                    "clipsDefaultSettingsState": {
+                        "clipsEnabledSource": source,
+                        "version": 0,
+                    },
+                });
+                let (mut migrated_store, did_migrate) =
+                    ClipsStore::from_value_with_migration(&legacy);
+                assert!(did_migrate, "source={source:?} old_flag={old_flag}");
+                assert!(
+                    !migrated_store.settings.decoupled_clips_enabled,
+                    "source={source:?} old_flag={old_flag}"
+                );
+                // Running twice stays stream-only and does not re-migrate.
+                let (again, did_migrate_again) =
+                    ClipsStore::from_value_with_migration(&migrated_store.to_value());
+                assert!(!did_migrate_again);
+                assert!(!again.settings.decoupled_clips_enabled);
+                // Opting in later persists across reloads.
+                migrated_store.set_decoupled_enabled(true);
+                let (opted_in, migrated_later) =
+                    ClipsStore::from_value_with_migration(&migrated_store.to_value());
+                assert!(!migrated_later);
+                assert!(opted_in.settings.decoupled_clips_enabled);
+            }
+        }
     }
 
     #[test]
