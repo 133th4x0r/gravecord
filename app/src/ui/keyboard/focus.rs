@@ -2971,6 +2971,33 @@ mod root_tests {
     }
 
     #[test]
+    fn a_message_tip_survives_repeated_reports_and_closes_once_the_pointer_left() {
+        use crate::ui::{emoji_popout::Kind, message_tips::emoji_tip};
+        use gpui::{Bounds, point, px, size};
+        with_window(|cx| {
+            let (root, _queue, cx) = root(cx);
+            let anchor = Bounds::new(point(px(10.), px(10.)), size(px(20.), px(20.)));
+            let (on, off) = (point(px(15.), px(15.)), point(px(90.), px(90.)));
+            root.update_in(cx, |root, window, cx| {
+                let window = window.window_handle().window_id();
+                let over = || Some((2, emoji_tip(Kind::Standard("\u{1f602}".into())), anchor));
+                root.message_tip("message-piece-5-1".into(), window, over(), on, cx);
+                let waiting = root.tip_pending.clone().unwrap();
+                root.message_tip("message-piece-5-1".into(), window, over(), on, cx);
+                root.message_tip("message-piece-5-1".into(), window, None, on, cx);
+                assert!(std::rc::Rc::ptr_eq(
+                    &waiting,
+                    root.tip_pending.as_ref().unwrap()
+                ));
+                root.message_tip("message-piece-5-12".into(), window, None, off, cx);
+                assert!(root.tip_pending.is_some());
+                root.message_tip("message-piece-5-1".into(), window, None, off, cx);
+                assert!(root.tip_pending.is_none());
+            });
+        });
+    }
+
+    #[test]
     fn a_parallel_invite_cannot_steal_the_profile_message_destination() {
         with_window(|cx| {
             let (root, mut queue, cx) = root(cx);

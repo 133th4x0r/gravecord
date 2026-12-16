@@ -14165,6 +14165,13 @@ impl Root {
             .collect()
     }
 
+    /// Whether the spoiler run that starts at span `start` of the block `key` shows its text.
+    fn spoiler_open(&self, key: (u64, u32), start: usize) -> bool {
+        self.spoilers_shown()
+            || self.revealed.contains(&(key.0, key.1, start))
+            || plugin_hooks::all_spoilers_revealed(&self.revealed, key.0)
+    }
+
     fn piece_with_spoiler(
         &self,
         span: &Span,
@@ -14173,11 +14180,7 @@ impl Root {
         base: Hsla,
         (size, weight, emoji_size): (f32, f32, f32),
     ) -> Piece {
-        let open = spoiler_start.is_some_and(|start| {
-            self.spoilers_shown()
-                || self.revealed.contains(&(key.0, key.1, start))
-                || plugin_hooks::all_spoilers_revealed(&self.revealed, key.0)
-        });
+        let open = spoiler_start.is_some_and(|start| self.spoiler_open(key, start));
         let mut piece = self.piece(span, base, size, weight, emoji_size);
         if open {
             piece.color = base;
@@ -14210,7 +14213,15 @@ impl Root {
                     )
                     .after(500)
                 }),
-                _ => plugin_hovers.get(index).cloned().flatten(),
+                _ => plugin_hovers.get(index).cloned().flatten().or_else(|| {
+                    let kind = message_emoji(span)?;
+                    let shown = spoilers
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .is_none_or(|start| self.spoiler_open(key, start));
+                    shown.then(|| message_tips::emoji_tip(kind))
+                }),
             })
             .collect();
         hovers.extend(extra_hovers.iter().cloned());
@@ -14242,22 +14253,13 @@ impl Root {
                         format!("message-piece-{}-{}", key.0, key.1),
                         window.window_handle().window_id(),
                         tip,
+                        window.mouse_position(),
                         cx,
                     );
                 });
             });
         }
-        let emoji: Vec<Option<emoji_popout::Kind>> = spans
-            .iter()
-            .map(|span| match &span.kind {
-                Kind::Unicode => Some(emoji_popout::Kind::Standard(span.text.clone())),
-                Kind::Emoji { name, id, .. } => Some(emoji_popout::Kind::Custom {
-                    id: *id,
-                    name: name.clone(),
-                }),
-                _ => None,
-            })
-            .collect();
+        let emoji: Vec<Option<emoji_popout::Kind>> = spans.iter().map(message_emoji).collect();
         // A right press on a link or an emoji tells the message menu what it was on (modules 777933 and 253925).
         let emoji_keys: Vec<Option<String>> = emoji
             .iter()
@@ -18755,6 +18757,18 @@ fn role_tint(color: u32, alpha: f32) -> Hsla {
     let mut tint = Hsla::from(gpui::rgb(color));
     tint.a = alpha;
     tint
+}
+
+/// The emoji a span of message text is, for its tooltip and its popout.
+fn message_emoji(span: &Span) -> Option<emoji_popout::Kind> {
+    match &span.kind {
+        Kind::Unicode => Some(emoji_popout::Kind::Standard(span.text.clone())),
+        Kind::Emoji { name, id, .. } => Some(emoji_popout::Kind::Custom {
+            id: *id,
+            name: name.clone(),
+        }),
+        _ => None,
+    }
 }
 
 /// A rounded box behind inline text: mentions, stamps and spoilers.
