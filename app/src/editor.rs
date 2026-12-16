@@ -1350,6 +1350,13 @@ impl Editor {
                     buffer.insert(&text);
                 }
             }
+            "insert"
+                if shift && !control && !stroke.modifiers.alt && !stroke.modifiers.platform =>
+            {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    buffer.insert(&text);
+                }
+            }
             _ => {
                 let altgr =
                     stroke.modifiers.control && stroke.modifiers.alt && stroke.key_char.is_some();
@@ -2080,11 +2087,10 @@ impl Element for EditorElement {
         let signature = self.editor.read(cx).blink_signature();
         let lines = shape(self.editor.read(cx), Some(bounds.size.width), window);
         // Keep the input method, hit tests and drawing at the same origin.
-        let bounds = self.editor.read(cx).scrolled_input_bounds(
-            bounds,
-            &lines,
-            focus.is_focused(window),
-        );
+        let bounds =
+            self.editor
+                .read(cx)
+                .scrolled_input_bounds(bounds, &lines, focus.is_focused(window));
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -3074,6 +3080,87 @@ mod navigation_tests {
     }
 
     #[gpui::test]
+    fn telex_clipboard_replacement_works_with_shift_insert_and_ctrl_v(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let steps: &[(usize, &str, bool)] = &[
+            (0, "tie", false),
+            (1, "ê", true),
+            (0, "ng", false),
+            (3, "ếng", true),
+            (0, " Vie", false),
+            (1, "ê", true),
+            (1, "ệ", true),
+            (0, "t Nam", false),
+        ];
+        for shortcut in ["shift-insert", "ctrl-v"] {
+            let window = cx.add_window(|_, cx| Editor::new(style(), cx));
+            for &(erase, text, via_clipboard) in steps {
+                if via_clipboard {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                }
+                window
+                    .update(cx, |editor, window, cx| {
+                        for _ in 0..erase {
+                            editor.on_key(
+                                &KeyDownEvent {
+                                    keystroke: gpui::Keystroke::parse("backspace").unwrap(),
+                                    is_held: false,
+                                    prefer_character_input: false,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        if via_clipboard {
+                            editor.on_key(
+                                &KeyDownEvent {
+                                    keystroke: gpui::Keystroke::parse(shortcut).unwrap(),
+                                    is_held: false,
+                                    prefer_character_input: false,
+                                },
+                                window,
+                                cx,
+                            );
+                        } else {
+                            editor.replace_text_in_range(None, text, window, cx);
+                        }
+                    })
+                    .unwrap();
+            }
+            let result = window
+                .read_with(cx, |editor, _| editor.text().to_owned())
+                .unwrap();
+            assert_eq!(result, "tiếng Việt Nam", "paste shortcut {shortcut}");
+        }
+
+        // Plain Insert and Shift+Insert combined with another modifier must not paste.
+        let window = cx.add_window(|_, cx| Editor::new(style(), cx));
+        cx.write_to_clipboard(ClipboardItem::new_string("nope".to_owned()));
+        for shortcut in ["insert", "ctrl-shift-insert", "alt-shift-insert"] {
+            window
+                .update(cx, |editor, window, cx| {
+                    editor.on_key(
+                        &KeyDownEvent {
+                            keystroke: gpui::Keystroke::parse(shortcut).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            window
+                .read_with(cx, |editor, _| editor.text().to_owned())
+                .unwrap(),
+            ""
+        );
+    }
+
+    #[gpui::test]
     fn editor_in_deferred_cached_list_registers_text_input_and_emits(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3156,11 +3243,9 @@ mod navigation_tests {
                     })
                     .clone();
                 div().size_full().child(
-                    deferred(
-                        div().size_full().child(
-                            AnyView::from(inner).cached(StyleRefinement::default().size_full()),
-                        ),
-                    )
+                    deferred(div().size_full().child(
+                        AnyView::from(inner).cached(StyleRefinement::default().size_full()),
+                    ))
                     .with_priority(1),
                 )
             }
