@@ -1027,7 +1027,7 @@ impl Root {
     /// Ends the inline edit without saving and gives the composer focus (Escape in the edit box, module 91624 and
     /// `endEditMessage`).
     pub(in crate::ui) fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
+        self.clear_editing();
         self.focus_composer(window, cx);
         cx.notify();
     }

@@ -404,7 +404,7 @@ impl Root {
 
     pub(super) fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
         self.leave_mentions();
-        self.schedule.edit = None;
+        self.clear_scheduled_edit();
         if self.inbox.take().is_none() {
             self.close_competing_popouts(super::keyboard::Layer::Inbox);
             // `onOpen` of the inbox button (module 113367 `Vc`): the overdue reminders' notice stops.
@@ -446,7 +446,7 @@ impl Root {
 
     fn set_inbox_tab(&mut self, tab: InboxTab, cx: &mut Context<Self>) {
         if self.inbox != Some(tab) {
-            self.schedule.edit = None;
+            self.clear_scheduled_edit();
             self.leave_mentions();
         }
         self.inbox = Some(tab);

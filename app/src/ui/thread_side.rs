@@ -572,7 +572,7 @@ impl Root {
                 .is_some_and(|list| list.iter().any(|known| known.id == *id))
         });
         if edits_here {
-            self.editing = None;
+            self.clear_editing();
         }
         if self.picker_field.as_ref() == Some(&view.composer) {
             self.picker_field = None;
@@ -624,6 +624,7 @@ impl Root {
 
     pub(super) fn close_thread_side(&mut self, cx: &mut Context<Self>) {
         self.thread_side = None;
+        self.clear_edit_autocomplete();
         cx.notify();
     }
 

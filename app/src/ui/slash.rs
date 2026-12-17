@@ -1719,7 +1719,10 @@ impl Root {
                 }
                 "escape" => {
                     self.slash.list = None;
-                    self.autocomplete.hidden = Some(self.composer.read(cx).text().to_owned());
+                    self.autocomplete.hidden = Some((
+                        self.composer.entity_id(),
+                        self.composer.read(cx).text().to_owned(),
+                    ));
                 }
                 _ => return false,
             }

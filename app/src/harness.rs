@@ -1091,6 +1091,10 @@ pub async fn run(
                     let _ = writeln!(output, "editor {}: {selection:?}", label.join(" "));
                 });
             }
+            ["autocomplete", "state"] => {
+                let state = cx.update(|cx| root.read(cx).autocomplete_debug_state());
+                let _ = writeln!(output, "{state}");
+            }
             // Pastes a picture file as if it were on the clipboard (the system clipboard is never touched).
             ["paste-image", path] => {
                 let path = std::path::PathBuf::from(*path);

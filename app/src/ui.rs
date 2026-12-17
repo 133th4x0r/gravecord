@@ -3233,6 +3233,28 @@ impl Root {
                 }
                 self.forget_deleted_reply(&name, &data);
                 self.forget_forum_starter(&name, &data, cx);
+                if matches!(name.as_str(), "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK")
+                    && let Some((editing_id, _)) = self.editing.as_ref()
+                {
+                    let deleted = if name == "MESSAGE_DELETE" {
+                        data["id"]
+                            .as_str()
+                            .and_then(|id| id.parse::<Id>().ok())
+                            == Some(*editing_id)
+                    } else {
+                        data["ids"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|v| {
+                                v.as_str().and_then(|id| id.parse::<Id>().ok()) == Some(*editing_id)
+                            })
+                    };
+                    if deleted {
+                        self.clear_editing();
+                        cx.notify();
+                    }
+                }
                 // Not in the pinned client: the deleted row's ghost (`departure.rs`) holds the event while it runs.
                 if name == "MESSAGE_DELETE" && self.hold_message_delete(&data, cx) {
                     return;
@@ -5679,6 +5701,8 @@ impl Root {
         // Another channel closes a thread open beside the last one (`closeChannelSidebar` on navigation, 596339).
         self.better_backreading_save_current();
         if !same_channel {
+            // `EditMessageStore` (module 580745) keeps an unfinished edit per channel; only its list closes.
+            self.clear_autocomplete_state();
             self.thread_side = None;
             motion::arrival::clear();
             motion::reactions::clear();
@@ -8464,8 +8488,8 @@ impl Root {
             )
     }
 
-    /// Keys the focused composer answers itself: Escape drops the reply, Up in an empty field edits the last message
-    /// of yours in the channel. True when the key was used.
+    /// Keys the focused composer (or an open edit-box suggestion list) answers itself: Escape drops the list first,
+    /// Up in an empty composer edits the last message of yours in the channel. True when the key was used.
     fn composer_key(
         &mut self,
         keys: &gpui::Keystroke,
@@ -8473,6 +8497,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.autocomplete_key(keys, window, cx) {
+            return true;
+        }
         if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
             return false;
         }
@@ -8481,9 +8508,6 @@ impl Root {
             || keys.modifiers.shift
             || keys.modifiers.platform);
         if self.slash_key(keys, window, cx) {
-            return true;
-        }
-        if self.autocomplete_key(keys, window, cx) {
             return true;
         }
         // Ctrl+V with a picture or files on the clipboard attaches them; text is the field's own paste.
@@ -8511,7 +8535,15 @@ impl Root {
         false
     }
 
+    /// Ends the inline message edit state and closes any suggestion list owned by it.
+    pub(super) fn clear_editing(&mut self) {
+        self.editing = None;
+        self.clear_edit_autocomplete();
+    }
+
     fn begin_edit(&mut self, message: Id, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Starting an edit closes any stale autocomplete from an earlier edit or the composer.
+        self.clear_autocomplete_state();
         // The channel is fixed when the edit starts: a message of the thread panel saves to the thread.
         let target = self.message_channel(message);
         let editor = cx.new(|cx| {
@@ -8521,12 +8553,33 @@ impl Root {
             editor.set_text(text);
             editor
         });
+        let edit_owner = autocomplete::Owner::Edit {
+            message,
+            channel: target,
+            editor: editor.clone(),
+        };
+        cx.observe(&editor, move |this, observed, cx| {
+            if this
+                .editing
+                .as_ref()
+                .is_some_and(|(id, current)| *id == message && current == &observed)
+            {
+                this.refresh_autocomplete_for(edit_owner.clone(), false, cx);
+            }
+        })
+        .detach();
+        let blur_editor = editor.clone();
+        let focus_handle = editor.read(cx).focus_handle(cx);
+        cx.on_focus_out(&focus_handle, window, move |this, _, _, cx| {
+            this.close_autocomplete_for_editor(&blur_editor, cx);
+        })
+        .detach();
         cx.subscribe_in(&editor, window, move |this, _, event, window, cx| {
             match event {
                 // Saving an empty edit asks to delete the message instead.
                 EditorEvent::Submit(content) if content.is_empty() => {
                     this.confirm_delete = Some(message);
-                    this.editing = None;
+                    this.clear_editing();
                 }
                 // Saving or cancelling an edit hands focus back to the composer (module 699344).
                 EditorEvent::Submit(content) => {
@@ -8554,12 +8607,12 @@ impl Root {
                     this.end_edit(window, cx);
                 }
                 EditorEvent::Cancel => this.end_edit(window, cx),
-                EditorEvent::Edited => {}
+                EditorEvent::Edited => return,
             }
             cx.notify();
         })
         .detach();
-        window.focus(&editor.read(cx).focus_handle(cx), cx);
+        window.focus(&focus_handle, cx);
         self.editing = Some((message, editor));
         cx.notify();
     }
@@ -17394,6 +17447,11 @@ impl Root {
                 Some(edit.id),
             ),
         };
+        let edit_ac = self.edit_autocomplete_layer(&editor, cx);
+        let (ac_probe, ac_layer) = match edit_ac {
+            Some((probe, layer)) => (Some(probe), Some(layer)),
+            None => (None, None),
+        };
         div()
             .flex()
             .flex_col()
@@ -17408,6 +17466,8 @@ impl Root {
                     .border_1()
                     .border_color(color("--background-mod-subtle"))
                     .relative()
+                    .children(ac_probe)
+                    .children(ac_layer)
                     // The fill is `scrollableContainer_2x8-Qn`'s, inside the border: the border blends over the
                     // message row (frame channel/editing: 54,54,59 at the edge), not over the field.
                     .child(
@@ -17532,10 +17592,10 @@ impl Root {
                                                 if this.schedule.edit.as_ref().is_some_and(|edit| {
                                                     edit.id == id && !edit.saving
                                                 }) {
-                                                    this.schedule.edit = None;
+                                                    this.clear_scheduled_edit();
                                                 }
                                             } else {
-                                                this.editing = None;
+                                                this.clear_editing();
                                             }
                                             cx.notify();
                                         });
@@ -19284,6 +19344,9 @@ impl Render for Root {
         self.sync_focus(window, cx);
         self.composer_focus
             .set(self.composer.read(cx).focus_handle(cx).is_focused(window));
+        if self.composer_focus.get() {
+            self.close_stale_edit_autocomplete_on_composer_focus(cx);
+        }
         self.sync_mouse_record_tap();
         self.pump_window(window);
         self.trace_start_frame(window, cx);
@@ -20439,7 +20502,7 @@ impl Render for Root {
                     && this.role_popout.is_none()
                     && this.profile.is_none()
                 {
-                    if this.schedule.edit.take().is_none() {
+                    if !this.clear_scheduled_edit() {
                         this.inbox = None;
                     }
                     cx.notify();

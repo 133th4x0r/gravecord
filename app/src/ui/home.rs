@@ -227,6 +227,8 @@ impl Root {
         self.channel_browser_open = false;
         let channel_changed = channel != self.channel;
         if channel_changed {
+            // `EditMessageStore` (module 580745) keeps an unfinished edit per channel; only its list closes.
+            self.clear_autocomplete_state();
             super::motion::arrival::clear();
             super::motion::reactions::clear();
             self.picker = None;

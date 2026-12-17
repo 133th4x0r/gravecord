@@ -1231,6 +1231,8 @@ impl Root {
             cx.notify();
             return;
         }
+        // Module 31498 `shouldShow`: opening the expression picker hides autocomplete.
+        self.clear_autocomplete_state();
         self.ensure_emoji_sheet();
         // Module 347209 asks when the pointer enters the emoji button; the picker opening is the moment this client
         // knows of for every target.
