@@ -2731,6 +2731,7 @@ impl Root {
         Some(
             div()
                 .id("profile-editor-widget-modal-backdrop")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(color("--background-scrim"))
@@ -2897,6 +2898,7 @@ impl Root {
         Some(
             div()
                 .id("profile-editor-game-picker-away")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(color("--background-scrim"))

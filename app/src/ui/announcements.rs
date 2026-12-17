@@ -738,6 +738,7 @@ impl Root {
             deferred(
                 div()
                     .id("private-access-overflow-layer")
+                    .occlude()
                     .absolute()
                     .inset_0()
                     .on_click(cx.listener(|this, _, _, cx| {

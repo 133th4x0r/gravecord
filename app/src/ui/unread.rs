@@ -345,6 +345,9 @@ impl Root {
                 .overflow_hidden()
                 .child(
                     div()
+                        // Floats over the message list: stop clicks reaching messages while keeping wheel scroll.
+                        .debug_selector(|| "new-messages-bar".to_owned())
+                        .block_mouse_except_scroll()
                         .relative()
                         .top(px(frame.top_px))
                         .w_full()
@@ -385,6 +388,7 @@ impl Root {
                         .child(
                             div()
                                 .id("mark-as-read")
+                                .debug_selector(|| "mark-as-read".to_owned())
                                 .h(px(26.))
                                 .px(px(8.))
                                 .py(px(4.))
@@ -650,6 +654,10 @@ pub(super) fn bar_text(count: usize, estimated: bool, time: &str, date: Option<S
     };
     text.replace('\n', " ")
 }
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "unread/window_tests.rs"]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

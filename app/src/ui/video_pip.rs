@@ -518,7 +518,9 @@ impl Root {
                 .justify_center()
                 .cursor_pointer()
                 .child(child)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
                     run(this, window, cx);
                     cx.notify();
                 })),
@@ -756,7 +758,9 @@ impl Root {
                 .flex_none()
                 .cursor_pointer()
                 .child(icon("more_dots", 24., "--white"))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     this.video_pip.switcher = !this.video_pip.switcher;
                     cx.notify();
                 }))
@@ -768,6 +772,7 @@ impl Root {
             .child(
                 div()
                     .id("video-pip-title")
+                    .debug_selector(|| "video-pip-title".to_owned())
                     .group("video-pip-title")
                     .flex()
                     .items_center()
@@ -776,7 +781,11 @@ impl Root {
                     .border_color(gpui::transparent_black())
                     .hover(|style| style.border_color(color("--white")))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.video_pip_jump(on_screen, cx)))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.video_pip_jump(on_screen, cx);
+                    }))
                     .child(div().flex_none().mr(px(2.)).child(icon(
                         "clips_arrow_small_left",
                         20.,
@@ -1001,6 +1010,8 @@ impl Root {
         // `resizeHandle*`: at the window's corner that faces the middle of the app's window.
         let handle = div()
             .id("video-pip-resize")
+            .debug_selector(|| "video-pip-resize".to_owned())
+            .occlude()
             .absolute()
             .size(px(HANDLE))
             .when(corner.top(), |this| this.bottom(px(-HANDLE_OUT)))
@@ -1187,6 +1198,10 @@ impl Root {
         }
     }
 }
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "video_pip/window_tests.rs"]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

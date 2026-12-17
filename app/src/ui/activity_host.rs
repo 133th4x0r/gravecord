@@ -1848,6 +1848,7 @@ impl Root {
         Some(
             div()
                 .id("frame-activity-backdrop")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(gpui::rgba(0x000000A6))
@@ -1859,6 +1860,7 @@ impl Root {
                 .child(
                     div()
                         .id("frame-activity-stage")
+                        .occlude()
                         .size_full()
                         .max_w(px(1160.))
                         .max_h(px(740.))

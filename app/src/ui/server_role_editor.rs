@@ -1491,9 +1491,10 @@ impl Root {
                                         "role_edit"
                                     },
                                 )
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.select_role(id, cx)),
-                                ),
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.select_role(id, cx);
+                                })),
                             )
                             // The row's "..." opens the same menu as the editor's: Duplicate Role, Delete.
                             .child(

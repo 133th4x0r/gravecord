@@ -4825,6 +4825,10 @@ impl Root {
     }
 }
 
+#[cfg(all(test, feature = "capture"))]
+#[path = "overlay/window_tests.rs"]
+mod click_window_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

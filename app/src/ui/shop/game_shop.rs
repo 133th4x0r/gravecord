@@ -1715,6 +1715,7 @@ impl Root {
         let app_id = modal.application_id.clone();
         let card = div()
             .id("coupon-complete-modal")
+            .occlude()
             .w(px(480.))
             .rounded(px(12.))
             .overflow_hidden()
@@ -1862,6 +1863,7 @@ impl Root {
             gpui::deferred(
                 div()
                     .id("coupon-complete-backdrop")
+                    .occlude()
                     // A web view under the backdrop steps aside while it shows (`web_frames.rs`).
                     .child(super::super::web_frames::layer_probe())
                     .absolute()

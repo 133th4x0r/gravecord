@@ -555,6 +555,7 @@ impl Root {
             deferred(
                 div()
                     .id("friends-popout-backdrop")
+                    .occlude()
                     .absolute()
                     .inset_0()
                     .on_mouse_down(

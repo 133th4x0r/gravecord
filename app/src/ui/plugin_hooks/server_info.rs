@@ -485,6 +485,7 @@ impl Root {
             gpui::deferred(
                 div()
                     .id("server-info-scrim")
+                    .occlude()
                     .absolute()
                     .inset_0()
                     .bg(gpui::rgba(0x000000b3))

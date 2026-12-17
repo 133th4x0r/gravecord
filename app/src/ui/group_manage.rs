@@ -721,6 +721,7 @@ impl Root {
         Some(
             div()
                 .id("group-coachmark")
+                .block_mouse_except_scroll()
                 .parity("group-coachmark")
                 .absolute()
                 .left(px(-236.))
