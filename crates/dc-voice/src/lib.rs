@@ -91,6 +91,8 @@ pub use signal::{
 #[cfg(test)]
 mod capture_lab;
 #[cfg(test)]
+mod deep_lab;
+#[cfg(test)]
 mod level_lab;
 #[cfg(test)]
 mod quiet_lab;
