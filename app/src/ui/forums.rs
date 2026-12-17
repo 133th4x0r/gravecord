@@ -6,12 +6,55 @@ use crate::net::Request;
 use crate::parity::Parity;
 use dc_state::{Channel, Id, Message, Thread};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, IntoElement, ScrollHandle, SharedString, Subscription,
-    Task, Window, div, img, prelude::*, px, svg,
+    AnyElement, Context, Entity, FontWeight, IntoElement, ListAlignment, ListItemInit, ListOffset,
+    ListState, Pixels, SharedString, Subscription, Task, Window, div, img, list, prelude::*, px,
+    svg,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+/// One virtualized row in a forum's post list (`forum_column`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ForumRow {
+    Header,
+    Card(Id),
+    GalleryRow(Vec<Id>),
+    OlderDivider,
+}
+
+impl ForumRow {
+    fn first_post(&self) -> Option<Id> {
+        match self {
+            Self::Card(id) => Some(*id),
+            Self::GalleryRow(ids) => ids.first().copied(),
+            Self::Header | Self::OlderDivider => None,
+        }
+    }
+
+    fn contains_post(&self, id: Id) -> bool {
+        match self {
+            Self::Card(post) => *post == id,
+            Self::GalleryRow(ids) => ids.contains(&id),
+            Self::Header | Self::OlderDivider => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ForumRowsKey {
+    data_revision: u64,
+    threads_len: usize,
+    generation: u64,
+    sort: u64,
+    gallery: bool,
+    columns: usize,
+    tags: BTreeSet<Id>,
+    match_all: bool,
+    archived_len: usize,
+    results_len: Option<usize>,
+}
 
 pub(super) struct Forum {
     field: Entity<Editor>,
@@ -35,7 +78,16 @@ pub(super) struct Forum {
     /// 45494); nothing is drawn for it. A 429 lets the next scroll retry once `retry_at` has passed.
     failed: bool,
     retry_at: Option<Instant>,
-    scroll: ScrollHandle,
+    list: ListState,
+    rows: Vec<ForumRow>,
+    row_heights: HashMap<ForumRow, Pixels>,
+    thread_index: HashMap<Id, usize>,
+    list_width: f32,
+    card_width: f32,
+    header_key: (bool, bool, bool, usize, Option<usize>, i32),
+    rows_key: Option<ForumRowsKey>,
+    synced_revision: Option<(u64, usize)>,
+    cards_built: Cell<usize>,
     new_post: Option<NewPost>,
     /// `ForumActivePostStore.getCanAckThreads` (module 207777): set when a channel is selected, cleared once the
     /// list acks the forum.
@@ -192,6 +244,91 @@ fn gallery_columns(width: f32) -> (usize, f32) {
 
 fn gallery_height(width: f32, media: bool) -> f32 {
     120. + ((width - 26.) * if media { 0.5625 } else { 2. / 3. }).ceil()
+}
+
+/// Builds the virtualized row sequence for a forum channel's list or gallery layout.
+fn build_forum_rows(
+    active: &[Id],
+    archived: &[Id],
+    results: Option<&[Id]>,
+    known: &HashMap<Id, usize>,
+    gallery: bool,
+    columns: usize,
+) -> Vec<ForumRow> {
+    let columns = columns.max(1);
+    let mut rows = Vec::with_capacity(1 + active.len() + archived.len());
+    rows.push(ForumRow::Header);
+    let mut push_group = |ids: &[Id], older: bool| {
+        let mut present = ids.iter().copied().filter(|id| known.contains_key(id)).peekable();
+        if present.peek().is_none() {
+            return;
+        }
+        if older {
+            rows.push(ForumRow::OlderDivider);
+        }
+        if gallery {
+            let mut chunk = Vec::with_capacity(columns);
+            for id in present {
+                chunk.push(id);
+                if chunk.len() == columns {
+                    rows.push(ForumRow::GalleryRow(std::mem::replace(
+                        &mut chunk,
+                        Vec::with_capacity(columns),
+                    )));
+                }
+            }
+            if !chunk.is_empty() {
+                rows.push(ForumRow::GalleryRow(chunk));
+            }
+        } else {
+            for id in present {
+                rows.push(ForumRow::Card(id));
+            }
+        }
+    };
+    if let Some(results) = results {
+        push_group(results, false);
+    } else {
+        push_group(active, false);
+        push_group(archived, true);
+    }
+    rows
+}
+
+/// Candidate anchor post IDs starting from `top_ix` downward, then upward, so deleting the top post still keeps
+/// the viewport anchored on the nearest surviving post.
+fn row_anchor_candidates(rows: &[ForumRow], top_ix: usize) -> Vec<Id> {
+    let mut out = Vec::new();
+    let start = top_ix.min(rows.len());
+    for row in &rows[start..] {
+        if let Some(id) = row.first_post() {
+            out.push(id);
+        }
+    }
+    for row in rows[..start].iter().rev() {
+        if let Some(id) = row.first_post() {
+            out.push(id);
+        }
+    }
+    out
+}
+
+fn find_row_for_anchor(rows: &[ForumRow], candidates: &[Id]) -> Option<usize> {
+    for &id in candidates {
+        if let Some(ix) = rows.iter().position(|row| row.contains_post(id)) {
+            return Some(ix);
+        }
+    }
+    None
+}
+
+fn estimate_forum_row_height(row: &ForumRow, card_width: f32, media: bool) -> Pixels {
+    match row {
+        ForumRow::Header => px(118.),
+        ForumRow::Card(_) => px(142.),
+        ForumRow::GalleryRow(_) => px(gallery_height(card_width, media) + 16.),
+        ForumRow::OlderDivider => px(40.),
+    }
 }
 
 /// The reaction a post card shows: the most reacted emoji of the first message, the first of equals (`lQ`, module
@@ -1054,6 +1191,16 @@ impl Root {
             let (override_gallery, override_sort) =
                 super::plugin_hooks::override_forum_defaults::forum_defaults()
                     .map_or((None, None), |(gallery, sort)| (Some(gallery), Some(sort)));
+            let list = ListState::new(0, ListAlignment::Top, px(400.));
+            let weak = cx.weak_entity();
+            list.set_scroll_handler(move |event, _, cx| {
+                if event.count > 1 && event.visible_range.end >= event.count.saturating_sub(2) {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.load_forum_page(id);
+                        cx.notify();
+                    });
+                }
+            });
             entry.insert(Forum {
                 field,
                 _events: events,
@@ -1075,12 +1222,33 @@ impl Root {
                 has_more: true,
                 failed: false,
                 retry_at: None,
-                scroll: ScrollHandle::new(),
+                list,
+                rows: Vec::new(),
+                row_heights: HashMap::new(),
+                thread_index: HashMap::new(),
+                list_width: 0.,
+                card_width: 320.,
+                header_key: (false, false, false, 0, None, 0),
+                rows_key: None,
+                synced_revision: None,
+                cards_built: Cell::new(0),
                 new_post: None,
                 can_ack: true,
                 ack_wanted: false,
             });
             self.load_forum_page(id);
+        }
+        let threads_len = self.current_guild().map_or(0, |g| g.threads.len());
+        let rev_key = (self.data_revision, threads_len);
+        if self
+            .forums
+            .get(&id)
+            .is_some_and(|view| view.synced_revision == Some(rev_key))
+        {
+            return;
+        }
+        if let Some(view) = self.forums.get_mut(&id) {
+            view.synced_revision = Some(rev_key);
         }
         let known: Vec<_> = self
             .current_guild()
@@ -1180,7 +1348,12 @@ impl Root {
             view.failed = false;
             view.retry_at = None;
             view.requested.clear();
-            view.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            view.rows_key = None;
+            view.synced_revision = None;
+            view.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
         }
         self.load_forum_page(channel);
     }
@@ -1239,6 +1412,7 @@ impl Root {
                     }
                     if let Some(view) = self.forums.get_mut(&id) {
                         view.new_post = None;
+                        view.rows_key = None;
                     }
                     if self.channel == Some(id) {
                         self.select(guild_id, Some(post));
@@ -1419,6 +1593,9 @@ impl Root {
                 .insert(message.author.id, message.author.clone());
             view.posts.insert(message.channel_id, message);
         }
+        if kind == "forum-page" {
+            view.rows_key = None;
+        }
         for (key, url) in images {
             self.request_image(key, url);
         }
@@ -1522,18 +1699,37 @@ impl Root {
                 .as_deref()
                 .is_some_and(|t| t.starts_with("video/"))
         });
-        let thumbnail = (!first_hidden)
+        let thumbnail = (!first_hidden && !thumbnail_obscured)
             .then(|| {
                 message
                     .and_then(|m| m.attachments.iter().find(|a| a.is_image()))
-                    .and_then(|a| self.images.get(&format!("forum-thumbnail:{}", a.id)))
-                    .cloned()
+                    .and_then(|a| {
+                        let key = format!("forum-thumbnail:{}", a.id);
+                        let img = self.images.get(&key).cloned();
+                        if img.is_none() {
+                            self.images.want(key, a.proxy_url.clone());
+                        }
+                        img
+                    })
             })
             .flatten();
         // The footer's reaction button (`.reaction_UNkajC.updateReactionButton`): the most reacted emoji of the first
         // message with its count, 28px high, read only here.
         let chip = message.and_then(top_reaction).map(|reaction| {
-            let picture = self.images.get(&reaction_image_key(reaction)).cloned();
+            let key = reaction_image_key(reaction);
+            let picture = self.images.get(&key).cloned();
+            if picture.is_none() {
+                let url = match reaction.emoji_id {
+                    Some(id) => Some(format!(
+                        "https://cdn.discordapp.com/emojis/{id}.webp?size=96"
+                    )),
+                    None => dc_tokens::emoji_file(&reaction.name)
+                        .map(|file| format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN)),
+                };
+                if let Some(url) = url {
+                    self.images.want(key, url);
+                }
+            }
             div()
                 .h(px(28.))
                 .flex_none()
@@ -1574,7 +1770,6 @@ impl Root {
             })
             .w_full()
             .flex_none()
-            .mb(px(16.))
             .px(px(10.))
             .py(px(12.))
             .border_1()
@@ -2073,8 +2268,14 @@ impl Root {
             .then(|| {
                 message
                     .and_then(|m| m.attachments.iter().find(|a| a.is_image()))
-                    .and_then(|a| self.images.get(&format!("forum-thumbnail:{}", a.id)))
-                    .cloned()
+                    .and_then(|a| {
+                        let key = format!("forum-thumbnail:{}", a.id);
+                        let img = self.images.get(&key).cloned();
+                        if img.is_none() {
+                            self.images.want(key, a.proxy_url.clone());
+                        }
+                        img
+                    })
             })
             .flatten();
         let height = gallery_height(width, channel.is_media());
@@ -3172,70 +3373,251 @@ impl Root {
             )
     }
 
-    /// The forum's list column. `split` is its width when a post is open beside it.
-    fn forum_column(
-        &mut self,
-        channel: Channel,
-        split: Option<f32>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let show_members = self.show_members && split.is_none();
-        let list_width = split.unwrap_or(
-            self.page_width_for(self.viewport.0)
-                - if self.show_members {
-                    1. + self.member_list_width()
-                } else {
-                    0.
-                },
-        );
-        self.ensure_forum(&channel, cx);
+    /// Synchronizes `view.rows`, `view.thread_index`, and `view.list` for `channel` at `list_width`, preserving the
+    /// scroll position across post arrivals, bumps, deletions, page appends, and split-view width changes.
+    fn sync_forum_rows(&mut self, channel: &Channel, list_width: f32) {
         let id = channel.id;
-        self.ack_shown_forum(id);
-        let view = &self.forums[&id];
-        let gallery = view.gallery;
-        let (_, card_width) = gallery_columns(list_width - 48.);
-        let active = active_threads(
-            self.current_guild().map_or(&[], |g| &g.threads),
-            id,
-            view.sort,
-            &view.tags,
-            view.match_all,
-        );
-        let groups = if let Some(results) = &view.results {
-            vec![(false, results.clone())]
-        } else {
-            vec![(false, active), (true, view.archived.clone())]
+        let media = channel.is_media();
+        let (columns, card_width) = gallery_columns(list_width - 48.);
+        let threads = self.current_guild().map_or(&[][..], |g| &g.threads);
+        let (rows_key, header_key, width_changed, skip_rows) = {
+            let view = &self.forums[&id];
+            let width_changed = (view.list_width - list_width).abs() >= 0.5;
+            let header_key = (
+                view.new_post.is_some(),
+                view.guidelines,
+                view.loading,
+                view.query.len(),
+                view.results.as_ref().map(Vec::len),
+                list_width.round() as i32,
+            );
+            let rows_key = ForumRowsKey {
+                data_revision: self.data_revision,
+                threads_len: threads.len(),
+                generation: view.generation,
+                sort: view.sort,
+                gallery: view.gallery,
+                columns,
+                tags: view.tags.clone(),
+                match_all: view.match_all,
+                archived_len: view.archived.len(),
+                results_len: view.results.as_ref().map(Vec::len),
+            };
+            let skip_rows = !width_changed && view.rows_key.as_ref() == Some(&rows_key);
+            (rows_key, header_key, width_changed, skip_rows)
         };
-        let mut cards = Vec::new();
-        for (older, ids) in groups {
-            if older && !ids.is_empty() {
-                cards.push(
-                    div()
-                        .w_full()
-                        .pt(px(16.))
-                        .pb(px(8.))
-                        .text_size(px(14.))
-                        // `archivedDivider_BkGrJJ` is 16px tall inside the 40px `archivedDividerRow_BkGrJJ`.
-                        .line_height(px(16.))
-                        .text_color(color("--text-muted"))
-                        .child("Older Posts")
-                        .into_any_element(),
-                );
+        if skip_rows {
+            let view = self.forums.get_mut(&id).unwrap();
+            let header_changed = view.header_key != header_key || view.new_post.is_some();
+            view.header_key = header_key;
+            if header_changed && !view.rows.is_empty() {
+                view.list.remeasure_items(0..1);
             }
-            for post in ids {
-                if let Some(thread) = self
-                    .current_guild()
-                    .and_then(|g| g.threads.iter().find(|t| t.id == post))
-                {
-                    cards.push(if gallery {
-                        self.forum_gallery_card(&channel, thread, card_width, cx)
-                    } else {
-                        self.forum_card(&channel, thread, cx)
-                    });
+            return;
+        }
+        let (active, new_rows, thread_index) = {
+            let view = &self.forums[&id];
+            let active = active_threads(threads, id, view.sort, &view.tags, view.match_all);
+            let mut thread_index = HashMap::with_capacity(threads.len());
+            for (ix, thread) in threads.iter().enumerate() {
+                if thread.parent_id == id {
+                    thread_index.insert(thread.id, ix);
+                }
+            }
+            let new_rows = build_forum_rows(
+                &active,
+                &view.archived,
+                view.results.as_deref(),
+                &thread_index,
+                view.gallery,
+                columns,
+            );
+            (active, new_rows, thread_index)
+        };
+        let _ = active;
+        let view = self.forums.get_mut(&id).unwrap();
+        let header_changed = view.header_key != header_key || view.new_post.is_some();
+        view.list_width = list_width;
+        view.card_width = card_width;
+        view.header_key = header_key;
+        view.rows_key = Some(rows_key);
+        view.thread_index = thread_index;
+
+        if !width_changed && new_rows == view.rows {
+            if header_changed && !view.rows.is_empty() {
+                view.list.remeasure_items(0..1);
+            }
+            return;
+        }
+
+        // Pure tail append (e.g. archived page loaded): splice without disturbing measured heights or scroll offset.
+        if !width_changed
+            && !view.rows.is_empty()
+            && new_rows.len() > view.rows.len()
+            && new_rows[..view.rows.len()] == view.rows[..]
+        {
+            let old_len = view.rows.len();
+            let added = new_rows.len() - old_len;
+            view.rows = new_rows;
+            view.list.splice(old_len..old_len, added);
+            if header_changed {
+                view.list.remeasure_items(0..1);
+            }
+            return;
+        }
+
+        // Capture scroll anchor before modifying `view.list` so bumps, inserts, deletions, or split toggles don't
+        // move the post the user is reading.
+        let top = view.list.logical_scroll_top();
+        let header_offset = (top.item_ix == 0 && top.offset_in_item > px(0.)).then_some(top.offset_in_item);
+        let anchor = if top.item_ix == 0 {
+            None
+        } else {
+            let candidates = row_anchor_candidates(&view.rows, top.item_ix);
+            (!candidates.is_empty()).then_some((candidates, top.offset_in_item))
+        };
+
+        if width_changed {
+            view.row_heights.clear();
+        } else {
+            if view.row_heights.len() > 2048 {
+                view.row_heights.clear();
+            }
+            for (ix, row) in view.rows.iter().enumerate() {
+                if let Some(size) = view.list.measured_size(ix) {
+                    view.row_heights.insert(row.clone(), size.height);
                 }
             }
         }
+
+        let items: Vec<ListItemInit> = new_rows
+            .iter()
+            .map(|row| {
+                let height = view
+                    .row_heights
+                    .get(row)
+                    .copied()
+                    .unwrap_or_else(|| estimate_forum_row_height(row, card_width, media));
+                ListItemInit::Estimated(height)
+            })
+            .collect();
+        view.rows = new_rows;
+        view.list.reset_with_items(items);
+
+        if let Some(offset) = header_offset {
+            view.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: offset,
+            });
+        } else if let Some((candidates, offset)) = anchor
+            && let Some(new_ix) = find_row_for_anchor(&view.rows, &candidates)
+        {
+            view.list.scroll_to(ListOffset {
+                item_ix: new_ix,
+                offset_in_item: offset,
+            });
+        }
+    }
+
+    /// Looks up `post` in the current guild's threads in O(1) using the cached index, falling back to a scan if the
+    /// thread vec was mutated between syncs.
+    fn forum_thread_by_id(&self, forum: Id, post: Id) -> Option<&Thread> {
+        let threads = &self.current_guild()?.threads;
+        if let Some(&ix) = self.forums.get(&forum)?.thread_index.get(&post)
+            && let Some(thread) = threads.get(ix)
+            && thread.id == post
+        {
+            return Some(thread);
+        }
+        threads.iter().find(|t| t.id == post)
+    }
+
+    /// Renders one virtualized row of the forum post list (`ForumRow`).
+    fn forum_list_row(
+        &mut self,
+        forum: Id,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = self
+            .forums
+            .get(&forum)
+            .and_then(|view| view.rows.get(index))
+            .cloned()
+        else {
+            return div().into_any_element();
+        };
+        let Some(channel) = self.forum_channel(forum).cloned() else {
+            return div().into_any_element();
+        };
+        let element = match row {
+            ForumRow::Header => self.forum_header_row(&channel, window, cx),
+            ForumRow::OlderDivider => {
+                let gallery = self.forums.get(&forum).is_some_and(|v| v.gallery);
+                div()
+                    .w_full()
+                    .pt(px(16.))
+                    .pb(px(if gallery { 24. } else { 8. }))
+                    .text_size(px(14.))
+                    // `archivedDivider_BkGrJJ` is 16px tall inside the 40px `archivedDividerRow_BkGrJJ`.
+                    .line_height(px(16.))
+                    .text_color(color("--text-muted"))
+                    .child("Older Posts")
+                    .into_any_element()
+            }
+            ForumRow::Card(post) => {
+                if let Some(view) = self.forums.get(&forum) {
+                    view.cards_built.set(view.cards_built.get() + 1);
+                }
+                let card = self
+                    .forum_thread_by_id(forum, post)
+                    .map(|thread| self.forum_card(&channel, thread, cx));
+                div()
+                    .w_full()
+                    // Padding, not margin: gpui lists measure an item without its outer margins.
+                    .pb(px(16.))
+                    .children(card)
+                    .into_any_element()
+            }
+            ForumRow::GalleryRow(posts) => {
+                let card_width = self
+                    .forums
+                    .get(&forum)
+                    .map_or(320., |view| view.card_width);
+                if let Some(view) = self.forums.get(&forum) {
+                    view.cards_built.set(view.cards_built.get() + posts.len());
+                }
+                let cards: Vec<AnyElement> = posts
+                    .into_iter()
+                    .filter_map(|post| {
+                        let thread = self.forum_thread_by_id(forum, post)?;
+                        Some(self.forum_gallery_card(&channel, thread, card_width, cx))
+                    })
+                    .collect();
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(16.))
+                    .pb(px(16.))
+                    .children(cards)
+                    .into_any_element()
+            }
+        };
+        self.flush_image_demands(cx);
+        element
+    }
+
+    /// Row 0 of the forum list: search row, new post form, search status bar, Post Guidelines, and Sort & View / tags.
+    fn forum_header_row(
+        &self,
+        channel: &Channel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = channel.id;
+        let view = &self.forums[&id];
+        let list_width = view.list_width;
         let field = view.field.clone();
         let query = view.query.clone();
         let search_status = if view.loading {
@@ -3253,9 +3635,9 @@ impl Root {
         let composing = view.new_post.is_some();
         // `canCreatePost`: `canChatInGuild` (false while membership screening is pending) and the permission.
         let can_post = !self.screening_pending()
-            && self.can_in_channel(&channel, dc_state::permissions::SEND_MESSAGES);
+            && self.can_in_channel(channel, dc_state::permissions::SEND_MESSAGES);
         let can_manage_channel =
-            self.can_in_channel(&channel, dc_state::permissions::MANAGE_CHANNELS);
+            self.can_in_channel(channel, dc_state::permissions::MANAGE_CHANNELS);
         let guidelines = view.guidelines;
         let tags = view.tags.clone();
         // The tag list (`.tagList_BkGrJJ`) is what is left of the row after the sort button, the divider (16px
@@ -3273,30 +3655,10 @@ impl Root {
             .collect();
         let (_, tags_end) = first_tag_row(&tag_widths, tag_limit);
         let chip_pixels = snapped_chip_widths(tag_left, &tag_widths, tag_limit);
-        let scroll = view.scroll.clone();
-        let list = div()
-            .id("forum-scroll")
-            .parity("forum-list")
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .pl(px(16.))
-            .pr(px(32.))
-            .pt(px(20.))
-            .when(gallery, |row| row.px(px(24.)).pt(px(24.)))
-            .pb(px(24.))
-            .on_scroll(cx.listener(move |this, _, _, cx| {
-                if this
-                    .forums
-                    .get(&id)
-                    .is_some_and(|v| -v.scroll.offset().y >= v.scroll.max_offset().y - px(150.))
-                {
-                    this.load_forum_page(id);
-                    cx.notify();
-                }
-            }))
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
             .child(
                 div()
                     .parity_with_border("forum-search", 1.)
@@ -3355,7 +3717,7 @@ impl Root {
                             })),
                     ),
             )
-            .children(self.forum_form(&channel, cx))
+            .children(self.forum_form(channel, cx))
             .when(!query.is_empty() && !composing, |list| {
                 list.child(
                     div()
@@ -3443,41 +3805,53 @@ impl Root {
                                             .gap(px(8.))
                                             .when(can_manage_channel, |row| {
                                                 row.child({
-                                                let guild_id = self.guild.unwrap_or(1);
-                                                div()
-                                                    .id("forum-post-perms-trigger")
-                                                    .cursor_pointer()
-                                                    .px(px(10.))
-                                                    .h(px(24.))
-                                                    .rounded(px(6.))
-                                                    .bg(color("--control-secondary-background-default"))
-                                                    .flex()
-                                                    .items_center()
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight(500.))
-                                                    .text_color(color("--text-strong"))
-                                                    .child(dc_intl::t("TFGnmk"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_forum_post_perms(guild_id, id, cx);
-                                                    }))
-                                            })
-                                            .child(
-                                                div()
-                                                    .id("forum-default-reaction-trigger")
-                                                    .cursor_pointer()
-                                                    .px(px(10.))
-                                                    .h(px(24.))
-                                                    .rounded(px(6.))
-                                                    .bg(color("--control-secondary-background-default"))
-                                                    .flex()
-                                                    .items_center()
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight(500.))
-                                                    .text_color(color("--text-strong"))
-                                                    .child(dc_intl::t("XlDE3k"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_forum_default_reaction(id, cx);
-                                                    })),
+                                                    let guild_id = self.guild.unwrap_or(1);
+                                                    div()
+                                                        .id("forum-post-perms-trigger")
+                                                        .cursor_pointer()
+                                                        .px(px(10.))
+                                                        .h(px(24.))
+                                                        .rounded(px(6.))
+                                                        .bg(color(
+                                                            "--control-secondary-background-default",
+                                                        ))
+                                                        .flex()
+                                                        .items_center()
+                                                        .text_size(px(12.))
+                                                        .font_weight(FontWeight(500.))
+                                                        .text_color(color("--text-strong"))
+                                                        .child(dc_intl::t("TFGnmk"))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.open_forum_post_perms(
+                                                                    guild_id, id, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id("forum-default-reaction-trigger")
+                                                        .cursor_pointer()
+                                                        .px(px(10.))
+                                                        .h(px(24.))
+                                                        .rounded(px(6.))
+                                                        .bg(color(
+                                                            "--control-secondary-background-default",
+                                                        ))
+                                                        .flex()
+                                                        .items_center()
+                                                        .text_size(px(12.))
+                                                        .font_weight(FontWeight(500.))
+                                                        .text_color(color("--text-strong"))
+                                                        .child(dc_intl::t("XlDE3k"))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.open_forum_default_reaction(
+                                                                    id, cx,
+                                                                );
+                                                            },
+                                                        )),
                                                 )
                                             })
                                             .child(
@@ -3489,12 +3863,16 @@ impl Root {
                                                         16.,
                                                         "--interactive-text-default",
                                                     ))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(v) = this.forums.get_mut(&id) {
-                                                            v.guidelines = false;
-                                                        }
-                                                        cx.notify();
-                                                    })),
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if let Some(v) =
+                                                                this.forums.get_mut(&id)
+                                                            {
+                                                                v.guidelines = false;
+                                                            }
+                                                            cx.notify();
+                                                        },
+                                                    )),
                                             ),
                                     ),
                             )
@@ -3506,7 +3884,11 @@ impl Root {
                                     .bg(color("--background-mod-subtle"))
                                     .overflow_hidden()
                                     .child(div().max_h(px(220.)).overflow_hidden().child(
-                                        self.markup_lines(&topic, super::hsla("--text-default"), cx),
+                                        self.markup_lines(
+                                            &topic,
+                                            super::hsla("--text-default"),
+                                            cx,
+                                        ),
                                     )),
                             ),
                     )
@@ -3634,13 +4016,24 @@ impl Root {
                                             .text_size(px(14.))
                                             .line_height(px(30.))
                                             .font_weight(FontWeight(600.))
-                                            .children(tag.emoji_name.clone().filter(|e| !e.is_empty()))
+                                            .children(
+                                                tag.emoji_name.clone().filter(|e| !e.is_empty()),
+                                            )
                                             .child(tag.name.clone())
                                             .on_mouse_up(
                                                 gpui::MouseButton::Right,
-                                                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-                                                    let _ = this.open_forum_tag_menu(tag_id, event.position, cx);
-                                                }),
+                                                cx.listener(
+                                                    move |this,
+                                                          event: &gpui::MouseUpEvent,
+                                                          _,
+                                                          cx| {
+                                                        let _ = this.open_forum_tag_menu(
+                                                            tag_id,
+                                                            event.position,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ),
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(v) = this.forums.get_mut(&id)
@@ -3696,11 +4089,57 @@ impl Root {
                         )
                     }),
             )
-            .child(
-                div()
-                    .when(gallery, |row| row.flex().flex_wrap().gap(px(16.)))
-                    .children(cards),
-            );
+            .into_any_element()
+    }
+
+    /// The forum's list column. `split` is its width when a post is open beside it.
+    fn forum_column(
+        &mut self,
+        channel: Channel,
+        split: Option<f32>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let show_members = self.show_members && split.is_none();
+        let list_width = split.unwrap_or(
+            self.page_width_for(self.viewport.0)
+                - if self.show_members {
+                    1. + self.member_list_width()
+                } else {
+                    0.
+                },
+        );
+        self.ensure_forum(&channel, cx);
+        let id = channel.id;
+        self.ack_shown_forum(id);
+        self.sync_forum_rows(&channel, list_width);
+        let (gallery, list_state, near_end) = {
+            let view = &self.forums[&id];
+            view.cards_built.set(0);
+            let threshold = if view.gallery {
+                gallery_height(view.card_width, channel.is_media()).max(200.)
+            } else {
+                200.
+            };
+            let max = f32::from(view.list.max_offset_for_scrollbar().y);
+            let scrolled = -f32::from(view.list.scroll_px_offset_for_scrollbar().y);
+            let near_end = (max > 0. && scrolled >= max - threshold)
+                || (view.rows.len() > 1 && view.list.is_scrolled_to_end() == Some(true));
+            (view.gallery, view.list.clone(), near_end)
+        };
+        if near_end {
+            self.load_forum_page(id);
+        }
+        let rows = list(
+            list_state.clone(),
+            cx.processor(move |this, index, window, cx| this.forum_list_row(id, index, window, cx)),
+        )
+        .size_full()
+        .pl(px(16.))
+        .pr(px(32.))
+        .pt(px(20.))
+        .when(gallery, |row| row.px(px(24.)).pt(px(24.)))
+        .pb(px(24.));
         let content = div()
             .flex()
             .flex_col()
@@ -3724,13 +4163,21 @@ impl Root {
                     // (`pt-forum-bugs-current`: x 1003..1010, y 86..215).
                     .child(
                         div()
+                            .id("forum-scroll")
+                            .parity("forum-list")
                             .relative()
                             .flex()
                             .flex_1()
                             .min_w(px(0.))
                             .h_full()
-                            .child(list)
-                            .child(super::settings::auto_scrollbar(scroll.clone())),
+                            .child(rows)
+                            .child(super::scrollbar::list_vertical(
+                                list_state,
+                                super::scrollbar::AUTO,
+                                false,
+                                None,
+                                None,
+                            )),
                     )
                     .when_some(
                         super::motion::side_panel::step(
@@ -4794,6 +5241,297 @@ mod tests {
                     cx.debug_bounds("forum-post-sticky-strip").is_none(),
                     "reaction strip must not appear on moderator report channels"
                 );
+            });
+        }
+
+        struct ForumListHost {
+            root: Entity<Root>,
+            channel: Channel,
+            split: Option<f32>,
+        }
+
+        impl Render for ForumListHost {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                crate::ui::motion::begin_frame(true);
+                let channel = self.channel.clone();
+                let split = self.split;
+                let column = self
+                    .root
+                    .update(cx, |root, cx| root.forum_column(channel, split, window, cx));
+                div().w(px(900.)).h(px(600.)).flex().child(column)
+            }
+        }
+
+        fn seed_many_forum_posts(root: &mut Root, count: usize) -> (Channel, Vec<Id>) {
+            let mut forum = make_channel(
+                FORUM_ID,
+                dc_state::ChannelKind::Other(15),
+                "bugs",
+                Some("\u{1f44d}"),
+            );
+            forum.available_tags = vec![
+                dc_state::ForumTag {
+                    id: 701,
+                    name: "Bug".to_owned(),
+                    moderated: false,
+                    emoji_name: None,
+                    emoji_id: None,
+                },
+                dc_state::ForumTag {
+                    id: 702,
+                    name: "Perf".to_owned(),
+                    moderated: false,
+                    emoji_name: None,
+                    emoji_id: None,
+                },
+            ];
+            let mut threads = Vec::with_capacity(count);
+            let mut ids = Vec::with_capacity(count);
+            for i in 0..count {
+                let tid = 10_000 + (count - i) as u64;
+                ids.push(tid);
+                threads.push(Thread {
+                    id: tid,
+                    parent_id: FORUM_ID,
+                    name: format!("Post #{i}: variable height title for virtualization test"),
+                    last_message_id: Some(100_000 + (count - i) as u64 * 10),
+                    message_count: (i % 20 + 1) as u64,
+                    applied_tags: vec![if i % 2 == 0 { 701 } else { 702 }],
+                    ..Thread::default()
+                });
+            }
+            let guild = Guild {
+                id: GUILD_ID,
+                name: "Test".to_owned(),
+                owner_id: Some(1),
+                channels: vec![forum.clone()],
+                threads,
+                ..Guild::default()
+            };
+            root.stores.current_user = Some(dc_state::User {
+                id: 1,
+                username: "me".to_owned(),
+                global_name: Some("Me".to_owned()),
+                ..dc_state::User::default()
+            });
+            root.stores.guilds = vec![guild];
+            root.guild = Some(GUILD_ID);
+            root.channel = Some(FORUM_ID);
+            root.viewport = (1280., 600.);
+            (forum, ids)
+        }
+
+        #[test]
+        fn forum_column_builds_bounded_cards_for_300_posts() {
+            window_test(|app| {
+                let (requests, _queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                let (forum, ids) = root.update(app, |root, _| seed_many_forum_posts(root, 300));
+                let shown = root.clone();
+                let (_host, cx) = app.add_window_view(|_, cx| {
+                    cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                    ForumListHost {
+                        root: shown,
+                        channel: forum.clone(),
+                        split: None,
+                    }
+                });
+                cx.run_until_parked();
+                // Populate previews with markdown, reactions, and image attachments.
+                root.update(cx, |root, cx| {
+                    if let Some(view) = root.forums.get_mut(&FORUM_ID) {
+                        for &tid in &ids {
+                            let msg = Message::from_value(&json!({
+                                "id": tid.to_string(),
+                                "channel_id": tid.to_string(),
+                                "type": 0,
+                                "content": "Preview with **bold**, *italic*, and thumbnail.",
+                                "timestamp": "2026-12-16T12:00:00+00:00",
+                                "author": { "id": "42", "username": "alice" },
+                                "attachments": [{
+                                    "id": (tid + 500_000).to_string(),
+                                    "filename": "pic.png",
+                                    "content_type": "image/png",
+                                    "size": 100,
+                                    "url": "https://media.discordapp.net/attachments/1/2/pic.png",
+                                    "proxy_url": "https://media.discordapp.net/attachments/1/2/pic.png"
+                                }],
+                                "embeds": [],
+                                "reactions": [{"count": 4, "me": false, "emoji": {"id": null, "name": "\u{1f44d}"}}],
+                            }))
+                            .unwrap();
+                            view.posts.insert(tid, msg);
+                        }
+                    }
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let list_built = root.read_with(cx, |r, _| r.forums[&FORUM_ID].cards_built.get());
+                assert!(
+                    list_built > 0 && list_built <= 25,
+                    "list view with 300 posts must only build visible + overdraw cards, built {list_built}"
+                );
+
+                // Gallery view with 300 posts must also build only a bounded number of cards.
+                root.update(cx, |root, cx| {
+                    root.forums.get_mut(&FORUM_ID).unwrap().gallery = true;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let gallery_built =
+                    root.read_with(cx, |r, _| r.forums[&FORUM_ID].cards_built.get());
+                assert!(
+                    gallery_built > 0 && gallery_built <= 24,
+                    "gallery view with 300 posts must only build visible + overdraw cards, built {gallery_built}"
+                );
+            });
+        }
+
+        #[test]
+        fn scrolling_forum_to_end_loads_next_page_and_reaches_last_post() {
+            window_test(|app| {
+                let (requests, mut queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                let (forum, ids) = root.update(app, |root, _| seed_many_forum_posts(root, 60));
+                let shown = root.clone();
+                let (_host, cx) = app.add_window_view(|_, cx| {
+                    cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                    ForumListHost {
+                        root: shown,
+                        channel: forum.clone(),
+                        split: None,
+                    }
+                });
+                cx.run_until_parked();
+                // Drain the initial ensure_forum page fetch and mark ready for next page.
+                while queue.try_recv().is_some() {}
+                root.update(cx, |root, _| {
+                    let view = root.forums.get_mut(&FORUM_ID).unwrap();
+                    view.loading = false;
+                    view.has_more = true;
+                });
+
+                // Scroll to the very end of the 60-post list.
+                root.update(cx, |root, cx| {
+                    let view = &root.forums[&FORUM_ID];
+                    let last_ix = view.rows.len() - 1;
+                    view.list.scroll_to(ListOffset {
+                        item_ix: last_ix,
+                        offset_in_item: px(0.),
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                // Verify the last post is reachable and laid out inside the viewport.
+                let (last_bounds, viewport, loading) = root.read_with(cx, |r, _| {
+                    let view = &r.forums[&FORUM_ID];
+                    let last_ix = view.rows.len() - 1;
+                    assert_eq!(view.rows[last_ix], ForumRow::Card(*ids.last().unwrap()));
+                    (
+                        view.list.bounds_for_item(last_ix),
+                        view.list.viewport_bounds(),
+                        view.loading,
+                    )
+                });
+                let last_bounds = last_bounds.expect("last forum post should be laid out in view");
+                assert!(
+                    last_bounds.top() >= viewport.top() - px(1.)
+                        && last_bounds.bottom() <= viewport.bottom() + px(1.),
+                    "last post ({last_bounds:?}) must be reachable inside viewport ({viewport:?})"
+                );
+                assert!(loading, "scrolling to the end must trigger load_forum_page");
+                let mut saw_page_request = false;
+                while let Some(req) = queue.try_recv() {
+                    if let Request::Rest { route, .. } = req
+                        && route.contains("/threads/search?")
+                    {
+                        saw_page_request = true;
+                    }
+                }
+                assert!(
+                    saw_page_request,
+                    "load_forum_page must issue a threads/search request"
+                );
+            });
+        }
+
+        #[test]
+        fn bumping_a_post_while_scrolled_keeps_the_viewport_on_the_same_post() {
+            window_test(|app| {
+                let (requests, _queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                let (forum, ids) = root.update(app, |root, _| seed_many_forum_posts(root, 100));
+                let shown = root.clone();
+                let (_host, cx) = app.add_window_view(|_, cx| {
+                    cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                    ForumListHost {
+                        root: shown,
+                        channel: forum.clone(),
+                        split: None,
+                    }
+                });
+                cx.run_until_parked();
+
+                // Scroll down to post #40 (row index 41 because row 0 is Header).
+                let anchor_post = ids[40];
+                let bumped_post = ids[90];
+                root.update(cx, |root, cx| {
+                    let view = &root.forums[&FORUM_ID];
+                    assert_eq!(view.rows[41], ForumRow::Card(anchor_post));
+                    view.list.scroll_to(ListOffset {
+                        item_ix: 41,
+                        offset_in_item: px(12.),
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+
+                // Bump post #90 to the top (above post #40).
+                root.update(cx, |root, cx| {
+                    let thread = root.stores.guilds[0]
+                        .threads
+                        .iter_mut()
+                        .find(|t| t.id == bumped_post)
+                        .unwrap();
+                    thread.last_message_id = Some(999_999);
+                    root.data_revision += 1;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+
+                // Anchor post shifted from row 41 -> 42; viewport must follow it so the view doesn't jump.
+                let (top, row_at_top) = root.read_with(cx, |r, _| {
+                    let view = &r.forums[&FORUM_ID];
+                    let top = view.list.logical_scroll_top();
+                    (top, view.rows.get(top.item_ix).cloned())
+                });
+                assert_eq!(row_at_top, Some(ForumRow::Card(anchor_post)));
+                assert_eq!(top.item_ix, 42);
+                assert_eq!(top.offset_in_item, px(12.));
+
+                // Deleting the anchored post while scrolled keeps the viewport on the next surviving post.
+                let next_post = ids[41];
+                root.update(cx, |root, cx| {
+                    root.stores.guilds[0]
+                        .threads
+                        .retain(|t| t.id != anchor_post);
+                    root.data_revision += 1;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let row_after_delete = root.read_with(cx, |r, _| {
+                    let view = &r.forums[&FORUM_ID];
+                    let top = view.list.logical_scroll_top();
+                    view.rows.get(top.item_ix).cloned()
+                });
+                assert_eq!(row_after_delete, Some(ForumRow::Card(next_post)));
             });
         }
     }
