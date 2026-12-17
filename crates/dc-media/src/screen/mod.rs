@@ -18,6 +18,8 @@ mod soundshare;
 mod sources;
 
 #[cfg(windows)]
+mod black_frame;
+#[cfg(windows)]
 mod capture;
 #[cfg(target_os = "linux")]
 #[path = "capture_linux.rs"]
