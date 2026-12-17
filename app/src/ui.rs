@@ -19608,6 +19608,7 @@ impl Render for Root {
         let window_visible = memory_release::window_effectively_visible(window);
         motion::set_window_active(window.is_window_active());
         motion::set_window_visible(window_visible);
+        self.sync_gravecord_memory_timer(window_visible, cx);
         dc_http::set_focused(window.is_window_active());
         self.video_note_window(window, cx);
         // Not in the pinned client: VoiceStats follows its own switch (`plugin_hooks/voice_stats.rs`).
@@ -22438,6 +22439,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 // held updates so the focus-restore frame never runs throttled on efficiency cores.
                 let was_occluded = memory_release::on_window_focused(window);
                 this.update_power_mode(cx);
+                this.sync_gravecord_memory_timer(motion::window_visible(), cx);
                 this.flush_held_updates(cx);
                 if was_occluded {
                     cx.notify();
@@ -22455,6 +22457,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                         let became_unoccluded =
                             memory_release::on_window_unfocused(this.weak.clone(), window, cx);
                         this.update_power_mode(cx);
+                        this.sync_gravecord_memory_timer(motion::window_visible(), cx);
                         if became_unoccluded {
                             cx.notify();
                         }

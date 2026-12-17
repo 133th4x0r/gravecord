@@ -220,7 +220,7 @@ gravecord ships native ports of popular [Vencord](https://github.com/Vendicated/
   patch. They update with the app.
 - **Defaults:** every plugin is off until you turn it on in Settings > Gravecord > Plugins. The one exception is
   MessageClickActions, which provides double-click to edit.
-- **Turning them all off:** the master switch on the Gravecord page turns every plugin off at once.
+- **Turning them all off:** the master switch at the top of the Plugins page turns every plugin off at once.
 - **Plugins off means official:** `cargo xtask plugins-off` checks a set of scenarios with the plugins off against
   the app without plugin code, and fails on one differing pixel.
 - **Settings:** plugin ids and setting names are the originals', so an Equicord or Vencord backup imports as it is
@@ -650,11 +650,9 @@ is for Windows. [Linux](#linux) support is experimental.
 The settings window has the official pages, with choices that take effect. A separate **Gravecord** group sits before
 Developer and Log Out:
 
-- **Gravecord:** a master switch for all built-in plugins.
-- **Plugins:** search and a card per plugin. Settings unfold inside the card.
-- **Backup & Restore:** import and export plugin settings (see below).
-- **Updates:** version, last check, download progress, Restart to Update, and the update channel (Stable or Nightly).
-- **Report a Bug:** where the log files are, with Open Folder and Copy Path, and where to report.
+- **Gravecord:** version, updates and release notes, update channel (Stable or Nightly), live memory use, **Report a bug** (where the log files are, with Open Folder and Copy Path, and where to report), and the Gravecord server invite.
+- **Plugins:** master switch, search and a card per plugin (settings unfold inside the card), and **Backup & Restore** (import and export plugin settings, see below).
+- **Themes:** local themes, theme store, online themes, and Quick CSS.
 
 ### Backup & Restore
 
@@ -720,7 +718,7 @@ You can also [build from source](docs/installer.md#linux) with `packaging/arch/P
 
   It carries its own libraries, so it needs only a graphics driver with Vulkan (or OpenGL). Without FUSE it starts
   through user namespaces or by extracting itself. It updates itself like the Windows installer does: Settings >
-  Updates checks the release, and the title bar's **Update Ready!** button swaps the file in place, downloading only
+  Gravecord checks the release, and the title bar's **Update Ready!** button swaps the file in place, downloading only
   the parts that changed. AppImage managers such as Gear Lever can update it through its `.zsync` file as well.
 - **Arch package** (`gravecord-<version>-1-x86_64.pkg.tar.zst`): `sudo pacman -U gravecord-*.pkg.tar.zst`. Pacman
   updates it, not the app.
@@ -737,7 +735,7 @@ On Windows the updater runs for installs with `install.manifest` in the installa
 development builds never replace themselves. See [Linux](#linux) for updates on each Linux package format.
 
 - **When it checks:** once when the app starts, then every hour. It also checks when you use the tray's update check
-  or Check for Updates on Settings > Gravecord > Updates.
+  or Check for Updates on Settings > Gravecord.
 - **Where it looks:** GitHub's REST API, without signing in.
   - Stable channel: `https://api.github.com/repos/LoreanXavier/gravecord/releases/latest`. Pre-releases are ignored.
   - Nightly channel: the rolling `nightly` pre-release (`/releases/tags/nightly`), whose name carries the version.
@@ -755,10 +753,10 @@ development builds never replace themselves. See [Linux](#linux) for updates on 
   5. A file that fails any check is deleted and never run.
 - **Installing:**
   - When the update is ready, the title bar shows **Update Ready!**.
-  - Clicking it (or Restart to Update on the Updates page) runs the verified setup silently and quits. If you are in a
+  - Clicking it (or Restart to Update on Settings > Gravecord) runs the verified setup silently and quits. If you are in a
     voice call, it asks first.
   - The setup swaps the files with rollback on failure and starts the new version.
-- **Failures:** a failed check shows nothing in the title bar, as in the official client. The Updates page shows the
+- **Failures:** a failed check shows nothing in the title bar, as in the official client. Settings > Gravecord shows the
   error. If there is no release, the check reports "no update".
 
 A build made by someone else with `cargo xtask package` is signed with their own key (see below). It will refuse the
