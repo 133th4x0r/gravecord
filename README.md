@@ -926,6 +926,9 @@ gravecord is free software under the GNU General Public License, version 3 or (a
 [LICENSE](LICENSE). Anyone may use, change and share it; a changed version that is shared must stay open under the
 same terms.
 
+If you share a fork, keep the credit, say that it's based on gravecord and give it its own name and icon.
+[NOTICE](NOTICE) has the exact terms, added under section 7 of the GPLv3.
+
 ## Credits and attributions
 
 - **[GPUI](https://github.com/zed-industries/zed)** (Apache-2.0), the UI framework of the Zed editor, built from a
