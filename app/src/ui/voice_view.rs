@@ -7070,6 +7070,7 @@ mod tests {
         );
         let snap = RtcStatsSnapshot {
             connected: true,
+            remote_video_wants: Default::default(),
             transport: TransportStats {
                 ping_ms: Some(18),
                 ..TransportStats::default()

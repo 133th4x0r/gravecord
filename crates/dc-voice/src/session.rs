@@ -17,7 +17,8 @@ use crate::{
     playout::CallPlayout,
     rtc_stats::{
         CameraStats, InboundAudioStats, InboundUserStats, InboundVideoStats, OutboundAudioStats,
-        OutboundStats, OutboundVideoStats, RtcStatsSnapshot, RtcStatsStore, TransportStats,
+        OutboundStats, OutboundVideoStats, RemoteWantsTracker, RtcStatsSnapshot, RtcStatsStore,
+        TransportStats,
     },
     rtp::{self, MAX_PACKET, Mode, Transport},
     signal::{self, CLOSE_DISCONNECTED, CodecTable, Context, DaveAt, Ids, MAX_SIGNAL, VideoCodec},
@@ -1195,6 +1196,7 @@ pub(crate) async fn run(
     let mut sources_changed = false;
     let mut wants_video_at = Instant::now();
     let mut camera_limit = CAMERA_MAX_BITRATE;
+    let mut remote_wants = RemoteWantsTracker::default();
     let mut offscreen = crate::video::camera_wants::Offscreen::new(credentials.stage);
     let mut video_request_seen = 0u32;
     let mut camera_wish: Option<String> = None;
@@ -1771,6 +1773,7 @@ pub(crate) async fn run(
                     camera = None;
                     video_sender = None;
                     camera_sent_keyframe = false;
+                    remote_wants.reset();
                     camera_dims.0.store(0, Ordering::Relaxed);
                     camera_dims.1.store(0, Ordering::Relaxed);
                     while camera_frames.try_recv().is_ok() {}
@@ -2173,6 +2176,9 @@ pub(crate) async fn run(
                         height: cam_h,
                         fps_encoded: encoded_fps,
                         frames_encoded: vs.frames_encoded,
+                        frames_delivered: cam_captured,
+                        encode_busy_us: camera.as_ref().map_or(0, Camera::encode_busy_us),
+                        sampled_at: Some(now.into_std()),
                         frames_dropped: est.as_ref().map_or(0, |e| e.dropped_pictures),
                         key_frames_encoded: vs.keyframes_encoded,
                         qp_sum: 0,
@@ -2207,6 +2213,7 @@ pub(crate) async fn run(
                     if playout.is_current_session(session_gen) {
                         shared.rtc_stats.update(|snap| {
                         snap.connected = enabled || waiting;
+                        snap.remote_video_wants = remote_wants.state();
                         snap.transport = TransportStats {
                             hostname: Some(diag_host.clone()),
                             local_address,
@@ -2521,6 +2528,7 @@ pub(crate) async fn run(
                                 ssrc = ready.ssrc;
                                 video_ssrc = ready.video_ssrc;
                                 camera_limit = CAMERA_MAX_BITRATE;
+                                remote_wants.reset();
                                 rtx_ssrc = ready.rtx_ssrc;
                                 mode = Some(ready.mode);
                                 if server_version >= 6 {
@@ -2832,6 +2840,7 @@ pub(crate) async fn run(
                                 text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::speaking(send_pacer.speaking(), ssrc)).await?;
                             }
                             Some(VoiceOp::MediaSinkWants) => {
+                                remote_wants.observe(data, std::time::Instant::now());
                                 camera_limit = crate::video::camera_wants::encoder_limit(
                                     signal::camera_level(data, video_ssrc), CAMERA_MIN_BITRATE, CAMERA_MAX_BITRATE,
                                 );
