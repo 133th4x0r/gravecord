@@ -3295,6 +3295,9 @@ fn voice_row(
         .font_weight(FontWeight(500.))
         .text_color(onyx("--text-default"))
         .child(row.name.clone());
+    // The joined pill covers this one. The row's opacity reaches every element on its own here, not the row as one
+    // picture, so a covered name would show through.
+    let uncovered = 1. - joined.map_or(0., |joined| joined.opacity);
     let pill = name_shown.then(move || {
         let base = div()
             .relative()
@@ -3313,7 +3316,7 @@ fn voice_row(
             .border_1()
             .border_color(onyx("--border-subtle"))
             .bg(rgba(PILL))
-            .opacity(0.8)
+            .opacity(0.8 * uncovered)
             .overflow_hidden();
         let base = if look.flipped {
             base.children(icon_row).child(name)
