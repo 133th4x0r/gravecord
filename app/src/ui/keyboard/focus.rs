@@ -666,11 +666,29 @@ impl Root {
     /// composer invisibly.
     fn prune_unrenderable_modals(&mut self) {
         self.drop_unseen_call_popups();
-        if self.vv.invite_suggestions_open
-            && self.call.is_none()
-            && self.guild.zip(self.channel).is_none()
-        {
-            self.vv.invite_suggestions_open = false;
+        if self.vv.invite_suggestions.open {
+            #[cfg(feature = "capture")]
+            let script_open = self.vv.invite_suggestions.script_open;
+            #[cfg(not(feature = "capture"))]
+            let script_open = false;
+            let row_visible = !self.vv.fullscreen
+                && self.call.as_ref().is_some_and(|call| {
+                    call.connected
+                        && call.guild != 0
+                        && self.guild == Some(call.guild)
+                        && !self.vv.invite_suggestions.dismissed
+                        && !self.names_hidden(call.channel)
+                });
+            let script_valid = script_open && self.guild.zip(self.channel).is_some();
+            if !row_visible && !script_valid {
+                self.vv.invite_suggestions.open = false;
+                self.vv.invite_suggestions.row_hovered = false;
+                self.vv.invite_suggestions.popover_hovered = false;
+                self.vv.invite_suggestions.force_open = false;
+                self.vv.invite_suggestions.hovered_user = None;
+                self.vv.invite_suggestions.close_gen =
+                    self.vv.invite_suggestions.close_gen.wrapping_add(1);
+            }
         }
         if self.thread_modal && self.current_guild().is_none() {
             self.thread_modal = false;
@@ -920,7 +938,6 @@ impl Root {
             return;
         }
         self.vv.soundboard_nux_preview = false;
-        self.vv.invite_suggestions_open = false;
         if !self.call_popped_out() {
             self.vv.menu = None;
         }

@@ -28,6 +28,7 @@ const LISTEN_INVITE_PREFIX: &str = "listen-invite:";
 enum DmMessage {
     Text(String),
     Listen(ListenInvite),
+    VoiceInvite { user: Id, content: String },
 }
 
 struct ListenInvite {
@@ -419,6 +420,11 @@ impl Root {
                     match message {
                         DmMessage::Text(content) => self.start_local_text(channel, content),
                         DmMessage::Listen(invite) => self.post_listen_invite(channel, invite, cx),
+                        DmMessage::VoiceInvite { user, content } => {
+                            if !self.send_voice_invite_dm_in_channel(user, channel, content) {
+                                self.voice_invite_send_failed(user);
+                            }
+                        }
                     }
                 }
                 if let Some(route) = pending.main {
@@ -428,7 +434,16 @@ impl Root {
                     self.open_sidebar_dm(channel, as_popout, cx);
                 }
             } else if !pending.messages.is_empty() {
-                self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
+                let mut had_other = false;
+                for message in pending.messages {
+                    match message {
+                        DmMessage::VoiceInvite { user, .. } => self.voice_invite_send_failed(user),
+                        DmMessage::Text(_) | DmMessage::Listen(_) => had_other = true,
+                    }
+                }
+                if had_other {
+                    self.put_critical_toast(dc_intl::t("jo5Vbl").to_owned(), cx);
+                }
             }
             cx.notify();
             return true;
@@ -558,6 +573,21 @@ impl Root {
                 pending.main = Some(DmRoute::Chat);
             }
         }
+    }
+
+    /// Sends a voice invite link (`778768` / `774300`) to `user`'s DM, creating the DM first if needed.
+    /// Tracks delivery via `sending_nonces` so the row shows "Sent" only once the DM goes out.
+    pub(super) fn send_voice_invite_dm(&mut self, user: Id, content: String) -> bool {
+        if self.pending_dm_index(user).is_none()
+            && let Some(channel) = self.dm_channel_for_user(user)
+        {
+            return self.send_voice_invite_dm_in_channel(user, channel, content);
+        }
+        if let Some(pending) = self.request_person_dm(user) {
+            pending.messages.push(DmMessage::VoiceInvite { user, content });
+            return true;
+        }
+        false
     }
 
     pub(super) fn send_listen_invite(

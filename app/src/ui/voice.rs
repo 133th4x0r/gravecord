@@ -305,7 +305,7 @@ impl Root {
         self.send_voice_state(guild, Some(channel));
         self.video_call_started(cx);
         self.sync_ptt_hook();
-        self.vv.invite_dismissed = false;
+        self.vv.invite_suggestions.clear();
         if show {
             self.show_call_channel(guild, channel, cx);
         }
@@ -372,6 +372,7 @@ impl Root {
         let controls = call.controls.rejoin();
         call.controls.disconnect();
         self.speaking.clear();
+        self.vv.invite_suggestions.on_disconnect_for_reconnect();
         let server = self.stores.voice_server.take();
         self.open_call_with(call.guild, call.channel, controls);
         if let Some(restarted) = self.call.as_mut() {
@@ -544,6 +545,12 @@ impl Root {
             ever_multi: true,
             used_background: false,
         });
+        self.vv.invite_suggestions.on_connected(
+            channel,
+            true,
+            std::time::Instant::now(),
+            super::motion::reduced(),
+        );
     }
 
     /// A guild call opens the voice channel (preserving persisted full-view chat when returning from sidebar);
@@ -668,6 +675,7 @@ impl Root {
         // The layout chosen in a call is that call's: the next one starts with its chat, its people and the grid.
         self.dmc.no_chat = false;
         self.vv.members_hidden = false;
+        self.vv.invite_suggestions.clear();
         self.call_controls_moved();
         self.vv.focus.tile = None;
         // The popped-out window and what was dragged belong to the call, whether or not the main window draws.
@@ -839,6 +847,12 @@ impl Root {
                     )
                 {
                     crate::sounds::play_event(sound);
+                }
+                if let Some(call) = &self.call
+                    && call.guild != 0
+                {
+                    let ch = call.channel;
+                    self.voice_invite_on_connected(ch, first_connect, cx);
                 }
                 self.voice_connection_started(cx);
                 self.rtc_step();

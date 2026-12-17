@@ -521,6 +521,7 @@ mod voice_alerts;
 mod voice_badge;
 mod voice_blocked;
 mod voice_invite;
+mod voice_invite_suggestions;
 mod voice_marks;
 mod voice_panel;
 pub(crate) use plugin_hooks::{
@@ -4080,20 +4081,9 @@ impl Root {
                     self.show_success_toast(dc_intl::t("L/PwZf").to_owned(), cx);
                     return;
                 }
-                if let Some(rest) = key.strip_prefix("voice-invite-create:") {
-                    // Module 778768: transition voice invite suggestion row Sending -> Sent (or reset on error).
-                    if let Some((_, uid_str)) = rest.split_once(':')
-                        && let Ok(uid) = uid_str.parse::<dc_state::Id>()
-                    {
-                        if body["code"].as_str().is_some() {
-                            self.vv
-                                .invite_suggestions_sent
-                                .insert(uid, voice_view::VoiceInviteSendState::Sent);
-                        } else {
-                            self.vv.invite_suggestions_sent.remove(&uid);
-                        }
-                        cx.notify();
-                    }
+                if let Some(rest) = key.strip_prefix(voice_invite_suggestions::CREATE_KEY_PREFIX) {
+                    // Modules 778768 / 958590 / 774300: cache channel invite and send DM(s) to waiting recipients.
+                    self.voice_invite_create_answered(rest, &body, cx);
                     return;
                 }
                 if let Some(rest) = key.strip_prefix(crate::net::EDIT_KEY) {
@@ -5949,7 +5939,7 @@ impl Root {
             self.library.launch_menu.is_some(),
             self.vv.soundboard_nux_preview,
             self.stream_privacy_code_modal.is_some(),
-            self.vv.invite_suggestions_open,
+            self.vv.invite_suggestions.force_open,
             self.quest_bar_bounty.is_some(),
             self.quests
                 .activity_panel_card
@@ -6208,7 +6198,6 @@ impl Root {
             || std::mem::take(&mut self.overlay_voice_switcher.open)
             || std::mem::take(&mut self.game_not_found_modal)
             || std::mem::take(&mut self.vv.soundboard_nux_preview)
-            || std::mem::take(&mut self.vv.invite_suggestions_open)
             || std::mem::take(&mut self.autocomplete.legacy_explanation_modal)
             || std::mem::take(&mut self.in_game_auth_check_modal)
         {
@@ -6596,6 +6585,7 @@ impl Root {
             let (key, url) = avatar_source(&user);
             self.request_image(key, url);
         }
+        self.request_voice_invite_images();
         if let Some(me) = self.stores.current_user.clone() {
             let (key, url) = avatar_source(&me);
             self.request_image(key, url);
@@ -11154,8 +11144,11 @@ impl Root {
                             let activity_rows = self.voice_activity_rows(row.id, cx);
                             extra_h += 32. * (activity_rows.len() as f32);
                             children.extend(activity_rows);
-                            if let Some(invite) = self.voice_invite_row(guild.id, row.id, cx) {
-                                extra_h += 32.;
+                            if !collapsed
+                                && let Some((invite, invite_h)) =
+                                    self.voice_invite_row(guild.id, row.id, cx)
+                            {
+                                extra_h += invite_h;
                                 children.push(invite);
                             }
                         } else if row.kind == ChannelKind::Other(13) {
@@ -19935,6 +19928,11 @@ impl Render for Root {
                 if keys.key == "escape" && this.picker.is_none() && this.guild_menu {
                     this.guild_menu = false;
                     cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape" && this.vv.invite_suggestions.open {
+                    this.voice_invite_close_popover(Some(window), cx);
                     cx.stop_propagation();
                     return;
                 }
