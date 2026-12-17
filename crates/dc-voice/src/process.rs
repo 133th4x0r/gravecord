@@ -295,8 +295,8 @@ struct ModelLevel {
 /// The speech level (dBFS, as AGC2's estimator reads it: the mean of 10 ms RMS levels over speech) the model's input
 /// is brought to. AGC2's estimator reads the bench's talker about 11 dB under its active level, so this is about
 /// -5 dBFS active, 15 dB above where the model starts passing clean speech whole: a sentence well under the estimate
-/// is still passed. At -26 and -21 the quieter sentences of a talker whose level wanders fell back under that edge,
-/// and voiced frames jumped by more than 10 dB 126 to 272 times in a minute; from -16 on, none did
+/// is still passed. At -21, -40 dBFS speech over -50 dBFS noise still surged 14 times and -26 dBFS over -50 dBFS
+/// dipped 12.8 %; from -16 on there were no surges, while -11 and -6 let the gate open on noise 18 to 30 % of pauses
 /// (`capture_lab::sweep_model_level`). A calibration of the Krisp stand-in, not a value of the official client.
 const MODEL_SPEECH_DBFS: f32 = -16.0;
 /// The most the model's input is raised: a microphone whose speech reads -71 dBFS.
@@ -327,18 +327,25 @@ pub(crate) static DEEP_SPEECH_LEVEL: AtomicU32 = AtomicU32::new(0xC2C8_0000);
 pub(crate) static DEEP_STANDARD_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// Hand-overs between the model and the standard suppressor for the microphone's level, process-wide.
 pub(crate) static DEEP_LEVEL_HANDOVERS: AtomicU64 = AtomicU64::new(0);
+/// 10 ms hops processed by DeepFilterNet per `apply_stages` treatment `[Muted, Both, ErbOnly, Bypass]`, process-wide.
+pub(crate) static DEEP_STAGE_HOPS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
 
 /// A microphone whose speech the estimator reads under `QUIET_ENTER_DBFS` goes through the standard suppressor
 /// instead of the model, until it reads over `QUIET_LEAVE_DBFS`; the first choice, once the level has settled, is
-/// made against `QUIET_LEAVE_DBFS`. Even brought up to its level, the model sent every bench talker read at -41.6 dBFS
-/// or under worse than the standard suppressor (`capture_lab::sweep_quiet_microphone`, `sweep_quiet_edge`): the quiet
-/// call profile (-58.5) and -40 dBFS in a quiet room (-49.4) with a wider spread per five seconds and more dips,
-/// -40 dBFS over -60 dBFS noise (-44.9) 3 dB quieter with more dips, -45 and -50 dBFS over -60 and -50 dBFS noise
-/// (-47.8, -49.7, -41.8) with tens of level jumps the standard suppressor did not make. Read at -39.9 and over (-33
-/// and -30 dBFS over -60 dBFS noise, -40 to -30 dBFS over -50 dBFS noise, every talker at -26 dBFS or louder) it
-/// matched it within 3 dB, with less noise left. The edges are 4 dB apart: -30 dBFS in a quiet room reads about -41
-/// over a two-minute call and crossed a 2 dB band five times. A calibration of the Krisp stand-in, not a value of the
-/// official client.
+/// made against `QUIET_LEAVE_DBFS`. Even brought up to its level, the model sent bench talkers read under -41.6 dBFS
+/// worse than the standard suppressor (`capture_lab::sweep_quiet_microphone`, `sweep_quiet_edge`): -45 dBFS over
+/// -50 dBFS noise (-41.8) surged 101 times (vs 3), -50 and -45 dBFS over -60 dBFS noise (-49.7, -47.8) surged 90 and
+/// 17 times (vs 28 and 0), the quiet call profile (-58.5) and -40 dBFS in a quiet room (-49.4) dipped 7.2 % and 8.8 %
+/// (vs 3.8 % and 0.5 %), and the quiet call profile with a far-end talker (-55.5) surged 302 times (vs 65). Read at
+/// -39.9 and over (-40 to -30 dBFS over -50 dBFS noise, -33 and -30 dBFS over -60 dBFS noise, every talker at
+/// -26 dBFS or louder) it matched or beat standard suppression with zero surges and less noise left. The edges are
+/// 4 dB apart: -30 dBFS in a quiet room reads about -41 over a two-minute call and crossed a 2 dB band five times.
+/// A calibration of the Krisp stand-in, not a value of the official client.
 const QUIET_ENTER_DBFS: f32 = -43.0;
 const QUIET_LEAVE_DBFS: f32 = -39.0;
 /// A hand-over between the model and the standard suppressor waits for a pause of 200 ms (20 blocks the voice
@@ -519,28 +526,30 @@ pub(crate) struct DeepTuning {
 }
 
 /// Which treatment `libDF` (`apply_stages`) applies to a 10 ms hop from its local SNR estimate.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeepStage {
     /// `lsnr < min_db_thresh`: zero mask (leaves at the attenuation limit).
-    Muted,
+    Muted = 0,
     /// `min_db_thresh <= lsnr <= max_db_df_thresh`: ERB gains and deep filtering.
-    Both,
+    Both = 1,
     /// `max_db_df_thresh < lsnr <= max_db_erb_thresh`: ERB gains only.
-    ErbOnly,
+    ErbOnly = 2,
     /// `lsnr > max_db_erb_thresh`: untouched noisy spectrum.
-    Bypass,
+    Bypass = 3,
 }
 
 impl DeepTuning {
+    /// Span DeepFilterNet 3's entire `[-15, 35]` dB local SNR range (matching `libDF/src/capi.rs`), so both the ERB
+    /// and deep-filtering stages run on every hop. With libDF's default `-10 / 30 / 20` thresholds, voiced hops
+    /// switched between `Both`, `ErbOnly` (which skips deep filtering over 0..4.8 kHz and drops speech ~8-10 dB),
+    /// `Bypass`, and `Muted` (-18 dB) hundreds of times a minute with no smoothing.
     pub(crate) const CALL: DeepTuning = DeepTuning {
         atten_lim_db: 18.0,
-        min_db_thresh: -10.0,
-        max_db_erb_thresh: 30.0,
-        max_db_df_thresh: 20.0,
+        min_db_thresh: -15.0,
+        max_db_erb_thresh: 35.0,
+        max_db_df_thresh: 35.0,
     };
 
-    #[cfg(test)]
     pub(crate) fn stage(self, lsnr: f32) -> DeepStage {
         if lsnr < self.min_db_thresh {
             DeepStage::Muted
@@ -644,6 +653,8 @@ impl Deep {
                                     match model.process(noisy, enhanced) {
                                         Ok(lsnr) => {
                                             *slot = lsnr;
+                                            let stage = tuning.stage(lsnr) as usize;
+                                            DEEP_STAGE_HOPS[stage].fetch_add(1, Ordering::Relaxed);
                                             block.copy_from_slice(&output);
                                         }
                                         Err(error) => {

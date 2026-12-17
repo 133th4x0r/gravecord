@@ -732,6 +732,8 @@ struct SendTally {
     dropped: u64,
     /// Frames the standard suppressor carried in DeepFilterNet's place (loading, falling behind, a quiet microphone).
     standard: u64,
+    /// 10 ms hops DeepFilterNet ran per treatment `[Muted, Both, ErbOnly, Bypass]` at the last tally.
+    stage_hops: [u64; 4],
 }
 
 fn energy(frame: &Frame) -> f64 {
@@ -767,6 +769,19 @@ impl SendTally {
         let fallbacks = crate::process::DEEP_FALLBACKS.load(Ordering::Relaxed);
         let dropped = CAPTURE_DROPPED.load(Ordering::Relaxed);
         let standard = crate::process::DEEP_STANDARD_FRAMES.load(Ordering::Relaxed);
+        let stage_hops: [u64; 4] = std::array::from_fn(|i| {
+            crate::process::DEEP_STAGE_HOPS[i].load(Ordering::Relaxed)
+        });
+        let stage_delta: [u64; 4] =
+            std::array::from_fn(|i| stage_hops[i].saturating_sub(self.stage_hops[i]));
+        let stage_total: u64 = stage_delta.iter().sum();
+        let stage_share = |count: u64| -> f32 {
+            if stage_total == 0 {
+                0.0
+            } else {
+                count as f32 / stage_total as f32
+            }
+        };
         if self.frames > 0 {
             let open_in = level_db(self.open_input, self.open);
             let open_out = level_db(self.open_output, self.open);
@@ -792,6 +807,10 @@ impl SendTally {
                 denoiser_speech_db =
                     f32::from_bits(crate::process::DEEP_SPEECH_LEVEL.load(Ordering::Relaxed)),
                 denoiser_standard_frames = standard.saturating_sub(self.standard),
+                denoiser_muted_share = stage_share(stage_delta[0]),
+                denoiser_both_share = stage_share(stage_delta[1]),
+                denoiser_erb_share = stage_share(stage_delta[2]),
+                denoiser_bypass_share = stage_share(stage_delta[3]),
                 capture_dropped = dropped.saturating_sub(self.dropped),
                 "voice microphone tally"
             );
@@ -801,6 +820,7 @@ impl SendTally {
             fallbacks,
             dropped,
             standard,
+            stage_hops,
             ..SendTally::default()
         };
     }

@@ -7,7 +7,8 @@ use crate::Frame;
 use crate::capture_lab::{Chain, Far, Scene, background, scene};
 use crate::level_lab::{active_db, scaled};
 use crate::process::{
-    DEEP_TUNING, DeepStage, DeepTuning, MODEL_SPEECH_OVERRIDE, QUIET_FALLBACK_OFF, Suppression,
+    DEEP_STAGE_HOPS, DEEP_TUNING, DeepStage, DeepTuning, MODEL_SPEECH_OVERRIDE, QUIET_FALLBACK_OFF,
+    Suppression,
 };
 use crate::speech_lab::{FRAME, ready_processor};
 use std::path::{Path, PathBuf};
@@ -589,11 +590,16 @@ struct RunSpec {
 }
 
 fn run_eval(scene: &Scene, spec: RunSpec, per_minute: bool) -> (EvalResult, Vec<f32>, Vec<f32>) {
-    *DEEP_TUNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec.tuning);
-    *MODEL_SPEECH_OVERRIDE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = spec.model_speech_override;
-    QUIET_FALLBACK_OFF.store(spec.quiet_fallback_off, Ordering::Relaxed);
+    let custom = spec.tuning != DeepTuning::CALL
+        || spec.model_speech_override.is_some()
+        || spec.quiet_fallback_off;
+    if custom {
+        *DEEP_TUNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec.tuning);
+        *MODEL_SPEECH_OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = spec.model_speech_override;
+        QUIET_FALLBACK_OFF.store(spec.quiet_fallback_off, Ordering::Relaxed);
+    }
 
     let chain = Chain {
         suppression: spec.suppression,
@@ -632,11 +638,13 @@ fn run_eval(scene: &Scene, spec: RunSpec, per_minute: bool) -> (EvalResult, Vec<
         used_model.push(probe.used_model);
     }
 
-    *DEEP_TUNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *MODEL_SPEECH_OVERRIDE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = None;
-    QUIET_FALLBACK_OFF.store(false, Ordering::Relaxed);
+    if custom {
+        *DEEP_TUNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *MODEL_SPEECH_OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        QUIET_FALLBACK_OFF.store(false, Ordering::Relaxed);
+    }
 
     let active_clean = active_db(&scene.clean);
     let voiced_thresh = active_clean - 20.0;
@@ -796,14 +804,17 @@ fn print_minutes(label: &str, rows: &[MinuteRow]) {
     }
 }
 
+/// Previous `DeepTuning::CALL` (libDF's default SNR thresholds) kept as a baseline for reports.
+const OLD_TUNING: DeepTuning = DeepTuning {
+    atten_lim_db: 18.0,
+    min_db_thresh: -10.0,
+    max_db_erb_thresh: 30.0,
+    max_db_df_thresh: 20.0,
+};
+
 fn ablation_specs(echo: bool) -> Vec<(&'static str, RunSpec)> {
-    let call = DeepTuning::CALL;
-    let all_on = DeepTuning {
-        min_db_thresh: -15.0,
-        max_db_erb_thresh: 35.0,
-        max_db_df_thresh: 35.0,
-        ..call
-    };
+    let call = OLD_TUNING;
+    let all_on = DeepTuning::CALL;
     let only_df = DeepTuning {
         max_db_df_thresh: 35.0,
         ..call
@@ -1103,13 +1114,8 @@ fn report_long_call() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(10.0);
     let seconds = minutes * 60.0;
-    let call = DeepTuning::CALL;
-    let all_on = DeepTuning {
-        min_db_thresh: -15.0,
-        max_db_erb_thresh: 35.0,
-        max_db_df_thresh: 35.0,
-        ..call
-    };
+    let call = OLD_TUNING;
+    let all_on = DeepTuning::CALL;
     let echo = std::env::var("DEEP_LAB_ECHO")
         .ok()
         .is_some_and(|v| v == "1");
@@ -1243,13 +1249,8 @@ fn report_drift_isolation() {
     let voiced_thresh = active_clean - 20.0;
     let hops = base.mic.len() / BLOCK;
 
-    let call = DeepTuning::CALL;
-    let all_on = DeepTuning {
-        min_db_thresh: -15.0,
-        max_db_erb_thresh: 35.0,
-        max_db_df_thresh: 35.0,
-        ..call
-    };
+    let call = OLD_TUNING;
+    let all_on = DeepTuning::CALL;
 
     #[derive(Clone, Copy)]
     enum ResetMode {
@@ -1423,13 +1424,8 @@ fn report_voicebank() {
 fn report_timing() {
     let sc = scene(-26.0, true, Some(-50.0), false, Far::Nobody, 30.0);
     let silence = vec![0.0005f32; sc.mic.len()];
-    let call = DeepTuning::CALL;
-    let all_on = DeepTuning {
-        min_db_thresh: -15.0,
-        max_db_erb_thresh: 35.0,
-        max_db_df_thresh: 35.0,
-        ..call
-    };
+    let call = OLD_TUNING;
+    let all_on = DeepTuning::CALL;
     for (sig_name, sig) in [("speech -26 / -50 room", &sc.mic), ("low noise pause", &silence)] {
         for (label, tuning) in [("current -10/30/20", call), ("all-on -15/35/35", all_on)] {
             let params = df::tract::RuntimeParams::default_with_ch(1)
@@ -1553,4 +1549,399 @@ fn export_wavs() {
         write_wav_mono(&out_dir.join(format!("{name}_new.wav")), &new_out, RATE as u32).unwrap();
     }
     println!("Wrote WAVs to {}", out_dir.display());
+}
+
+/// On clean loud speech, DeepFilterNet runs both stages on every voiced hop without switching treatments, and the
+/// tally counters record only `Both` hops. With the old `-10 / 30 / 20` thresholds, voiced hops switched treatments
+/// ~100 times/min and dropped into `ErbOnly` / `Muted` / `Bypass`.
+#[test]
+fn deepfilternet_never_flips_stages_on_clean_loud_speech() {
+    let sc = scene(-12.0, false, None, false, Far::Nobody, 12.0);
+    let before: [u64; 4] = std::array::from_fn(|i| DEEP_STAGE_HOPS[i].load(Ordering::Relaxed));
+    let (res, _, _) = run_eval(
+        &sc,
+        RunSpec {
+            suppression: Suppression::DeepFilterNet,
+            echo: false,
+            tuning: DeepTuning::CALL,
+            model_speech_override: None,
+            quiet_fallback_off: false,
+        },
+        false,
+    );
+    let delta: [u64; 4] = std::array::from_fn(|i| {
+        DEEP_STAGE_HOPS[i]
+            .load(Ordering::Relaxed)
+            .saturating_sub(before[i])
+    });
+    assert_eq!(
+        res.stages.switches_per_min, 0.0,
+        "voiced hops switched stages: {:?}",
+        res.stages
+    );
+    assert_eq!(res.stages.muted_pct, 0.0, "{:?}", res.stages);
+    assert_eq!(res.stages.erb_pct, 0.0, "{:?}", res.stages);
+    assert_eq!(res.stages.bypass_pct, 0.0, "{:?}", res.stages);
+    assert!(res.stages.both_pct > 99.9, "{:?}", res.stages);
+    assert!(delta[DeepStage::Both as usize] >= 1000, "{delta:?}");
+    assert_eq!(delta[DeepStage::Muted as usize], 0, "{delta:?}");
+    assert_eq!(delta[DeepStage::ErbOnly as usize], 0, "{delta:?}");
+    assert_eq!(delta[DeepStage::Bypass as usize], 0, "{delta:?}");
+}
+
+/// Over noisy speech, DeepFilterNet keeps voiced gain steady (few frame-to-frame jumps, no stage switching, high
+/// SI-SDR) while removing more noise in pauses than Standard. With the old `-10 / 30 / 20` thresholds, voiced hops
+/// switched stages >100 times/min, frame-to-frame >6 dB jumps exceeded 45/min, and SI-SDR dropped below +6 dB.
+#[test]
+fn deepfilternet_keeps_voiced_gain_steady_and_suppresses_pause_noise() {
+    let sc = scene(-26.0, false, Some(-50.0), false, Far::Nobody, 20.0);
+    let (std_res, _, _) = run_eval(
+        &sc,
+        RunSpec {
+            suppression: Suppression::Standard,
+            echo: false,
+            tuning: DeepTuning::CALL,
+            model_speech_override: None,
+            quiet_fallback_off: false,
+        },
+        false,
+    );
+    let (df_res, _, _) = run_eval(
+        &sc,
+        RunSpec {
+            suppression: Suppression::DeepFilterNet,
+            echo: false,
+            tuning: DeepTuning::CALL,
+            model_speech_override: None,
+            quiet_fallback_off: false,
+        },
+        false,
+    );
+    assert_eq!(df_res.stages.switches_per_min, 0.0, "{:?}", df_res.stages);
+    assert!(
+        df_res.denoised.jumps6_per_min <= 20.0,
+        "too many >6 dB voiced jumps after denoiser: {:?}",
+        df_res.denoised
+    );
+    assert!(
+        df_res.chain.jumps6_per_min <= 20.0,
+        "too many >6 dB voiced jumps at end of chain: {:?}",
+        df_res.chain
+    );
+    assert!(
+        df_res.denoised.gain_med > -2.5,
+        "median voiced gain dropped too far: {:?}",
+        df_res.denoised
+    );
+    assert!(
+        df_res.denoised.si_sdr_db > 10.0,
+        "SI-SDR degraded: {:?}",
+        df_res.denoised
+    );
+    assert!(
+        df_res.denoised.noise_left_db <= std_res.denoised.noise_left_db - 2.0,
+        "pause noise not suppressed better than Standard: df={:?} std={:?}",
+        df_res.denoised,
+        std_res.denoised
+    );
+    assert!(
+        df_res.chain.noise_left_db <= std_res.chain.noise_left_db,
+        "end-of-chain pause noise worse than Standard: df={:?} std={:?}",
+        df_res.chain,
+        std_res.chain
+    );
+}
+
+#[test]
+#[ignore = "measurement report; sweeps min_db_thresh with 35/35"]
+fn report_min_thresh() {
+    use crate::capture_lab;
+    use crate::gate::Tuning;
+    let sc12 = scene(-12.0, true, None, false, Far::Nobody, 30.0);
+    let std12 = capture_lab::run(
+        &sc12,
+        Chain {
+            suppression: Suppression::Standard,
+            ..Chain::DEFAULTS
+        },
+        Far::Nobody,
+        Tuning::default(),
+    );
+    println!("capture_lab -12, none Standard: noise_left={:+.2} dB", std12.noise_left_db);
+    for min_t in [-15.0f32, -14.9, -14.5, -14.0, -13.0, -12.0, -10.0] {
+        let t = DeepTuning {
+            atten_lim_db: 18.0,
+            min_db_thresh: min_t,
+            max_db_erb_thresh: 35.0,
+            max_db_df_thresh: 35.0,
+        };
+        *DEEP_TUNING.lock().unwrap() = Some(t);
+        let o = capture_lab::run(&sc12, Chain::DEFAULTS, Far::Nobody, Tuning::default());
+        *DEEP_TUNING.lock().unwrap() = None;
+        println!(
+            "min={min_t:+5.1}: -12 none noise_left={:+.2} dips={:2} ({:4.1}%) surges={}",
+            o.noise_left_db,
+            o.dips,
+            o.dip_share * 100.0,
+            o.surges
+        );
+    }
+    if let Ok(corpus) = std::env::var("DEEP_LAB_CORPUS") {
+        let dir = Path::new(&corpus);
+        for spk in ["p232", "p257"] {
+            let sc = load_voicebank_speaker(dir, spk, 60.0, Some(-26.0)).unwrap();
+            println!("\n=== VB {spk} -26 dBFS (60s) min_db_thresh sweep (erb=35, df=35)");
+            print_header();
+            for min_t in [-15.0f32, -14.9, -14.5, -14.0, -13.0, -12.0, -10.0] {
+                let t = DeepTuning {
+                    atten_lim_db: 18.0,
+                    min_db_thresh: min_t,
+                    max_db_erb_thresh: 35.0,
+                    max_db_df_thresh: 35.0,
+                };
+                let (res, _, _) = run_eval(
+                    &sc,
+                    RunSpec {
+                        suppression: Suppression::DeepFilterNet,
+                        echo: false,
+                        tuning: t,
+                        model_speech_override: None,
+                        quiet_fallback_off: true,
+                    },
+                    false,
+                );
+                print_row(&format!("min={min_t:+5.1}/35/35"), &res);
+            }
+        }
+    }
+}
+
+/// Reproduces the real user log case (`logs/blex2/gravecord-voice-1797547611.log`):
+/// speech at -34 dBFS, quiet room floor at -57 dBFS, echo off, AGC off, 2 minutes,
+/// measuring the 5 s window spread of speech gain (both `SendTally`-style `chain_gain_db`
+/// through the real voice gate and voiced `out_db - clean_db`), compared against Standard.
+#[test]
+#[ignore = "measurement report; reproduces user log blex2 (-34 dBFS, -57 room, echo=off, agc=off, 2m)"]
+fn report_user_log_case() {
+    use crate::gate::Gate;
+    let seconds = 120.0f32;
+    let mut voices: Vec<(String, Scene)> = vec![(
+        "fixture".into(),
+        scene(-34.0, true, Some(-57.0), false, Far::Nobody, seconds),
+    )];
+    if let Ok(wav_path) = std::env::var("DEEP_LAB_WAV") {
+        let (raw, sr) = read_wav_mono(Path::new(&wav_path)).expect("read DEEP_LAB_WAV");
+        assert_eq!(sr, RATE as u32);
+        voices.push((
+            "freesound".into(),
+            build_scene_from_clean(&raw, -34.0, false, Some(-57.0), seconds),
+        ));
+    }
+    if let Ok(corpus) = std::env::var("DEEP_LAB_CORPUS") {
+        let dir = Path::new(&corpus);
+        for spk in ["p232", "p257"] {
+            if let Ok(raw_sc) = load_voicebank_speaker(dir, spk, seconds, Some(-34.0)) {
+                let len = raw_sc.clean.len();
+                let room = background(len, -57.0, 17);
+                let mic: Vec<f32> = raw_sc
+                    .clean
+                    .iter()
+                    .zip(&room)
+                    .map(|(c, n)| c + n)
+                    .collect();
+                voices.push((
+                    format!("VB_{spk}"),
+                    Scene {
+                        clean: raw_sc.clean,
+                        mic,
+                        far: vec![0.0; len],
+                    },
+                ));
+            }
+        }
+    }
+
+    let configs = [
+        ("None", Suppression::None, OLD_TUNING, None, false),
+        ("Standard", Suppression::Standard, OLD_TUNING, None, false),
+        (
+            "DF old -10/30/20 (0.6.1)",
+            Suppression::DeepFilterNet,
+            OLD_TUNING,
+            None,
+            false,
+        ),
+        (
+            "DF new -15/35/35 boost-16",
+            Suppression::DeepFilterNet,
+            DeepTuning::CALL,
+            None,
+            false,
+        ),
+        (
+            "DF new -15/35/35 no-boost",
+            Suppression::DeepFilterNet,
+            DeepTuning::CALL,
+            Some(-100.0),
+            true,
+        ),
+    ];
+
+    for (vname, sc) in &voices {
+        println!("\n=== USER LOG CASE ({vname}): speech -34 dBFS, -57 dBFS room, echo=off, agc=off, 2m");
+        println!(
+            "{:<26} | {:>16} {:>6} | {:>16} {:>6} | {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} | {:>4} {:>4} {:>4} {:>4} {:>5} {:>4}",
+            "config",
+            "tally5s min..max",
+            "sprd",
+            "voic5s min..max",
+            "sprd",
+            "med",
+            "p10",
+            "c>6%",
+            "j6/m",
+            "sSDR",
+            "nLft",
+            "mut%",
+            "bth%",
+            "erb%",
+            "byp%",
+            "sw/m",
+            "clp%"
+        );
+        let active_clean = active_db(&sc.clean);
+        let voiced_thresh = active_clean - 20.0;
+        let frames = sc.mic.len() / FRAME;
+        for &(label, suppression, tuning, speech_ovr, qfb_off) in &configs {
+            *DEEP_TUNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(tuning);
+            *MODEL_SPEECH_OVERRIDE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = speech_ovr;
+            QUIET_FALLBACK_OFF.store(qfb_off, Ordering::Relaxed);
+
+            let prefs = Chain {
+                suppression,
+                agc: false,
+                echo: false,
+            }
+            .prefs();
+            let mut processor = ready_processor(&prefs);
+            processor.reset();
+            let mut gate = Gate::new();
+
+            let mut out = Vec::with_capacity(frames * FRAME);
+            let mut lsnrs: Vec<Option<f32>> = Vec::with_capacity(frames * 2);
+            let mut peaks: Vec<f32> = Vec::with_capacity(frames * 2);
+            let mut used_model: Vec<bool> = Vec::with_capacity(frames);
+            // Per 5 s window (250 frames), matching `SendTally::log`:
+            let mut tally_gains = Vec::new();
+            let (mut w_in, mut w_out, mut w_open) = (0.0f64, 0.0f64, 0usize);
+
+            for f in 0..frames {
+                let span = f * FRAME..(f + 1) * FRAME;
+                let before: Frame = sc.mic[span].try_into().unwrap();
+                let mut frame = before;
+                let probe = processor.capture_probe(&mut frame, &prefs);
+                let (_, open) = gate.update(&frame, &prefs);
+                out.extend_from_slice(&frame);
+                match probe.lsnr {
+                    Some([a, b]) => {
+                        lsnrs.push(Some(a));
+                        lsnrs.push(Some(b));
+                    }
+                    None => {
+                        lsnrs.push(None);
+                        lsnrs.push(None);
+                    }
+                }
+                peaks.push(probe.model_peak[0]);
+                peaks.push(probe.model_peak[1]);
+                used_model.push(probe.used_model);
+                if open {
+                    w_in += before.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>();
+                    w_out += frame.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>();
+                    w_open += 1;
+                }
+                if (f + 1) % 250 == 0 {
+                    // Skip first 15 s (3 windows) like the user log's initial Standard settle.
+                    if (f + 1) > 750 && w_open >= 25 && w_in > 0.0 {
+                        tally_gains.push(db(w_out / w_in));
+                    }
+                    (w_in, w_out, w_open) = (0.0, 0.0, 0);
+                }
+            }
+
+            *DEEP_TUNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *MODEL_SPEECH_OVERRIDE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+            QUIET_FALLBACK_OFF.store(false, Ordering::Relaxed);
+
+            let lag = exact_lag(&sc.clean, &out);
+            let sm = measure_signal(&sc.clean, &sc.mic, &out, 750, frames, lag, voiced_thresh);
+            let (st, _) = measure_stages(
+                &sc.clean,
+                &lsnrs,
+                &peaks,
+                &used_model,
+                tuning,
+                1500..frames * 2,
+                voiced_thresh,
+            );
+            // Per 5 s window voiced speech gain (out_db - clean_db over voiced frames in each 5 s window).
+            let mut voiced_win_gains = Vec::new();
+            let valid_frames = frames.min(out.len().saturating_sub(lag) / FRAME);
+            let mut w = 750usize;
+            while w + 250 <= valid_frames {
+                let (mut cp, mut op, mut cnt) = (0.0f64, 0.0f64, 0usize);
+                for f in w..w + 250 {
+                    let c = power(&sc.clean[f * FRAME..(f + 1) * FRAME]);
+                    if db(c) > voiced_thresh {
+                        cp += c;
+                        op += power(&out[f * FRAME + lag..(f + 1) * FRAME + lag]);
+                        cnt += 1;
+                    }
+                }
+                if cnt >= 25 && cp > 0.0 {
+                    voiced_win_gains.push(db(op / cp));
+                }
+                w += 250;
+            }
+            let min_max = |v: &[f64]| -> (f64, f64, f64) {
+                if v.is_empty() {
+                    return (f64::NAN, f64::NAN, f64::NAN);
+                }
+                let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                (lo, hi, hi - lo)
+            };
+            let (t_lo, t_hi, t_sp) = min_max(&tally_gains);
+            let (v_lo, v_hi, v_sp) = min_max(&voiced_win_gains);
+            println!(
+                "{label:<26} | {:+6.1}..{:+6.1}   {:5.2} | {:+6.1}..{:+6.1}   {:5.2} | {:+5.1} {:+5.1} {:5.1} {:5.0} {:+5.1} {:+5.1} | {:4.1} {:4.1} {:4.1} {:4.1} {:5.0} {:4.1}",
+                t_lo,
+                t_hi,
+                t_sp,
+                v_lo,
+                v_hi,
+                v_sp,
+                sm.gain_med,
+                sm.gain_p10,
+                sm.cut6_pct,
+                sm.jumps6_per_min,
+                sm.si_sdr_db,
+                sm.noise_left_db,
+                st.muted_pct,
+                st.both_pct,
+                st.erb_pct,
+                st.bypass_pct,
+                st.switches_per_min,
+                st.clip_pct,
+            );
+            if suppression == Suppression::DeepFilterNet && !qfb_off {
+                let series: Vec<String> = tally_gains.iter().map(|g| format!("{g:+.1}")).collect();
+                println!("   5s tally chain_gain_db: {}", series.join(" "));
+            }
+        }
+    }
 }
