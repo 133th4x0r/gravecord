@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 /// `--guildbar-avatar-size` and `--guildbar-folder-size` (40/48 in all densities while
 /// `.refresh-fast-follow-avatars` is disabled in module 534409).
-const AVATAR: f32 = 40.;
-const FOLDER: f32 = 48.;
+pub(super) const AVATAR: f32 = 40.;
+pub(super) const FOLDER: f32 = 48.;
 
 /// `--custom-guild-list-padding` (`var(--space-md)`): 12 / 16 / 20.
 fn rail_padding() -> f32 {
@@ -168,11 +168,13 @@ pub(super) fn marker(length: f32) -> gpui::Div {
 static CAPTURE_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The gap between the rail's rows, and between the servers of an open folder.
-const GAP: f32 = 8.;
+pub(super) const GAP: f32 = 8.;
 
 thread_local! {
     /// Where the first row of `rail_entries` starts in the rail's scrolled content, as last laid out.
     static ENTRIES_TOP: std::cell::Cell<Option<(Flow, f32)>> = const { std::cell::Cell::new(None) };
+    /// Last observed viewport length of the rail scroller, so layout/resize refreshes the rail mentions pills.
+    static LAST_RAIL_VIEW: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
 }
 
 /// The part of the rail's rows that is built, from the top of the first row: the view and a view's height on
@@ -536,11 +538,20 @@ impl Root {
     pub(super) fn rail_entries_probe(&self) -> impl IntoElement {
         let scroll = self.rail_scroll.clone();
         canvas(
-            move |bounds: Bounds<Pixels>, _, _| {
+            move |bounds: Bounds<Pixels>, window, cx| {
                 let axis = flow();
+                let view = axis.length(scroll.bounds());
                 let start = axis.end(bounds) - axis.start(scroll.bounds())
                     + axis.scrolled(scroll.offset(), scroll.max_offset());
-                ENTRIES_TOP.set(Some((axis, start + GAP)));
+                let next_start = start + GAP;
+                let changed = ENTRIES_TOP.get().is_none_or(|(old_axis, old_start)| {
+                    old_axis != axis || (old_start - next_start).abs() > 0.5
+                }) || (LAST_RAIL_VIEW.get() - view).abs() > 0.5;
+                ENTRIES_TOP.set(Some((axis, next_start)));
+                LAST_RAIL_VIEW.set(view);
+                if changed && view > 1. && !super::regions::wake_kinds(cx, &[super::regions::Kind::Rail]) {
+                    window.refresh();
+                }
             },
             |_, _, _, _| {},
         )
@@ -573,8 +584,9 @@ impl Root {
     }
 
     /// What building the tile of a server does besides drawing it, for a tile far from view: its icon stays asked
-    /// for, and its pill and mention badge keep their place in their transitions.
-    fn rail_item_far(&self, guild: &dc_state::Guild) {
+    /// for, and its pill and mention badge keep their place in their transitions. Returns whether the guild has
+    /// high-importance mentions (`GuildReadStateStore`, module 458294).
+    fn rail_item_far(&self, guild: &dc_state::Guild) -> bool {
         let id = guild.id;
         if self.images.get(&format!("guild:{id}")).is_none()
             && let Some(hash) = guild.icon.as_deref()
@@ -598,14 +610,36 @@ impl Root {
                 counts.high_mentions == 0,
             );
         });
+        counts.high_mentions > 0
     }
 
-    pub(super) fn rail_entries(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn rail_entries_with_mentions(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, (Option<f32>, Option<f32>)) {
         FRAME.with(|frame| *frame.borrow_mut() = Frame::default());
         let roots = self.stores.folders.roots();
         FRAME.with(|frame| {
             frame.borrow_mut().last_root = roots.last().map(Item::id);
         });
+        let axis = flow();
+        let (entries_top, mut scan) = if axis == Flow::Down
+            && let Some((_, start)) = ENTRIES_TOP.get().filter(|(old, _)| *old == Flow::Down)
+        {
+            let view = f32::from(self.rail_scroll.bounds().size.height);
+            let max_scroll = f32::from(self.rail_scroll.max_offset().y).max(0.);
+            let scroll_top = (-f32::from(self.rail_scroll.offset().y)).clamp(0., max_scroll);
+            let mut scan = super::rail_mentions::RailMentionsScan::new(
+                scroll_top,
+                view,
+                max_scroll,
+                super::rail_mentions::RailMetrics::for_density(self.ui_density()),
+            );
+            scan.visit_home_dms(self.has_rail_dm_mentions());
+            (start, scan)
+        } else {
+            (0., super::rail_mentions::RailMentionsScan::inactive())
+        };
         let near = self.rail_near();
         // The top of the next row, from the top of the first.
         let mut top = 0.;
@@ -619,9 +653,12 @@ impl Root {
                     }
                     if let Some(guild) = self.stores.guild(*id) {
                         if is_far(near, top, AVATAR) {
-                            self.rail_item_far(guild);
+                            let mentioned = self.rail_item_far(guild);
+                            scan.visit_row(entries_top + top, AVATAR, mentioned);
                             far.add(0.);
                         } else {
+                            let counts = self.guild_rail_counts(guild);
+                            scan.visit_row(entries_top + top, AVATAR, counts.high_mentions > 0);
                             far.flush(&mut out);
                             out.push(self.rail_draggable(
                                 *id,
@@ -629,7 +666,10 @@ impl Root {
                                 None,
                                 AVATAR,
                                 cx,
-                                |this, cx| this.rail_item(guild, cx).into_any_element(),
+                                |this, cx| {
+                                    this.rail_item_with_counts(guild, counts, cx)
+                                        .into_any_element()
+                                },
                             ));
                         }
                         top += AVATAR + GAP;
@@ -640,7 +680,8 @@ impl Root {
                         continue;
                     }
                     far.flush(&mut out);
-                    let (group, height) = self.rail_folder(folder, near, top, cx);
+                    let (group, height) =
+                        self.rail_folder(folder, near, top, entries_top, &mut scan, cx);
                     out.push(group);
                     top += height + GAP;
                 }
@@ -649,7 +690,7 @@ impl Root {
         far.flush(&mut out);
         // The target over Add a Server: it sits in the rail's flow with no height, so the tile after it keeps its place.
         out.push(self.rail_below_last(cx));
-        out
+        (out, scan.finish())
     }
 
     fn rail_below_last(&self, _cx: &mut Context<Self>) -> AnyElement {
@@ -871,6 +912,8 @@ impl Root {
         folder: &Folder,
         near: Option<(f32, f32)>,
         top: f32,
+        entries_top: f32,
+        scan: &mut super::rail_mentions::RailMentionsScan,
         cx: &mut Context<Self>,
     ) -> (AnyElement, f32) {
         let id = folder.id;
@@ -881,7 +924,7 @@ impl Root {
             .guild
             .is_some_and(|guild| folder.guilds.contains(&guild));
         let tint = folder_color(folder.color);
-        let (mut unread, mut mentions, mut high) = (false, 0u64, 0u64);
+        let (mut unread, mut mentions, mut high, mut visible_high) = (false, 0u64, 0u64, 0u64);
         for guild in folder.guilds.iter().filter_map(|id| self.stores.guild(*id)) {
             let counts = self.guild_rail_counts(guild);
             unread |= counts.unread;
@@ -891,6 +934,9 @@ impl Root {
             }
             mentions += counts.mentions;
             high += counts.high_mentions;
+            if !self.is_rail_guild_hidden(guild.id) {
+                visible_high += counts.high_mentions;
+            }
         }
         let row_key = format!("folder-{id}");
         let grow = motion::value(
@@ -972,6 +1018,12 @@ impl Root {
             group = group.child(strip);
         }
         let mut height = FOLDER;
+        let scan_children = listed && !dragging && grow > 0.;
+        if scan_children {
+            scan.visit_row(entries_top + top, FOLDER, false);
+        } else {
+            scan.visit_row(entries_top + top, FOLDER, visible_high > 0);
+        }
         if !dragging && grow > 0. {
             height += n * FOLDER * grow;
             // While the folder opens or closes its servers move: they are all built.
@@ -992,13 +1044,21 @@ impl Root {
                 let lead = if index == 0 { 4. } else { 0. };
                 child_top += lead;
                 if is_far(near, child_top, AVATAR) {
-                    self.rail_item_far(guild);
+                    let mentioned = self.rail_item_far(guild);
+                    if scan_children {
+                        scan.visit_row(entries_top + child_top, AVATAR, mentioned);
+                    }
                     far.add(lead);
                 } else {
+                    let counts = self.guild_rail_counts(guild);
+                    if scan_children {
+                        scan.visit_row(entries_top + child_top, AVATAR, counts.high_mentions > 0);
+                    }
                     far.flush(&mut children);
                     let child =
                         self.rail_draggable(*guild_id, false, Some(id), AVATAR, cx, |this, cx| {
-                            this.rail_item(guild, cx).into_any_element()
+                            this.rail_item_with_counts(guild, counts, cx)
+                                .into_any_element()
                         });
                     children.push(if index == 0 {
                         axis.before(div(), 4.)

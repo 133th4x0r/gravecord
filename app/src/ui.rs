@@ -206,6 +206,7 @@ mod premium_upsell;
 mod elsewhere;
 mod presence;
 mod provider_player;
+mod rail_mentions;
 mod role_dot;
 pub(crate) mod role_gradient;
 mod role_popout;
@@ -1471,6 +1472,7 @@ pub struct Root {
     guild_guide_open: bool,
     guild_guide_scroll: gpui::ScrollHandle,
     rail_scroll: gpui::ScrollHandle,
+    rail_scroll_spring: std::rc::Rc<std::cell::RefCell<settings::ScrollSpring>>,
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
     /// Which rows of the channel list the last frames built (`sidebar_window`).
     sidebar_window: std::cell::Cell<sidebar_window::State>,
@@ -2502,6 +2504,9 @@ impl Root {
             guild_guide_open: false,
             guild_guide_scroll: gpui::ScrollHandle::new(),
             rail_scroll: gpui::ScrollHandle::new(),
+            rail_scroll_spring: std::rc::Rc::new(std::cell::RefCell::new(
+                settings::ScrollSpring::default(),
+            )),
             sidebar_scroll: Default::default(),
             sidebar_window: Default::default(),
             pending_sidebar_scroll_channel: std::cell::Cell::new(None),
@@ -10161,9 +10166,17 @@ impl Root {
     }
 
     fn rail_item(&self, guild: &Guild, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rail_item_with_counts(guild, self.guild_rail_counts(guild), cx)
+    }
+
+    fn rail_item_with_counts(
+        &self,
+        guild: &Guild,
+        counts: dc_state::unread::Counts,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let id = guild.id;
         let selected = self.guild == Some(id) && !self.in_favorites();
-        let counts = self.guild_rail_counts(guild);
         let image = self.images.get(&format!("guild:{id}")).cloned();
         if image.is_none()
             && let Some(hash) = guild.icon.as_deref()
@@ -10277,6 +10290,7 @@ impl Root {
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.step_rail_scroll_spring();
         let density = self.ui_density();
         let rail_w = density.rail_width();
         let tool = |name: &str, size: f32| {
@@ -10298,7 +10312,13 @@ impl Root {
         let scroller = div()
             .parity("rail")
             .id("guild-rail-scroll")
-            .track_scroll(&self.rail_scroll);
+            .track_scroll(&self.rail_scroll)
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.rail_scroll_spring.borrow_mut().abort();
+                if !regions::wake_kinds(cx, &[regions::Kind::Rail]) {
+                    cx.notify();
+                }
+            }));
         let (horizontal, list) = if let Some(settings) = bar {
             use dc_themes::layout::RailAlignment;
             // A content-sized row keeps its start reachable even when a
@@ -10376,10 +10396,12 @@ impl Root {
                 ))
                 .on_drop(cx.listener(|this, drag: &rail_folders::RailDrag, _, cx| {
                     this.rail_dropped(drag, cx)
-                }))
-                .children(self.rail_entries(cx))
-                // Module 396655 `iX`: the geo-restricted servers after the tree (module 543897).
-                .children(self.geo_restricted_tiles(cx))
+                }));
+        let (entries, (top_mention, bottom_mention)) = self.rail_entries_with_mentions(cx);
+        let list = list
+            .children(entries)
+            // Module 396655 `iX`: the geo-restricted servers after the tree (module 543897).
+            .children(self.geo_restricted_tiles(cx))
                 .child(
                     self.with_tip(
                         "add-server",
@@ -10423,7 +10445,31 @@ impl Root {
             .h_full()
             .flex()
             .flex_col()
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w(px(rail_w))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .children(self.rail_mentions_pill(
+                        "rail-mentions-top",
+                        true,
+                        top_mention,
+                        density,
+                        cx,
+                    ))
+                    .children(self.rail_mentions_pill(
+                        "rail-mentions-bottom",
+                        false,
+                        bottom_mention,
+                        density,
+                        cx,
+                    )),
+            )
             .child(div().flex_none().h(reserved))
             .into_any_element()
     }
@@ -22919,6 +22965,7 @@ impl Root {
 
     /// Capture only: scroll the guild rail to its maximum bottom offset.
     pub(crate) fn script_rail_scroll_bottom(&mut self, cx: &mut Context<Self>) -> String {
+        self.rail_scroll_spring.borrow_mut().abort();
         let max = self.rail_scroll.max_offset();
         self.rail_scroll.set_offset(gpui::point(-max.x, -max.y));
         cx.notify();

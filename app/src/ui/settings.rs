@@ -82,7 +82,7 @@ use gpui::{
 };
 pub(super) use model::Choice;
 use model::{ButtonKind, Runs};
-use scroll_spring::ScrollSpring;
+pub(in crate::ui) use scroll_spring::ScrollSpring;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
