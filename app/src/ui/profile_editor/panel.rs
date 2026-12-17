@@ -302,6 +302,7 @@ impl Root {
                 div().flex_1().min_w(px(0.)).flex().child(
                     div()
                         .id("profile-editor-select")
+                        .relative()
                         .mt(px(4.))
                         .h(px(32.))
                         .pl(px(8.))
@@ -316,6 +317,7 @@ impl Root {
                         // the label clamped to one line (`lineClamp: 1`).
                         .max_w_full()
                         .min_w(px(80.))
+                        .child(self.anchor_probe("profile-editor-select"))
                         .children(leading)
                         .child(div().flex_1().min_w(px(0.)).truncate().child(text(
                             name,
@@ -1068,6 +1070,17 @@ impl Root {
     }
 
     pub(super) fn profile_editor_open_banner_color(&mut self, cx: &mut Context<Self>) {
+        if self
+            .profile_editor
+            .as_ref()
+            .is_some_and(|open| open.banner_color.is_some())
+        {
+            if let Some(open) = self.profile_editor.as_mut() {
+                open.banner_color = None;
+            }
+            cx.notify();
+            return;
+        }
         let initial = self
             .profile_editor
             .as_ref()

@@ -2952,6 +2952,15 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_family_center(which, cx));
                 let _ = writeln!(output, "{line}");
             }
+            ["profile-editor", "hover-avatar"] => {
+                let target = root.read_with(cx, |root, _| root.profile_editor_avatar_center());
+                if let Some(position) = target {
+                    cx.update(|cx| dispatch(cx, window, moved(position, None)));
+                    let _ = writeln!(output, "profile-editor: hover-avatar");
+                } else {
+                    let _ = writeln!(output, "profile-editor: avatar anchor not ready");
+                }
+            }
             ["profile-editor", rest @ ..] => {
                 let line = root.update(cx, |root, cx| root.script_profile_editor(rest, cx));
                 let _ = writeln!(output, "{line}");

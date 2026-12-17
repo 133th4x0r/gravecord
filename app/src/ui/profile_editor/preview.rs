@@ -65,17 +65,6 @@ fn round_button(
         ))
 }
 
-/// A dot of the thought bubble leading from the avatar to the status bubble.
-fn thought_dot(left: f32, top: f32, size: f32, palette: &dm_profile::Palette) -> Div {
-    div()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .size(px(size))
-        .rounded_full()
-        .bg(palette.token("--background-surface-highest"))
-}
-
 /// Composite `overlay` over `base` when the gradient is painted without stacking translucent layers.
 fn blend(base: Rgba, overlay: Rgba) -> Rgba {
     profile_theme::blend_over(base, overlay)
@@ -445,6 +434,25 @@ impl Root {
         } else {
             crate::ui::member_avatars::Size::Modal
         };
+        let avatar_menu_open = !guild_upsell && open.avatar_menu_open;
+        let avatar_group = if guild_upsell {
+            "profile-editor-avatar-upsell"
+        } else {
+            "profile-editor-avatar-actions-group"
+        };
+        let avatar_opts = crate::ui::member_avatars::AvatarOptions {
+            guild: open_guild,
+            status: &self.stores.status,
+            size: avatar_kind,
+            probe: false,
+            hovered: true,
+            only_animate_decoration_on_hover: false,
+            typing: false,
+            avatar_override: custom_avatar,
+            decoration_override: Some(user.avatar_decoration.as_deref()),
+            speaking_ring: None,
+            tile_scope: "pedit-preview",
+        };
         let avatar = div()
             .absolute()
             .left(px(avatar_x))
@@ -453,41 +461,30 @@ impl Root {
             // The banner is a sibling behind the top half of the avatar. Stopping a
             // click on release is too late for its hover overlay and press handlers.
             .block_mouse_except_scroll()
-            .child(self.decorated_avatar_custom(
+            .child(self.decorated_avatar_with_veil(
                 user,
-                crate::ui::member_avatars::AvatarOptions {
-                    guild: open_guild,
-                    status: &self.stores.status,
-                    size: avatar_kind,
-                    probe: false,
-                    hovered: true,
-                    only_animate_decoration_on_hover: false,
-                    typing: false,
-                    avatar_override: custom_avatar,
-                    decoration_override: Some(user.avatar_decoration.as_deref()),
-                    speaking_ring: None,
-                    tile_scope: "pedit-preview",
-                },
+                avatar_opts,
+                avatar_group,
+                avatar_menu_open,
                 cx,
             ));
         // `E` of module 641318 + module 531835 (`overlay_zNeEEq`, `overlayIcon_zNeEEq`): on a server profile without
-        // Nitro the avatar is a button for `onUpsellClick` (module 63473) and reveals a circular `--opacity-black-40`
-        // veil with the 20px white NitroWheel on hover.
+        // Nitro the avatar is a button for `onUpsellClick` (module 63473); the masked `--opacity-black-40` veil sits
+        // inside `decorated_avatar_with_veil` below the decoration and status dot, and the 20px white NitroWheel sits
+        // centered above.
         let avatar = if guild_upsell {
             avatar
                 .id("profile-editor-avatar-upsell")
-                .group("profile-editor-avatar-upsell")
+                .group(avatar_group)
                 .cursor_pointer()
                 .child(
                     div()
                         .absolute()
-                        .left_0()
-                        .top_0()
-                        .size(px(avatar_size))
-                        .rounded_full()
-                        .bg(color("--opacity-black-40"))
+                        .left(px((avatar_size - 20.) / 2.))
+                        .top(px((avatar_size - 20.) / 2.))
+                        .size(px(20.))
                         .opacity(0.)
-                        .group_hover("profile-editor-avatar-upsell", |s| s.opacity(1.))
+                        .group_hover(avatar_group, |s| s.opacity(1.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -503,222 +500,184 @@ impl Root {
                 }))
                 .into_any_element()
         } else {
-            let menu_open = open.avatar_menu_open;
+            let menu_open = avatar_menu_open;
+            let btn_offset = (avatar_size - 32.) / 2.;
+            let avatar_edit_btn = self
+                .overlay_secondary_pencil_button(
+                    "profile-editor-avatar-edit-button",
+                    dc_intl::t("YAgq3W"),
+                )
+                .left(px(btn_offset))
+                .top(px(btn_offset))
+                .when(!menu_open, |s| {
+                    s.opacity(0.).group_hover(avatar_group, |s| s.opacity(1.))
+                });
+            let avatar_menu = menu_open.then(|| {
+                let avatar_drop = self.profile_editor_avatar_affordance();
+                let deco_drop = self.profile_editor_decoration_affordance();
+                let mut labels: Vec<&str> = vec![dc_intl::t("4OynCD"), dc_intl::t("HykynS")];
+                if let Some(reset) = avatar_drop {
+                    labels.push(dc_intl::t(if reset { "TDjKDm" } else { "twB3fz" }));
+                }
+                if let Some(reset) = deco_drop {
+                    labels.push(dc_intl::t(if reset { "2u5yu0" } else { "9rx5GO" }));
+                }
+                let mut rows: Vec<AnyElement> = vec![
+                    self.profile_editor_menu_row(
+                        "change-avatar",
+                        dc_intl::t("4OynCD"),
+                        false,
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(open) = this.profile_editor.as_mut() {
+                                open.avatar_menu_open = false;
+                            }
+                            this.profile_editor_pick_image(super::upload::Target::Avatar, cx);
+                        },
+                        cx,
+                    ),
+                    self.profile_editor_menu_row(
+                        "change-decoration",
+                        dc_intl::t("HykynS"),
+                        false,
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(open) = this.profile_editor.as_mut() {
+                                open.avatar_menu_open = false;
+                            }
+                            this.profile_editor_pick(super::Kind::Decoration, cx);
+                        },
+                        cx,
+                    ),
+                ];
+                if let Some(reset) = avatar_drop {
+                    let (id, key) = if reset {
+                        ("reset-avatar", "TDjKDm")
+                    } else {
+                        ("remove-avatar", "twB3fz")
+                    };
+                    rows.push(self.profile_editor_menu_row(
+                        id,
+                        dc_intl::t(key),
+                        true,
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(open) = this.profile_editor.as_mut() {
+                                open.avatar_menu_open = false;
+                            }
+                            this.profile_editor_drop_avatar(cx);
+                        },
+                        cx,
+                    ));
+                }
+                if let Some(reset) = deco_drop {
+                    let (id, key) = if reset {
+                        ("reset-decoration", "2u5yu0")
+                    } else {
+                        ("remove-decoration", "9rx5GO")
+                    };
+                    rows.push(self.profile_editor_menu_row(
+                        id,
+                        dc_intl::t(key),
+                        true,
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(open) = this.profile_editor.as_mut() {
+                                open.avatar_menu_open = false;
+                            }
+                            this.profile_editor_drop_decoration(cx);
+                        },
+                        cx,
+                    ));
+                }
+                // `927071` `uY` / `uz` in `nE.Y` (`265872`: `position: "right", align: "top", spacing: 8`)
+                // anchored on the 32x32 centered edit button (`btn_offset + 32 + 8`, `btn_offset`).
+                let menu = self
+                    .profile_editor_menu_box(
+                        "avatar-edit-context",
+                        dc_intl::t("YAgq3W"),
+                        &labels,
+                        window,
+                    )
+                    .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                        // `265872` `clickTrap: false`: close and let the press reach whatever was clicked.
+                        if let Some(open) = this.profile_editor.as_mut() {
+                            open.avatar_menu_open = false;
+                            open.avatar_menu_dismissed_down = true;
+                        }
+                        let entity = cx.entity().downgrade();
+                        cx.defer(move |cx| {
+                            let _ = entity.update(cx, |this, _| {
+                                if let Some(open) = this.profile_editor.as_mut() {
+                                    open.avatar_menu_dismissed_down = false;
+                                }
+                            });
+                        });
+                        cx.notify();
+                    }))
+                    .children(rows);
+                div().absolute().left_0().top_0().child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .anchor(gpui::Anchor::TopLeft)
+                            .offset(gpui::point(px(btn_offset + 32. + 8.), px(btn_offset)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(menu),
+                    )
+                    .with_priority(3),
+                )
+            });
             avatar
                 .id("profile-editor-avatar-actions-trigger")
-                .group("profile-editor-avatar-actions-group")
+                .group(avatar_group)
                 .cursor_pointer()
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .size(px(avatar_size))
-                        .rounded_full()
-                        .bg(color("--opacity-black-40"))
-                        .opacity(0.)
-                        .group_hover("profile-editor-avatar-actions-group", |s| s.opacity(1.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            gpui::svg()
-                                .path("icons/clips_pencil.svg")
-                                .size(px(20.))
-                                .text_color(rgba(0xffffffff)),
-                        ),
+                .child(avatar_edit_btn)
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(open) = this.profile_editor.as_mut() {
+                            open.banner_menu_dismissed_down = false;
+                            if std::mem::take(&mut open.avatar_menu_dismissed_down) {
+                                return;
+                            }
+                            open.banner_menu_open = false;
+                            open.avatar_menu_open = true;
+                        }
+                        cx.notify();
+                    }),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    if let Some(open) = this.profile_editor.as_mut() {
-                        open.banner_menu_open = false;
-                        open.avatar_menu_open = !open.avatar_menu_open;
+                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        if let Some(open) = this.profile_editor.as_mut() {
+                            open.banner_menu_open = false;
+                            open.avatar_menu_open = !open.avatar_menu_open;
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
                 }))
-                .when(menu_open, |el| {
-                    let el = el.child(self.anchor_probe("profile-editor-avatar-actions-trigger"));
-                    // `B` of module 641318 in a `Popout` (module 265872: `position` right, `align` top, `spacing` 8):
-                    // deferred so that the card's fields draw under it and cannot take its clicks.
-                    el.child(
-                        div().absolute().left(px(0.)).top(px(0.)).child(
-                            gpui::deferred(
-                                gpui::anchored()
-                                    .anchor(gpui::Anchor::TopLeft)
-                                    .offset(gpui::point(px(avatar_size + stroke + 8.), px(-stroke)))
-                                    .snap_to_window_with_margin(px(8.))
-                                    .child(
-                                        div()
-                                            .id("profile-editor-avatar-actions-menu")
-                                            .aria_label(dc_intl::t("ldIeAd"))
-                                            .occlude()
-                                            .w(px(188.))
-                                            .p(px(6.))
-                                            .rounded(px(8.))
-                                            .border_1()
-                                            .border_color(color("--border-subtle"))
-                                            .bg(color("--background-surface-higher"))
-                                            .shadow(vec![gpui::BoxShadow {
-                                                color: gpui::hsla(0., 0., 0., 0.28),
-                                                offset: gpui::point(px(0.), px(8.)),
-                                                blur_radius: px(16.),
-                                                spread_radius: px(0.),
-                                                inset: false,
-                                            }])
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .on_mouse_down_out(cx.listener(
-                                                |this, event: &gpui::MouseDownEvent, _, cx| {
-                                                    // The trigger itself toggles on release.
-                                                    if this
-                                                        .tip_anchors
-                                                        .borrow()
-                                                        .get(
-                                                            "profile-editor-avatar-actions-trigger",
-                                                        )
-                                                        .is_some_and(|at| {
-                                                            at.contains(&event.position)
-                                                        })
-                                                    {
-                                                        return;
-                                                    }
-                                                    if let Some(open) = this.profile_editor.as_mut()
-                                                    {
-                                                        open.avatar_menu_open = false;
-                                                        cx.stop_propagation();
-                                                        cx.notify();
-                                                    }
-                                                },
-                                            ))
-                                            .on_click(|_, _, cx| cx.stop_propagation())
-                                            .child(
-                                                div()
-                                                    .id("profile-editor-menu-change-avatar")
-                                                    .px(px(10.))
-                                                    .py(px(8.))
-                                                    .rounded(px(4.))
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(color("--background-mod-subtle"))
-                                                    })
-                                                    .text_size(px(14.))
-                                                    .text_color(color("--text-strong"))
-                                                    .child(dc_intl::t("4OynCD"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        if let Some(open) =
-                                                            this.profile_editor.as_mut()
-                                                        {
-                                                            open.avatar_menu_open = false;
-                                                        }
-                                                        this.profile_editor_pick_image(
-                                                            super::upload::Target::Avatar,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("profile-editor-menu-change-decoration")
-                                                    .px(px(10.))
-                                                    .py(px(8.))
-                                                    .rounded(px(4.))
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(color("--background-mod-subtle"))
-                                                    })
-                                                    .text_size(px(14.))
-                                                    .text_color(color("--text-strong"))
-                                                    .child(dc_intl::t("BVcYCx"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        if let Some(open) =
-                                                            this.profile_editor.as_mut()
-                                                        {
-                                                            open.avatar_menu_open = false;
-                                                        }
-                                                        this.profile_editor_pick(
-                                                            super::Kind::Decoration,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            ),
-                                    ),
-                            )
-                            .with_priority(3),
-                        ),
-                    )
-                })
+                .children(avatar_menu)
                 .into_any_element()
         };
-        // The status bubble (`e0.A` with the prompt of module 645507): grows automatically when text wraps inside `bubble_width`.
-        let bubble_width = (width - bubble_left - 20.).clamp(120., 180.);
-        // A custom status already set shows in the bubble; without one it is the add button with the prompt, and
-        // either opens the "Set your status" modal over the editor (`eR` of module 680581).
-        let custom = self
-            .stores
-            .status_state()
-            .and_then(|state| state.custom)
-            .filter(|custom| {
-                !custom.text.is_empty() || custom.emoji_id != 0 || !custom.emoji_name.is_empty()
-            });
-        let custom_is_empty = custom.is_none();
-        let bubble_emoji = custom.as_ref().and_then(|custom| {
-            let id = (custom.emoji_id != 0).then(|| custom.emoji_id.to_string());
-            (!custom.emoji_name.is_empty() || id.is_some())
-                .then(|| {
-                    self.status_emoji(
-                        id.as_deref(),
-                        Some(custom.emoji_name.as_str()),
-                        false,
-                        16.,
-                        cx,
-                    )
-                })
-                .flatten()
-        });
-        let bubble = div()
-            .id("profile-editor-status-bubble")
-            .absolute()
-            .left(px(bubble_left))
-            .top(px(132.))
-            .w(px(bubble_width))
-            .min_h(px(36.))
-            .py(px(9.))
-            .bg(palette.token("--background-surface-highest"))
-            .px(px(12.))
-            .rounded(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .cursor_pointer()
-            .when(custom.is_none(), |this| {
-                this.child(
-                    gpui::svg()
-                        .path("icons/status_add.svg")
-                        .size(px(16.))
-                        .text_color(palette.token("--icon-subtle")),
-                )
-            })
-            .children(bubble_emoji.map(|art| div().flex_none().child(art)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .map(|this| match &custom {
-                        Some(custom) => this
-                            .text_color(palette.token("--text-default"))
-                            .child(custom.text.clone()),
-                        None => this
-                            .italic()
-                            .text_color(palette.token("--text-muted"))
-                            .child(dc_intl::tr(prompt)),
-                    }),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_custom_status_with(custom_is_empty.then_some(prompt), window, cx);
-            }));
+        // Official `e0.A` (`680581.js`, `82171` `.container_rmCN9_` / `.outer_rmCN9_`): hugs text from 42px up to
+        // 181px (clamped to `width - bubble_left - 16px`), with 10px/20px dots, border, shadow, hover and two-line clamp.
+        let bubble = self.status_bubble_at_with(
+            user.id,
+            open_guild,
+            &palette,
+            super::super::full_profile::StatusBubbleOptions {
+                parity: "profile-editor-status-bubble",
+                probe_id: Some("profile-editor-status-bubble"),
+                left: bubble_left,
+                top: 132.,
+                max_width: (width - bubble_left - 16.).clamp(42., 181.),
+                prompt: Some(prompt),
+                click_to_edit: true,
+            },
+            window,
+            cx,
+        );
 
         // 927071 uses the styled text as an in-place editor's preview.
         // Its focus handle must be present even before the input is drawn.
@@ -1118,9 +1077,7 @@ impl Root {
                     .child(banner_fill)
                     .child(avatar_ring)
                     .child(avatar)
-                    .child(thought_dot(bubble_left, 121., 8., &palette))
-                    .child(thought_dot(bubble_left + 16., 131., 14., &palette))
-                    .child(bubble),
+                    .children(bubble),
             )
             .child(body);
         // The frame of module 744808 as the modal draws it on its left card (`profileFrame: tl`, the pending choice
@@ -1562,11 +1519,16 @@ impl Root {
                     .snap_to_window_with_margin(px(8.))
                     .child(panel.on_mouse_down_out(cx.listener(
                         |this, event: &gpui::MouseDownEvent, _, cx| {
+                            if this
+                                .tip_anchors
+                                .borrow()
+                                .get("profile-editor-server-tag")
+                                .is_some_and(|at| at.contains(&event.position))
+                            {
+                                return;
+                            }
                             if let Some(open) = this.profile_editor.as_mut() {
                                 open.tag_select_open = false;
-                            }
-                            if event.button != gpui::MouseButton::Right {
-                                cx.stop_propagation();
                             }
                             cx.notify();
                         },
@@ -1736,6 +1698,7 @@ impl Root {
             open.pending = super::save::Pending::new(open.guild);
             open.avatar_image = None;
             open.banner_image = None;
+            open.avatar_menu_open = false;
             open.banner_menu_open = false;
             open.picker = None;
             open.banner_color = None;
@@ -1832,5 +1795,359 @@ mod tests {
         let light = ProfileTheme::new((0xffffff, 0xffffff), None, Theme::Darker, false);
         assert!(light.light());
         assert_eq!(blend(light.primary, light.overlay), rgba(0xffffffff));
+    }
+
+    #[cfg(feature = "capture")]
+    fn with_editor_window(
+        f: impl FnOnce(gpui::Entity<crate::ui::Root>, gpui::VisualTestContext) + Send + 'static,
+    ) {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let mut cx = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let window = cx.open_window(
+                    gpui::size(gpui::px(1280.), gpui::px(720.)),
+                    |_, cx| crate::ui::Root::new(requests, updates, cx),
+                );
+                let root = window.entity(&cx).unwrap();
+                let mut vcx = gpui::VisualTestContext::from_window(window.into(), &cx);
+                root.update(&mut vcx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &serde_json::json!({
+                            "user": {
+                                "id": "42",
+                                "username": "tester",
+                                "global_name": "Tester",
+                                "premium_type": 2
+                            },
+                            "guilds": [],
+                            "private_channels": [],
+                            "user_settings_proto": ""
+                        }),
+                    );
+                    root.stores.status = "dnd".to_owned();
+                    root.open_profile_editor(cx);
+                    // Provide a solid white PNG so avatar composition paints synchronously in tests.
+                    let pixels = image::RgbaImage::from_pixel(
+                        120,
+                        120,
+                        image::Rgba([255, 255, 255, 255]),
+                    );
+                    let mut bytes = std::io::Cursor::new(Vec::new());
+                    pixels
+                        .write_to(&mut bytes, image::ImageFormat::Png)
+                        .unwrap();
+                    let img = std::sync::Arc::new(gpui::Image::from_bytes(
+                        gpui::ImageFormat::Png,
+                        bytes.into_inner(),
+                    ));
+                    if let Some(open) = root.profile_editor.as_mut() {
+                        open.avatar_image = Some(img);
+                    }
+                    cx.notify();
+                });
+                vcx.run_until_parked();
+                f(root, vcx);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn banner_and_avatar_menus_switch_in_one_click_and_own_trigger_closes() {
+        with_editor_window(|root, mut vcx| {
+        let (banner_pt, banner_pencil_pt, avatar_center_pt, avatar_top_pt, name_pt) =
+            root.read_with(&vcx, |root, _| {
+                let g = root.profile_editor.as_ref().unwrap().geometry;
+                let card_left = g.left + g.panel_width + g.padding;
+                let card_top = g.top + g.content_top();
+                let avatar_left = card_left + g.avatar_left();
+                let avatar_top = card_top + (140. - g.avatar_size() / 2.);
+                (
+                    gpui::point(gpui::px(card_left + 260.), gpui::px(card_top + 40.)),
+                    gpui::point(gpui::px(card_left + g.profile_width - 24.), gpui::px(card_top + 24.)),
+                    gpui::point(
+                        gpui::px(avatar_left + g.avatar_size() / 2.),
+                        gpui::px(avatar_top + g.avatar_size() / 2.),
+                    ),
+                    gpui::point(
+                        gpui::px(avatar_left + g.avatar_size() / 2.),
+                        gpui::px(avatar_top + 20.),
+                    ),
+                    gpui::point(gpui::px(card_left + 60.), gpui::px(card_top + 240.)),
+                )
+            });
+
+        // 1. Open banner menu, then click avatar once -> banner closes, avatar opens.
+        root.update(&mut vcx, |root, cx| {
+            root.profile_editor_open_banner_actions(cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            root.read_with(&vcx, |r, _| {
+                let o = r.profile_editor.as_ref().unwrap();
+                (o.banner_menu_open, o.avatar_menu_open)
+            }),
+            (true, false)
+        );
+
+        vcx.simulate_click(avatar_center_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(
+            root.read_with(&vcx, |r, _| {
+                let o = r.profile_editor.as_ref().unwrap();
+                (o.banner_menu_open, o.avatar_menu_open)
+            }),
+            (false, true),
+            "clicking avatar while banner menu is open should switch menus in one click"
+        );
+
+        // 2. With avatar menu open, click banner once -> avatar closes, banner opens.
+        vcx.simulate_click(banner_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(
+            root.read_with(&vcx, |r, _| {
+                let o = r.profile_editor.as_ref().unwrap();
+                (o.banner_menu_open, o.avatar_menu_open)
+            }),
+            (true, false),
+            "clicking banner while avatar menu is open should switch menus in one click"
+        );
+
+        // 3. Clicking banner's own pencil trigger closes banner menu and does not reopen it.
+        vcx.simulate_click(banner_pencil_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert!(
+            !root.read_with(&vcx, |r, _| r.profile_editor.as_ref().unwrap().banner_menu_open),
+            "clicking banner pencil trigger while open should close without reopening"
+        );
+
+        // 4. Open banner menu, click top half of avatar (overlapping banner) -> switches in one click.
+        vcx.simulate_click(banner_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert!(root.read_with(&vcx, |r, _| r.profile_editor.as_ref().unwrap().banner_menu_open));
+        vcx.simulate_click(avatar_top_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(
+            root.read_with(&vcx, |r, _| {
+                let o = r.profile_editor.as_ref().unwrap();
+                (o.banner_menu_open, o.avatar_menu_open)
+            }),
+            (false, true),
+            "clicking top half of avatar overlapping banner should switch menus in one click"
+        );
+
+        // 5. Clicking avatar's own trigger closes avatar menu and does not reopen it.
+        vcx.simulate_click(avatar_center_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert!(
+            !root.read_with(&vcx, |r, _| r.profile_editor.as_ref().unwrap().avatar_menu_open),
+            "clicking avatar trigger while open should close without reopening"
+        );
+
+        // 6. With banner menu open, clicking the display name field closes menu AND focuses field in one click.
+        vcx.simulate_click(banner_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert!(root.read_with(&vcx, |r, _| r.profile_editor.as_ref().unwrap().banner_menu_open));
+        vcx.simulate_click(name_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        let (banner_open, name_focused) = vcx.update(|window, cx| {
+            use gpui::Focusable as _;
+            let r = root.read(cx);
+            let o = r.profile_editor.as_ref().unwrap();
+            (o.banner_menu_open, o.name.read(cx).focus_handle(cx).is_focused(window))
+        });
+        assert!(!banner_open, "clicking name field should close banner menu");
+        assert!(name_focused, "clicking name field should focus it in the same click");
+
+        // 7. Other profile_editor popouts (server switcher) also let outside clicks through (265872 clickTrap: false).
+        root.update(&mut vcx, |root, cx| {
+            root.profile_editor.as_mut().unwrap().select_open = true;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        vcx.simulate_click(banner_pt, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(
+            root.read_with(&vcx, |r, _| {
+                let o = r.profile_editor.as_ref().unwrap();
+                (o.select_open, o.banner_menu_open)
+            }),
+            (false, true),
+            "clicking banner while server switcher popout is open should close switcher and open banner menu in one click"
+        );
+        });
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn status_bubble_hugs_short_and_emoji_text_and_caps_long_text() {
+        with_editor_window(|root, mut vcx| {
+        let set_status = |root: &gpui::Entity<crate::ui::Root>,
+                          vcx: &mut gpui::VisualTestContext,
+                          text: &str,
+                          emoji_name: &str| {
+            root.update(vcx, |root, cx| {
+                let custom = dc_proto::settings::CustomStatus {
+                    text: text.to_owned(),
+                    emoji_id: 0,
+                    emoji_name: emoji_name.to_owned(),
+                    expires_at_ms: 0,
+                };
+                let _ = root.stores.set_custom_status(Some(&custom), 0);
+                assert_eq!(
+                    root.resolve_custom_status_in(42, None).map(|s| s.text),
+                    Some(text.to_owned()),
+                    "custom status should be stored in settings"
+                );
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            root.read_with(vcx, |root, _| {
+                root.tip_anchors
+                    .borrow()
+                    .get("profile-editor-status-bubble")
+                    .copied()
+                    .expect("status bubble laid out")
+            })
+        };
+
+        let short = set_status(&root, &mut vcx, "Nitrous", "");
+        assert!(
+            short.size.width >= gpui::px(42.) && short.size.width < gpui::px(130.),
+            "short status 'Nitrous' should hug its text, got {:?}",
+            short.size.width
+        );
+
+        let long = set_status(
+            &root,
+            &mut vcx,
+            "This is a very long custom status message that wraps onto two lines and stays capped",
+            "",
+        );
+        assert!(
+            long.size.width <= gpui::px(181.) && long.size.width > short.size.width,
+            "long status should grow up to 181px max, got {:?} (short was {:?})",
+            long.size.width,
+            short.size.width
+        );
+
+        let emoji_only = set_status(&root, &mut vcx, "", "\u{1f525}");
+        assert!(
+            emoji_only.size.width >= gpui::px(42.) && emoji_only.size.width < gpui::px(80.),
+            "emoji-only status should hug the 32px emoji, got {:?}",
+            emoji_only.size.width
+        );
+
+        let emoji_short = set_status(&root, &mut vcx, "Hi", "\u{1f525}");
+        assert!(
+            emoji_short.size.width >= gpui::px(42.) && emoji_short.size.width < gpui::px(110.),
+            "emoji + short text should hug its content, got {:?}",
+            emoji_short.size.width
+        );
+        });
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn avatar_veil_uses_masked_hover_frame_and_edit_buttons_match_official_32px_size() {
+        with_editor_window(|root, mut vcx| {
+        // Check banner edit button is 32x32 inset 8px from banner top-right (927071 uq / 514905 / 65406).
+        let (banner_bounds, banner_pencil) = root.read_with(&vcx, |root, _| {
+            let anchors = root.tip_anchors.borrow();
+            (
+                anchors.get("profile-editor-preview-banner").copied().unwrap(),
+                anchors.get("profile-editor-menu-pencil").copied().unwrap(),
+            )
+        });
+        assert_eq!(banner_pencil.size.width, gpui::px(32.));
+        assert_eq!(banner_pencil.size.height, gpui::px(32.));
+        assert_eq!(banner_bounds.right() - banner_pencil.right(), gpui::px(8.));
+        assert_eq!(banner_pencil.top() - banner_bounds.top(), gpui::px(8.));
+
+        // Open banner menu: popout sits 8px right of the 32x32 edit button, top-aligned (`927071` `uq`, `265872`).
+        root.update(&mut vcx, |root, cx| {
+            root.profile_editor_open_banner_actions(cx);
+        });
+        vcx.run_until_parked();
+        let banner_menu_inner = root.read_with(&vcx, |root, _| {
+            root.tip_anchors
+                .borrow()
+                .get("banner-edit-context")
+                .copied()
+                .expect("banner menu laid out")
+        });
+        // `anchor_probe` sits inside the 1px menu border.
+        let banner_menu_w = banner_menu_inner.size.width + gpui::px(2.);
+        assert!(
+            banner_menu_w >= gpui::px(144.) && banner_menu_w <= gpui::px(320.),
+            "banner menu width must follow flexible_M3qk4j (144..=320px), got {banner_menu_w:?}"
+        );
+        assert_eq!(
+            banner_menu_inner.left() - gpui::px(1.),
+            banner_pencil.right() + gpui::px(8.),
+            "banner menu must sit 8px right of the banner edit button"
+        );
+        assert_eq!(
+            banner_menu_inner.top() - gpui::px(1.),
+            banner_pencil.top(),
+            "banner menu must align with the top of the banner edit button"
+        );
+
+        // Open avatar menu so `.menuOpen_2IR9L0` shows the masked hover veil and centered 32x32 edit button.
+        root.update(&mut vcx, |root, cx| {
+            let open = root.profile_editor.as_mut().unwrap();
+            open.banner_menu_open = false;
+            open.avatar_menu_open = true;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let has_masked_veil = root.read_with(&vcx, |root, _| {
+            root.member_avatars.borrow().has_hover_frame_for_test(
+                42,
+                crate::ui::member_avatars::Size::Modal,
+                "pedit-preview",
+            )
+        });
+        assert!(
+            has_masked_veil,
+            "profile editor avatar veil must be composited inside member_avatars with status cutout"
+        );
+        let (avatar_btn, avatar_menu_inner) = root.read_with(&vcx, |root, _| {
+            let anchors = root.tip_anchors.borrow();
+            (
+                anchors
+                    .get("profile-editor-avatar-edit-button")
+                    .copied()
+                    .expect("avatar edit button laid out"),
+                anchors
+                    .get("avatar-edit-context")
+                    .copied()
+                    .expect("avatar menu laid out"),
+            )
+        });
+        assert_eq!(avatar_btn.size.width, gpui::px(32.));
+        assert_eq!(avatar_btn.size.height, gpui::px(32.));
+        let avatar_menu_w = avatar_menu_inner.size.width + gpui::px(2.);
+        assert!(
+            avatar_menu_w >= gpui::px(144.) && avatar_menu_w <= gpui::px(320.),
+            "avatar menu width must follow flexible_M3qk4j (144..=320px), got {avatar_menu_w:?}"
+        );
+        assert_eq!(
+            avatar_menu_inner.left() - gpui::px(1.),
+            avatar_btn.right() + gpui::px(8.),
+            "avatar menu must sit 8px right of the avatar edit button"
+        );
+        assert_eq!(
+            avatar_menu_inner.top() - gpui::px(1.),
+            avatar_btn.top(),
+            "avatar menu must align with the top of the avatar edit button"
+        );
+        });
     }
 }

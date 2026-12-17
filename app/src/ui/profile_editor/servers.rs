@@ -271,11 +271,17 @@ impl Root {
                     .border_color(color("--border-subtle"))
                     .bg(color("--background-surface-higher"))
                     .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                        // Own trigger toggles on click; outside clicks close and pass through (265872 clickTrap: false).
+                        if this
+                            .tip_anchors
+                            .borrow()
+                            .get("profile-editor-select")
+                            .is_some_and(|at| at.contains(&event.position))
+                        {
+                            return;
+                        }
                         if let Some(open) = this.profile_editor.as_mut() {
                             open.select_open = false;
-                        }
-                        if event.button != gpui::MouseButton::Right {
-                            cx.stop_propagation();
                         }
                         cx.notify();
                     }))

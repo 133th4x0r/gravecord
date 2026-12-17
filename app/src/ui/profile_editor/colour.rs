@@ -203,6 +203,16 @@ impl Root {
         top: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.profile_editor_colour_popout_div(left, top, cx)
+            .map(IntoElement::into_any_element)
+    }
+
+    pub(super) fn profile_editor_colour_popout_div(
+        &self,
+        left: f32,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         let state = self.colour_state_ref()?;
         let role = state.target.is_role();
         let (hue, saturation, value) = (state.hue, state.saturation, state.value);
@@ -299,6 +309,7 @@ impl Root {
                 .parity_with_border("profile-editor-colour-popout", 1.)
                 .id("profile-editor-colour-popout")
                 .occlude()
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .absolute()
                 .left(px(left))
                 .top(px(top))
@@ -371,8 +382,7 @@ impl Root {
                             .gap(px(12.))
                             .children(swatches),
                     )
-                })
-                .into_any_element(),
+                }),
         )
     }
 

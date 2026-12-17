@@ -829,7 +829,13 @@ impl Root {
         }
         let anchor_before = self.keys.anchor.clone();
         let restore = self.keys.stack.observe(layers, &anchor_before);
-        let mut target = restore;
+        // A click outside a non-trapping popout (`clickTrap: false`) can close the layer and focus an input field in
+        // the same press; keep the newly focused field instead of snapping focus back to the popout's trigger.
+        let clicked_field = matches!(
+            self.anchor_now(window, cx),
+            Anchor::Other(ref handle) if is_field(handle) && Anchor::Other(handle.clone()) != anchor_before
+        );
+        let mut target = if clicked_field { None } else { restore };
         if (composer_returns(before, now) && self.composer_reachable())
             || pending_composer_takes_focus(
                 pending_composer,

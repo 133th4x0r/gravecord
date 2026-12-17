@@ -152,9 +152,11 @@ pub(super) struct Open {
     item_upsell: Option<Kind>,
     /// The per-server profile upsell (module 63473) is up (`servers.rs`).
     guild_upsell: bool,
-    /// Preview Avatar Actions popout menu (module 641318 `B`: Change Avatar / Change Decoration).
+    /// Preview Avatar Actions popout menu (module 927071 `uY` / `uz`: Change/Remove Avatar & Decoration).
     avatar_menu_open: bool,
+    avatar_menu_dismissed_down: bool,
     banner_menu_open: bool,
+    banner_menu_dismissed_down: bool,
     /// The status bubble's prompt, drawn once per open from the prompt list (module 645507).
     prompt: &'static str,
     /// The editor's sizes for the window it is drawn in (`geometry.rs`), updated every frame.
@@ -567,7 +569,9 @@ impl Root {
             item_upsell: None,
             guild_upsell: false,
             avatar_menu_open: false,
+            avatar_menu_dismissed_down: false,
             banner_menu_open: false,
+            banner_menu_dismissed_down: false,
             prompt: preview::random_prompt(),
             geometry: geometry::Geometry::of(1280., 720.),
             #[cfg(feature = "capture")]
@@ -1420,7 +1424,7 @@ impl Root {
             .children(expand)
             .child(close)
             .children(self.profile_editor_banner_popout(cx))
-            .children(self.profile_editor_banner_actions(cx))
+            .children(self.profile_editor_banner_actions(window, cx))
             .children(self.profile_editor_badge_popout(cx))
             .children(self.profile_editor_server_list(cx))
             .children(self.profile_editor_tag_select_popout(cx))
@@ -1519,21 +1523,25 @@ impl Root {
                     .max(8.),
             ),
         };
-        let popout = self.profile_editor_colour_popout(x, y, cx)?;
+        let popout = self.profile_editor_colour_popout_div(x, y, cx)?;
         Some(
-            gpui::deferred(
-                div()
-                    .id("profile-editor-colour-away")
-                    .absolute()
-                    .inset_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(open) = this.profile_editor.as_mut() {
-                            open.banner_color = None;
-                        }
-                        cx.notify();
-                    }))
-                    .child(popout),
-            )
+            gpui::deferred(popout.on_mouse_down_out(cx.listener(
+                |this, event: &gpui::MouseDownEvent, _, cx| {
+                    // Own trigger toggles on click; outside clicks close and pass through (265872 clickTrap: false).
+                    if this
+                        .tip_anchors
+                        .borrow()
+                        .get("profile-editor-tile-banner")
+                        .is_some_and(|at| at.contains(&event.position))
+                    {
+                        return;
+                    }
+                    if let Some(open) = this.profile_editor.as_mut() {
+                        open.banner_color = None;
+                    }
+                    cx.notify();
+                },
+            )))
             .with_priority(3)
             .into_any_element(),
         )
@@ -2057,11 +2065,16 @@ impl Root {
                             if this.context.open.is_some() {
                                 return;
                             }
+                            if this
+                                .tip_anchors
+                                .borrow()
+                                .get("profile-editor-badge-edit")
+                                .is_some_and(|at| at.contains(&event.position))
+                            {
+                                return;
+                            }
                             if let Some(open) = this.profile_editor.as_mut() {
                                 open.badge_customize_open = false;
-                            }
-                            if event.button != gpui::MouseButton::Right {
-                                cx.stop_propagation();
                             }
                             cx.notify();
                         },
@@ -2227,6 +2240,14 @@ pub(super) fn text(
 
 #[cfg(feature = "capture")]
 impl Root {
+    /// Center of the preview avatar's edit button for `profile-editor hover-avatar` in capture scripts.
+    pub(crate) fn profile_editor_avatar_center(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        self.tip_anchors
+            .borrow()
+            .get("profile-editor-avatar-edit-button")
+            .map(|bounds| bounds.center())
+    }
+
     /// Harness step `profile-editor <command>`: drives the editor without a pointer. `open`, `close`, `bio <text>`, `nitro`,
     /// `main`, `inject <file>`, `suggestions <n>`, `preset <name>`, `pick <nameplate|decoration|effect|frame> [sku]`, `banner-color`, `styles`,
     /// `font <id>`, `effect <id>`, `colors <hex>...`, `custom-color <hex>`. Nothing is sent to the network.
@@ -2366,6 +2387,18 @@ impl Root {
                 }
             }
             ["banner-color"] => self.profile_editor_script_banner(cx),
+            ["banner-menu"] => self.profile_editor_open_banner_actions(cx),
+            ["avatar-menu"] => {
+                let premium = self.profile_editor_premium();
+                if let Some(open) = self.profile_editor.as_mut()
+                    && open.mode == Mode::Main
+                    && open.saving.is_none()
+                    && (open.guild.is_none() || premium)
+                {
+                    open.banner_menu_open = false;
+                    open.avatar_menu_open = true;
+                }
+            }
             ["styles"] => self.profile_editor_script_styles(cx),
             ["font", id] => self.profile_editor_script_style(|state| {
                 state.font = id.parse().unwrap_or(state.font);
