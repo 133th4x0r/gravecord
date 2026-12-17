@@ -760,6 +760,22 @@ impl CallPlayout {
         true
     }
 
+    /// Clears voice playout for a Stage v0 -> v1 encryption switch, also dropping pre-switch
+    /// voice packets still queued in `ingress.packets` before the audio callback drains them.
+    /// Watched stream packets remain untouched.
+    pub(crate) fn clear_for_switch(&self, generation: u64) -> bool {
+        self.reap_garbage();
+        let roster = self.roster.lock().unwrap_or_else(|e| e.into_inner());
+        if roster.session_gen != generation {
+            return false;
+        }
+        self.speaking_mask.store(0, Ordering::Release);
+        let mut ing = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
+        ing.packets.retain(|p| p.stream_owner.is_some());
+        ing.push_control(PlayoutControl::ClearVoices);
+        true
+    }
+
     fn reset_voices_locked(&self, roster: &mut RosterShadow) {
         roster.ssrc_to_user.clear();
         roster.user_to_ssrc.clear();
@@ -1001,6 +1017,20 @@ impl CallPlayout {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push_control(PlayoutControl::ClearStream { owner });
+        true
+    }
+
+    /// Clears watched stream `owner` for a Stage v0 -> v1 encryption switch, also dropping
+    /// pre-switch packets for `owner` still queued in `ingress.packets` before the audio callback
+    /// drains them. Voice packets and other streams remain untouched.
+    pub(crate) fn clear_stream_for_switch(&self, generation: u64, owner: u64) -> bool {
+        let roster = self.roster.lock().unwrap_or_else(|e| e.into_inner());
+        if roster.stream_gens.get(&owner).copied().unwrap_or(0) != generation {
+            return false;
+        }
+        let mut ing = self.ingress.lock().unwrap_or_else(|e| e.into_inner());
+        ing.packets.retain(|p| p.stream_owner != Some(owner));
+        ing.push_control(PlayoutControl::ClearStream { owner });
         true
     }
 
@@ -1551,5 +1581,110 @@ mod tests {
             let _ = reader.pull_10ms(&mut half, true);
         }
         assert_eq!(playout.stats_snapshot().stream_speakers.len(), 0);
+    }
+
+    #[test]
+    fn clear_for_switch_drops_queued_ingress_packets_while_clear_for_keeps_existing_behavior() {
+        let playout = CallPlayout::new(Arc::new(AtomicU32::new(0)));
+        let (mut reader, _) = playout.open_reader();
+        let pkts = opus_sine(0.05, 6);
+        let rms = |buf: &[f32]| (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt();
+        let mut half = [0.0f32; 960];
+
+        let vgen = playout.begin_session();
+        assert_eq!(playout.announce_for(vgen, 10, 1001), Ok(true));
+        let sgen = playout.begin_stream_session(99);
+        assert!(playout.announce_stream_for(sgen, 99, 9901, 1.0));
+        // Drain announce controls into the mixers before queueing test packets.
+        let _ = reader.pull_10ms(&mut half, true);
+
+        // 1. Existing clear_for keeps packets queued in ingress.packets before the callback runs.
+        for (i, p) in pkts.iter().enumerate() {
+            assert!(playout.push_packet_for(vgen, 1001, i as u16, i as u32 * 960, p));
+        }
+        assert!(playout.clear_for(vgen));
+        let mut ordinary_rms = 0.0f32;
+        for _ in 0..10 {
+            if reader.pull_10ms(&mut half, true) {
+                ordinary_rms = ordinary_rms.max(rms(&half));
+            }
+        }
+        assert!(
+            ordinary_rms > 0.05,
+            "ordinary clear_for must keep existing behavior (rms={ordinary_rms})"
+        );
+        // Drain mixer back to silence.
+        assert!(playout.clear_for_switch(vgen));
+        for _ in 0..4 {
+            let _ = reader.pull_10ms(&mut half, true);
+        }
+
+        // 2. clear_for_switch drops queued voice packets without dropping watched stream packets.
+        for (i, p) in pkts.iter().enumerate() {
+            assert!(playout.push_packet_for(vgen, 1001, (i + 20) as u16, (i as u32 + 20) * 960, p));
+            assert!(playout.push_stream_packet_for(
+                sgen,
+                99,
+                9901,
+                i as u16,
+                i as u32 * 960,
+                p
+            ));
+        }
+        assert!(playout.clear_for_switch(vgen));
+        // Remove the stream so we can verify voice alone was dropped first, after checking stream survived.
+        let mut stream_survived_rms = 0.0f32;
+        for _ in 0..12 {
+            if reader.pull_10ms(&mut half, true) {
+                stream_survived_rms = stream_survived_rms.max(rms(&half));
+            }
+        }
+        assert!(
+            stream_survived_rms > 0.05,
+            "clear_for_switch must preserve watched stream audio (rms={stream_survived_rms})"
+        );
+        assert!(playout.clear_stream_for_switch(sgen, 99));
+        for _ in 0..4 {
+            let _ = reader.pull_10ms(&mut half, true);
+        }
+
+        // Voice packets queued right before clear_for_switch produce pure silence.
+        for (i, p) in pkts.iter().enumerate() {
+            assert!(playout.push_packet_for(vgen, 1001, (i + 40) as u16, (i as u32 + 40) * 960, p));
+        }
+        assert!(playout.clear_for_switch(vgen));
+        let mut voice_after_switch_rms = 0.0f32;
+        for _ in 0..12 {
+            if reader.pull_10ms(&mut half, true) {
+                voice_after_switch_rms = voice_after_switch_rms.max(rms(&half));
+            }
+        }
+        assert!(
+            voice_after_switch_rms < 1e-4,
+            "clear_for_switch must drop queued voice ingress packets (rms={voice_after_switch_rms})"
+        );
+
+        // 3. clear_stream_for_switch drops queued stream packets for owner while preserving voice.
+        for (i, p) in pkts.iter().enumerate() {
+            assert!(playout.push_stream_packet_for(
+                sgen,
+                99,
+                9901,
+                (i + 20) as u16,
+                (i as u32 + 20) * 960,
+                p
+            ));
+        }
+        assert!(playout.clear_stream_for_switch(sgen, 99));
+        let mut stream_after_switch_rms = 0.0f32;
+        for _ in 0..12 {
+            if reader.pull_10ms(&mut half, true) {
+                stream_after_switch_rms = stream_after_switch_rms.max(rms(&half));
+            }
+        }
+        assert!(
+            stream_after_switch_rms < 1e-4,
+            "clear_stream_for_switch must drop queued stream ingress packets (rms={stream_after_switch_rms})"
+        );
     }
 }

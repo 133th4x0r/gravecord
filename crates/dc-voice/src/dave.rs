@@ -55,6 +55,17 @@ impl Drop for Identity {
     }
 }
 
+/// Outcome of applying an `Op 21` (`DavePrepareTransition`) for protocol version 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrepareOutcome {
+    /// Non-zero transition prepared: send `Op 23` and keep the recovery deadline armed.
+    SendReady,
+    /// Transition `0` executed immediately (group is ready or entered sole-member waiting).
+    Immediate,
+    /// Transition `0` switched the connection to encrypted while the group is not yet ready.
+    PendingGroup,
+}
+
 pub(crate) struct Dave {
     pub session: DaveSession,
     own: u64,
@@ -112,6 +123,40 @@ impl Dave {
         self.ready = true;
         self.waiting = false;
     }
+    /// Permanently leaves version 0 once an upgrade to version 1 runs (module 510098
+    /// `prepareSecureFramesRatchets` for id 0 and `executeSecureFramesTransition`, module 695212
+    /// `SetPassthroughMode(false)`). If the MLS group is not ready yet, media waits until it is.
+    pub fn require_encrypted(&mut self) {
+        self.protocol = 1;
+        if !self.session.is_ready() {
+            self.ready = false;
+        }
+    }
+    /// Applies an `Op 21` protocol transition to version 1. For `id == 0`, switches out of version 0
+    /// immediately even when alone or before the MLS group is ready; for `id != 0`, queues the
+    /// transition until `Op 22` executes it.
+    pub fn prepare_transition(&mut self, id: u16) -> Result<PrepareOutcome, &'static str> {
+        self.prepare_protocol(id);
+        if id != 0 {
+            return Ok(PrepareOutcome::SendReady);
+        }
+        self.require_encrypted();
+        if self.session.is_ready() {
+            self.execute(0)?;
+            Ok(if self.settled() {
+                PrepareOutcome::Immediate
+            } else {
+                PrepareOutcome::PendingGroup
+            })
+        } else if self.alone() && self.session.group().is_some() {
+            self.enter_sole_member_waiting()?;
+            Ok(PrepareOutcome::Immediate)
+        } else {
+            self.cancel_protocol(0);
+            self.ready = false;
+            Ok(PrepareOutcome::PendingGroup)
+        }
+    }
     /// Media runs without end-to-end encryption (protocol version 0).
     pub fn unencrypted(&self) -> bool {
         self.protocol == 0
@@ -128,9 +173,11 @@ impl Dave {
     pub fn settled(&self) -> bool {
         self.ready && !self.transitioning()
     }
-    /// Pictures may flow: as [`Self::media_ready`], and no MLS transition is half done.
+    /// Pictures and stream audio may flow: steady-state v0, or ready v1 with no half-done
+    /// transition. Blocking during a half-done Stage v0 -> v1 upgrade (`Op 24` / `Op 21` / `Op 29` /
+    /// `Op 30`) prevents queueing plaintext video packets into the pacer or RTX history across `Op 22`.
     pub fn media_secure(&self) -> bool {
-        self.unencrypted() || (self.ready && self.session.is_ready() && !self.transitioning())
+        self.ready && !self.transitioning() && (self.unencrypted() || self.session.is_ready())
     }
     /// End-to-end encryption of one frame; untouched at version 0.
     pub fn encrypt<'a>(
@@ -146,7 +193,8 @@ impl Dave {
             .encrypt(media, codec, packet)
             .map_err(|_| "DAVE encryption failed")
     }
-    /// End-to-end decryption of one frame; untouched at version 0.
+    /// End-to-end decryption of one frame; untouched at version 0 unless a prepared MLS ratchet
+    /// can decrypt an early-switched peer's frame (matching modules 510098 and 695212).
     pub fn decrypt(
         &mut self,
         user: u64,
@@ -154,6 +202,18 @@ impl Dave {
         packet: &[u8],
     ) -> Result<Vec<u8>, DecryptFailure> {
         if self.unencrypted() {
+            if self.session.is_ready() {
+                match self.session.decrypt(user, media, packet) {
+                    Ok(plain) => return Ok(plain),
+                    Err(
+                        davey::errors::DecryptError::NoDecryptorForUser
+                        | davey::errors::DecryptError::DecryptionFailed(
+                            davey::errors::DecryptorDecryptError::UnencryptedWhenPassthroughDisabled,
+                        ),
+                    ) => {}
+                    Err(error) => return Err(DecryptFailure::from(error)),
+                }
+            }
             return Ok(packet.to_vec());
         }
         self.session
@@ -189,10 +249,11 @@ impl Dave {
         self.announced.len() == 1
     }
     /// A sole announced member with no pending transition has nobody to negotiate with.
+    /// Steady-state Stage v0 has `self.ready == true`, so this only becomes true for a lone
+    /// v1 connection or a lone Stage v0 connection after an `Op 24` upgrade reinitialized it.
     pub fn should_wait_for_peer(&self) -> bool {
         !self.ready
             && !self.waiting
-            && !self.unencrypted()
             && !self.transitioning()
             && self.alone()
             && self.session.group().is_some()
@@ -266,6 +327,7 @@ impl Dave {
         if !self.alone() {
             return Err("Cannot enter sole member waiting with peers announced");
         }
+        self.require_encrypted();
         if self.session.epoch().is_none_or(|epoch| epoch.as_u64() != 0)
             || self.validate_group().is_err()
         {
@@ -285,7 +347,6 @@ impl Dave {
         self.ready = false;
         self.waiting = false;
         self.pending.clear();
-        self.pending_protocol.clear();
         self.pending_commit = None;
         self.session
             .reinit(
@@ -528,6 +589,9 @@ impl Dave {
         {
             self.pending_protocol.pop_front();
         }
+        if is_protocol {
+            self.require_encrypted();
+        }
         if !self.session.is_ready() {
             return if is_protocol {
                 Ok(true)
@@ -553,7 +617,7 @@ impl Drop for Dave {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use openmls::prelude::tls_codec::Serialize as _;
     use openmls::prelude::*;
@@ -588,15 +652,69 @@ mod tests {
             bob.execute(1).unwrap();
             (alice, bob)
         }
+
+        /// Stage v0 member (`bob`) that prepared protocol transition 5 and then received an MLS
+        /// welcome for transition 6 before either executed (Sequence D).
+        pub(crate) fn test_established_pair_for_stage_sequence_d(channel: u64) -> (Self, Self) {
+            let server = TestDelivery::new();
+            let mut alice = Self::new(1, channel).unwrap().with_stage(true);
+            let mut bob = Self::new(2, channel).unwrap().with_stage(true);
+            alice.session.set_external_sender(&server.external).unwrap();
+            bob.start_unencrypted();
+            bob.session.set_external_sender(&server.external).unwrap();
+            alice.connect(&[1, 2]).unwrap();
+            bob.connect(&[1, 2]).unwrap();
+            bob.ready = true;
+            bob.prepare_protocol(5);
+            let bob_pkg = bob.key_package().unwrap();
+            let (_commit, welcome) = server.add(&mut alice, &bob_pkg);
+            let id6 = 6u16.to_be_bytes();
+            assert_eq!(
+                bob.group_changed(30, &[&id6[..], &welcome].concat()),
+                Ok(Some(6))
+            );
+            (bob, alice)
+        }
+
+        /// Stage v0 member (`bob`) that ran `Op 24` (`reinitialize`) and received an MLS welcome
+        /// for `transition_id` (not yet executed).
+        pub(crate) fn test_stage_upgrade_prepared_pair(
+            channel: u64,
+            transition_id: u16,
+        ) -> (Self, Self) {
+            let server = TestDelivery::new();
+            let mut alice = Self::new(1, channel).unwrap().with_stage(true);
+            let mut bob = Self::new(2, channel).unwrap().with_stage(true);
+            alice.session.set_external_sender(&server.external).unwrap();
+            bob.start_unencrypted();
+            bob.session.set_external_sender(&server.external).unwrap();
+            alice.connect(&[1, 2]).unwrap();
+            bob.connect(&[1, 2]).unwrap();
+            bob.ready = true;
+            bob.reinitialize().unwrap();
+            let bob_pkg = bob.key_package().unwrap();
+            let (commit, welcome) = server.add(&mut alice, &bob_pkg);
+            let id = transition_id.to_be_bytes();
+            assert_eq!(
+                alice.group_changed(29, &[&id[..], &commit].concat()),
+                Ok(Some(transition_id))
+            );
+            assert_eq!(alice.execute(transition_id), Ok(true));
+            assert_eq!(
+                bob.group_changed(30, &[&id[..], &welcome].concat()),
+                Ok(Some(transition_id))
+            );
+            (bob, alice)
+        }
     }
 
-    struct TestDelivery {
+    pub(crate) struct TestDelivery {
         signer: SignatureKeyPair,
-        external: Vec<u8>,
+        pub(crate) external: Vec<u8>,
     }
 
     impl TestDelivery {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let signer = SignatureKeyPair::new(SignatureScheme::ECDSA_SECP256R1_SHA256).unwrap();
             let external = ExternalSender::new(
                 signer.public().to_vec().into(),
@@ -607,7 +725,7 @@ mod tests {
             Self { signer, external }
         }
 
-        fn add(&self, committer: &mut Dave, key_package: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        pub(crate) fn add(&self, committer: &mut Dave, key_package: &[u8]) -> (Vec<u8>, Vec<u8>) {
             assert_eq!(key_package[0], 26);
             let package = KeyPackageIn::tls_deserialize_exact_bytes(&key_package[1..]).unwrap();
             let provider = OpenMlsRustCrypto::default();
@@ -632,6 +750,38 @@ mod tests {
             let (_, welcome) = MlsMessageIn::tls_deserialize_bytes(&result[1..]).unwrap();
             let commit_len = result.len() - 1 - welcome.len();
             (result[1..1 + commit_len].to_vec(), welcome.to_vec())
+        }
+
+        pub(crate) fn remove(&self, committer: &mut Dave, user: u64) -> Vec<u8> {
+            let group = committer.session.group().unwrap();
+            let target = group
+                .members()
+                .find(|member| {
+                    member
+                        .credential
+                        .serialized_content()
+                        .try_into()
+                        .ok()
+                        .map(u64::from_be_bytes)
+                        == Some(user)
+                })
+                .expect("removed user must be in MLS group")
+                .index;
+            let proposal = ExternalProposal::new_remove::<OpenMlsRustCrypto>(
+                target,
+                group.group_id().clone(),
+                group.epoch(),
+                &self.signer,
+                SenderExtensionIndex::new(0),
+            )
+            .unwrap()
+            .tls_serialize_detached()
+            .unwrap();
+            let mut payload = vec![0];
+            payload.extend(VLBytes::new(proposal).tls_serialize_detached().unwrap());
+            let result = committer.proposals(&payload).unwrap().unwrap();
+            assert_eq!(result[0], 28);
+            result[1..].to_vec()
         }
     }
 
@@ -1087,5 +1237,209 @@ mod tests {
             bob.decrypt(999, davey::MediaType::AUDIO, &[10, 20, 30, 40]),
             Err(DecryptFailure::NoDecryptor)
         );
+    }
+
+    #[test]
+    fn stage_upgrade_sequences_a_b_d_leave_version_zero_immediately() {
+        let server = TestDelivery::new();
+
+        // Sequence A: Op 21 (v1, id != 0) then Op 22 (id) before MLS group is ready.
+        {
+            let mut dave = Dave::new(1, 9).unwrap().with_stage(true);
+            dave.start_unencrypted();
+            dave.prepare_protocol(5);
+            assert_eq!(dave.execute(5), Ok(true));
+            assert_eq!(dave.protocol(), 1, "Sequence A must switch protocol to 1");
+            assert!(!dave.unencrypted(), "Sequence A must not remain unencrypted");
+            assert!(!dave.media_ready(), "Sequence A must hold media until MLS is ready");
+            assert!(!dave.media_secure(), "Sequence A must block video until MLS is ready");
+            assert!(!dave.settled(), "Sequence A must keep recovery deadline armed");
+            assert!(
+                dave.encrypt(davey::MediaType::AUDIO, davey::Codec::OPUS, &[1, 2, 3])
+                    .is_err(),
+                "Sequence A must refuse unencrypted send"
+            );
+            assert!(
+                dave.decrypt(2, davey::MediaType::AUDIO, &[1, 2, 3]).is_err(),
+                "Sequence A must refuse unencrypted playback"
+            );
+        }
+
+        // Sequence B: entering sole-member waiting from Stage v0 must switch protocol to 1.
+        {
+            let mut dave = Dave::new(1, 9).unwrap().with_stage(true);
+            dave.start_unencrypted();
+            dave.session.set_external_sender(&server.external).unwrap();
+            dave.enter_sole_member_waiting().unwrap();
+            assert_eq!(dave.protocol(), 1, "Sequence B must switch protocol to 1");
+            assert!(!dave.unencrypted(), "Sequence B must not remain unencrypted");
+            assert!(!dave.media_ready(), "Sequence B must not send/play unencrypted media");
+            assert!(!dave.media_secure(), "Sequence B must block video");
+            assert!(dave.waiting);
+            assert!(
+                dave.encrypt(davey::MediaType::AUDIO, davey::Codec::OPUS, &[1, 2, 3])
+                    .is_err()
+            );
+            assert!(dave.decrypt(2, davey::MediaType::AUDIO, &[1, 2, 3]).is_err());
+        }
+
+        // Sequence D: Op 21 (v1, id=5), then Op 30 (id=6), then Op 22 (id=5) with pending MLS [6].
+        {
+            let mut alice = Dave::new(1, 9).unwrap().with_stage(true);
+            let mut bob = Dave::new(2, 9).unwrap().with_stage(true);
+            alice.session.set_external_sender(&server.external).unwrap();
+            bob.start_unencrypted();
+            bob.session.set_external_sender(&server.external).unwrap();
+            alice.connect(&[1, 2]).unwrap();
+            bob.connect(&[1, 2]).unwrap();
+            bob.ready = true;
+
+            bob.prepare_protocol(5);
+            let bob_pkg = bob.key_package().unwrap();
+            let (_commit, welcome) = server.add(&mut alice, &bob_pkg);
+            let id6 = 6u16.to_be_bytes();
+            assert_eq!(
+                bob.group_changed(30, &[&id6[..], &welcome].concat()),
+                Ok(Some(6))
+            );
+            assert_eq!(bob.execute(5), Ok(true));
+            assert_eq!(bob.protocol(), 1, "Sequence D must switch protocol to 1");
+            assert!(!bob.unencrypted(), "Sequence D must not remain unencrypted");
+            assert!(bob.transitioning(), "pending MLS transition 6 remains queued");
+            assert!(!bob.media_secure(), "Sequence D must keep media_secure false until 6 executes");
+            assert!(!bob.settled(), "Sequence D must keep recovery deadline armed");
+            assert_eq!(
+                bob.decrypt(1, davey::MediaType::AUDIO, &[1, 2, 3, 4]),
+                Err(DecryptFailure::UnencryptedFrame),
+                "Sequence D must reject unencrypted frames after protocol transition executes"
+            );
+            let encrypted = bob
+                .encrypt(davey::MediaType::AUDIO, davey::Codec::OPUS, &[1, 2, 3, 4])
+                .unwrap();
+            assert_ne!(&*encrypted, &[1, 2, 3, 4], "Sequence D must never emit plaintext");
+        }
+    }
+
+    #[test]
+    fn media_secure_blocks_half_done_stage_upgrade_while_steady_v0_flows() {
+        let server = TestDelivery::new();
+        let mut alice = Dave::new(1, 9).unwrap().with_stage(true);
+        let mut bob = Dave::new(2, 9).unwrap().with_stage(true);
+        alice.session.set_external_sender(&server.external).unwrap();
+        bob.start_unencrypted();
+        bob.session.set_external_sender(&server.external).unwrap();
+        assert!(bob.media_ready() && bob.media_secure(), "steady Stage v0 flows");
+
+        // Op 24 (reinitialize) starts upgrade: voice audio keeps v0 passthrough (module 510098),
+        // but media_secure must turn false so video stops queueing plaintext into VideoSender.
+        bob.reinitialize().unwrap();
+        assert!(bob.media_ready() && bob.unencrypted());
+        assert!(
+            !bob.media_secure(),
+            "Op 24 half-done Stage upgrade must turn media_secure false"
+        );
+
+        // Op 21 (id != 0) from steady Stage v0 must also turn media_secure false immediately.
+        bob.start_unencrypted();
+        assert!(bob.media_secure());
+        bob.prepare_protocol(5);
+        assert!(
+            !bob.media_secure(),
+            "prepared protocol transition during Stage upgrade must turn media_secure false"
+        );
+
+        // Op 30 (id != 0) from steady Stage v0 must turn media_secure false until Op 22 executes.
+        bob.start_unencrypted();
+        bob.cancel_protocol(5);
+        alice.connect(&[1, 2]).unwrap();
+        bob.connect(&[1, 2]).unwrap();
+        bob.ready = true;
+        assert!(bob.media_secure());
+        let bob_pkg = bob.key_package().unwrap();
+        let (_commit, welcome) = server.add(&mut alice, &bob_pkg);
+        let id7 = 7u16.to_be_bytes();
+        assert_eq!(
+            bob.group_changed(30, &[&id7[..], &welcome].concat()),
+            Ok(Some(7))
+        );
+        assert!(
+            !bob.media_secure(),
+            "prepared MLS welcome during Stage upgrade must turn media_secure false"
+        );
+        assert_eq!(bob.execute(7), Ok(true));
+        assert!(bob.media_secure() && bob.protocol() == 1);
+    }
+
+    #[test]
+    fn reinitialize_preserves_prepared_protocol_transition_across_op24() {
+        // Op 21 (v1, id=5) -> Op 24 (epoch 1, v1) -> Op 22 (5) must execute 5 and
+        // switch to protocol 1, matching module 510098 prepareSecureFramesEpoch.
+        let mut dave = Dave::new(1, 9).unwrap().with_stage(true);
+        dave.start_unencrypted();
+        dave.session
+            .set_external_sender(&TestDelivery::new().external)
+            .unwrap();
+        dave.prepare_protocol(5);
+        dave.reinitialize().unwrap();
+        assert_eq!(
+            dave.execute(5),
+            Ok(true),
+            "Op 24 reinitialize must not erase a prepared Op 21 protocol transition"
+        );
+        assert_eq!(dave.protocol(), 1);
+        assert!(!dave.unencrypted());
+        assert!(!dave.media_ready() && !dave.media_secure());
+    }
+
+    #[test]
+    fn stage_v0_decrypt_handles_both_unencrypted_and_early_encrypted_frames_before_execute() {
+        // Between Op 30 and Op 22 on a Stage upgrade, unencrypted audio keeps playing
+        // (510098/695212), while a peer who executed Op 22 early has its encrypted frame decrypted
+        // rather than fed raw as ciphertext into Opus/NetEq.
+        let (mut bob, mut alice) = Dave::test_stage_upgrade_prepared_pair(9, 7);
+        assert!(bob.unencrypted() && bob.session.is_ready());
+        // Unencrypted packet from a peer not yet switched still passes through.
+        let plain_in = [0x11, 0x22, 0x33, 0x44];
+        assert_eq!(
+            bob.decrypt(1, davey::MediaType::AUDIO, &plain_in),
+            Ok(plain_in.to_vec())
+        );
+        // Peer executes early and sends DAVE-encrypted audio.
+        let encrypted = alice
+            .encrypt(davey::MediaType::AUDIO, davey::Codec::OPUS, &plain_in)
+            .unwrap();
+        assert_ne!(&*encrypted, &plain_in);
+        assert_eq!(
+            bob.decrypt(1, davey::MediaType::AUDIO, &encrypted),
+            Ok(plain_in.to_vec()),
+            "early encrypted packet must decrypt instead of passing raw ciphertext to Opus"
+        );
+        // Corrupted/wrong-key DAVE-framed ciphertext must fail rather than reach Opus.
+        let mut tampered = encrypted.into_owned();
+        tampered[0] ^= 0xff;
+        assert_eq!(
+            bob.decrypt(1, davey::MediaType::AUDIO, &tampered),
+            Err(DecryptFailure::NoValidCryptor)
+        );
+    }
+
+    #[test]
+    fn lone_stage_v0_member_after_op24_enters_sole_member_waiting_instead_of_timing_out() {
+        // A lone user in Stage v0 receiving Op 24 (epoch 1, v1) without Op 21 (id: 0)
+        // must be able to enter sole-member waiting at v1 instead of dropping after 30 s.
+        let mut dave = Dave::new(1, 9).unwrap().with_stage(true);
+        dave.start_unencrypted();
+        dave.session
+            .set_external_sender(&TestDelivery::new().external)
+            .unwrap();
+        assert!(dave.alone());
+        dave.reinitialize().unwrap();
+        assert!(
+            dave.should_wait_for_peer(),
+            "lone Stage member after Op 24 must be eligible for sole-member waiting"
+        );
+        dave.enter_sole_member_waiting().unwrap();
+        assert_eq!(dave.protocol(), 1);
+        assert!(dave.waiting && !dave.unencrypted());
     }
 }
