@@ -144,9 +144,9 @@ fn clipped(text: &str, max: usize) -> Option<String> {
     (text.chars().count() > max).then(|| text.chars().take(max).collect())
 }
 
-/// The left edge of the chat column around a composer whose padding box starts at `left`: 8px of inset and 1px of border.
-fn column_left_of(left: f32) -> f32 {
-    left - 9.
+/// The left edge of the chat column around a composer whose padding box starts at `left`: `inset` (`--space-xs`) and 1px of border.
+fn column_left_of(left: f32, inset: f32) -> f32 {
+    left - inset - 1.
 }
 
 impl Root {
@@ -419,7 +419,7 @@ impl Root {
     pub(super) fn composer_column_left(&self) -> f32 {
         let composer = self.tip_anchors.borrow().get("composer-box").copied();
         if let Some(composer) = composer {
-            column_left_of(f32::from(composer.left()))
+            column_left_of(f32::from(composer.left()), self.ui_density().space_xs())
         } else if self.message_requests_active() && self.channel.is_some() {
             self.viewport.0 - self.mr_panel_width(self.viewport.0)
         } else {
@@ -1153,8 +1153,11 @@ mod tests {
     #[test]
     fn the_plus_menu_starts_at_its_composer() {
         // Beside 312px of sidebars, and in a voice channel's chat at the right of a call.
-        assert_eq!(column_left_of(321.), 312.);
-        assert_eq!(column_left_of(1589.), 1580.);
+        assert_eq!(column_left_of(321., 8.), 312.);
+        assert_eq!(column_left_of(1589., 8.), 1580.);
+        // List Spacing moves the composer in, not the column: 6px at Compact, 10px at Spacious.
+        assert_eq!(column_left_of(319., 6.), 312.);
+        assert_eq!(column_left_of(323., 10.), 312.);
     }
 
     #[test]
