@@ -15241,6 +15241,8 @@ impl Root {
                             }
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            // `e.stopPropagation()`: the message's own click actions don't see it.
+                            cx.stop_propagation();
                             // Module 30492 `eS`: a lurker's press opens the lurker reactions popout (module 698405).
                             if let Some(guild) = this.lurked_guild_of(channel) {
                                 this.open_lurker_popout(
@@ -15388,6 +15390,7 @@ impl Root {
                     let channel = message.channel_id;
                     let target = message.id;
                     cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
                         let anchor = this.tip_anchors.borrow().get(key.as_str()).copied();
                         if let Some(bounds) = anchor {
                             this.open_picker(
