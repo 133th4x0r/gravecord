@@ -1561,7 +1561,7 @@ pub(crate) async fn run(
                     connected = true;
                     let _ = events.send(StreamEvent::Connected);
                 }
-                let secure = enabled && dave.session.is_ready() && !dave.transitioning();
+                let secure = enabled && dave.media_secure();
 
                 if sending {
                     if capture_task.as_ref().is_some_and(|task| task.is_finished()) {
@@ -2569,7 +2569,7 @@ pub(crate) async fn run(
                             tally[2] += 1;
                             let now = arrived;
                             receivers.push(rtp, now);
-                            if dave.session.is_ready() && !dave.transitioning() {
+                            if dave.media_secure() {
                                 tally[3] += receive::hand_over(&mut receivers, &mut decoders, &mut dave, now);
                                 // NACK for a hole and PLI for a lost chain go as soon as they are due, not on the tick.
                                 if let (Some(crypto), Some(socket)) = (transport.as_mut(), udp.as_ref()) {
@@ -4375,6 +4375,30 @@ mod tests {
                 "only empty RTP padding probes may leave before the first encrypted keyframe"
             );
         }
+    }
+
+    #[test]
+    fn stream_media_secure_allows_unencrypted_stage_and_blocks_unready_encrypted_group() {
+        let mut stage_v0 = Dave::new(1, 9).unwrap().with_stage(true);
+        stage_v0.start_unencrypted();
+        assert!(!stage_v0.session.is_ready());
+        assert!(stage_v0.media_ready() && stage_v0.media_secure());
+
+        let mut enc_v1 = Dave::new(1, 9).unwrap().with_stage(true);
+        enc_v1
+            .session
+            .set_external_sender(&Dave::test_external_sender())
+            .unwrap();
+        assert!(!enc_v1.media_secure());
+        enc_v1.enter_sole_member_waiting().unwrap();
+        assert!(!enc_v1.media_secure());
+
+        let (mut settled, _peer) = Dave::test_established_pair(9);
+        assert!(settled.media_secure());
+        settled.prepare_protocol(5);
+        assert!(!settled.media_secure());
+        assert_eq!(settled.execute(5), Ok(true));
+        assert!(settled.media_secure());
     }
 
     #[test]

@@ -632,3 +632,123 @@ fn stage_channel_admits_unannounced_speaker_while_unencrypted() {
         b.disconnect();
     });
 }
+
+#[test]
+fn stage_go_live_stream_sends_and_watches_at_dave_version_zero() {
+    let sim = dc_callsim::Sim::start(
+        dc_callsim::Setup {
+            me: 6100,
+            my_session: "stage-stream-v0".into(),
+            guild: 0,
+            channel: 6101,
+            people: vec![6102, 6103],
+        },
+        Arc::new(|_, _| {}),
+    )
+    .unwrap();
+    sim.set_stream_dave_version(0);
+    sim.peer_add("sharer", false);
+    sim.peer_add("viewer", false);
+    let poll = |what: &str, limit: Duration, done: Box<dyn Fn() -> bool>| {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < limit, "{what} within {limit:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    poll(
+        "sharer and viewer connect",
+        Duration::from_secs(15),
+        Box::new(|| sim.peer_connected("sharer") && sim.peer_connected("viewer")),
+    );
+    let tone = dc_voice::sim::plan(&sim.peer_session("sharer").unwrap())
+        .share_tone_hz
+        .expect("sharer plan has a stream audio tone");
+    let heard = || {
+        let session = sim.peer_session("viewer").unwrap();
+        dc_voice::sim::report(&session)
+            .tones
+            .iter()
+            .find(|(hz, _)| *hz == tone)
+            .map_or(0.0, |(_, level)| *level)
+    };
+
+    sim.peer_stream_start("sharer", 320, 180, 30, dc_media::sim::Content::Motion);
+    std::thread::sleep(Duration::from_millis(300));
+    sim.peer_watch("viewer", "sharer");
+    poll(
+        "viewer decodes unencrypted stage Go Live video and hears stream audio",
+        Duration::from_secs(6),
+        Box::new(|| {
+            sim.peer_summary("viewer", "sharer", "stream", Duration::from_secs(60))
+                .is_some_and(|s| s.pictures > 5)
+                && heard() > 0.02
+        }),
+    );
+
+    sim.peer_leave("viewer");
+    sim.peer_leave("sharer");
+}
+
+#[test]
+fn encrypted_go_live_stream_sends_no_media_before_group_is_ready() {
+    let sim = dc_callsim::Sim::start(
+        dc_callsim::Setup {
+            me: 6200,
+            my_session: "encrypted-stream-v1".into(),
+            guild: 0,
+            channel: 6201,
+            people: vec![6202, 6203],
+        },
+        Arc::new(|_, _| {}),
+    )
+    .unwrap();
+    sim.peer_add("sharer", false);
+    sim.peer_add("viewer", false);
+    let poll = |what: &str, limit: Duration, done: Box<dyn Fn() -> bool>| {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < limit, "{what} within {limit:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    poll(
+        "sharer and viewer connect",
+        Duration::from_secs(15),
+        Box::new(|| sim.peer_connected("sharer") && sim.peer_connected("viewer")),
+    );
+
+    // Start an encrypted (v1) Go Live stream with no watcher yet: MLS group is not ready.
+    sim.peer_stream_start("sharer", 320, 180, 30, dc_media::sim::Content::Motion);
+    poll(
+        "sharer stream announces video source to server",
+        Duration::from_secs(10),
+        Box::new(|| sim.conn_report("sharer", true).is_some_and(|r| r.video)),
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    let before = sim.conn_report("sharer", true).expect("sharer stream report");
+    assert_eq!(
+        before.series.video_in.iter().sum::<u64>(),
+        0,
+        "encrypted stream must not send video before DAVE group is ready"
+    );
+    assert_eq!(
+        before.series.audio_in.iter().sum::<u64>(),
+        0,
+        "encrypted stream must not send audio before DAVE group is ready"
+    );
+
+    // Once a viewer joins and the MLS group becomes ready, media flows.
+    sim.peer_watch("viewer", "sharer");
+    poll(
+        "viewer decodes encrypted Go Live video once group is ready",
+        Duration::from_secs(15),
+        Box::new(|| {
+            sim.peer_summary("viewer", "sharer", "stream", Duration::from_secs(60))
+                .is_some_and(|s| s.pictures > 5)
+        }),
+    );
+
+    sim.peer_leave("viewer");
+    sim.peer_leave("sharer");
+}

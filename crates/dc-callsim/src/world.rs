@@ -492,6 +492,11 @@ impl Sim {
     pub fn skip_next_stream_transition(&self, next_id: u16) {
         self.inner.stream_server.skip_next_transition(next_id);
     }
+
+    /// Sets the DAVE protocol version announced in Op 4 for Go Live streams (0 = unencrypted Stage).
+    pub fn set_stream_dave_version(&self, version: u16) {
+        self.inner.stream_server.set_dave_version(version);
+    }
 }
 
 impl Drop for Sim {
