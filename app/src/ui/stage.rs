@@ -1193,7 +1193,7 @@ impl Root {
                         .size(px(56.))
                         .rounded_full()
                         .overflow_hidden()
-                        .children(picture.map(|picture| img(picture).size(px(56.)))),
+                        .children(picture.map(|picture| img(picture).size(px(56.)).rounded_full())),
                 )
                 // The raised hand (unconfirmed look: no capture of a Stage with hands up).
                 .children(raised.then(|| {
@@ -1654,7 +1654,8 @@ impl Root {
                     .top_0()
                     .left_0()
                     .w(px(240.))
-                    .h(px(144.6)),
+                    .h(px(144.6))
+                    .rounded_t(px(12.)),
                 )
                 .child(
                     div()

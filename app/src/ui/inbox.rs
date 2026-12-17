@@ -938,7 +938,11 @@ impl Root {
                     .text_size(px(12.))
                     .text_color(color("--text-default"))
                     .when_some(guild_icon.or(dm_avatar), |this, image| {
-                        this.child(img(image).size(px(32.)))
+                        this.child(
+                            img(image)
+                                .size(px(32.))
+                                .rounded(px(if guild.is_some() { 8. } else { 16. })),
+                        )
                     })
                     .when(guild.is_some_and(|guild| guild.icon.is_none()), |this| {
                         this.child(acronym)

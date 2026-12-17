@@ -1624,7 +1624,7 @@ impl Root {
                                     .size(px(24.))
                                     .rounded_full()
                                     .overflow_hidden()
-                                    .child(img(image).size(px(24.))),
+                                    .child(img(image).size(px(24.)).rounded_full()),
                             )
                         },
                     )

@@ -1385,7 +1385,12 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .children(pic.map(|p| img(p).size_full().object_fit(gpui::ObjectFit::Cover)))
+                    .children(pic.map(|p| {
+                        img(p)
+                            .size_full()
+                            .rounded(px(if single_sku { 8. } else { 6. }))
+                            .object_fit(gpui::ObjectFit::Cover)
+                    }))
                     .when(
                         item.image_url
                             .as_deref()
@@ -1527,6 +1532,7 @@ impl Root {
                         img(im)
                             .max_w(px(400.))
                             .max_h(px(250.))
+                            .rounded(px(7.))
                             .object_fit(gpui::ObjectFit::Contain)
                             .into_any_element()
                     } else {
@@ -2344,6 +2350,7 @@ impl Root {
                     .child(match thumb {
                         Some(pic) => img(pic)
                             .size_full()
+                            .rounded(px(7.))
                             .object_fit(gpui::ObjectFit::Cover)
                             .into_any_element(),
                         None => icon("activity_rocket", 22., "--icon-subtle").into_any_element(),

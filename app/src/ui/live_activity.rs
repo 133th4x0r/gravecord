@@ -808,7 +808,12 @@ pub(super) fn stream_preview_popout(
                 .w_full()
                 .h(px(142.))
                 .bg(color("--background-base-lowest"))
-                .children(thumb.map(|im| img(im).size_full().object_fit(gpui::ObjectFit::Cover)))
+                .children(thumb.map(|im| {
+                    img(im)
+                        .size_full()
+                        .when(hide_tip, |el| el.rounded_b(px(11.)))
+                        .object_fit(gpui::ObjectFit::Cover)
+                }))
                 .child(
                     div()
                         .absolute()

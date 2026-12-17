@@ -1456,7 +1456,7 @@ impl Root {
                         .text_size(px(9.))
                         .text_color(color("--text-default"))
                         .child(match guild_icon {
-                            Some(image) => img(image).size(px(20.)).into_any_element(),
+                            Some(image) => img(image).size(px(20.)).rounded(px(6.)).into_any_element(),
                             None => div().child(acronym).into_any_element(),
                         });
                     let chip = div()

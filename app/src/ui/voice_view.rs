@@ -2415,6 +2415,7 @@ impl Root {
                             .child(match av {
                                 Some(image) => img(image.clone())
                                     .size_full()
+                                    .rounded_full()
                                     .object_fit(gpui::ObjectFit::Cover)
                                     .into_any_element(),
                                 None => div()

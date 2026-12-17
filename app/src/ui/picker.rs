@@ -1744,7 +1744,9 @@ impl Root {
             .rounded(px(4.))
             .overflow_hidden();
         if let Some(picture) = picture {
-            return base.child(img(picture).size(px(size))).into_any_element();
+            return base
+                .child(img(picture).size(px(size)).rounded(px(4.)))
+                .into_any_element();
         }
         let acronym: String = dc_state::Guild::acronym_of(name).chars().take(3).collect();
         let font = super::channel_guild_icon::acronym_size(acronym.chars().count()) * size / 24.;
@@ -2121,7 +2123,9 @@ impl Root {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .children(picture.map(|picture| img(picture).size(px(24.))))
+                        .children(
+                            picture.map(|picture| img(picture).size(px(24.)).rounded(px(4.))),
+                        )
                         .when(representative_emoji_id.is_none(), |this| {
                             this.child(
                                 svg()

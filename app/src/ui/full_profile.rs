@@ -1591,7 +1591,7 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_center()
-                .children(guild_image.map(|image| img(image).size_full()))
+                .children(guild_image.map(|image| img(image).size_full().rounded(px(4.))))
                 .when(!guild_has_icon, |d| {
                     d.text_size(px(8.)).text_color(strong).child(guild_acronym)
                 }),
@@ -2259,6 +2259,7 @@ impl Root {
                                         .children(picture.map(|picture| {
                                             img(picture)
                                                 .size(px(48.))
+                                                .rounded(px(8.))
                                                 .object_fit(gpui::ObjectFit::Cover)
                                         })),
                                 )

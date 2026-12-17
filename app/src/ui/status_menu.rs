@@ -1933,7 +1933,10 @@ impl Root {
                         .bg(banner)
                         .overflow_hidden()
                         .children(self.profile_banner_image(user.id).map(|picture| {
-                            img(picture).size_full().object_fit(gpui::ObjectFit::Cover)
+                            img(picture)
+                                .size_full()
+                                .rounded_t(px(7.))
+                                .object_fit(gpui::ObjectFit::Cover)
                         })),
                 )
                 .child(

@@ -669,7 +669,7 @@ impl Root {
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-default"))
                             .map(|this| match picture {
-                                Some(picture) => this.child(img(picture).size_full()),
+                                Some(picture) => this.child(img(picture).size_full().rounded_full()),
                                 None => this.child(acronym(&known.name).to_uppercase()),
                             }),
                     )

@@ -1878,7 +1878,9 @@ impl Root {
                             .size(px(24.))
                             .rounded(px(6.))
                             .overflow_hidden()
-                            .children(picture.map(|picture| img(picture).size(px(24.)))),
+                            .children(
+                                picture.map(|picture| img(picture).size(px(24.)).rounded(px(6.))),
+                            ),
                     )
                     .child(
                         div()

@@ -1118,6 +1118,7 @@ impl Root {
                                         .children(cover.map(|cover| {
                                             gpui::img(cover)
                                                 .size_full()
+                                                .rounded_t(px(8.))
                                                 .object_fit(gpui::ObjectFit::Cover)
                                         })),
                                 )

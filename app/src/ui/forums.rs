@@ -1976,6 +1976,7 @@ impl Root {
                         img(picture)
                             .w_full()
                             .h_full()
+                            .rounded(px(7.))
                             .object_fit(gpui::ObjectFit::Cover)
                             .into_any_element()
                     } else if thumbnail_video {

@@ -728,9 +728,12 @@ impl Root {
                             .rounded(px(4.))
                             .overflow_hidden()
                             .bg(color("--background-mod-subtle"))
-                            .children(
-                                logo.map(|logo| img(logo).size_full().object_fit(ObjectFit::Cover)),
-                            ),
+                            .children(logo.map(|logo| {
+                                img(logo)
+                                    .size_full()
+                                    .rounded(px(4.))
+                                    .object_fit(ObjectFit::Cover)
+                            })),
                     )
                     .child(
                         text(16., 20., 500., "--text-default")
@@ -1224,7 +1227,12 @@ impl Root {
                         .top_0()
                         .left_0()
                         .size_full()
-                        .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                        .child(
+                            img(image)
+                                .size_full()
+                                .rounded(px(8. - BORDER))
+                                .object_fit(ObjectFit::Cover),
+                        )
                 }));
             // `bottomGradient_RGwqSL`: an element as tall as the card that starts a quarter down.
             let black = |alpha: f32| gpui::hsla(0., 0., 0., alpha);
@@ -2036,6 +2044,7 @@ impl Root {
                                 .absolute()
                                 .inset_0()
                                 .size_full()
+                                .rounded(px(7.))
                                 .object_fit(gpui::ObjectFit::Cover),
                         )
                     })
@@ -2080,6 +2089,7 @@ impl Root {
                     .child(if let Some(img_data) = asset_img {
                         gpui::img(img_data)
                             .size_full()
+                            .rounded(px(7.))
                             .object_fit(gpui::ObjectFit::Cover)
                             .into_any_element()
                     } else {

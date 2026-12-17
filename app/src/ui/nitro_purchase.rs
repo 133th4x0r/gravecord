@@ -2452,7 +2452,9 @@ impl Root {
                         .flex_none()
                         .rounded(px(8.))
                         .overflow_hidden()
-                        .children(picture.map(|picture| gpui::img(picture).size(px(40.)))),
+                        .children(
+                            picture.map(|picture| gpui::img(picture).size(px(40.)).rounded(px(8.))),
+                        ),
                 )
                 .child(Self::nitro_text(
                     gifts_away(remaining, &tier),
@@ -2795,7 +2797,10 @@ impl Root {
                 .items_center()
                 .justify_center()
                 .child(match pic {
-                    Some(image) => gpui::img(image).size_full().into_any_element(),
+                    Some(image) => gpui::img(image)
+                        .size_full()
+                        .rounded_full()
+                        .into_any_element(),
                     None => Self::nitro_text(initial, 11., 14., 700., "--white").into_any_element(),
                 });
             div()
@@ -2963,6 +2968,7 @@ impl Root {
                                                         .child(match pic {
                                                             Some(image) => gpui::img(image)
                                                                 .size_full()
+                                                                .rounded_full()
                                                                 .into_any_element(),
                                                             None => Self::nitro_text(
                                                                 initial, 11., 14., 700.,
@@ -4937,6 +4943,7 @@ impl Root {
                                         .child(match me_pic {
                                             Some(pic) => gpui::img(pic)
                                                 .size_full()
+                                                .rounded_full()
                                                 .object_fit(gpui::ObjectFit::Cover)
                                                 .into_any_element(),
                                             None => icon("nitro_wheel", 20., "--white")

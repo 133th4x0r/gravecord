@@ -1457,9 +1457,9 @@ impl Root {
                                             .rounded(px(8.))
                                             .overflow_hidden()
                                             .bg(color("--background-mod-muted"))
-                                            .children(
-                                                picture.map(|picture| img(picture).size_full()),
-                                            ),
+                                            .children(picture.map(|picture| {
+                                                img(picture).size_full().rounded(px(8.))
+                                            })),
                                     )
                                     .child(
                                         div()

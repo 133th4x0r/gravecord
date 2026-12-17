@@ -605,7 +605,7 @@ impl Root {
                         .items_center()
                         .justify_center()
                         .when_some(picture.clone(), |element, picture| {
-                            element.child(img(picture).size_full())
+                            element.child(img(picture).size_full().rounded(px(12.)))
                         })
                         .when(picture.is_none(), |element| element.child(guild.acronym()));
                     let row = div()

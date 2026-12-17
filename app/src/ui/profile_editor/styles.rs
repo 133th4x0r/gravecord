@@ -824,6 +824,7 @@ impl Root {
                                 img(image)
                                     .w(px(300.))
                                     .h(px(105.))
+                                    .rounded_t(px(6.))
                                     .object_fit(ObjectFit::Cover)
                             },
                         )))

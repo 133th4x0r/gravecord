@@ -1161,6 +1161,7 @@ impl Root {
                         img(picture)
                             .w_full()
                             .h(px(164.))
+                            .rounded_t(px(4.))
                             .object_fit(ObjectFit::Cover),
                     )
             });

@@ -1467,10 +1467,12 @@ impl Root {
                             .relative()
                             .overflow_hidden()
                             .bg(banner_fill)
-                            .children(
-                                banner_img
-                                    .map(|image| img(image).size_full().object_fit(ObjectFit::Cover)),
-                            )
+                            .children(banner_img.map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(if themed { 6. } else { 7. }))
+                                    .object_fit(ObjectFit::Cover)
+                            }))
                             .children(live_banner),
                     )
                     .child(
@@ -1535,6 +1537,7 @@ impl Root {
                             .top_0()
                             .left_0()
                             .size_full()
+                            .rounded(px(if themed { 6. } else { 7. }))
                             .object_fit(ObjectFit::Cover)
                     })),
             );

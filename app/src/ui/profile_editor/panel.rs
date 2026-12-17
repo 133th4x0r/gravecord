@@ -286,7 +286,7 @@ impl Root {
                 .overflow_hidden()
                 .bg(color("--background-surface-highest"));
             match image {
-                Some(image) => tile.child(img(image).size(px(24.))),
+                Some(image) => tile.child(img(image).size(px(24.)).rounded(px(4.))),
                 None => tile,
             }
         });
@@ -514,11 +514,12 @@ impl Root {
                     .rounded(px(4.))
                     .bg(solid("--background-base-low"))
                     .overflow_hidden()
-                    .children(
-                        skeleton
-                            .clone()
-                            .map(|image| img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
-                    )
+                    .children(skeleton.clone().map(|image| {
+                        img(image)
+                            .size_full()
+                            .rounded(px(4.))
+                            .object_fit(gpui::ObjectFit::Cover)
+                    }))
                     .children(self.profile_editor_art(effect, Kind::Effect, 60., 88.)),
             )
             .children(effect.is_none().then(|| {
@@ -539,10 +540,12 @@ impl Root {
                     .rounded(px(4.))
                     .bg(solid("--background-base-low"))
                     .overflow_hidden()
-                    .children(
-                        skeleton
-                            .map(|image| img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
-                    )
+                    .children(skeleton.map(|image| {
+                        img(image)
+                            .size_full()
+                            .rounded(px(4.))
+                            .object_fit(gpui::ObjectFit::Cover)
+                    }))
                     .children(self.profile_editor_art(frame, Kind::Frame, 60., 60.)),
             )
             .children(frame.is_none().then(|| {
@@ -665,6 +668,7 @@ impl Root {
                 img(image)
                     .w(px(100.))
                     .h(px(100.))
+                    .rounded(px(7.))
                     .object_fit(gpui::ObjectFit::Cover)
             }))
             .children(banner_image.is_none().then(plus_badge))
@@ -946,6 +950,7 @@ impl Root {
                 img(image)
                     .w(px(208.))
                     .h(px(100.))
+                    .rounded(px(7.))
                     .object_fit(gpui::ObjectFit::Cover)
             }))
             .child(div().absolute().inset_0().bg(rgba(0x00000066)));
