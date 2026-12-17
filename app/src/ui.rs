@@ -209,6 +209,7 @@ mod provider_player;
 mod role_dot;
 pub(crate) mod role_gradient;
 mod role_popout;
+mod command_popout;
 mod safety_flows;
 mod schedule_message;
 mod sent_attachment;
@@ -2310,6 +2311,8 @@ pub struct Root {
     /// Clean Up Inactive Group DMs (module 877760), while open.
     gdm_cleanup: Option<gdm_cleanup::GdmCleanup>,
     role_popout: Option<role_popout::RolePopout>,
+    /// The popout opened by clicking an executed slash command's name (`267508` `Y`).
+    command_popout: Option<command_popout::CommandPopout>,
     /// The popout of a header chip: the role icon's card or a server tag's profile (`message_header`).
     header_popout: Option<message_header::HeaderPopout>,
     /// The voice hover cards (modules 75604 and 772800).
@@ -3037,6 +3040,7 @@ impl Root {
             emoji_popout: None,
             gdm_cleanup: None,
             role_popout: None,
+            command_popout: None,
             header_popout: None,
             voice_hover: Default::default(),
             hover_popout: Default::default(),
@@ -4824,6 +4828,10 @@ impl Root {
                     || key.starts_with(role_popout::COUNTS_PREFIX)
                 {
                     self.role_popout_fetched(&key, body, cx);
+                    return;
+                }
+                if key.starts_with(command_popout::FETCH_PREFIX) {
+                    self.command_popout_fetched(&key, &body, cx);
                     return;
                 }
                 if self.profile_effect_fetched(&key, &body, cx) {
@@ -20836,6 +20844,11 @@ impl Render for Root {
                         cx.stop_propagation();
                         return;
                     }
+                    if let Some(command_text) = this.command_popout_copy_text() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command_text));
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 if this.keyboard_key(event, window, cx) {
                     cx.stop_propagation();
@@ -21329,6 +21342,7 @@ impl Render for Root {
             .children(self.security_actions_select(cx))
             .children(self.inventory_popout_layer(window, cx))
             .children(self.role_popout_layer(cx))
+            .children(self.command_popout_layer(cx))
             .children(self.header_popout_layer(window, cx))
             .children(self.voice_hover_layer(cx))
             .children(self.pins_popout(window, cx))

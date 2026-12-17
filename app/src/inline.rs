@@ -165,10 +165,14 @@ pub const SEARCH_BLOCK_OFFSET: u32 = 0x2000_0000;
 pub const FILE_PREVIEW_BLOCK_OFFSET: u32 = 0x3000_0000;
 /// The lines of a text attachment in the whole-file dialog: `(attachment id, FILE_VIEWER_BLOCK_OFFSET + line)`.
 pub const FILE_VIEWER_BLOCK_OFFSET: u32 = 0x3800_0000;
+/// The command text in the executed-command popout: `(message id, COMMAND_POPOUT_BLOCK_OFFSET)`.
+pub const COMMAND_POPOUT_BLOCK_OFFSET: u32 = 0x4000_0000;
 /// The surface of [`FILE_PREVIEW_BLOCK_OFFSET`] lines.
 pub const FILE_PREVIEW_SCOPE: u8 = 3;
 /// The surface of [`FILE_VIEWER_BLOCK_OFFSET`] lines.
 pub const FILE_VIEWER_SCOPE: u8 = 4;
+/// The surface of [`COMMAND_POPOUT_BLOCK_OFFSET`].
+pub const COMMAND_POPOUT_SCOPE: u8 = 5;
 const CARD_BLOCK_SHIFT: u32 = 14;
 const MAX_SCOPED_CARD: usize = 16_383;
 
@@ -187,8 +191,10 @@ pub fn block_scope(block: u32) -> u8 {
         2
     } else if (FILE_PREVIEW_BLOCK_OFFSET..FILE_VIEWER_BLOCK_OFFSET).contains(&block) {
         FILE_PREVIEW_SCOPE
-    } else if (FILE_VIEWER_BLOCK_OFFSET..COMPACT_TIMESTAMP_BLOCK).contains(&block) {
+    } else if (FILE_VIEWER_BLOCK_OFFSET..COMMAND_POPOUT_BLOCK_OFFSET).contains(&block) {
         FILE_VIEWER_SCOPE
+    } else if (COMMAND_POPOUT_BLOCK_OFFSET..COMPACT_TIMESTAMP_BLOCK).contains(&block) {
+        COMMAND_POPOUT_SCOPE
     } else {
         0
     }
@@ -198,13 +204,19 @@ pub fn block_scope(block: u32) -> u8 {
 fn same_document(anchor: (u64, u32), key: (u64, u32)) -> bool {
     let scope = block_scope(anchor.1);
     block_scope(key.1) == scope
-        && (!matches!(scope, FILE_PREVIEW_SCOPE | FILE_VIEWER_SCOPE) || anchor.0 == key.0)
+        && (!matches!(
+            scope,
+            FILE_PREVIEW_SCOPE | FILE_VIEWER_SCOPE | COMMAND_POPOUT_SCOPE
+        ) || anchor.0 == key.0)
 }
 
 fn document_key((message, block): (u64, u32)) -> (u8, u64, u64) {
     let scope = block_scope(block);
     // Every text file numbers its lines from the same base, so a file's lines sort together, file by file.
-    if matches!(scope, FILE_PREVIEW_SCOPE | FILE_VIEWER_SCOPE) {
+    if matches!(
+        scope,
+        FILE_PREVIEW_SCOPE | FILE_VIEWER_SCOPE | COMMAND_POPOUT_SCOPE
+    ) {
         return (scope, message, u64::from(block));
     }
     if scope != 0 {
@@ -1899,6 +1911,12 @@ impl Inline {
             highlight,
         });
         self.fill_width = true;
+        self
+    }
+
+    /// Shrinks the laid-out width to the measured text instead of filling the available width.
+    pub fn shrink_width(mut self) -> Self {
+        self.fill_width = false;
         self
     }
 
