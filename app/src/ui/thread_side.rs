@@ -943,14 +943,15 @@ impl Root {
                         )
                 }))
         });
-        // `form_z_gUBg` of the panel: 8px in, over the list's last 16px; the 58px text area with the attach button,
+        // `form_z_gUBg` of the panel: `--space-xs` in, over the list's last 16px; the 58px text area with the attach button,
         // the text, and Emoji and Apps (the narrow text area keeps only those two, as module 989161 condenses it).
+        let inset = self.ui_density().space_xs();
         let composer_bar =
             gpui::div()
                 .flex_none()
                 .mt(px(-16.))
-                .px(px(8.))
-                .pb(px(8.))
+                .px(px(inset))
+                .pb(px(inset))
                 .children(reply_bar)
                 .children(tray)
                 .child(

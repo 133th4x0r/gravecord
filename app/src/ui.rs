@@ -645,6 +645,270 @@ pub(crate) fn set_theme(theme: Theme) {
 /// (`ColorResolve({theme, saturation})`, module 413599). Set each frame from the Saturation slider.
 static SATURATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
+/// "List Spacing" (`appearance_ui_density` -> `.density-compact|default|cozy`, stylesheets 952007, 419070, 121046).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum Density {
+    Compact = 0,
+    Default = 1,
+    Spacious = 2,
+}
+
+impl Density {
+    pub(in crate::ui) fn from_pref(index: usize) -> Self {
+        match index {
+            0 => Self::Compact,
+            2 => Self::Spacious,
+            _ => Self::Default,
+        }
+    }
+
+    /// `--space-xxs` (stylesheet 952007): 4px in every density.
+    pub(in crate::ui) fn space_xxs(self) -> f32 {
+        4.
+    }
+
+    /// `--space-xs` (stylesheet 952007): 6 / 8 / 10.
+    pub(in crate::ui) fn space_xs(self) -> f32 {
+        match self {
+            Self::Compact => 6.,
+            Self::Default => 8.,
+            Self::Spacious => 10.,
+        }
+    }
+
+    /// `--space-sm` (stylesheet 952007): 10 / 12 / 16.
+    pub(in crate::ui) fn space_sm(self) -> f32 {
+        match self {
+            Self::Compact => 10.,
+            Self::Default => 12.,
+            Self::Spacious => 16.,
+        }
+    }
+
+    /// `--space-md` (stylesheet 952007): 12 / 16 / 20.
+    pub(in crate::ui) fn space_md(self) -> f32 {
+        match self {
+            Self::Compact => 12.,
+            Self::Default => 16.,
+            Self::Spacious => 20.,
+        }
+    }
+
+    /// `--space-lg` (stylesheet 952007): 16 / 20 / 24.
+    pub(in crate::ui) fn space_lg(self) -> f32 {
+        match self {
+            Self::Compact => 16.,
+            Self::Default => 20.,
+            Self::Spacious => 24.,
+        }
+    }
+
+    /// `--custom-member-list-width` (stylesheet 419070): 256 / 264 / 268.
+    pub(in crate::ui) fn member_list_width(self) -> f32 {
+        match self {
+            Self::Compact => 256.,
+            Self::Default => 264.,
+            Self::Spacious => 268.,
+        }
+    }
+
+    /// `.member_Iy0c7A`: `max-width: calc(var(--custom-member-list-width) - 16px)` (stylesheet 40791).
+    pub(in crate::ui) fn member_row_width(self) -> f32 {
+        self.member_list_width() - 16.
+    }
+
+    /// `.membersGroup_86es0b` (stylesheet 831130) and `sectionHeight: 18 + g` (module 289287):
+    /// 18 + `--space-lg` + `--space-xxs` = 38 / 42 / 46.
+    pub(in crate::ui) fn member_group_height(self) -> f32 {
+        18. + self.space_lg() + self.space_xxs()
+    }
+
+    /// Guild member row height (module 110574 -> 193663): `.memberInner_Iy0c7A` (`40791.css`) overrides
+    /// `.layout_J1Adu_` (`56606.css`) with `height: auto; padding: var(--space-xxs) 0` (4px in all densities),
+    /// plus `.container_J1Adu_` `padding: 1px 0`: 42px plain, 44px with an activity line.
+    pub(in crate::ui) fn member_row_height(self, has_activity: bool) -> f32 {
+        let _ = self;
+        if has_activity { 44. } else { 42. }
+    }
+
+    /// `.layout_TBNqol` (stylesheet 121046): 38 / 42 / 48 inner + 2px outer padding = 40 / 44 / 50.
+    pub(in crate::ui) fn dm_row_height(self) -> f32 {
+        match self {
+            Self::Compact => 40.,
+            Self::Default => 44.,
+            Self::Spacious => 50.,
+        }
+    }
+
+    /// `--guildbar-avatar-size` (stylesheet 952007, module 646514): 40px at all densities while
+    /// `.refresh-fast-follow-avatars` is disabled (`534409.qK = () => false`).
+    pub(in crate::ui) fn rail_avatar_size(self) -> f32 {
+        let _ = self;
+        40.
+    }
+
+    /// `--guildbar-folder-size` (stylesheet 952007, module 646514): 48px at all densities while
+    /// `.refresh-fast-follow-avatars` is disabled (`534409.qK = () => false`).
+    pub(in crate::ui) fn rail_folder_size(self) -> f32 {
+        let _ = self;
+        48.
+    }
+
+    /// `--custom-guild-list-padding: var(--space-md)` (stylesheet 419070): 12 / 16 / 20.
+    pub(in crate::ui) fn rail_padding(self) -> f32 {
+        self.space_md()
+    }
+
+    /// `--custom-guild-list-width: calc(var(--guildbar-avatar-size) + var(--custom-guild-list-padding)*2)`
+    /// (stylesheet 419070): 64 / 72 / 80.
+    pub(in crate::ui) fn rail_width(self) -> f32 {
+        self.rail_avatar_size() + self.rail_padding() * 2.
+    }
+
+    /// `--custom-category-channel-space-before-category` (stylesheet 419070): 8 at Compact, 16 otherwise.
+    pub(in crate::ui) fn category_space_before(self) -> f32 {
+        match self {
+            Self::Compact => 8.,
+            Self::Default | Self::Spacious => 16.,
+        }
+    }
+
+    /// `--channels-name-line-height` (stylesheet 952007): 20 / 24 / 28.
+    pub(in crate::ui) fn channel_name_line_height(self) -> f32 {
+        match self {
+            Self::Compact => 20.,
+            Self::Default => 24.,
+            Self::Spacious => 28.,
+        }
+    }
+
+    /// Delta of `--channels-name-line-height` relative to Default (24px): -4 / 0 / +4.
+    pub(in crate::ui) fn channel_name_line_extra(self) -> f32 {
+        self.channel_name_line_height() - 24.
+    }
+
+    /// Full channel / thread row height (`f4b2f93f8f92b799.css`): `.link_TNyK-N` has 4px vertical padding
+    /// (`--space-xxs`) around the 20px icon and `20/24/28` name line (`min-height: 24px` border-box), plus
+    /// `.wrapper_TNyK-N`'s `padding: 1px 0` = 30 / 34 / 38.
+    pub(in crate::ui) fn channel_row_height(self) -> f32 {
+        self.channel_name_line_height() + self.space_xxs() * 2. + 2.
+    }
+
+    /// `--channels-spine-offset-left` (stylesheet 952007): 20 / 24 / 28.
+    pub(in crate::ui) fn channel_spine_offset_left(self) -> f32 {
+        match self {
+            Self::Compact => 20.,
+            Self::Default => 24.,
+            Self::Spacious => 28.,
+        }
+    }
+
+    /// `--channels-spine-inverted-offset-top` (stylesheet 952007): 2 / 6 / 9.
+    #[cfg(test)]
+    pub(in crate::ui) fn channel_spine_inverted_offset_top(self) -> f32 {
+        match self {
+            Self::Compact => 2.,
+            Self::Default => 6.,
+            Self::Spacious => 9.,
+        }
+    }
+
+    /// Vertical shift of the thread spine SVG (`n8` in module 616740) relative to Default: -2 / 0 / +2.
+    pub(in crate::ui) fn channel_spine_top_offset(self) -> f32 {
+        match self {
+            Self::Compact => -2.,
+            Self::Default => 0.,
+            Self::Spacious => 2.,
+        }
+    }
+
+    /// `.sectionDivider_ysO7Gy` (`ed1ab6525c3040dd.css`): `margin-top: calc(var(--space-sm) - 1px)` + 1px line.
+    pub(in crate::ui) fn section_divider_height(self) -> f32 {
+        self.space_sm()
+    }
+
+    /// `--custom-panels-spacing: var(--space-xs)` (stylesheet 795186): 6 / 8 / 10.
+    pub(in crate::ui) fn panels_spacing(self) -> f32 {
+        self.space_xs()
+    }
+
+    /// `calc(var(--custom-guild-list-padding) - var(--custom-panels-spacing) + 4px)` (stylesheets 718878, 593586):
+    /// 10 / 12 / 14.
+    pub(in crate::ui) fn panels_padding(self) -> f32 {
+        self.rail_padding() - self.panels_spacing() + 4.
+    }
+
+    /// `.searchBar_i16Ad0` (stylesheet 599618): 28px at Compact, 32px otherwise.
+    pub(in crate::ui) fn search_bar_height(self) -> f32 {
+        match self {
+            Self::Compact => 28.,
+            Self::Default | Self::Spacious => 32.,
+        }
+    }
+
+    /// `.button_9U6LUN` (stylesheet 593586): 28px at Compact, 32px otherwise.
+    pub(in crate::ui) fn voice_action_button_height(self) -> f32 {
+        match self {
+            Self::Compact => 28.,
+            Self::Default | Self::Spacious => 32.,
+        }
+    }
+
+    /// `.side_6zZYhF .item_6zZYhF` (stylesheet 790853): 16 / 20 / 24.
+    pub(in crate::ui) fn side_tab_line_height(self) -> f32 {
+        match self {
+            Self::Compact => 16.,
+            Self::Default => 20.,
+            Self::Spacious => 24.,
+        }
+    }
+
+    /// `.labelContainer_M3qk4j` (stylesheet 476662): vertical padding 4px at Compact, 8px otherwise.
+    pub(in crate::ui) fn menu_item_padding_y(self) -> f32 {
+        match self {
+            Self::Compact => 4.,
+            Self::Default | Self::Spacious => 8.,
+        }
+    }
+
+    /// Row height of `.labelContainer_M3qk4j` (`min-height: 32px`, padding 4px vs 8px vertically):
+    /// Compact removes 8px of vertical padding, clamped at the 32px minimum.
+    pub(in crate::ui) fn menu_item_height(self, default_height: f32) -> f32 {
+        match self {
+            Self::Compact => (default_height - 8.).max(32.),
+            Self::Default | Self::Spacious => default_height,
+        }
+    }
+
+    /// `.nameplatePreview_PaSpLC` (stylesheet 489020): 38 / 42 / 48.
+    pub(in crate::ui) fn nameplate_preview_height(self) -> f32 {
+        match self {
+            Self::Compact => 38.,
+            Self::Default => 42.,
+            Self::Spacious => 48.,
+        }
+    }
+
+    /// `.nameplatePreview_PaSpLC.large_PaSpLC` (stylesheet 489020): 48 / 52 / 58.
+    pub(in crate::ui) fn nameplate_preview_large_height(self) -> f32 {
+        match self {
+            Self::Compact => 48.,
+            Self::Default => 52.,
+            Self::Spacious => 58.,
+        }
+    }
+}
+
+static UI_DENSITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+pub(in crate::ui) fn current_density() -> Density {
+    Density::from_pref(UI_DENSITY.load(std::sync::atomic::Ordering::Relaxed) as usize)
+}
+
+pub(in crate::ui) fn set_ui_density(density: Density) {
+    UI_DENSITY.store(density as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Set while the standalone login screen is active so user CSS themes, client theme overlays,
 /// and plugin theme tints from a prior session never bleed into the login interface.
 static THEME_OVERRIDES_SUSPENDED: std::sync::atomic::AtomicBool =
@@ -736,7 +1000,7 @@ fn rail_inset(bottom: bool) -> f32 {
     {
         return 0.;
     }
-    72. + theme_layout().map_or(0., |layout| layout.gap)
+    current_density().rail_width() + theme_layout().map_or(0., |layout| layout.gap)
 }
 
 /// CSS themes can give mentions and replies their own two-stop fade.
@@ -2807,7 +3071,7 @@ impl Root {
     }
 
     pub(crate) fn sidebar_width(&self) -> f32 {
-        self.sidebar_resize_width() - 72.
+        self.sidebar_resize_width() - self.rail_width()
     }
 
     pub(crate) fn sidebar_row_width(&self) -> f32 {
@@ -2818,7 +3082,7 @@ impl Root {
         if plugin_hooks::collapsible_ui::guild_bar_collapsed() || horizontal_rail().is_some() {
             0.
         } else {
-            72. + Self::better_folders_width()
+            current_density().rail_width() + Self::better_folders_width()
         }
     }
 
@@ -2839,7 +3103,7 @@ impl Root {
     }
 
     pub(in crate::ui) fn user_panel_width(&self) -> f32 {
-        (self.combined_sidebar_width() - 16.).max(180.)
+        (self.combined_sidebar_width() - self.ui_density().panels_spacing() * 2.).max(180.)
     }
 
     /// Width the gaps of a floating-panel theme take from the page: before the server list, after it and after the
@@ -7164,11 +7428,13 @@ impl Root {
                 MemberRow::Group { .. } if plugin_hooks::no_role_headers::is_enabled() => {
                     div().h(px(0.)).into_any_element()
                 }
-                MemberRow::Group { id, count } => div()
+                MemberRow::Group { id, count } => {
+                    let density = self.ui_density();
+                    div()
                     .flex_none()
-                    .h(px(42.))
-                    .pt(px(20.))
-                    .pl(px(16.))
+                    .h(px(density.member_group_height()))
+                    .pt(px(density.space_lg()))
+                    .pl(px(density.space_md()))
                     .flex()
                     .flex_row()
                     // `container_kRH1UI` (module 485947): `white-space: nowrap; text-overflow: ellipsis` with no
@@ -7255,7 +7521,8 @@ impl Root {
                                 })
                         },
                     )
-                    .into_any_element(),
+                    .into_any_element()
+                }
                 MemberRow::Member {
                     user,
                     nick,
@@ -7287,7 +7554,9 @@ impl Root {
                         "member",
                         cx,
                     );
-                    let height = if activity.is_some() { 42. } else { 40. };
+                    let density = self.ui_density();
+                    let height = density.member_row_height(activity.is_some()) - 2.;
+                    let row_w = density.member_row_width();
                     let has_nameplate =
                         user.nameplate.is_some() && !plugin_hooks::declutter::hides_nameplate();
                     let text_width = Rc::new(std::cell::Cell::new(0.));
@@ -7327,8 +7596,8 @@ impl Root {
                         }))
                         .relative()
                         .h(px(height))
-                        .w(px(248.))
-                        .pl(px(8. + slide.offset))
+                        .w(px(row_w))
+                        .pl(px(density.space_xs() + slide.offset))
                         .pr(px(if has_nameplate { 32. } else { 8. }))
                         .rounded(px(8.))
                         .flex()
@@ -7362,7 +7631,11 @@ impl Root {
                                 .relative()
                                 .ml(px(12.))
                                 .min_w(px(0.))
-                                .max_w(px(if has_nameplate { 164. } else { 188. }))
+                                .max_w(px(if has_nameplate {
+                                    row_w - 84.
+                                } else {
+                                    row_w - 60.
+                                }))
                                 .flex()
                                 .flex_col()
                                 .items_start()
@@ -9951,12 +10224,19 @@ impl Root {
             // Guild rail activity badge (GuildMediaStateStore 34162 / 771640): green when connected,
             // dark overlay when active elsewhere (gated on server mute unless MutedServersActivityBadge is on).
             .children(
-                unread_dms::guild_media_badge(self.guild_media_state(id))
-                    .map(|(glyph, bg)| unread_dms::render_rail_upper_badge(glyph, bg, 14.)),
+                unread_dms::guild_media_badge(self.guild_media_state(id)).map(|(glyph, bg)| {
+                    unread_dms::render_rail_upper_badge(
+                        glyph,
+                        bg,
+                        self.ui_density().rail_padding() - 2.,
+                    )
+                }),
             )
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let density = self.ui_density();
+        let rail_w = density.rail_width();
         let tool = |name: &str, size: f32| {
             div()
                 .id(SharedString::from(format!("rail-tool-{name}")))
@@ -10004,7 +10284,7 @@ impl Root {
                         .overflow_x_scroll()
                         .flex()
                         .flex_none()
-                        .h(px(72.))
+                        .h(px(rail_w))
                         .w_full(),
                 ),
                 row,
@@ -10016,7 +10296,7 @@ impl Root {
                     .overflow_y_scroll()
                     .flex_1()
                     .min_h(px(0.))
-                    .w(px(72.))
+                    .w(px(rail_w))
                     .flex_col(),
             )
         };
@@ -10091,11 +10371,13 @@ impl Root {
         if let Some(view) = horizontal {
             return view.child(list).into_any_element();
         }
-        // wrapper_5dqHTG reserves the observed panel border-box height + 8px - 16px.
-        let reserved = (self.user_panel_height.unwrap_or(px(58.)) - px(8.)).max(px(0.));
+        // wrapper_5dqHTG reserves the observed panel border-box height + var(--space-xs) - 16px.
+        let reserved = (self.user_panel_height.unwrap_or(px(58.))
+            + px(density.space_xs() - 16.))
+        .max(px(0.));
         div()
             .flex_none()
-            .w(px(72.))
+            .w(px(rail_w))
             .h_full()
             .flex()
             .flex_col()
@@ -10128,32 +10410,38 @@ impl Root {
         }
     }
 
+    /// Current UI density ("List Spacing", `appearance_ui_density`).
+    pub(in crate::ui) fn ui_density(&self) -> Density {
+        Density::from_pref(self.pref_index("appearance_ui_density", 1))
+    }
+
+    /// `--custom-guild-list-width` (stylesheet 419070): 64 / 72 / 80.
+    pub(in crate::ui) fn rail_width(&self) -> f32 {
+        self.ui_density().rail_width()
+    }
+
     /// "UI Density" (`uiDensity`, the `.density-*` classes of the root): the member list is 256px wide at Compact, 264px
     /// by default and 268px at Spacious (`--custom-member-list-width`, stylesheet 419070).
     fn member_list_width(&self) -> f32 {
-        [256., 264., 268.][self.pref_index("appearance_ui_density", 1).min(2)]
+        self.ui_density().member_list_width()
     }
 
     /// `--custom-category-channel-space-before-category`: 16px, `--space-8` at Compact.
     fn category_space_before(&self) -> f32 {
-        if self.pref_index("appearance_ui_density", 1) == 0 {
-            8.
-        } else {
-            16.
-        }
+        self.ui_density().category_space_before()
     }
 
-    /// `--channels-name-line-height` is 24px, 28px at Spacious (stylesheet 952007); a channel row is that line plus the
-    /// link's 4px padding above and below. Compact's 20px stays under the 24px icon, so its rows keep their height.
+    /// Delta of `--channels-name-line-height` relative to Default (24px): -4 at Compact (20px), 0 at Default,
+    /// +4 at Spacious (28px). `.icon_TNyK-N` is 20px and `.basicChannelRowLink_TNyK-N` `min-height: 24px` is
+    /// border-box around 4px vertical padding (`4 + 20 + 4 = 28px >= 24px`), so rows are 30 / 34 / 38px.
     fn name_line_extra(&self) -> f32 {
-        if self.pref_index("appearance_ui_density", 1) == 2 {
-            4.
-        } else {
-            0.
-        }
+        self.ui_density().channel_name_line_extra()
     }
 
     fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> AnyElement {
+        let density = self.ui_density();
+        let space_xs = density.space_xs();
+        let space_md = density.space_md();
         if channel.kind == ChannelKind::Category {
             let collapsed = self.guild.is_some_and(|guild| {
                 self.stores
@@ -10188,10 +10476,10 @@ impl Root {
                 .flex_none()
                 .group(SharedString::from(format!("category-group-{category}")))
                 // `--custom-category-channel-space-before-category`: 16px, 8px at Compact (stylesheet 419070).
-                .mt(px(self.category_space_before()))
+                .mt(px(density.category_space_before()))
                 .h(px(24.))
-                .pl(px(16.))
-                .pr(px(17.))
+                .pl(px(space_md))
+                .pr(px(space_md - space_xs + 9.))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(guild) = guild {
@@ -10426,17 +10714,20 @@ impl Root {
             None => glyph.into_any_element(),
         };
         let slide = theme_interactions::slide(theme_interactions::Row::Channel, target);
+        let name_extra = density.channel_name_line_extra();
+        let row_h = density.channel_row_height();
+        let link_w = self.sidebar_row_width() + 8. - space_xs;
         div()
             .flex_none()
             .relative()
             .children(slide.probe())
             .h(px(if two_line {
-                50.
+                50. + name_extra
             } else {
-                34. + self.name_line_extra()
+                row_h
             }))
             .pt(px(1.))
-            .pl(px(8.))
+            .pl(px(space_xs))
             .when(unread, |this| this.child(slide.unread_dot()))
             .child(
                 self.group_stop_hollow(
@@ -10516,15 +10807,15 @@ impl Root {
                 )
                 .group(group)
                 .h(px(if two_line {
-                    48.
+                    48. + name_extra
                 } else {
-                    32. + self.name_line_extra()
+                    row_h - 2.
                 }))
                 // Move the label and icon inside the link. Shifting the link itself
                 // makes its leading edge open the server menu instead of this channel.
-                .w(px(self.sidebar_row_width()))
-                .pl(px(8. + slide.offset))
-                .pr(px(8.))
+                .w(px(link_w))
+                .pl(px(space_xs + slide.offset))
+                .pr(px(space_xs))
                 .rounded(px(8.))
                 .when(two_line, |this| this.pt(px(4.)))
                 .flex()
@@ -10543,15 +10834,15 @@ impl Root {
                     div()
                         .w_full()
                         .h(px(if two_line {
-                            24.
+                            density.channel_name_line_height()
                         } else {
-                            32. + self.name_line_extra()
+                            row_h - 2.
                         }))
                         .flex_none()
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(space_xs))
                         .child(glyph)
                         .child(
                             // `name_TNyK-N`: `flex: 1 1 auto`, one line cut with an ellipsis. The id lets gpui
@@ -10793,7 +11084,8 @@ fn guild_banner_scroll_state(scroll_y: f32) -> BannerScrollState {
     }
 }
 
-/// The `sectionDivider_ysO7Gy` under the sidebar's top rows: an 11px margin and its 1px line.
+/// The `sectionDivider_ysO7Gy` under the sidebar's top rows at Default density: an 11px margin and its 1px line.
+#[cfg(test)]
 const SECTION_DIVIDER_HEIGHT: f32 = 12.;
 
 /// Whether the sidebar draws the section divider, and the gap above its first channel row. A Boost Goal bar with no
@@ -10833,9 +11125,16 @@ impl Root {
         let browser_row = self.channel_browser_row(cx);
         let safety_row = self.member_safety_row(cx);
         let game_shop_row = self.guild_game_shop_row(cx);
+        let density = self.ui_density();
+        let space_xs = density.space_xs();
+        let space_md = density.space_md();
+        let channel_row_h = density.channel_row_height();
+        let name_extra = density.channel_name_line_extra();
+        let section_divider_h = density.section_divider_height();
+        let plain_link_w = self.sidebar_row_width() + 8. - space_xs;
         let has_boosts = self.sidebar_has_boosts();
         let mut top_content_height =
-            if has_banner { 81. } else { 0. } + 12. + SECTION_DIVIDER_HEIGHT;
+            if has_banner { 81. } else { 0. } + 12. + section_divider_h;
         if channel_notice.is_some() {
             top_content_height += 56.;
         }
@@ -10843,41 +11142,46 @@ impl Root {
             top_content_height += 68.;
         }
         if guide_rows.is_some() {
-            top_content_height += 34.;
+            top_content_height += channel_row_h;
         }
-        top_content_height += 34. * (hub_rows.len() as f32);
+        top_content_height += channel_row_h * (hub_rows.len() as f32);
         if boost_row.is_some() {
             top_content_height += 57.;
         }
         if has_events {
-            top_content_height += 34.;
+            top_content_height += channel_row_h;
         }
         if browser_row.is_some() {
-            top_content_height += 34.;
+            top_content_height += channel_row_h;
         }
         if safety_row.is_some() {
-            top_content_height += 34.;
+            top_content_height += channel_row_h;
         }
         if game_shop_row.is_some() {
-            top_content_height += 34.;
+            top_content_height += channel_row_h;
         }
         if has_boosts {
-            top_content_height += 34.;
+            top_content_height += channel_row_h;
         }
         // A channel-like row: `.wrapper:hover .link`, `:active .link` and the hovered name colour (f4b2f93f8f92b7).
         let plain_row = |icon_name: &str, label: &str| {
             let group = SharedString::from(format!("plain-row-{icon_name}"));
-            div().flex_none().h(px(34.)).pt(px(1.)).pl(px(8.)).child(
+            div()
+                .flex_none()
+                .h(px(channel_row_h))
+                .pt(px(1.))
+                .pl(px(space_xs))
+                .child(
                 div()
                     .id(group.clone())
                     .group(group.clone())
-                    .h(px(32.))
-                    .w(px(self.sidebar_row_width()))
-                    .pl(px(8.))
+                    .h(px(channel_row_h - 2.))
+                    .w(px(plain_link_w))
+                    .pl(px(space_xs))
                     .rounded(px(8.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(space_xs))
                     .hover(|style| style.bg(color("--interactive-background-hover")))
                     .active(|style| style.bg(color("--interactive-background-active")))
                     .child(icon(icon_name, 20., "--channels-default"))
@@ -10885,7 +11189,7 @@ impl Root {
                         div()
                             .id(SharedString::from(format!("{group}-name")))
                             .text_size(px(16.))
-                            .line_height(px(24.))
+                            .line_height(px(density.channel_name_line_height()))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--channels-default"))
                             .group_hover(group, |style| {
@@ -10922,7 +11226,7 @@ impl Root {
             && !has_boosts;
         let (section_divider, rows_pt) = sidebar_section_divider(boost_bar_closes_top, rows_pt);
         if !section_divider {
-            top_content_height -= SECTION_DIVIDER_HEIGHT;
+            top_content_height -= section_divider_h;
         }
         let mut sidebar_items: Vec<(f32, f32, bool, bool)> = Vec::new();
         let pending_scroll = self.pending_sidebar_scroll_channel.get();
@@ -10938,7 +11242,11 @@ impl Root {
         let was_off = window.is_off();
         let near = guild
             .filter(|guild| {
-                window.begin(guild.id, (max_scroll > 0.5).then_some(max_scroll + view_h))
+                window.begin(
+                    guild.id,
+                    density as u8,
+                    (max_scroll > 0.5).then_some(max_scroll + view_h),
+                )
             })
             .filter(|_| {
                 view_h > 1.
@@ -11030,11 +11338,11 @@ impl Root {
                     let threaded = matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
                         || row.is_forum();
                     let h = if row.kind == ChannelKind::Category {
-                        self.category_space_before() + 24.
+                        density.category_space_before() + 24.
                     } else if self.voice_row_has_line(row) {
-                        50.
+                        50. + name_extra
                     } else {
-                        34. + self.name_line_extra()
+                        channel_row_h
                     };
                     let thread_meta = if threaded {
                         self.sidebar_threads(row.id)
@@ -11042,7 +11350,7 @@ impl Root {
                         Vec::new()
                     };
                     // A voice or stage channel lists who is in it: it is always built.
-                    let unit = h + 34. * thread_meta.len() as f32;
+                    let unit = h + channel_row_h * thread_meta.len() as f32;
                     let far = !is_vocal && sidebar_window::is_far(near, y, unit);
                     let mut wrapped_header = None;
                     if far {
@@ -11106,7 +11414,7 @@ impl Root {
                             let mentions = self.stores.read_states.mentions(thread.id);
                             let unread = !thread.is_muted(now) && self.stores.is_unread(thread.id);
                             if unread || mentions > 0 {
-                                sidebar_items.push((y, y + 34., unread, mentions > 0));
+                                sidebar_items.push((y, y + channel_row_h, unread, mentions > 0));
                             }
                             if far {
                                 motion::unseen(|| {
@@ -11116,7 +11424,7 @@ impl Root {
                                     )
                                 });
                             }
-                            y += 34.;
+                            y += channel_row_h;
                         }
                         if !far {
                             rows.extend(self.thread_rows(row.id, cx));
@@ -11162,9 +11470,9 @@ impl Root {
                             rows.push(self.voice_drag_target_wrap(row.id, header, children));
                         }
                         if added > 0 {
-                            // `.list_6Du7S1`: `padding-bottom: var(--space-xs)` (8px) after non-empty voice list.
-                            rows.push(div().flex_none().h(px(8.)).into_any_element());
-                            y += extra_h + 8.;
+                            // `.list_6Du7S1`: `padding-bottom: var(--space-xs)` after non-empty voice list.
+                            rows.push(div().flex_none().h(px(space_xs)).into_any_element());
+                            y += extra_h + space_xs;
                         }
                     }
                 }
@@ -11357,7 +11665,7 @@ impl Root {
                                 .bg(bg),
                         )
                     })
-                    .px(px(8.))
+                    .px(px(space_xs))
                     .pt(px(8.))
                     .child(
                         div()
@@ -11366,8 +11674,8 @@ impl Root {
                             .flex()
                             .items_center()
                             .child(
-                                // `.guildDropdown_XH4OpX`: 32px tall, 8px radius and inline padding, `gap: 2px`, and
-                                // `--background-mod-subtle` while hovered, with no transition.
+                                // `.guildDropdown_XH4OpX`: 32px tall, 8px radius and `--space-xs` inline padding,
+                                // `gap: 2px`, and `--background-mod-subtle` while hovered, with no transition.
                                 div()
                                     .id("guild-name")
                                     .relative()
@@ -11379,7 +11687,7 @@ impl Root {
                                     // A long name is cut with an ellipsis before the chevron; the invite button stays whole.
                                     .min_w(px(0.))
                                     .h(px(32.))
-                                    .px(px(8.))
+                                    .px(px(space_xs))
                                     .rounded(px(8.))
                                     .hover(move |style| style.bg(header_hover))
                                     .cursor_pointer()
@@ -11516,8 +11824,8 @@ impl Root {
                                         content.child(
                                             div()
                                                 .flex_none()
-                                                .mt(px(SECTION_DIVIDER_HEIGHT - 1.))
-                                                .mx(px(16.))
+                                                .mt(px(section_divider_h - 1.))
+                                                .mx(px(space_md))
                                                 .h(px(1.))
                                                 .bg(color("--background-mod-subtle")),
                                         )
@@ -11958,6 +12266,9 @@ impl Root {
         } else {
             color("--background-mod-normal")
         };
+        let density = self.ui_density();
+        let panels_spacing = density.panels_spacing();
+        let panels_padding = density.panels_padding();
         let row = div()
             .id("user-panel-row")
             .relative()
@@ -11971,8 +12282,8 @@ impl Root {
             .children(panel_nameplate)
             .flex()
             .items_center()
-            .pl(px(11.))
-            .pr(px(12.))
+            .pl(px(panels_padding - 1.))
+            .pr(px(panels_padding))
             // `.accountPopoutButtonWrapper_g6VwXp:hover`: the avatar and the name tag share one 184x42 hover box with
             // `--background-mod-normal` and 4px corners (718878; the avatar's own `:hover` opacity is cancelled there).
             .child(
@@ -12327,8 +12638,8 @@ impl Root {
             .absolute()
             // The channel list runs behind this box: presses here must not reach its rows.
             .occlude()
-            .left(px(8.))
-            .bottom(px(8. + rail_inset(true)))
+            .left(px(panels_spacing))
+            .bottom(px(panels_spacing + rail_inset(true)))
             // Not in the pinned client: BetterFolders' column widens it (`plugin_hooks/better_folders.rs`).
             .w(px(self.user_panel_width()))
             .rounded(px(8.))
@@ -13470,7 +13781,7 @@ impl Root {
                             .clamp(64., 244.)
                     }))
                     .min_w(px(64.))
-                    .h(px(32.))
+                    .h(px(self.ui_density().search_bar_height()))
                     .rounded(px(8.))
                     .bg(color("--input-background-default"))
                     .border_1()
@@ -18365,7 +18676,11 @@ impl Root {
         let layout = theme_layout();
         let detached = self.detached_input(layout);
         let inner_height = layout.and_then(|l| l.shell.input_height).unwrap_or(56.);
-        let inset = if detached.is_some() { 0. } else { 8. };
+        let inset = if detached.is_some() {
+            0.
+        } else {
+            self.ui_density().space_xs()
+        };
         let button_margin = (inner_height - 32.) / 2.;
         // The normal form overlaps the list by 16px. A detached input sits
         // below the chat panel, with typing and slowmode still above the gap.
@@ -19478,6 +19793,8 @@ impl Render for Root {
         );
         // The formatting functions without a `Root` read the Time format from here.
         settings::prefs::set_time_format(self.pref_index(settings::prefs::TIME_FORMAT, 0));
+        // Rail, badges and menus without a `Root` read UI density from here.
+        set_ui_density(self.ui_density());
         // The name styles read the accessibility switches from here.
         name_styles::set_preferences(self.pref_on("display_name_styles", true), motion::reduced());
         name_styles::pump(cx);
@@ -19541,7 +19858,8 @@ impl Render for Root {
                 ),
                 (
                     crate::plugins::revision(),
-                    self.pref_index("appearance_ui_density", 1),
+                    self.ui_density() as u8,
+                    self.rail_width().to_bits(),
                     self.member_list_width().to_bits(),
                     self.user_panel_height.map(|h| f32::from(h).to_bits()),
                     self.dm_profile_region_width(self.viewport.0, self.viewport.1)
@@ -21004,9 +21322,10 @@ impl Render for Root {
                         }),
                 )
                 .child({
-                    let rail = self
-                        .regions
-                        .place(regions::Kind::Rail, regions::style_of(regions::Kind::Rail));
+                    let rail = self.regions.place(
+                        regions::Kind::Rail,
+                        regions::style_of_rail(self.rail_width()),
+                    );
                     // Not in the pinned client: BetterFolders' column (`plugin_hooks/better_folders.rs`).
                     let rail = self.better_folders_beside(rail, cx);
                     let sidebar_width = self.sidebar_width();
@@ -23558,6 +23877,73 @@ mod tests {
         assert_eq!(
             images.take_wants(),
             vec![("custom:99".to_owned(), missing_url)]
+        );
+    }
+
+    #[test]
+    fn ui_density_heights_and_spacing_match_official_across_all_three_densities() {
+        use super::Density;
+        let all = [Density::Compact, Density::Default, Density::Spacious];
+        assert_eq!(
+            [0, 1, 2, 99].map(Density::from_pref),
+            [
+                Density::Compact,
+                Density::Default,
+                Density::Spacious,
+                Density::Default
+            ]
+        );
+        // Point 1: member list widths, group headers (18 + --space-lg + --space-xxs), member rows.
+        assert_eq!(all.map(Density::member_list_width), [256., 264., 268.]);
+        assert_eq!(all.map(Density::member_row_width), [240., 248., 252.]);
+        assert_eq!(all.map(Density::member_group_height), [38., 42., 46.]);
+        assert_eq!(all.map(|d| d.member_row_height(false)), [42., 42., 42.]);
+        assert_eq!(all.map(|d| d.member_row_height(true)), [44., 44., 44.]);
+        assert_eq!(super::member_window::OFFICIAL_ROW, 42.);
+
+        // Point 2: server rail avatar/folder (40/48 while refresh-fast-follow-avatars is off) and width (40 + 2*--space-md).
+        assert_eq!(all.map(Density::rail_avatar_size), [40., 40., 40.]);
+        assert_eq!(all.map(Density::rail_folder_size), [48., 48., 48.]);
+        assert_eq!(all.map(Density::rail_padding), [12., 16., 20.]);
+        assert_eq!(all.map(Density::rail_width), [64., 72., 80.]);
+
+        // Point 3: channel list name line, row heights (inner + 2px wrapper), spine offsets and category space.
+        assert_eq!(all.map(Density::channel_name_line_height), [20., 24., 28.]);
+        assert_eq!(all.map(Density::channel_name_line_extra), [-4., 0., 4.]);
+        assert_eq!(all.map(Density::channel_row_height), [30., 34., 38.]);
+        assert_eq!(
+            all.map(|d| 50. + d.channel_name_line_extra()),
+            [46., 50., 54.]
+        );
+        assert_eq!(all.map(Density::channel_spine_offset_left), [20., 24., 28.]);
+        assert_eq!(
+            all.map(Density::channel_spine_inverted_offset_top),
+            [2., 6., 9.]
+        );
+        assert_eq!(all.map(Density::channel_spine_top_offset), [-2., 0., 2.]);
+        assert_eq!(all.map(Density::category_space_before), [8., 16., 16.]);
+        assert_eq!(all.map(Density::section_divider_height), [10., 12., 16.]);
+
+        // Point 4 & 5: spacing tokens and density-specific controls.
+        assert_eq!(all.map(Density::space_xxs), [4., 4., 4.]);
+        assert_eq!(all.map(Density::space_xs), [6., 8., 10.]);
+        assert_eq!(all.map(Density::space_sm), [10., 12., 16.]);
+        assert_eq!(all.map(Density::space_md), [12., 16., 20.]);
+        assert_eq!(all.map(Density::space_lg), [16., 20., 24.]);
+        assert_eq!(all.map(Density::panels_spacing), [6., 8., 10.]);
+        assert_eq!(all.map(Density::panels_padding), [10., 12., 14.]);
+        assert_eq!(all.map(Density::dm_row_height), [40., 44., 50.]);
+        assert_eq!(all.map(Density::search_bar_height), [28., 32., 32.]);
+        assert_eq!(all.map(Density::voice_action_button_height), [28., 32., 32.]);
+        assert_eq!(all.map(Density::side_tab_line_height), [16., 20., 24.]);
+        assert_eq!(all.map(Density::menu_item_padding_y), [4., 8., 8.]);
+        assert_eq!(all.map(|d| d.menu_item_height(34.)), [32., 34., 34.]);
+        assert_eq!(all.map(|d| d.menu_item_height(36.)), [32., 36., 36.]);
+        assert_eq!(all.map(|d| d.menu_item_height(52.)), [44., 52., 52.]);
+        assert_eq!(all.map(Density::nameplate_preview_height), [38., 42., 48.]);
+        assert_eq!(
+            all.map(Density::nameplate_preview_large_height),
+            [48., 52., 58.]
         );
     }
 }

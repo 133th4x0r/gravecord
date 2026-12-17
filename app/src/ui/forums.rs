@@ -2566,7 +2566,7 @@ impl Root {
                             .ml(px(4.))
                             .w(px(64.))
                             .flex_none()
-                            .h(px(32.))
+                            .h(px(self.ui_density().search_bar_height()))
                             .rounded(px(8.))
                             .bg(color("--input-background-default"))
                             .border_1()
@@ -2606,7 +2606,12 @@ impl Root {
     ) -> AnyElement {
         let show_members = self.show_members && split.is_none();
         let list_width = split.unwrap_or(
-            self.page_width_for(self.viewport.0) - if self.show_members { 265. } else { 0. },
+            self.page_width_for(self.viewport.0)
+                - if self.show_members {
+                    1. + self.member_list_width()
+                } else {
+                    0.
+                },
         );
         self.ensure_forum(&channel, cx);
         let id = channel.id;

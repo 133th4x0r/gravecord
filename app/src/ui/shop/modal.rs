@@ -1987,7 +1987,7 @@ impl Root {
         let palette = item.map(|item| item.palette.as_str()).unwrap_or_default();
         let plate_label = nameplate_preview_label(item.map(|item| item.label.as_str()));
         // `.density-*` heights for `large` nameplate preview: compact 48, default 52, cozy 58.
-        let plate_height = [48., 52., 58.][self.pref_index("appearance_ui_density", 1).min(2)];
+        let plate_height = self.ui_density().nameplate_preview_large_height();
         let light = crate::ui::theme() == dc_tokens::Theme::Light;
         let grad = nameplate_palette_gradient(palette, light, true);
         let art = self.shop_animated_media(

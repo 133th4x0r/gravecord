@@ -568,15 +568,18 @@ impl Root {
                 .count(),
         );
 
+        let density = self.ui_density();
+        let row_h = density.channel_row_height();
+        let space_xs = density.space_xs();
         let row = |id: &'static str,
                    icon_name: &'static str,
                    label: &'static str,
                    badge: Option<usize>| {
             div()
                 .id(id)
-                .mx(px(8.))
-                .px(px(8.))
-                .h(px(34.))
+                .mx(px(space_xs))
+                .px(px(space_xs))
+                .h(px(row_h))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(color("--background-mod-subtle")))

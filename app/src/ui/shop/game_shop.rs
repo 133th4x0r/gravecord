@@ -1919,19 +1919,22 @@ impl Root {
         let app_id = pop.map(|p| p.app_id.clone())?;
         let app_for_hover = app_id.clone();
         let has_new_badge = pop.is_some();
+        let density = self.ui_density();
+        let row_h = density.channel_row_height();
+        let space_xs = density.space_xs();
         Some(
             div()
                 .id(SharedString::from(format!("game-shop-{guild_id}")))
-                .mx(px(8.))
-                .h(px(34.))
-                .px(px(8.))
+                .mx(px(space_xs))
+                .h(px(row_h))
+                .px(px(space_xs))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .hover(|s| s.bg(color("--background-mod-subtle")))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(space_xs))
                 .child(
                     div()
                         .flex()

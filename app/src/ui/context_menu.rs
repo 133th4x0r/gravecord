@@ -1629,17 +1629,19 @@ impl Row {
     }
 
     /// Row heights measured in the captures: 34, 36 with an icon, caret or checkbox, 52 with a second line,
-    /// 58 for the menu volume slider.
+    /// 58 for the menu volume slider; Compact removes 8px of vertical padding (`labelContainer_M3qk4j`, min 32px).
     pub fn height(&self) -> f32 {
         if matches!(self.act, Act::Volume | Act::InputVolume | Act::OutputVolume) {
-            58.
-        } else if self.sub.is_some() {
+            return 58.;
+        }
+        let base = if self.sub.is_some() {
             52.
         } else if self.icon.is_some() || self.caret || self.check.is_some() {
             36.
         } else {
             34.
-        }
+        };
+        super::current_density().menu_item_height(base)
     }
 }
 
@@ -10865,7 +10867,8 @@ impl Root {
         // `labelContainer_M3qk4j` has a min-height: a wrapped second line grows the row.
         .min_h(px(row.height()))
         .flex_none()
-        .p(px(8.))
+        .px(px(8.))
+        .py(px(self.ui_density().menu_item_padding_y()))
         .rounded(px(2.))
         .flex()
         .items_center()

@@ -1333,11 +1333,13 @@ impl Root {
                 .cursor_pointer()
                 .hover(|style| style.bg(color("--interactive-background-hover")))
         };
+        let density = self.ui_density();
+        let action_h = density.voice_action_button_height();
         let wide_box = |id: &'static str| {
             div()
                 .id(id)
                 .w_full()
-                .h(px(32.))
+                .h(px(action_h))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--control-secondary-border-default"))
@@ -1350,7 +1352,7 @@ impl Root {
             div()
                 .id(id)
                 .w_full()
-                .h(px(32.))
+                .h(px(action_h))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(gpui::rgba(0x00854520))
@@ -1697,7 +1699,7 @@ impl Root {
                     div()
                         // `wrapper_9U6LUN`: a pixel into the panel's border on the left.
                         .ml(px(-1.))
-                        .p(px(12.))
+                        .p(px(density.panels_padding()))
                         .flex()
                         .flex_col()
                         .gap(px(12.))
@@ -1823,7 +1825,7 @@ impl Root {
                         .children((!stage).then(|| {
                             div()
                                 .flex()
-                                .gap(px(8.))
+                                .gap(px(density.space_xs()))
                                 .child(div().flex_1().child(camera))
                                 .child(div().flex_1().child(screen))
                                 .child(div().flex_1().child(activity))
@@ -1987,6 +1989,7 @@ impl Root {
             .filter(|state| state.suppress || state.request_to_speak_timestamp.is_some())
             .count();
         if audience > 0 {
+            let space_xs = self.ui_density().space_xs();
             let label = stage_listening_label(audience);
             out.push(
                 div()
@@ -1994,10 +1997,10 @@ impl Root {
                         "stage-audience-{channel}"
                     )))
                     .flex_none()
-                    .ml(px(36.))
+                    .ml(px(28. + space_xs))
                     .mr(px(9.))
-                    .pl(px(8.))
-                    .pr(px(8.))
+                    .pl(px(space_xs))
+                    .pr(px(space_xs))
                     .mt(px(4.))
                     .h(px(24.))
                     .flex()
@@ -2498,16 +2501,16 @@ impl Root {
                 }
                 right_icons.extend(buttons_right);
                 let brightens_on_hover = role_look.is_none() && !speaking && !row_selected;
+                let space_xs = self.ui_density().space_xs();
                 div()
                     .id(gpui::SharedString::from(format!("{prefix}-{member}")))
                     .group(row_group.clone())
                     .when_some(drag_payload, |row, drag| {
                         row.on_drag(drag, |drag, _, _, cx| Root::voice_drag_ghost(drag, cx))
                     })
-                    // Official `.list_6Du7S1` (`padding-inline-start: 36px`) + `.content_YUoOxm` (`padding: 4px 8px`,
-                    // `border-radius: var(--radius-sm)` = 8px): avatar starts at 44px directly under channel name,
-                    // hover pill starts at 36px cleanly after the 20px speaker icon.
-                    .ml(px(if popout { 0. } else { 36. }))
+                    // Official `.list_6Du7S1` (`padding-inline-start: calc(28px + var(--space-xs))`) +
+                    // `.content_YUoOxm` (`padding-inline: var(--space-xs)`, `border-radius: var(--radius-sm)` = 8px).
+                    .ml(px(if popout { 0. } else { 28. + space_xs }))
                     .mr(px(if popout { 0. } else { 9. }))
                     .when(self_other_client, |row| row.opacity(0.5))
                     .when(self_connecting, |row| row.opacity(0.6))
@@ -2599,8 +2602,8 @@ impl Root {
                     })
                     .flex_none()
                     .h(px(32.))
-                    .pl(px(if popout { 0. } else { 8. }))
-                    .pr(px(if popout { 0. } else { 8. }))
+                    .pl(px(if popout { 0. } else { space_xs }))
+                    .pr(px(if popout { 0. } else { space_xs }))
                     .flex()
                     .items_center()
                     .gap(px(8.))

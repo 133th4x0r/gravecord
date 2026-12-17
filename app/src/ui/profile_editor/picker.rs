@@ -1115,10 +1115,11 @@ impl Root {
             .as_ref()
             .and_then(|plate| self.shop_img(&cdn(&plate.sku_id.to_string())));
         let named = width > 250.;
+        let plate_height = self.ui_density().nameplate_preview_height();
         div()
             .relative()
             .w(px(width))
-            .h(px(42.))
+            .h(px(plate_height))
             .flex_none()
             .rounded(px(8.))
             .overflow_hidden()
@@ -1135,7 +1136,7 @@ impl Root {
                 div()
                     .absolute()
                     .left(px(8.))
-                    .top(px(5.))
+                    .top(px((plate_height - 32.) / 2.))
                     .size(px(32.))
                     .child(
                         div()
@@ -1189,18 +1190,22 @@ impl Root {
                     }),
             )
             .child(if named {
-                div().absolute().left(px(52.)).top(px(11.)).child(text(
-                    user.display_name().to_owned(),
-                    16.,
-                    20.,
-                    500.,
-                    "--text-strong",
-                ))
+                div()
+                    .absolute()
+                    .left(px(52.))
+                    .top(px((plate_height - 20.) / 2.))
+                    .child(text(
+                        user.display_name().to_owned(),
+                        16.,
+                        20.,
+                        500.,
+                        "--text-strong",
+                    ))
             } else {
                 div()
                     .absolute()
                     .left(px(52.))
-                    .top(px(14.))
+                    .top(px((plate_height - 14.) / 2.))
                     .w(px(110.))
                     .h(px(14.))
                     .rounded(px(8.))
