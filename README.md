@@ -590,7 +590,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 ## Status
 
 gravecord is **pre-1.0**. The [stable release](https://github.com/LoreanXavier/gravecord/releases/latest)
-is for Windows. [Linux](#linux) support is experimental.
+has a Windows installer and an Arch Linux package. [Linux](#linux) support is experimental.
 
 - **Parity:** no screen is formally green yet. Pixel differences and layout probes are measured per screen; matching
   probes alone do not count as full parity.
@@ -702,8 +702,9 @@ build one yourself with `cargo xtask package --portable-zip`). A portable copy d
 
 ### Linux
 
-Linux support is experimental. On x86_64 Arch Linux and CachyOS, look for the `.pkg.tar.zst` file under
-[**Nightly → Assets**](https://github.com/LoreanXavier/gravecord/releases/tag/nightly). Check its SHA-256
+Linux support is experimental. On x86_64 Arch Linux and CachyOS, download the `.pkg.tar.zst` file from the
+[latest release](https://github.com/LoreanXavier/gravecord/releases/latest), or from
+[Nightly](https://github.com/LoreanXavier/gravecord/releases/tag/nightly) for newer fixes. Check its SHA-256
 against the release notes before installing. Download a new package to update a local install.
 
 You can also [build from source](docs/installer.md#linux) with `packaging/arch/PKGBUILD` or run
