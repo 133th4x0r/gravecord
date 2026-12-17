@@ -102,6 +102,17 @@ pub fn window_dimensions(_hwnd: u64) -> Option<(u32, u32)> {
     None
 }
 
+/// Builds a [`Source`] for a live window handle even when minimized, cloaked, or hidden during Alt-Tab.
+#[cfg(windows)]
+pub fn window_source_fallback(hwnd: u64, fallback_name: &str) -> Option<Source> {
+    enumerate::window_source_fallback(hwnd, fallback_name)
+}
+
+#[cfg(not(windows))]
+pub fn window_source_fallback(_hwnd: u64, _fallback_name: &str) -> Option<Source> {
+    None
+}
+
 /// One picture of `source`, scaled down (never up) to fit `max_width` x `max_height`, RGBA.
 #[cfg(windows)]
 pub fn thumbnail(source: &SourceId, max_width: u32, max_height: u32) -> Result<Picture> {

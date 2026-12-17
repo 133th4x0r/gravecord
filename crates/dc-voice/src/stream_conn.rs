@@ -1783,23 +1783,26 @@ pub(crate) async fn run(
                             capture.force_keyframe();
                         }
                     }
-                    // A stream that waits for a keyframe longer than an encoder needs to make one: warn once with
-                    // the state, and keep asking the encoder every second (each refused picture asks too).
-                    if sending && secure && capture.is_some() && sender.is_some()
-                        && send_watch.awaiting(awaiting_keyframe, now)
-                        && let Some(capture) = &capture
-                    {
-                        let (queued, age) = sender.as_ref().map_or((0, Duration::ZERO), |s| s.queue_state(now));
-                        warn!(
-                            waited_ms = send_watch.awaiting_ms(now),
-                            since_keyframe_ms = sender.as_ref().and_then(|s| s.since_keyframe(now)).map(|d| d.as_millis() as u64),
-                            dropped_awaiting = send_watch.dropped_awaiting,
-                            pacer_queue = queued,
-                            pacer_age_ms = age.as_millis() as u64,
-                            "stream still waits for a keyframe from the encoder; asking again"
-                        );
-                        send_watch.forced(Force::Escalated);
-                        capture.force_keyframe();
+                    // A stream that waits for a keyframe longer than an encoder needs to make one: ask the encoder
+                    // every second (each refused picture asks too), and back off the warning so a minimized window
+                    // does not flood logs every second for minutes.
+                    if sending && secure && capture.is_some() && sender.is_some() {
+                        let action = send_watch.awaiting_action(awaiting_keyframe, now);
+                        if action.ask && let Some(capture) = &capture {
+                            if action.warn {
+                                let (queued, age) = sender.as_ref().map_or((0, Duration::ZERO), |s| s.queue_state(now));
+                                warn!(
+                                    waited_ms = send_watch.awaiting_ms(now),
+                                    since_keyframe_ms = sender.as_ref().and_then(|s| s.since_keyframe(now)).map(|d| d.as_millis() as u64),
+                                    dropped_awaiting = send_watch.dropped_awaiting,
+                                    pacer_queue = queued,
+                                    pacer_age_ms = age.as_millis() as u64,
+                                    "stream still waits for a keyframe from the encoder; asking again"
+                                );
+                            }
+                            send_watch.forced(Force::Escalated);
+                            capture.force_keyframe();
+                        }
                     }
                     // Media leaves but no transport-wide feedback describes it any more: the server stopped hearing
                     // this socket while its own reports still arrive. A fresh socket (`fastUdpReconnect`) brings the
@@ -3343,6 +3346,16 @@ enum Force {
 const KEYFRAME_OVERDUE: Duration = Duration::from_secs(2);
 /// How often an overdue keyframe is asked for again.
 const KEYFRAME_ASK_AGAIN: Duration = Duration::from_secs(1);
+/// Initial and maximum backoff intervals between repeated overdue-keyframe warnings.
+const KEYFRAME_WARN_BACKOFF_INITIAL: Duration = Duration::from_secs(2);
+const KEYFRAME_WARN_BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// What [`SendWatch::awaiting_action`] tells the sender loop to do on this tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AwaitingAction {
+    ask: bool,
+    warn: bool,
+}
 
 /// The sending side's keyframe bookkeeping between two tally lines: pictures the stream dropped and why, keyframe
 /// requests to the encoder by cause, and how long the stream has been waiting for a keyframe.
@@ -3359,6 +3372,8 @@ struct SendWatch {
     awaiting_since: Option<Instant>,
     asked_again: Option<Instant>,
     warned: bool,
+    last_warned: Option<Instant>,
+    warn_interval: Duration,
 }
 
 impl SendWatch {
@@ -3375,9 +3390,10 @@ impl SendWatch {
         })
     }
 
-    /// Follows the stream's wait for a keyframe; true when the encoder should be asked again now (the wait passed
-    /// [`KEYFRAME_OVERDUE`], then every [`KEYFRAME_ASK_AGAIN`]). The first time also warns, from the caller.
-    fn awaiting(&mut self, awaiting: bool, now: Instant) -> bool {
+    /// Follows the stream's wait for a keyframe: asks the encoder every [`KEYFRAME_ASK_AGAIN`] after
+    /// [`KEYFRAME_OVERDUE`], while backing off repeated warnings from [`KEYFRAME_WARN_BACKOFF_INITIAL`] up to
+    /// [`KEYFRAME_WARN_BACKOFF_MAX`].
+    fn awaiting_action(&mut self, awaiting: bool, now: Instant) -> AwaitingAction {
         if !awaiting {
             if let Some(since) = self.awaiting_since.take()
                 && self.warned
@@ -3389,7 +3405,9 @@ impl SendWatch {
             }
             self.warned = false;
             self.asked_again = None;
-            return false;
+            self.last_warned = None;
+            self.warn_interval = Duration::ZERO;
+            return AwaitingAction::default();
         }
         let since = *self.awaiting_since.get_or_insert(now);
         if now.saturating_duration_since(since) < KEYFRAME_OVERDUE
@@ -3397,11 +3415,35 @@ impl SendWatch {
                 .asked_again
                 .is_some_and(|at| now.saturating_duration_since(at) < KEYFRAME_ASK_AGAIN)
         {
-            return false;
+            return AwaitingAction::default();
         }
         self.asked_again = Some(now);
-        self.warned = true;
-        true
+        let warn = match self.last_warned {
+            None => {
+                self.last_warned = Some(now);
+                self.warn_interval = KEYFRAME_WARN_BACKOFF_INITIAL;
+                true
+            }
+            Some(at) if now.saturating_duration_since(at) >= self.warn_interval => {
+                self.last_warned = Some(now);
+                self.warn_interval = self
+                    .warn_interval
+                    .saturating_mul(2)
+                    .min(KEYFRAME_WARN_BACKOFF_MAX);
+                true
+            }
+            Some(_) => false,
+        };
+        if warn {
+            self.warned = true;
+        }
+        AwaitingAction { ask: true, warn }
+    }
+
+    /// Follows the stream's wait for a keyframe; true when the encoder should be asked again now.
+    #[cfg(test)]
+    fn awaiting(&mut self, awaiting: bool, now: Instant) -> bool {
+        self.awaiting_action(awaiting, now).ask
     }
 
     /// The counts since the last call; the wait goes on.
@@ -3410,6 +3452,8 @@ impl SendWatch {
         self.awaiting_since = counts.awaiting_since.take();
         self.asked_again = counts.asked_again.take();
         self.warned = std::mem::take(&mut counts.warned);
+        self.last_warned = counts.last_warned.take();
+        self.warn_interval = std::mem::take(&mut counts.warn_interval);
         counts
     }
 }
@@ -3608,6 +3652,40 @@ mod tests {
         assert!(
             !watch.awaiting(true, at(4_000)),
             "a new wait starts from zero"
+        );
+    }
+
+    #[test]
+    fn overdue_keyframe_warning_backs_off_across_minutes_and_resets_after_keyframe() {
+        let start = Instant::now();
+        let at_s = |secs: u64| start + Duration::from_secs(secs);
+        let mut watch = SendWatch::default();
+        let mut warn_times = Vec::new();
+        let mut ask_count = 0usize;
+        for sec in 0..=180 {
+            let action = watch.awaiting_action(true, at_s(sec));
+            if action.ask {
+                ask_count += 1;
+            }
+            if action.warn {
+                warn_times.push(sec);
+            }
+            // Tally drains every 5 seconds must not reset warning backoff.
+            if sec > 0 && sec % 5 == 0 {
+                let _ = watch.take();
+            }
+        }
+        // Still asks the encoder every second after the initial 2s grace,
+        // while warnings back off exponentially (2, 4, 8, 16, 32, 64, 124).
+        assert_eq!(ask_count, 179);
+        assert_eq!(warn_times, vec![2, 4, 8, 16, 32, 64, 124]);
+
+        // Once a keyframe arrives, a subsequent stall starts fresh at +2s again.
+        assert_eq!(watch.awaiting_action(false, at_s(181)), AwaitingAction::default());
+        assert_eq!(watch.awaiting_action(true, at_s(182)), AwaitingAction::default());
+        assert_eq!(
+            watch.awaiting_action(true, at_s(184)),
+            AwaitingAction { ask: true, warn: true }
         );
     }
 
