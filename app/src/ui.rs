@@ -2253,6 +2253,17 @@ pub struct Root {
     popout_layers: call_popout::PopoutLayers,
     /// Session override for an open forum post: `Some(true)` = Full View, `Some(false)` = Split View.
     forum_post_full_view: Option<bool>,
+    /// Post id and timestamp of the last Copy Link click in the forum action strip (turns into "Copied" for 2s).
+    forum_link_copied: Option<(Id, Instant)>,
+    /// Timer clearing `forum_link_copied` after 2s.
+    forum_link_copied_task: Option<gpui::Task<()>>,
+    /// Cached starter messages fetched for forum posts opened directly before visiting their parent forum.
+    forum_starters: HashMap<Id, Message>,
+    /// Set when `rebuild_rows` runs for a forum post so `Kind::Messages` wakes once after layout measures `Row::PostActions`.
+    forum_strip_recheck: std::cell::Cell<bool>,
+    /// Last measured content width of the forum strip, cached outside `List::request_layout` so `Row::PostActions`
+    /// never re-borrows `ListState` while the list lays out its items.
+    forum_strip_width_px: std::cell::Cell<f32>,
     /// The header title's text end, its clipping box's end, and whether the text is clipped (`title_clip_probe`).
     header_title_clip: Rc<std::cell::Cell<(f32, f32, bool)>>,
     composer_caret_seen: Rc<std::cell::Cell<Option<(usize, usize)>>>,
@@ -2991,6 +3002,11 @@ impl Root {
             popout_chat: None,
             popout_layers: call_popout::PopoutLayers::default(),
             forum_post_full_view: persisted_full_view.forum_post_full_view,
+            forum_link_copied: None,
+            forum_link_copied_task: None,
+            forum_starters: HashMap::new(),
+            forum_strip_recheck: std::cell::Cell::new(false),
+            forum_strip_width_px: std::cell::Cell::new(0.),
             header_title_clip: Rc::default(),
             composer_caret_seen: Rc::default(),
             edit_scroll: gpui::ScrollHandle::new(),
@@ -3501,6 +3517,7 @@ impl Root {
                 }
                 self.forget_deleted_reply(&name, &data);
                 self.forget_forum_starter(&name, &data, cx);
+                self.sync_forum_starter_reaction(&name, &data, cx);
                 if matches!(name.as_str(), "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK")
                     && let Some((editing_id, _)) = self.editing.as_ref()
                 {
@@ -8214,6 +8231,9 @@ impl Root {
             })
             .collect();
         self.list.reset_with_items(items);
+        if self.open_post_forum().is_some() {
+            self.forum_strip_recheck.set(true);
+        }
         self.on_rows_rebuilt();
     }
 
@@ -8285,6 +8305,10 @@ impl Root {
                 .is_some_and(|window| window.has_fetched && !window.has_more_before)
         });
         let in_post = self.open_post_forum().is_some();
+        let show_post_actions = in_post
+            && !self
+                .current_thread()
+                .is_some_and(|t| t.flags & dc_state::IS_MODERATOR_REPORT_CHANNEL != 0);
         let text_start = !in_post
             && (self.current_thread().is_some()
                 || self.current_channel().is_some_and(|channel| {
@@ -8298,6 +8322,13 @@ impl Root {
         }
         if complete && in_post {
             self.rows.push(Row::PostIntro);
+            if show_post_actions
+                && !messages
+                    .iter()
+                    .any(|message| Some(message.id) == self.channel)
+            {
+                self.rows.push(Row::PostActions);
+            }
         }
         let divider = self.divider_after();
         let mut divided = false;
@@ -8429,7 +8460,7 @@ impl Root {
                 head = true;
             }
             self.rows.push(Row::Message { index, head });
-            if in_post && Some(message.id) == self.channel {
+            if show_post_actions && Some(message.id) == self.channel {
                 self.rows.push(Row::PostActions);
             }
         }
@@ -15030,6 +15061,16 @@ impl Root {
 
     /// The official pills: 30px tall, a 20px emoji, the count 6px after it, 4px between pills.
     fn reactions(&self, message: &Message, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.reactions_scoped(message, "", true, cx)
+    }
+
+    pub(super) fn reactions_scoped(
+        &self,
+        message: &Message,
+        scope: &'static str,
+        show_add: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         // "Show emoji reactions" off hides them under every message.
         if !self.pref_on("chat_emoji_render_reactions", true) {
             return None;
@@ -15115,7 +15156,7 @@ impl Root {
                     reaction_route_name(reaction),
                     !mine,
                 );
-                let group = SharedString::from(format!("reaction-{}-{pill_key}", message.id));
+                let group = SharedString::from(format!("{scope}reaction-{}-{pill_key}", message.id));
                 // Who reacted: the first three of the pill's kind, fetched once when the pointer first reaches it.
                 let kind = u8::from(burst);
                 let fetch_key = reaction_tip::reactors_key(
@@ -15260,13 +15301,18 @@ impl Root {
                             if add {
                                 this.track_reaction(&emoji);
                             }
+                            let location = if scope.is_empty() {
+                                "Message"
+                            } else {
+                                "Forum Toolbar"
+                            };
                             this.send_and_apply_reaction(
                                 channel,
                                 id,
                                 menu::ReactionOp {
                                     emoji: emoji.clone(),
                                     add,
-                                    location: "Message",
+                                    location,
                                     burst,
                                 },
                                 cx,
@@ -15323,7 +15369,7 @@ impl Root {
                     pill.into_any_element()
                 } else {
                     self.with_tip(
-                        format!("reaction-tip-{}-{index}", message.id),
+                        format!("{scope}reaction-tip-{}-{index}", message.id),
                         tip,
                         pill,
                         cx,
@@ -15339,6 +15385,7 @@ impl Root {
                 } else {
                     div().flex_none().child(pill_el)
                 };
+                let mb = if scope.is_empty() { 4. } else { 0. };
                 if frame.width < 0.999 {
                     let w = frame.measured_width.unwrap_or(48.) * frame.width;
                     div()
@@ -15346,76 +15393,86 @@ impl Root {
                         .overflow_hidden()
                         .w(px(w))
                         .mr(px(4. * frame.width))
-                        .mb(px(4.))
+                        .mb(px(mb))
                         .child(styled)
                         .into_any_element()
                 } else {
-                    styled.mr(px(4.)).mb(px(4.)).into_any_element()
+                    styled.mr(px(4.)).mb(px(mb)).into_any_element()
                 }
             })
             .collect();
         (!pills.is_empty()).then(|| {
-            // `forceShow` in module 367790: the add button always follows the pills.
-            let add_group = SharedString::from(format!("reaction-add-group-{}", message.id));
-            let add = div()
-                .id(SharedString::from(format!("reaction-add-{}", message.id)))
-                .group(add_group.clone())
-                .relative()
-                .h(px(30.))
-                .w(px(34.))
-                .mb(px(4.))
-                .mr(px(4.))
-                .rounded(px(8.))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .bg(color("--reaction-background-default"))
-                .hover(|this| {
-                    this.bg(color("--reaction-background-hover"))
-                        .border_color(color("--reaction-border-hover"))
-                })
-                // `.reaction_MmKct8:active, .reactionBtn_MmKct8:active` (17256).
-                .active(|this| {
-                    this.bg(color("--reaction-background-active"))
-                        .border_color(color("--reaction-border-active"))
-                })
-                .rule(motion::Rule::Reaction)
-                .child(self.anchor_probe(format!("reaction-add-{}", message.id)))
-                .on_click({
-                    let key = format!("reaction-add-{}", message.id);
-                    let channel = message.channel_id;
-                    let target = message.id;
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        let anchor = this.tip_anchors.borrow().get(key.as_str()).copied();
-                        if let Some(bounds) = anchor {
-                            this.open_picker(
-                                picker::Target::Reaction {
-                                    channel,
-                                    message: target,
-                                },
-                                gpui::point(
-                                    bounds.right() + px(PICKER_REACTION_OFFSET),
-                                    bounds.top(),
-                                ),
-                                window,
-                                cx,
-                            );
-                        }
+            // `forceShow` in module 367790: the add button always follows the pills unless the forum toolbar draws its own.
+            let add = show_add.then(|| {
+                let add_group =
+                    SharedString::from(format!("{scope}reaction-add-group-{}", message.id));
+                div()
+                    .id(SharedString::from(format!(
+                        "{scope}reaction-add-{}",
+                        message.id
+                    )))
+                    .group(add_group.clone())
+                    .relative()
+                    .h(px(30.))
+                    .w(px(34.))
+                    .mb(px(4.))
+                    .mr(px(4.))
+                    .rounded(px(8.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .bg(color("--reaction-background-default"))
+                    .hover(|this| {
+                        this.bg(color("--reaction-background-hover"))
+                            .border_color(color("--reaction-border-hover"))
                     })
-                })
-                // `.reactionBtn_MmKct8:hover .icon` (17256); `:active .icon` has the same `--reaction-text-active` value.
-                .child(
-                    icon("msg_react", 18., "--reaction-text-default")
-                        .group_hover(add_group.clone(), |this| {
-                            this.text_color(color("--reaction-text-hover"))
-                        }),
-                );
-            let (pad_top, pad_bottom) = reaction_row_padding();
+                    // `.reaction_MmKct8:active, .reactionBtn_MmKct8:active` (17256).
+                    .active(|this| {
+                        this.bg(color("--reaction-background-active"))
+                            .border_color(color("--reaction-border-active"))
+                    })
+                    .rule(motion::Rule::Reaction)
+                    .child(self.anchor_probe(format!("{scope}reaction-add-{}", message.id)))
+                    .on_click({
+                        let key = format!("{scope}reaction-add-{}", message.id);
+                        let channel = message.channel_id;
+                        let target = message.id;
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let anchor = this.tip_anchors.borrow().get(key.as_str()).copied();
+                            if let Some(bounds) = anchor {
+                                this.open_picker(
+                                    picker::Target::Reaction {
+                                        channel,
+                                        message: target,
+                                    },
+                                    gpui::point(
+                                        bounds.right() + px(PICKER_REACTION_OFFSET),
+                                        bounds.top(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })
+                    })
+                    // `.reactionBtn_MmKct8:hover .icon` (17256); `:active .icon` has the same `--reaction-text-active` value.
+                    .child(
+                        icon("msg_react", 18., "--reaction-text-default")
+                            .group_hover(add_group.clone(), |this| {
+                                this.text_color(color("--reaction-text-hover"))
+                            }),
+                    )
+            });
+            let (pad_top, pad_bottom) = if scope.is_empty() {
+                reaction_row_padding()
+            } else {
+                (0., 0.)
+            };
             let row = div()
                 .pt(px(pad_top))
                 .pb(px(pad_bottom))
@@ -15423,7 +15480,7 @@ impl Root {
                 .flex_wrap()
                 .items_center()
                 .children(pills)
-                .child(add);
+                .children(add);
             if bar.open < 0.999 {
                 div()
                     .overflow_hidden()

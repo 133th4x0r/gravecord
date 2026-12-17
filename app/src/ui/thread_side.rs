@@ -685,6 +685,17 @@ impl Root {
             .is_some_and(|input| input.disabled)
     }
 
+    /// Scrolls a side or popped-out forum post to its first row.
+    pub(super) fn jump_side_to_top(&mut self, kind: SideKind, cx: &mut Context<Self>) {
+        if let Some(side) = self.side_view(kind) {
+            side.list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        }
+    }
+
     /// Runs `f` with the view's channel and rows standing in for the chat's, and the message width of the view.
     fn with_side_rows<R>(&mut self, kind: SideKind, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let side = self.side_view_mut(kind)?;
@@ -807,11 +818,24 @@ impl Root {
             .enumerate()
             .map(|(index, pending)| (index, pending.name.clone()))
             .collect();
+        let side_list = side.list.clone();
+        self.cache_forum_strip_width(&side_list, false);
         let rows = list(
-            side.list.clone(),
+            side_list.clone(),
             cx.processor(move |this, index, _, cx| this.side_view_row(kind, index, cx)),
         )
         .size_full();
+        let stuck_strip = self
+            .with_side_rows(kind, |this| {
+                this.stuck_forum_post_actions_with(&side_list, Some(kind), cx)
+            })
+            .flatten();
+        let rows = gpui::div()
+            .relative()
+            .size_full()
+            .child(rows)
+            .children(stuck_strip);
+        let side = self.side_view(kind)?;
         let composer = side.composer.clone();
         // The reply bar over the text area, as the chat composer's (`8E4GxS` "Replying to {userHook}", 36px on
         // `--background-surface-higher`), and the files waiting to go.

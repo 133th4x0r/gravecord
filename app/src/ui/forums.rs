@@ -370,6 +370,85 @@ fn removed_forum_starter(event: &str, data: &Value) -> Option<Id> {
     }
 }
 
+/// Maximum reaction chips drawn in the forum post action strip (`rC` in module 891522):
+/// `Math.floor((width - 280) / 58)` once measured, `3` before the first measure.
+pub(super) fn max_forum_reactions(width: Option<f32>) -> usize {
+    match width {
+        Some(w) if w > 0. => ((w - 280.) / 58.).floor().max(0.) as usize,
+        _ => 3,
+    }
+}
+
+/// Whether the forum post action strip should be drawn stuck at the top of `list` (`rC` / `w` in module 891522).
+///
+/// When `Row::PostActions` is absent from `rows` (e.g. opened further down with the first message not in the loaded
+/// window), the strip renders in its stuck header state (`w` in module 891522). When `Row::PostActions` is in `rows`,
+/// it sticks as soon as its top edge scrolls above the list's viewport top (`position: sticky; top: -1px`).
+pub(super) fn is_forum_strip_stuck(rows: &[super::Row], list: &gpui::ListState) -> bool {
+    let Some(ix) = rows
+        .iter()
+        .position(|row| matches!(row, super::Row::PostActions))
+    else {
+        return true;
+    };
+    let viewport = list.viewport_bounds();
+    if viewport.size.height <= px(0.) {
+        let top = list.logical_scroll_top();
+        return top.item_ix > ix && top.item_ix < list.item_count();
+    }
+    match list.bounds_for_item(ix) {
+        Some(bounds) => bounds.top() < viewport.top(),
+        None => {
+            let top = list.logical_scroll_top();
+            top.item_ix >= list.item_count() || ix < top.item_ix
+        }
+    }
+}
+
+fn apply_reaction_to_message(
+    message: &mut Message,
+    name: &str,
+    emoji_id: Option<Id>,
+    me: bool,
+    add: bool,
+) {
+    let found = message
+        .reactions
+        .iter()
+        .position(|reaction| reaction.name == name && reaction.emoji_id == emoji_id);
+    match (found, add) {
+        (Some(index), true) => {
+            let reaction = &mut message.reactions[index];
+            if !me || !reaction.me {
+                reaction.count += 1;
+                if me {
+                    reaction.me = true;
+                }
+            }
+        }
+        (Some(index), false) => {
+            let reaction = &mut message.reactions[index];
+            if !me || reaction.me {
+                reaction.count = reaction.count.saturating_sub(1);
+                if me {
+                    reaction.me = false;
+                }
+                if reaction.count == 0 && reaction.burst_count == 0 {
+                    message.reactions.remove(index);
+                }
+            }
+        }
+        (None, true) => message.reactions.push(dc_state::Reaction {
+            name: name.to_owned(),
+            emoji_id,
+            count: 1,
+            me,
+            ..dc_state::Reaction::default()
+        }),
+        (None, false) => {}
+    }
+}
+
 impl Root {
     /// Keep the independent post preview in sync with message deletions.
     pub(super) fn forget_forum_starter(
@@ -378,22 +457,182 @@ impl Root {
         data: &Value,
         cx: &mut Context<Self>,
     ) {
-        if self.forums.is_empty()
-            || !matches!(
-                event,
-                "THREAD_DELETE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK"
-            )
-        {
+        if !matches!(
+            event,
+            "THREAD_DELETE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK"
+        ) {
             return;
         }
         let Some(thread) = removed_forum_starter(event, data) else {
             return;
         };
+        let mut changed = self.forum_starters.remove(&thread).is_some();
         for view in self.forums.values_mut() {
             if view.posts.remove(&thread).is_some() {
-                cx.notify();
+                changed = true;
             }
         }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Mirrors own optimistic reaction toggles onto cached forum starter messages (used when the first message is
+    /// outside the loaded message window).
+    pub(super) fn apply_forum_starter_own_reaction(
+        &mut self,
+        channel: Id,
+        message_id: Id,
+        name: &str,
+        emoji_id: Option<Id>,
+        add: bool,
+    ) {
+        if channel != message_id {
+            return;
+        }
+        if let Some(msg) = self.forum_starters.get_mut(&channel) {
+            apply_reaction_to_message(msg, name, emoji_id, true, add);
+        }
+        for view in self.forums.values_mut() {
+            if let Some(msg) = view.posts.get_mut(&channel) {
+                apply_reaction_to_message(msg, name, emoji_id, true, add);
+            }
+        }
+    }
+
+    /// Mirrors gateway reaction events onto cached forum starter messages so the sticky strip stays live when the
+    /// first message isn't in `stores.messages`.
+    pub(super) fn sync_forum_starter_reaction(
+        &mut self,
+        event: &str,
+        data: &Value,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            event,
+            "MESSAGE_REACTION_ADD"
+                | "MESSAGE_REACTION_REMOVE"
+                | "MESSAGE_REACTION_REMOVE_ALL"
+                | "MESSAGE_REACTION_REMOVE_EMOJI"
+        ) {
+            return;
+        }
+        let Some(channel) = data["channel_id"]
+            .as_str()
+            .and_then(|s| s.parse::<Id>().ok())
+        else {
+            return;
+        };
+        let Some(message_id) = data["message_id"]
+            .as_str()
+            .and_then(|s| s.parse::<Id>().ok())
+        else {
+            return;
+        };
+        if channel != message_id {
+            return;
+        }
+        let me = self.stores.current_user.as_ref().map(|u| u.id);
+        let actor = data["user_id"].as_str().and_then(|s| s.parse::<Id>().ok());
+        let is_me = me.is_some() && actor == me;
+        let emoji_name = data["emoji"]["name"].as_str().unwrap_or_default();
+        let emoji_id = data["emoji"]["id"].as_str().and_then(|s| s.parse::<Id>().ok());
+        let update = |msg: &mut Message| match event {
+            "MESSAGE_REACTION_ADD" => {
+                apply_reaction_to_message(msg, emoji_name, emoji_id, is_me, true);
+            }
+            "MESSAGE_REACTION_REMOVE" => {
+                apply_reaction_to_message(msg, emoji_name, emoji_id, is_me, false);
+            }
+            "MESSAGE_REACTION_REMOVE_ALL" => msg.reactions.clear(),
+            "MESSAGE_REACTION_REMOVE_EMOJI" => {
+                msg.reactions
+                    .retain(|r| !(r.name == emoji_name && r.emoji_id == emoji_id));
+            }
+            _ => {}
+        };
+        let mut changed = false;
+        if let Some(msg) = self.forum_starters.get_mut(&channel) {
+            update(msg);
+            changed = true;
+        }
+        for view in self.forums.values_mut() {
+            if let Some(msg) = view.posts.get_mut(&channel) {
+                update(msg);
+                changed = true;
+            }
+        }
+        if changed {
+            super::regions::wake_kinds(cx, &[super::regions::Kind::Messages]);
+        }
+    }
+
+    /// The first message of a forum post (`rh.OA` in module 473503): prefers the live message in `stores.messages`,
+    /// falling back to the cached starter preview when the loaded window does not reach the first message.
+    fn forum_post_first_message(&self, forum: Id, post: Id) -> Option<&Message> {
+        self.stores
+            .messages
+            .get(&post)
+            .and_then(|messages| messages.iter().find(|m| m.id == post))
+            .or_else(|| self.forums.get(&forum).and_then(|view| view.posts.get(&post)))
+            .or_else(|| self.forum_starters.get(&post))
+    }
+
+    /// Requests `/channels/{forum}/post-data` for an open forum post whose starter message isn't loaded yet (`rh.OA`).
+    pub(super) fn ensure_forum_starter_requested(&mut self) {
+        let Some(forum) = self.open_post_forum() else {
+            return;
+        };
+        let Some(post) = self.channel else {
+            return;
+        };
+        if self.forum_post_first_message(forum, post).is_some() {
+            return;
+        }
+        if !self
+            .stores
+            .windows
+            .get(&post)
+            .is_some_and(|w| w.has_more_before)
+        {
+            return;
+        }
+        if !self.requested.insert(format!("forum-starter:{post}")) {
+            return;
+        }
+        let _ = self.requests.send(Request::Rest {
+            key: Some(format!("forum-starter:{forum}:{post}")),
+            method: reqwest::Method::POST,
+            route: format!("/channels/{forum}/post-data"),
+            body: Some(json!({ "thread_ids": [post.to_string()] })),
+        });
+    }
+
+    /// Copies a forum post's link and switches the Copy Link button to "Copied" for 2 seconds (`(0, ak.A)(!1, 2e3)` in
+    /// module 891522).
+    pub(super) fn copy_forum_post_link(&mut self, guild: Id, post: Id, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
+            "https://discord.com/channels/{guild}/{post}"
+        )));
+        let copied_at = Instant::now();
+        self.forum_link_copied = Some((post, copied_at));
+        self.forum_link_copied_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .forum_link_copied
+                    .is_some_and(|(id, at)| id == post && at == copied_at)
+                {
+                    this.forum_link_copied = None;
+                    super::regions::wake_kinds(cx, &[super::regions::Kind::Messages]);
+                    cx.notify();
+                }
+            });
+        }));
+        super::regions::wake_kinds(cx, &[super::regions::Kind::Messages]);
+        cx.notify();
     }
 
     /// Forum previews can have the opener even when the thread's history
@@ -1018,7 +1257,7 @@ impl Root {
         let Some((kind, tail)) = key.split_once(':') else {
             return false;
         };
-        if !matches!(kind, "forum-page" | "forum-preview") {
+        if !matches!(kind, "forum-page" | "forum-preview" | "forum-starter") {
             return false;
         }
         let Some((channel, serial)) = tail.split_once(':') else {
@@ -1027,6 +1266,45 @@ impl Root {
         let Ok(channel) = channel.parse::<Id>() else {
             return true;
         };
+        if kind == "forum-starter" {
+            if report["ok"].as_bool() != Some(true) {
+                return true;
+            }
+            let body = &report["body"];
+            let mut images = Vec::new();
+            for entry in body["threads"]
+                .as_object()
+                .into_iter()
+                .flat_map(|v| v.values())
+            {
+                if let Some(message) = Message::from_value(&entry["first_message"]) {
+                    for reaction in &message.reactions {
+                        let url = match reaction.emoji_id {
+                            Some(id) => Some(format!(
+                                "https://cdn.discordapp.com/emojis/{id}.webp?size=96"
+                            )),
+                            None => dc_tokens::emoji_file(&reaction.name).map(|file| {
+                                format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN)
+                            }),
+                        };
+                        images.extend(url.map(|url| (reaction_image_key(reaction), url)));
+                    }
+                    self.stores
+                        .users
+                        .insert(message.author.id, message.author.clone());
+                    if let Some(view) = self.forums.get_mut(&channel) {
+                        view.posts.insert(message.channel_id, message.clone());
+                    }
+                    self.forum_starters.insert(message.channel_id, message);
+                }
+            }
+            for (key, url) in images {
+                self.request_image(key, url);
+            }
+            super::regions::wake_kinds(cx, &[super::regions::Kind::Messages]);
+            cx.notify();
+            return true;
+        }
         let Some(view) = self.forums.get_mut(&channel) else {
             return true;
         };
@@ -2291,37 +2569,231 @@ impl Root {
             .into_any_element()
     }
 
-    /// `container_HeWz1C`: Follow and Copy Link at the right of the strip under the first message, then the 8px
-    /// rule on the lowest surface.
-    pub(super) fn forum_post_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Measured content width of the forum strip inside `list` (clearing the 16px scrollbar gutter in main chat).
+    fn forum_strip_width(&self, list: &gpui::ListState, has_gutter: bool) -> Option<f32> {
+        let w = f32::from(list.viewport_bounds().size.width);
+        if w <= 0. {
+            None
+        } else if has_gutter {
+            Some((w - 16.).max(0.))
+        } else {
+            Some(w)
+        }
+    }
+
+    /// `container_HeWz1C` (module 891522 `rC`): reactions + add-reaction on the left, Follow / Copy Link / (when
+    /// stuck) Jump To Top on the right.
+    fn forum_post_actions_bar(
+        &self,
+        stuck: bool,
+        width: Option<f32>,
+        side: Option<super::thread_side::SideKind>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let thread = self.current_thread();
         let id = thread.as_ref().map_or(0, |t| t.id);
+        let parent_id = thread.as_ref().map_or(0, |t| t.parent_id);
         let following = thread.as_ref().is_some_and(|t| t.joined);
         let guild = self.guild.unwrap_or_default();
+        let lurking = self.lurked_guild_of(id).is_some();
+        let forum = self.forum_channel(parent_id);
         // The control is hidden while a member is still screened or cannot react (`pt-forum-post-open` has none).
         let can_react = !self.screening_pending()
-            && thread.as_ref().is_some_and(|t| {
-                self.forum_channel(t.parent_id).is_some_and(|forum| {
-                    self.can_in_channel(forum, dc_state::permissions::ADD_REACTIONS)
-                })
+            && forum.is_some_and(|forum| {
+                self.can_in_channel(forum, dc_state::permissions::ADD_REACTIONS)
             });
-        // The first message's reactions lead the strip, `floor((width - 280) / 58)` of them (`rC` in module 891522);
-        // the add button then follows them without its label. The panel is 512px wide, so four fit.
-        let first = self
-            .channel
-            .and_then(|channel| self.stores.messages.get(&channel))
-            .and_then(|messages| messages.iter().find(|m| m.id == id))
-            .map(|message| {
-                let mut message = message.clone();
-                message.reactions.truncate(4);
-                message
-            })
-            .filter(|message| !message.reactions.is_empty());
-        let has_chips = first.is_some();
-        let chips = first.and_then(|message| self.reactions(&message, cx));
-        let secondary = |name: &'static str| {
+        let max_chips = max_forum_reactions(width);
+        let starter = self.forum_post_first_message(parent_id, id);
+        let has_reactions = starter.is_some_and(|message| {
+            message
+                .reactions
+                .iter()
+                .any(|reaction| reaction.count > 0 || reaction.burst_count > 0)
+        });
+        let scope = match (stuck, side) {
+            (false, None) => "forum-strip-",
+            (true, None) => "forum-stuck-",
+            (false, Some(_)) => "forum-side-strip-",
+            (true, Some(_)) => "forum-side-stuck-",
+        };
+        let chips = starter
+            .filter(|_| has_reactions && max_chips > 0)
+            .and_then(|message| {
+                let mut trimmed = message.clone();
+                trimmed.reactions.truncate(max_chips);
+                self.reactions_scoped(&trimmed, scope, false, cx)
+            });
+        let tip_side = if stuck {
+            super::tooltip::Side::Bottom
+        } else {
+            super::tooltip::Side::Top
+        };
+        // Official `rC`: when there are no reactions yet and the forum defines `default_reaction_emoji`, show it as a
+        // count-less quick-react pill before the "React to Post" button.
+        let default_chip = (!has_reactions && can_react && starter.is_some())
+            .then(|| forum.and_then(|f| f.default_reaction_emoji.as_ref()))
+            .flatten()
+            .and_then(|default_emoji| {
+                let (emoji_id, emoji_name, animated) = match default_emoji.emoji_id {
+                    Some(eid) => {
+                        let custom = self
+                            .current_guild()
+                            .and_then(|g| g.emojis.iter().find(|e| e.id == eid));
+                        let name = custom
+                            .map(|e| e.name.clone())
+                            .or_else(|| default_emoji.emoji_name.clone())?;
+                        (Some(eid), name, custom.is_some_and(|e| e.animated))
+                    }
+                    None => (None, default_emoji.emoji_name.clone()?, false),
+                };
+                let image = match emoji_id {
+                    Some(eid) => {
+                        let key = format!("emoji-id:{eid}");
+                        let img = self.images.get(&key).cloned();
+                        if img.is_none() {
+                            self.images.want(
+                                key,
+                                super::media_image::custom_reaction_emoji_url(
+                                    eid,
+                                    animated,
+                                    self.pref_on("animate_emojis", true),
+                                ),
+                            );
+                        }
+                        img
+                    }
+                    None => {
+                        let key = format!("emoji:{emoji_name}");
+                        let img = self.images.get(&key).cloned();
+                        if img.is_none()
+                            && let Some(file) = dc_tokens::emoji_file(&emoji_name)
+                        {
+                            self.images.want(
+                                key,
+                                format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+                            );
+                        }
+                        img
+                    }
+                };
+                let route_emoji = match emoji_id {
+                    Some(eid) => format!("{emoji_name}:{eid}"),
+                    None => emoji_name.clone(),
+                };
+                let emoji_el = match image {
+                    Some(picture) => img(picture).size(px(20.)).into_any_element(),
+                    None => div()
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .child(emoji_name.clone())
+                        .into_any_element(),
+                };
+                Some(
+                    div()
+                        .id(SharedString::from(format!("{scope}default-reaction")))
+                        .h(px(30.))
+                        .px(px(6.))
+                        .mr(px(4.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .bg(color("--reaction-background-default"))
+                        .hover(|s| {
+                            s.bg(color("--reaction-background-hover"))
+                                .border_color(color("--reaction-border-hover"))
+                        })
+                        .active(|s| {
+                            s.bg(color("--reaction-background-active"))
+                                .border_color(color("--reaction-border-active"))
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .child(emoji_el)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(guild) = this.lurked_guild_of(id) {
+                                this.open_lurker_popout(
+                                    guild,
+                                    super::blocked::LurkerPopoutKind::Reactions,
+                                    cx,
+                                );
+                                return;
+                            }
+                            this.track_reaction(&route_emoji);
+                            this.send_and_apply_reaction(
+                                id,
+                                id,
+                                super::menu::ReactionOp {
+                                    emoji: route_emoji.clone(),
+                                    add: true,
+                                    location: "Forum Toolbar",
+                                    burst: false,
+                                },
+                                cx,
+                            );
+                        })),
+                )
+            });
+        // `.addReactButton_HeWz1C`: shown both when empty (with "React to Post") and next to existing chips (icon only).
+        let add_button = (can_react && starter.is_some()).then(|| {
+            let btn = div()
+                .id(SharedString::from(format!("{scope}add-reaction")))
+                .h(px(30.))
+                .min_w(px(32.))
+                .when(!has_reactions, |b| b.pl(px(9.)).pr(px(10.)).gap(px(8.)))
+                .when(has_reactions, |b| b.px(px(6.)))
+                .border_1()
+                .border_color(color("--control-secondary-border-default"))
+                .rounded(px(8.))
+                .bg(color("--control-secondary-background-default"))
+                .hover(|s| {
+                    s.bg(color("--control-secondary-background-hover"))
+                        .border_color(color("--control-secondary-border-hover"))
+                })
+                .cursor_pointer()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .text_size(px(14.))
+                .line_height(px(16.))
+                .font_weight(FontWeight(500.))
+                .text_color(color("--control-secondary-text-default"))
+                .child(icon(
+                    "menu_add_reaction",
+                    18.,
+                    "--control-secondary-text-default",
+                ))
+                .when(!has_reactions, |b| b.child(dc_intl::t("xpOyTO")))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_picker(
+                        super::picker::Target::Reaction {
+                            channel: id,
+                            message: id,
+                        },
+                        event.position(),
+                        window,
+                        cx,
+                    );
+                }));
+            self.with_tip(
+                format!("{scope}add-reaction-tip"),
+                super::tooltip::Tip::text(dc_intl::t("lfIHs4"), tip_side),
+                btn,
+                cx,
+            )
+        });
+        let secondary = |name: String| {
             div()
-                .id(name)
+                .id(SharedString::from(name))
                 .h(px(32.))
                 .border_1()
                 .border_color(color("--border-subtle"))
@@ -2330,113 +2802,217 @@ impl Root {
                 .hover(|s| s.bg(color("--control-secondary-background-hover")))
                 .cursor_pointer()
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_center()
         };
+        let copied = self
+            .forum_link_copied
+            .is_some_and(|(copied_id, at)| copied_id == id && at.elapsed() < Duration::from_secs(2));
+        let follow_btn = (!lurking).then(|| {
+            let btn = secondary(format!("{scope}follow"))
+                .px(px(11.))
+                .gap(px(4.))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(500.))
+                .text_color(color("--control-secondary-text-default"))
+                .child(icon(
+                    if following { "checkmark_large" } else { "bell" },
+                    16.,
+                    "--control-secondary-text-default",
+                ))
+                .child(if following {
+                    dc_intl::t("7OkUzs")
+                } else {
+                    dc_intl::t("3aOv+h")
+                })
+                .on_click(cx.listener(move |this, _, _, _| {
+                    // `joinThread` / `leaveThread` (module 7909) with the "Forum Toolbar" location of the
+                    // Follow button (module 891522): the gateway's THREAD_MEMBER_UPDATE follows.
+                    let (method, route) = if following {
+                        (
+                            reqwest::Method::DELETE,
+                            format!("/channels/{id}/thread-members/@me?location=Forum%20Toolbar"),
+                        )
+                    } else {
+                        (
+                            reqwest::Method::POST,
+                            format!("/channels/{id}/thread-members/@me?location=Forum%20Toolbar"),
+                        )
+                    };
+                    let _ = this.requests.send(Request::Rest {
+                        key: None,
+                        method,
+                        route,
+                        body: None,
+                    });
+                }));
+            self.with_tip(
+                format!("{scope}follow-tip"),
+                super::tooltip::Tip::text(dc_intl::t("F7oeDv"), tip_side),
+                btn,
+                cx,
+            )
+        });
+        let copy_btn = {
+            let btn = if copied {
+                secondary(format!("{scope}copy-link"))
+                    .px(px(11.))
+                    .gap(px(4.))
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--control-secondary-text-default"))
+                    .child(icon(
+                        "checkmark_large",
+                        16.,
+                        "--control-secondary-text-default",
+                    ))
+                    .child(dc_intl::t("t5VZ88"))
+            } else {
+                secondary(format!("{scope}copy-link"))
+                    .w(px(32.))
+                    .child(icon("share_link", 16., "--control-secondary-text-default"))
+            }
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.copy_forum_post_link(guild, id, cx);
+            }));
+            self.with_tip(
+                format!("{scope}copy-link-tip"),
+                super::tooltip::Tip::text(dc_intl::t("WqhZss"), tip_side),
+                btn,
+                cx,
+            )
+        };
+        let jump_top_btn = stuck.then(|| {
+            let btn = secondary(format!("{scope}jump-top"))
+                .w(px(32.))
+                .child(icon(
+                    "arrow_large_up",
+                    16.,
+                    "--control-secondary-text-default",
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    match side {
+                        Some(side_kind) => this.jump_side_to_top(side_kind, cx),
+                        None => {
+                            this.jump_to_message_id(id, id, true, None);
+                            cx.notify();
+                        }
+                    }
+                }));
+            self.with_tip(
+                format!("{scope}jump-top-tip"),
+                super::tooltip::Tip::text(dc_intl::t("nFP4oa"), tip_side),
+                btn,
+                cx,
+            )
+        });
+        div()
+            .w_full()
+            .min_h(px(45.))
+            .py(px(6.))
+            .pl(px(12.))
+            .pr(px(if !stuck && side.is_none() { 28. } else { 12. }))
+            .when(!stuck, |row| {
+                row.mt(px(8.))
+                    .border_t_1()
+                    .border_color(color("--border-subtle"))
+            })
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .mr(px(20.))
+                    .children(default_chip)
+                    .children(chips)
+                    .children(add_button),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .children(follow_btn)
+                    .child(copy_btn)
+                    .children(jump_top_btn),
+            )
+            .into_any_element()
+    }
+
+    /// Caches the measured strip width outside `List::request_layout` so `Row::PostActions` can read it without
+    /// re-borrowing `ListState`.
+    pub(super) fn cache_forum_strip_width(&self, list: &gpui::ListState, has_gutter: bool) {
+        self.forum_strip_width_px
+            .set(self.forum_strip_width(list, has_gutter).unwrap_or(0.));
+    }
+
+    /// `container_HeWz1C`: unstuck row under the first message, followed by the 8px rule on the lowest surface (`aJ`).
+    pub(super) fn forum_post_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let w = self.forum_strip_width_px.get();
+        let width = (w > 0.).then_some(w);
         div()
             .w_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .w_full()
-                    .h(px(45.))
-                    .pl(px(14.))
-                    // 12px inside the strip, which ends 16px short of the list's edge (`container_HeWz1C` 494px in a
-                    // 510px panel, the scroller's gutter).
-                    .pr(px(28.))
-                    .flex()
-                    .justify_between()
-                    .items_end()
-                    .child(div().children(chips).when(can_react && !has_chips, |left| {
-                        // `.addReactButton_HeWz1C` on `.reactionBtn_UNkajC`: 30px pill, 18px icon, 8px gap.
-                        left.child(
-                            div()
-                                .id("forum-add-reaction")
-                                .h(px(30.))
-                                .pl(px(9.))
-                                .pr(px(10.))
-                                .border_1()
-                                .border_color(color("--border-subtle"))
-                                .rounded(px(8.))
-                                .bg(color("--background-mod-subtle"))
-                                .hover(|s| s.bg(color("--background-mod-normal")))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .text_size(px(14.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-strong"))
-                                .child(icon("menu_add_reaction", 18., "--text-strong"))
-                                .child("React to Post")
-                                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.open_picker(
-                                        super::picker::Target::Reaction {
-                                            channel: id,
-                                            message: id,
-                                        },
-                                        event.position(),
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                    }))
-                    .child(div().flex().gap(px(4.)).child(
-                        secondary("forum-follow")
-                            .px(px(11.))
-                            .gap(px(4.))
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--control-secondary-text-default"))
-                            .child(icon(
-                                if following { "checkmark_large" } else { "bell" },
-                                16.,
-                                "--control-secondary-text-default",
-                            ))
-                            .child(if following { "Following" } else { "Follow" })
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                // `joinThread` / `leaveThread` (module 7909) with the "Forum Toolbar" location of the
-                                // Follow button (module 891522): the gateway's THREAD_MEMBER_UPDATE follows.
-                                let (method, route) = if following {
-                                    (
-                                        reqwest::Method::DELETE,
-                                        format!(
-                                            "/channels/{id}/thread-members/@me?location=Forum%20Toolbar"
-                                        ),
-                                    )
-                                } else {
-                                    (
-                                        reqwest::Method::POST,
-                                        format!(
-                                            "/channels/{id}/thread-members/@me?location=Forum%20Toolbar"
-                                        ),
-                                    )
-                                };
-                                let _ = this.requests.send(Request::Rest {
-                                    key: None,
-                                    method,
-                                    route,
-                                    body: None,
-                                });
-                            })),
-                    )
-                    .child(
-                        secondary("forum-copy-link")
-                            .w(px(32.))
-                            .child(icon("share_link", 16., "--control-secondary-text-default"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
-                                    "https://discord.com/channels/{guild}/{id}"
-                                )));
-                            })),
-                    )),
-            )
+            .child(self.forum_post_actions_bar(false, width, None, cx))
             .child(div().h(px(8.)).bg(color("--background-base-lowest")))
             .into_any_element()
+    }
+
+    /// Sticky overlay for the main message list (`Kind::Messages`): shown when a regular forum post's action strip
+    /// has scrolled above the viewport or when the first message is not in the loaded window.
+    pub(super) fn stuck_forum_post_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.stuck_forum_post_actions_with(&self.list, None, cx)
+    }
+
+    /// Sticky overlay for any message list (`Kind::Messages`, side thread, or popped-out chat).
+    pub(super) fn stuck_forum_post_actions_with(
+        &self,
+        list: &gpui::ListState,
+        side: Option<super::thread_side::SideKind>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.open_post_forum()?;
+        let thread = self.current_thread()?;
+        if thread.flags & dc_state::IS_MODERATOR_REPORT_CHANNEL != 0 {
+            return None;
+        }
+        if !is_forum_strip_stuck(&self.rows, list) {
+            return None;
+        }
+        let has_gutter = side.is_none();
+        let width = self.forum_strip_width(list, has_gutter);
+        let fill = super::theme_layout()
+            .map(super::theme_panel_fill)
+            .unwrap_or_else(|| color("--background-base-lower"));
+        let fill = gpui::Rgba { a: 1., ..fill };
+        Some(
+            div()
+                .debug_selector(|| "forum-post-sticky-strip".to_owned())
+                .id(if side.is_some() {
+                    "forum-post-side-sticky-strip"
+                } else {
+                    "forum-post-sticky-strip"
+                })
+                .absolute()
+                .top_0()
+                .left_0()
+                .right(px(if has_gutter { 16. } else { 0. }))
+                // Floats over the message list: swallow clicks while letting wheel scroll through.
+                .block_mouse_except_scroll()
+                .bg(fill)
+                .shadow(super::unread::elevation_low())
+                .child(self.forum_post_actions_bar(true, width, side, cx))
+                .into_any_element(),
+        )
     }
 
     /// The forum's own header while its post is open (`title_z_gUBg` with `threadSidebarOpen`): the icon and name, the
@@ -3851,5 +4427,374 @@ mod tests {
         let restored_split =
             super::super::voice_view::PersistedFullView::from_value(&split.to_value());
         assert_eq!(restored_split.forum_post_full_view, Some(false));
+    }
+
+    #[test]
+    fn max_forum_reactions_matches_module_891522_formula() {
+        // Before first measure: 3 (`useState(3)` in module 891522 `rC`).
+        assert_eq!(max_forum_reactions(None), 3);
+        assert_eq!(max_forum_reactions(Some(0.)), 3);
+        // `Math.floor((width - 280) / 58)`, clamped at 0 for narrow panels.
+        assert_eq!(max_forum_reactions(Some(250.)), 0);
+        assert_eq!(max_forum_reactions(Some(338.)), 1);
+        assert_eq!(max_forum_reactions(Some(494.)), 3);
+        assert_eq!(max_forum_reactions(Some(512.)), 4);
+        assert_eq!(max_forum_reactions(Some(884.)), 10);
+    }
+
+    #[cfg(feature = "capture")]
+    mod strip_window_tests {
+        use super::*;
+        use crate::net::request_channel;
+        use crate::ui::Row;
+        use dc_state::{Guild, message_window::ChannelWindow};
+        use gpui::{
+            ListOffset, Modifiers, Render, ScrollDelta, ScrollEvent, ScrollSource,
+            TestAppContext, TouchPhase, list, point,
+        };
+
+        const GUILD_ID: Id = 500;
+        const FORUM_ID: Id = 501;
+        const TEXT_ID: Id = 502;
+        const POST_ID: Id = 600;
+        const NORMAL_THREAD_ID: Id = 601;
+        const MOD_REPORT_POST_ID: Id = 602;
+
+        fn window_test(test: fn(&mut TestAppContext)) {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let mut app = TestAppContext::single();
+                    test(&mut app);
+                    app.run_until_parked();
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        }
+
+        fn make_message(channel: Id, id: Id, content: &str, reactions: Value) -> Message {
+            Message::from_value(&json!({
+                "id": id.to_string(),
+                "channel_id": channel.to_string(),
+                "type": 0,
+                "content": content,
+                "timestamp": "2026-12-16T12:00:00+00:00",
+                "author": { "id": "42", "username": "alice" },
+                "attachments": [],
+                "embeds": [],
+                "reactions": reactions,
+            }))
+            .unwrap()
+        }
+
+        fn make_channel(
+            id: Id,
+            kind: dc_state::ChannelKind,
+            name: &str,
+            default_reaction: Option<&str>,
+        ) -> Channel {
+            Channel {
+                id,
+                name: name.to_owned(),
+                kind,
+                position: 0,
+                parent_id: None,
+                last_message_id: None,
+                overwrites: Vec::new(),
+                user_limit: 0,
+                bitrate: 0,
+                video_quality_mode: 0,
+                rtc_region: None,
+                topic: None,
+                rate_limit_per_user: 0,
+                flags: 0,
+                nsfw: false,
+                default_auto_archive_duration: None,
+                available_tags: Vec::new(),
+                default_sort_order: None,
+                default_forum_layout: 0,
+                default_reaction_emoji: default_reaction.map(|emoji| {
+                    dc_state::DefaultReactionEmoji {
+                        emoji_id: None,
+                        emoji_name: Some(emoji.to_owned()),
+                    }
+                }),
+                linked_lobby_application_id: None,
+                application_id: None,
+                member_list_id: None,
+            }
+        }
+
+        fn seed_forum_env(root: &mut Root) {
+            let forum = make_channel(
+                FORUM_ID,
+                dc_state::ChannelKind::Other(15),
+                "bugs",
+                Some("\u{1f44d}"),
+            );
+            let text = make_channel(TEXT_ID, dc_state::ChannelKind::Text, "general", None);
+            let post = Thread {
+                id: POST_ID,
+                parent_id: FORUM_ID,
+                name: "Sticky strip post".to_owned(),
+                ..Thread::default()
+            };
+            let normal_thread = Thread {
+                id: NORMAL_THREAD_ID,
+                parent_id: TEXT_ID,
+                name: "Normal thread".to_owned(),
+                ..Thread::default()
+            };
+            let mod_report_post = Thread {
+                id: MOD_REPORT_POST_ID,
+                parent_id: FORUM_ID,
+                name: "Mod report".to_owned(),
+                flags: dc_state::IS_MODERATOR_REPORT_CHANNEL,
+                ..Thread::default()
+            };
+            let guild = Guild {
+                id: GUILD_ID,
+                name: "Test".to_owned(),
+                owner_id: Some(1),
+                channels: vec![forum, text],
+                threads: vec![post, normal_thread, mod_report_post],
+                ..Guild::default()
+            };
+            root.stores.current_user = Some(dc_state::User {
+                id: 1,
+                username: "me".to_owned(),
+                global_name: Some("Me".to_owned()),
+                ..dc_state::User::default()
+            });
+            root.stores.guilds = vec![guild];
+            root.guild = Some(GUILD_ID);
+        }
+
+        struct StripHost {
+            root: Entity<Root>,
+            behind_clicks: usize,
+        }
+
+        impl Render for StripHost {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                crate::ui::motion::begin_frame(true);
+                let list_state = self.root.read(cx).list.clone();
+                self.root
+                    .read(cx)
+                    .cache_forum_strip_width(&list_state, true);
+                let root_for_rows = self.root.clone();
+                let rows = list(
+                    list_state,
+                    cx.processor(move |_this, ix, _, cx| {
+                        let is_actions = matches!(
+                            root_for_rows.read(cx).rows.get(ix),
+                            Some(Row::PostActions)
+                        );
+                        if is_actions {
+                            root_for_rows.update(cx, |root, cx| root.forum_post_actions(cx))
+                        } else {
+                            div()
+                                .id(SharedString::from(format!("test-msg-row-{ix}")))
+                                .w_full()
+                                .h(px(64.))
+                                .on_click(cx.listener(|host, _, _, _| host.behind_clicks += 1))
+                                .into_any_element()
+                        }
+                    }),
+                )
+                .size_full();
+                let stuck = self
+                    .root
+                    .update(cx, |root, cx| root.stuck_forum_post_actions(cx));
+                div()
+                    .w(px(512.))
+                    .h(px(400.))
+                    .relative()
+                    .child(rows)
+                    .children(stuck)
+            }
+        }
+
+        #[test]
+        fn sticky_strip_sticks_after_scrolling_past_and_blocks_clicks_only() {
+            window_test(|app| {
+                let (requests, _queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                root.update(app, |root, _| {
+                    seed_forum_env(root);
+                    root.channel = Some(POST_ID);
+                    let mut msgs = vec![make_message(
+                        POST_ID,
+                        POST_ID,
+                        "First message",
+                        json!([{"count": 5, "me": false, "emoji": {"id": null, "name": "\u{1f44d}"}}]),
+                    )];
+                    for i in 1..=25u64 {
+                        msgs.push(make_message(POST_ID, POST_ID + i, "Reply", json!([])));
+                    }
+                    root.stores.messages.insert(POST_ID, msgs);
+                    let mut win = ChannelWindow::default();
+                    win.has_fetched = true;
+                    win.has_more_before = false;
+                    win.has_more_after = false;
+                    root.stores.windows.insert(POST_ID, win);
+                    root.rebuild_rows();
+                    // Start at the top so Row::PostActions is visible (not stuck).
+                    root.list.scroll_to(ListOffset {
+                        item_ix: 0,
+                        offset_in_item: px(0.),
+                    });
+                });
+
+                let shown = root.clone();
+                let (host, cx) = app.add_window_view(|_, cx| {
+                    cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                    StripHost {
+                        root: shown,
+                        behind_clicks: 0,
+                    }
+                });
+                cx.run_until_parked();
+                // At the top: unstuck overlay must NOT be drawn.
+                assert!(
+                    cx.debug_bounds("forum-post-sticky-strip").is_none(),
+                    "strip should not be stuck at top of post"
+                );
+
+                // Scroll past Row::PostActions: sticky strip MUST appear.
+                root.update(cx, |root, cx| {
+                    root.list.scroll_to(ListOffset {
+                        item_ix: 10,
+                        offset_in_item: px(0.),
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let strip = cx
+                    .debug_bounds("forum-post-sticky-strip")
+                    .expect("strip should be stuck after scrolling past Row::PostActions");
+
+                // Click on the stuck overlay: must NOT reach the message row underneath.
+                let hit = point(strip.center().x, strip.center().y);
+                cx.simulate_click(hit, Modifiers::default());
+                cx.run_until_parked();
+                assert_eq!(
+                    host.read_with(cx, |h, _| h.behind_clicks),
+                    0,
+                    "click on sticky strip must not reach message underneath"
+                );
+
+                // Wheel scroll on the stuck overlay: must still scroll the list underneath.
+                let before_top = root.read_with(cx, |r, _| r.list.logical_scroll_top());
+                cx.simulate_event(ScrollEvent {
+                    position: hit,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::Pointer,
+                });
+                cx.run_until_parked();
+                let after_top = root.read_with(cx, |r, _| r.list.logical_scroll_top());
+                assert!(
+                    (after_top.item_ix, after_top.offset_in_item)
+                        > (before_top.item_ix, before_top.offset_in_item),
+                    "wheel scroll over sticky strip must pass through to the list"
+                );
+            });
+        }
+
+        #[test]
+        fn sticky_strip_shows_when_first_message_is_not_loaded_and_is_absent_in_normal_thread() {
+            window_test(|app| {
+                let (requests, _queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                root.update(app, |root, _| {
+                    seed_forum_env(root);
+                    root.channel = Some(POST_ID);
+                    // Starter message cached in forum_starters, NOT in stores.messages (opened further down).
+                    root.forum_starters.insert(
+                        POST_ID,
+                        make_message(
+                            POST_ID,
+                            POST_ID,
+                            "Unloaded opener",
+                            json!([{"count": 9, "me": true, "emoji": {"id": null, "name": "\u{1f525}"}}]),
+                        ),
+                    );
+                    let msgs: Vec<Message> = (50..65u64)
+                        .map(|i| make_message(POST_ID, POST_ID + i, "Later reply", json!([])))
+                        .collect();
+                    root.stores.messages.insert(POST_ID, msgs);
+                    let mut win = ChannelWindow::default();
+                    win.has_fetched = true;
+                    win.has_more_before = true;
+                    win.has_more_after = false;
+                    root.stores.windows.insert(POST_ID, win);
+                    root.rebuild_rows();
+                    // Verify Row::PostActions is absent when first message isn't loaded.
+                    assert!(
+                        !root
+                            .rows
+                            .iter()
+                            .any(|r| matches!(r, Row::PostActions))
+                    );
+                });
+
+                let shown = root.clone();
+                let (_host, cx) = app.add_window_view(|_, cx| {
+                    cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                    StripHost {
+                        root: shown,
+                        behind_clicks: 0,
+                    }
+                });
+                cx.run_until_parked();
+                assert!(
+                    cx.debug_bounds("forum-post-sticky-strip").is_some(),
+                    "strip must appear stuck immediately when first message isn't loaded"
+                );
+
+                // Switch to a normal thread: strip must be absent.
+                root.update(cx, |root, cx| {
+                    root.channel = Some(NORMAL_THREAD_ID);
+                    root.stores.messages.insert(
+                        NORMAL_THREAD_ID,
+                        vec![make_message(NORMAL_THREAD_ID, 900, "Hi", json!([]))],
+                    );
+                    root.rebuild_rows();
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                assert!(
+                    cx.debug_bounds("forum-post-sticky-strip").is_none(),
+                    "strip must never appear in a normal thread"
+                );
+
+                // Switch to a moderator report forum post: reaction strip must be absent.
+                root.update(cx, |root, cx| {
+                    root.channel = Some(MOD_REPORT_POST_ID);
+                    root.stores.messages.insert(
+                        MOD_REPORT_POST_ID,
+                        vec![make_message(MOD_REPORT_POST_ID, MOD_REPORT_POST_ID, "Report", json!([]))],
+                    );
+                    root.rebuild_rows();
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                assert!(
+                    cx.debug_bounds("forum-post-sticky-strip").is_none(),
+                    "reaction strip must not appear on moderator report channels"
+                );
+            });
+        }
     }
 }

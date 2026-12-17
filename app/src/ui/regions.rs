@@ -695,7 +695,18 @@ impl Root {
                         )
                     }
                 };
+                self.cache_forum_strip_width(&self.list, true);
+                if self.open_post_forum().is_some()
+                    && (self.forum_strip_recheck.replace(false)
+                        || f32::from(self.list.viewport_bounds().size.height) <= 0.)
+                {
+                    window.on_next_frame(|_, cx| {
+                        wake_kinds(cx, &[Kind::Messages]);
+                    });
+                }
+                self.ensure_forum_starter_requested();
                 chat.child(self.chat_thumb())
+                    .children(self.stuck_forum_post_actions(cx))
                     .children(skeleton)
                     .children(self.messages_load_error(cx))
                     .children(self.new_messages_bar(cx))

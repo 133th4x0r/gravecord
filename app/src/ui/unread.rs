@@ -587,7 +587,7 @@ const ELEVATION_LOW_REACH: f32 = 2.;
 
 /// `.newMessagesBar_j9Vvzj { box-shadow: var(--elevation-low) }` (stylesheet 996969), computed in the capture
 /// channel/unread as `rgba(0,0,0,.2) 0 1px 0 0, rgba(0,0,0,.04) 0 1.5px 0 0, rgba(0,0,0,.04) 0 2px 0 0`.
-fn elevation_low() -> Vec<gpui::BoxShadow> {
+pub(super) fn elevation_low() -> Vec<gpui::BoxShadow> {
     [(0.2, 1.), (0.04, 1.5), (0.04, ELEVATION_LOW_REACH)]
         .into_iter()
         .map(|(alpha, y)| gpui::BoxShadow {
