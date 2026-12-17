@@ -111,6 +111,11 @@ impl Root {
     ) -> AnyElement {
         let palette = self.profile_editor_palette();
         self.profile_editor_sync_field_styles(&palette, cx);
+        let light_theme = palette.theme.map_or(
+            matches!(super::super::theme(), super::super::Theme::Light),
+            |t| t.light(),
+        );
+        let stage_banner = self.profile_editor_preview_banner();
         let geometry = self
             .profile_editor
             .as_ref()
@@ -139,6 +144,16 @@ impl Root {
         let inner_bl = (stage_bl - 1.).max(0.);
         let side_border = if geometry.content_border > 0. { 1. } else { 0. };
         let edge_border = if geometry.tall { 1. } else { 0. };
+        let banner_backdrop = stage_banner.map(|image| {
+            super::super::full_profile::modal_banner_backdrop(
+                image,
+                &palette,
+                light_theme,
+                inner_tl,
+                inner_tr,
+                "profile-editor-banner-backdrop",
+            )
+        });
         let mut stage = div()
             // Measured over the borders this element draws itself.
             .probe(
@@ -172,6 +187,7 @@ impl Root {
             .when(geometry.tall, |this| this.border_t_1().border_b_1())
             .border_color(color("--border-normal"))
             .children(palette.modal_backdrop_rounded(inner_tl, inner_tr, inner_br, inner_bl))
+            .children(banner_backdrop)
             .child(columns);
         if let Some(bar) = self.profile_editor_bar(cx) {
             stage = stage.child(bar);
@@ -221,8 +237,31 @@ impl Root {
         });
     }
 
-    /// The theme colours the preview paints (`useProfileThemeValues`, module 927071 `u3`): the try-it-out choice in
-    /// the Nitro preview, else the pending or saved colours of a profile that may use them.
+    /// The banner picture the preview shows (card header and stage backdrop): the Nitro preset in
+    /// try-it-out mode, else the pending upload, else the saved (or inherited main) banner.
+    pub(super) fn profile_editor_preview_banner(&mut self) -> Option<std::sync::Arc<gpui::Image>> {
+        let nitro = self
+            .profile_editor
+            .as_ref()
+            .is_some_and(|open| open.mode == Mode::Nitro);
+        nitro
+            .then(|| self.profile_editor_preset_banner())
+            .flatten()
+            .or_else(|| {
+                self.profile_editor
+                    .as_ref()
+                    .and_then(|open| open.banner_image.clone())
+            })
+            .or_else(|| {
+                (!nitro)
+                    .then(|| self.profile_editor_saved_banner())
+                    .flatten()
+            })
+    }
+
+    /// The theme colours the preview paints (`useProfileThemeValues`, module 927071 `u3` + 527212
+    /// `getPreviewThemeColors`): the try-it-out choice in the Nitro preview, else the pending,
+    /// saved, or inherited main-profile colours of a profile that may use them.
     pub(super) fn profile_editor_theme(&self) -> Option<[u32; 2]> {
         let open = self.profile_editor.as_ref()?;
         if open.mode == Mode::Nitro {
@@ -231,10 +270,7 @@ impl Root {
         if !self.profile_editor_premium() {
             return None;
         }
-        match open.pending.theme_colors {
-            Some(pending) => pending,
-            None => open.saved.theme_colors,
-        }
+        open.preview_theme_colors()
     }
 
     fn profile_editor_card(
@@ -247,29 +283,15 @@ impl Root {
             .profile_editor
             .as_ref()
             .is_some_and(|open| open.mode == Mode::Nitro);
-        let banner_image = nitro
-            .then(|| self.profile_editor_preset_banner())
-            .flatten()
-            .or_else(|| {
-                self.profile_editor
-                    .as_ref()
-                    .and_then(|open| open.banner_image.clone())
-            })
-            .or_else(|| {
-                (!nitro)
-                    .then(|| self.profile_editor_saved_banner())
-                    .flatten()
-            });
+        let banner_image = self.profile_editor_preview_banner();
         let palette = self.profile_editor_palette();
         let upsell = self.profile_editor_upsell_shown();
-        let is_main_profile = self
-            .profile_editor
-            .as_ref()
-            .is_some_and(|open| open.guild.is_none());
+        let open_guild_early = self.profile_editor.as_ref().and_then(|open| open.guild);
+        let is_main_profile = open_guild_early.is_none();
         let badge_pill = if nitro {
             None
         } else {
-            self.badge_pill("profile-editor", user.id, &palette, cx)
+            self.badge_pill_in("profile-editor", user.id, open_guild_early, &palette, cx)
         };
         let badge_edit_trigger = (!nitro && is_main_profile).then(|| {
             let hover_bg = palette.pill_background(true);
@@ -331,8 +353,9 @@ impl Root {
         let frame = equipped.profile_frame;
         let prompt = open.prompt;
         let (name, pronouns, bio) = (open.name.clone(), open.pronouns.clone(), open.bio.clone());
+        let preview_pronouns = open.preview_pronouns().to_owned();
+        let preview_bio = open.preview_bio().to_owned();
         let username = user.username.clone();
-        let since = dm_profile::member_since(user.id);
         let width = geometry.profile_width;
         let pad = geometry.card_padding();
         let avatar_size = geometry.avatar_size();
@@ -722,9 +745,69 @@ impl Root {
                 .child(name)
         };
         // `usernameAndPronounsRow_C2XpHA.hasPronouns_C2XpHA` (6px apart, wrapping 4px apart): the handle, `dotSpacer`
-        // (4px, 1px aside), the pronouns field that hugs its text (`hugContents_CJLDJI`: 5px of padding, `-5px`
-        // margin), the server tag select (`uP`) and the badges (`eW.A`).
-        let pronouns_width = pronouns.read(cx).hugged_width(window).ceil();
+        // (4px, 1px aside), the pronouns field (`uf` of 927071: displays inherited/pending/saved preview when blurred,
+        // and edits only this profile's own pronouns when focused), the server tag select (`uP`) and the badges (`eW.A`).
+        let pronouns_focus = pronouns.read(cx).focus_handle(cx);
+        let pronouns_editing = !nitro && pronouns_focus.is_focused(window);
+        let pronouns_slot: AnyElement = if pronouns_editing {
+            let pronouns_width = pronouns.read(cx).hugged_width(window).ceil();
+            div()
+                .w(pronouns_width + px(10.))
+                .max_w_full()
+                .min_w(px(0.))
+                .mx(px(-5.))
+                .px(px(5.))
+                .child(div().w_full().min_w(px(0.)).overflow_hidden().child(pronouns))
+                .into_any_element()
+        } else if nitro {
+            if preview_pronouns.is_empty() {
+                div().into_any_element()
+            } else {
+                tinted_text(
+                    preview_pronouns.clone(),
+                    14.,
+                    18.,
+                    400.,
+                    palette.token("--text-default"),
+                )
+                .into_any_element()
+            }
+        } else {
+            let pronouns_placeholder = dc_intl::t(if open_guild.is_some() {
+                "AXiE0i"
+            } else {
+                "76Aqhl"
+            });
+            let shown = if preview_pronouns.is_empty() {
+                tinted_text(
+                    pronouns_placeholder,
+                    14.,
+                    18.,
+                    400.,
+                    palette.token("--input-placeholder-text-default"),
+                )
+                .italic()
+            } else {
+                tinted_text(
+                    preview_pronouns.clone(),
+                    14.,
+                    18.,
+                    400.,
+                    palette.token("--text-default"),
+                )
+            };
+            div()
+                .id("profile-editor-pronouns-preview")
+                .track_focus(&pronouns_focus)
+                .cursor_text()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    crate::editor::Editor::focus_on_padding(&pronouns, cx),
+                )
+                .child(shown)
+                .into_any_element()
+        };
+        let show_pronouns_dot = !nitro || !preview_pronouns.is_empty();
         let handle_row = div()
             .flex()
             .flex_wrap()
@@ -739,23 +822,17 @@ impl Root {
                 400.,
                 palette.token("--text-strong"),
             ))
-            .child(
-                div()
-                    .size(px(4.))
-                    .mx(px(1.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(palette.token("--text-default")),
-            )
-            .child(
-                div()
-                    .w(pronouns_width + px(10.))
-                    .max_w_full()
-                    .min_w(px(0.))
-                    .mx(px(-5.))
-                    .px(px(5.))
-                    .child(div().w_full().min_w(px(0.)).overflow_hidden().child(pronouns)),
-            )
+            .when(show_pronouns_dot, |row| {
+                row.child(
+                    div()
+                        .size(px(4.))
+                        .mx(px(1.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(palette.token("--text-default")),
+                )
+                .child(pronouns_slot)
+            })
             .children(server_tag)
             .children(badge_pill)
             .children(badge_edit_trigger);
@@ -907,60 +984,152 @@ impl Root {
                         ),
                 )
         });
+        // 927071 `tS` + `tC` + `tA`: heading is "Server Bio" (`jVai8N`) with Nitro wheel icon (`5AFxuK`) when
+        // editing a server profile with Nitro, else "Bio" (`ZzAR2Y`). Preview mode renders markdown with links
+        // (`self.bio(...)`), falling back to inherited main bio on server profiles; focusing opens the inline editor
+        // on THIS profile's own bio only. Without Nitro on a server profile, inherited bio renders read-only muted.
         let bio_section = if !nitro {
-            // 927071 `tA`/`tx`: over the cap the field takes `hasError_IEutSJ` (the error background and a 2px
-            // inset outline, `--radius-sm` corners) and `previewError_IEutSJ` sits under it: the 16px error
-            // icon in `--icon-feedback-critical` and the message in `body-xs/normal`, 4px apart, 4px below.
-            let bio_error = self.profile_editor_bio_error(cx);
-            let field = div()
-                .relative()
-                .ml(px(-7.))
-                .px(px(7.))
-                .rounded(px(8.))
-                .when(bio_error.is_some(), |field| {
-                    field
-                        .bg(palette.token("--input-background-error-default"))
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .rounded(px(8.))
-                                .border_2()
-                                .border_color(palette.token("--input-border-error-default")),
-                        )
+            let is_server_bio = open_guild.is_some() && premium;
+            let locked_server_bio = open_guild.is_some() && !premium;
+            let bio_heading = {
+                let heading = tinted_text(
+                    dc_intl::t(if is_server_bio { "jVai8N" } else { "ZzAR2Y" }),
+                    12.,
+                    16.,
+                    500.,
+                    palette.token("--text-subtle"),
+                );
+                if is_server_bio {
+                    let nitro_mark = self.with_tip(
+                        "profile-editor-server-bio-nitro-tip",
+                        super::super::tooltip::Tip::text(
+                            dc_intl::t("5AFxuK"),
+                            super::super::tooltip::Side::Top,
+                        ),
+                        div()
+                            .id("profile-editor-server-bio-nitro")
+                            .flex()
+                            .items_center()
+                            .child(tinted_icon(
+                                "settings_nitro",
+                                14.,
+                                palette.token("--text-subtle"),
+                            )),
+                        cx,
+                    );
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(heading)
+                        .child(nitro_mark)
+                } else {
+                    div().child(heading)
+                }
+            };
+            if locked_server_bio {
+                (!preview_bio.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(bio_heading)
+                        .child(self.bio(&preview_bio, palette.token("--text-muted").into(), cx))
+                        .into_any_element()
                 })
-                .child(bio);
-            let error_row = bio_error.map(|message| {
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(4.))
-                    .pt(px(4.))
-                    .child(tinted_icon(
-                        "shop_circle_error",
-                        16.,
-                        palette.token("--icon-feedback-critical"),
-                    ))
-                    .child(
+            } else {
+                // 927071 `tA`/`tx`: over the cap the field takes `hasError_IEutSJ` (the error background and a 2px
+                // inset outline, `--radius-sm` corners) and `previewError_IEutSJ` sits under it: the 16px error
+                // icon in `--icon-feedback-critical` and the message in `body-xs/normal`, 4px apart, 4px below.
+                let bio_error = self.profile_editor_bio_error(cx);
+                let bio_focus = bio.read(cx).focus_handle(cx);
+                let bio_editing = bio_focus.is_focused(window);
+                let bio_content: AnyElement = if bio_editing {
+                    div().child(bio).into_any_element()
+                } else {
+                    let bio_placeholder = if open_guild.is_some() {
+                        dc_intl::t("yPJ9xr")
+                    } else {
+                        dc_intl::tr("Share a fun fact about yourself")
+                    };
+                    let inner: AnyElement = if preview_bio.is_empty() {
                         tinted_text(
-                            message,
-                            12.,
-                            16.,
+                            bio_placeholder,
+                            14.,
+                            18.,
                             400.,
-                            palette.token("--text-feedback-critical"),
+                            palette.token("--input-placeholder-text-default"),
                         )
-                        .flex_1(),
-                    )
-            });
-            Some(
-                section(dc_intl::tr("Bio"), &palette)
-                    .child(field)
-                    .children(error_row)
-                    .into_any_element(),
-            )
+                        .italic()
+                        .into_any_element()
+                    } else {
+                        self.bio(&preview_bio, palette.token("--text-default").into(), cx)
+                            .into_any_element()
+                    };
+                    let bio_target = bio.clone();
+                    div()
+                        .id("profile-editor-bio-preview")
+                        .track_focus(&bio_focus)
+                        .cursor_text()
+                        .on_click(move |_, window, cx| {
+                            window.focus(&bio_target.read(cx).focus_handle(cx), cx);
+                        })
+                        .child(inner)
+                        .into_any_element()
+                };
+                let field = div()
+                    .relative()
+                    .ml(px(-7.))
+                    .px(px(7.))
+                    .rounded(px(8.))
+                    .when(bio_error.is_some(), |field| {
+                        field
+                            .bg(palette.token("--input-background-error-default"))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(8.))
+                                    .border_2()
+                                    .border_color(palette.token("--input-border-error-default")),
+                            )
+                    })
+                    .child(bio_content);
+                let error_row = bio_error.map(|message| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(4.))
+                        .pt(px(4.))
+                        .child(tinted_icon(
+                            "shop_circle_error",
+                            16.,
+                            palette.token("--icon-feedback-critical"),
+                        ))
+                        .child(
+                            tinted_text(
+                                message,
+                                12.,
+                                16.,
+                                400.,
+                                palette.token("--text-feedback-critical"),
+                            )
+                            .flex_1(),
+                        )
+                });
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(bio_heading)
+                        .child(field)
+                        .children(error_row)
+                        .into_any_element(),
+                )
+            }
         } else {
             // Module 442228 in 641318 Nitro preview: clamped bio with View Full Bio disabled.
-            let preview_bio = bio.read(cx).text().to_owned();
             let me_id = self.stores.current_user.as_ref().map_or(0, |u| u.id);
             let strong = palette.token("--text-strong").into();
             self.clamped_bio_with_opts(
@@ -977,6 +1146,30 @@ impl Root {
             )
             .map(|el| section(dc_intl::tr("Bio"), &palette).child(el).into_any_element())
         };
+        let member_since_el = self.full_profile_member_since(
+            user.id,
+            open_guild,
+            palette.token("--text-strong").into(),
+            palette.token("--text-default").into(),
+            palette.token("--text-subtle").into(),
+            cx,
+        );
+        let roles_section = (!nitro).then(|| {
+            open_guild.and_then(|guild| {
+                self.profile_role_chips_with_palette(
+                    guild,
+                    user.id,
+                    palette.token("--text-default").into(),
+                    &palette,
+                )
+                .map(|chips| {
+                    section(dc_intl::t("LPJmL/"), &palette)
+                        .parity("profile-editor-roles")
+                        .gap(px(4.))
+                        .child(chips)
+                })
+            })
+        }).flatten();
         let connections = (!nitro).then(|| {
             let muted = palette.token("--text-muted");
             let profile_body = self.fetched.get(&format!("profile:{}", user.id)).cloned();
@@ -1027,13 +1220,8 @@ impl Root {
             .child(div().mt(px(if nitro { 2. } else { 4. })).child(buttons))
             .children(upsell_card)
             .children(bio_section)
-            .child(section(dc_intl::tr("Member Since"), &palette).child(tinted_text(
-                since,
-                14.,
-                18.,
-                400.,
-                palette.token("--text-default"),
-            )))
+            .child(section(dc_intl::tr("Member Since"), &palette).child(member_since_el))
+            .children(roles_section)
             .children(connections)
             .child(
                 section(dc_intl::tr("Note (only visible to you)"), &palette).child(
@@ -1218,10 +1406,10 @@ impl Root {
         if tag.is_none() && !any_tag_server {
             return None;
         }
-        let tag_guild_id = tag.map(|tag| tag.guild_id);
         let placeholder = tag.is_none();
-        let editable = open.guild.is_none();
-        let expanded = open.tag_select_open && editable;
+        // Module 927071 `uL` / `uP`: Server Tag is always an interactive dropdown in edit mode,
+        // on server profiles as well as the main profile.
+        let expanded = open.tag_select_open;
         let text_default = palette.token("--text-default");
         let text_placeholder = palette.token("--input-placeholder-text-default");
         let content = match tag {
@@ -1246,7 +1434,7 @@ impl Root {
         };
         let pill_hover = palette.pill_background(true);
         // `selectButtonPill_C3qxaU`: 24 high, 8px radius, 8px in (6px for the placeholder) and 6px at the end.
-        let mut pill = div()
+        let pill = div()
             .id("profile-editor-server-tag")
             .relative()
             .h(px(24.))
@@ -1256,57 +1444,35 @@ impl Root {
             .border_1()
             .border_color(palette.token("--border-muted"))
             .bg(palette.pill_background(expanded))
-            .when(editable, |this| {
-                this.hover(move |style| style.bg(pill_hover))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let search = this
-                            .profile_editor
-                            .as_ref()
-                            .map(|open| open.tag_search.clone());
-                        if let Some(search) = search {
-                            search.update(cx, |editor, _| editor.set_text(""));
-                        }
-                        if let Some(open) = this.profile_editor.as_mut() {
-                            open.tag_select_open = !open.tag_select_open;
-                        }
-                        this.profile_editor_request_tag_art();
-                        cx.notify();
-                    }))
-            })
-            .when(!editable && tag_guild_id.is_some(), |this| {
-                let guild = tag_guild_id.expect("checked");
-                this.hover(move |style| style.bg(pill_hover))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let anchor = this
-                            .tip_anchors
-                            .borrow()
-                            .get("profile-editor-server-tag")
-                            .copied();
-                        if let Some(anchor) = anchor {
-                            this.open_guild_tag_popout(guild, anchor, cx);
-                        }
-                    }))
-            })
+            .hover(move |style| style.bg(pill_hover))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                let search = this
+                    .profile_editor
+                    .as_ref()
+                    .map(|open| open.tag_search.clone());
+                if let Some(search) = search {
+                    search.update(cx, |editor, _| editor.set_text(""));
+                }
+                if let Some(open) = this.profile_editor.as_mut() {
+                    open.tag_select_open = !open.tag_select_open;
+                }
+                this.profile_editor_request_tag_art();
+                cx.notify();
+            }))
             .flex()
             .items_center()
             .child(self.anchor_probe("profile-editor-server-tag"))
             .child(content)
-            .when(editable, |this| {
-                this.child(div().ml(px(2.)).child(tinted_icon(
-                    if expanded {
-                        "discover_select_chevron_up"
-                    } else {
-                        "chevron_down"
-                    },
-                    12.,
-                    text_default,
-                )))
-            });
-        if !editable {
-            pill = pill.opacity(0.8);
-        }
+            .child(div().ml(px(2.)).child(tinted_icon(
+                if expanded {
+                    "discover_select_chevron_up"
+                } else {
+                    "chevron_down"
+                },
+                12.,
+                text_default,
+            )));
         Some(pill.into_any_element())
     }
 
@@ -1316,7 +1482,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let open = self.profile_editor.as_ref()?;
-        if !open.tag_select_open || open.guild.is_some() {
+        if !open.tag_select_open {
             return None;
         }
         let search_editor = open.tag_search.clone();
@@ -1711,6 +1877,7 @@ impl Root {
             open.error = None;
             open.bio_edit = super::InlineEdit::default();
             open.name_edit = super::InlineEdit::default();
+            open.pronouns_edit = super::InlineEdit::default();
             let (name, pronouns, bio) =
                 (open.name.clone(), open.pronouns.clone(), open.bio.clone());
             let (saved_pronouns, saved_bio) = (open.saved.pronouns.clone(), open.saved.bio.clone());
@@ -2148,6 +2315,161 @@ mod tests {
             avatar_btn.top(),
             "avatar menu must align with the top of the avatar edit button"
         );
+        });
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn server_profile_inherits_main_profile_fields_and_isolates_overrides() {
+        with_editor_window(|root, mut vcx| {
+            root.update(&mut vcx, |root, cx| {
+                // Seed Nitro account with a main avatar decoration and two guilds.
+                let ready_guilds = serde_json::json!({
+                    "user": {
+                        "id": "42",
+                        "username": "alice",
+                        "global_name": "Alice",
+                        "premium_type": 2,
+                        "avatar_decoration_data": { "sku_id": "9001", "asset": "a_main_deco" }
+                    },
+                    "guilds": [
+                        {
+                            "id": "100",
+                            "name": "Alpha",
+                            "features": ["GUILD_TAGS"],
+                            "profile": { "tag": "ALPH", "badge": "badge_a" },
+                            "joined_at": "2024-03-10T12:00:00.000000+00:00",
+                            "roles": [
+                                { "id": "100", "name": "@everyone", "color": 0, "position": 0 },
+                                { "id": "101", "name": "Founders", "color": 0x5865f2, "position": 2 }
+                            ],
+                            "members": [
+                                {
+                                    "user": { "id": "42", "username": "alice" },
+                                    "roles": ["101"],
+                                    "joined_at": "2024-03-10T12:00:00.000000+00:00"
+                                }
+                            ]
+                        },
+                        {
+                            "id": "200",
+                            "name": "Beta",
+                            "features": [],
+                            "joined_at": "2025-01-05T00:00:00.000000+00:00",
+                            "roles": [{ "id": "200", "name": "@everyone", "color": 0, "position": 0 }],
+                            "members": [
+                                {
+                                    "user": { "id": "42", "username": "alice" },
+                                    "roles": [],
+                                    "joined_at": "2025-01-05T00:00:00.000000+00:00"
+                                }
+                            ]
+                        }
+                    ],
+                    "user_settings_proto": ""
+                });
+                root.stores.dispatch("READY", &ready_guilds);
+                let main_profile = serde_json::json!({
+                    "user_profile": {
+                        "bio": "Hello [world](https://example.com)",
+                        "pronouns": "he",
+                        "banner": "main_banner_hash",
+                        "accent_color": 0x112233,
+                        "theme_colors": [0x220044, 0x110022]
+                    }
+                });
+                root.fetched
+                    .insert("profile:42".to_owned(), main_profile.clone());
+                root.profile_editor_apply_profile(&main_profile, true, cx);
+
+                // Switch to Guild 100 (no server overrides yet).
+                root.profile_editor_select_guild(Some(100), cx);
+                let guild_100_profile = serde_json::json!({
+                    "user_profile": main_profile["user_profile"],
+                    "guild_member_profile": null,
+                    "guild_member": {
+                        "roles": ["101"],
+                        "joined_at": "2024-03-10T12:00:00.000000+00:00"
+                    }
+                });
+                root.profile_editor_apply_profile(&guild_100_profile, true, cx);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+
+            // Verify inheritance on Guild 100 without copying main values into server inputs or showing Reset.
+            root.read_with(&vcx, |root, cx| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(open.guild, Some(100));
+                assert_eq!(root.profile_editor_theme(), Some([0x220044, 0x110022]));
+                assert!(!open.has_own_theme_colors());
+                assert_eq!(open.preview_bio(), "Hello [world](https://example.com)");
+                assert_eq!(open.bio.read(cx).text(), "");
+                assert_eq!(open.preview_pronouns(), "he");
+                assert_eq!(open.pronouns.read(cx).text(), "");
+                assert_eq!(root.profile_editor_decoration_affordance(), None);
+                assert!(!open.has_changes());
+                // Roles anchor/chip data exists for Guild 100.
+                assert!(root.stores.members.get(100, 42).is_some());
+            });
+
+            // Server Tag selector works on a server profile without dirtying guild fields.
+            root.update(&mut vcx, |root, cx| {
+                root.profile_editor.as_mut().unwrap().tag_select_open = true;
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            root.update(&mut vcx, |root, cx| {
+                root.profile_editor_pick_tag(Some(100), cx);
+                let open = root.profile_editor.as_ref().unwrap();
+                assert!(!open.tag_select_open);
+                assert_eq!(open.pending.primary_guild_id, Some(Some(100)));
+                let writes = open.pending.writes(&open.saved.equipped);
+                assert_eq!(writes.len(), 1);
+                assert_eq!(writes[0].route, "/users/@me/clan");
+                // Clear tag change before switching servers.
+                root.profile_editor_pick_tag(None, cx);
+            });
+
+            // Switch to Guild 200 with its own overrides, then reset theme -> immediately previews main theme.
+            root.update(&mut vcx, |root, cx| {
+                root.profile_editor_select_guild(Some(200), cx);
+                let guild_200_profile = serde_json::json!({
+                    "user_profile": {
+                        "bio": "Hello [world](https://example.com)",
+                        "pronouns": "he",
+                        "theme_colors": [0x220044, 0x110022]
+                    },
+                    "guild_member_profile": {
+                        "guild_id": "200",
+                        "bio": "Beta bio",
+                        "pronouns": "they",
+                        "theme_colors": [0xaa0000, 0x0000aa]
+                    }
+                });
+                root.profile_editor_apply_profile(&guild_200_profile, true, cx);
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(open.preview_bio(), "Beta bio");
+                assert_eq!(open.bio.read(cx).text(), "Beta bio");
+                assert_eq!(open.preview_pronouns(), "they");
+                assert_eq!(root.profile_editor_theme(), Some([0xaa0000, 0x0000aa]));
+                assert!(open.has_own_theme_colors());
+
+                root.profile_editor_drop_theme(cx);
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(open.pending.theme_colors, Some(None));
+                assert_eq!(root.profile_editor_theme(), Some([0x220044, 0x110022]));
+                assert!(!open.has_own_theme_colors());
+
+                // Switching back to Guild 100 isolates Guild 200's pending edits.
+                root.profile_editor_select_guild(Some(100), cx);
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(open.guild, Some(100));
+                assert_eq!(open.pending.theme_colors, None);
+                assert_eq!(open.bio.read(cx).text(), "");
+                assert_eq!(root.profile_editor_theme(), Some([0x220044, 0x110022]));
+            });
+            vcx.run_until_parked();
         });
     }
 }

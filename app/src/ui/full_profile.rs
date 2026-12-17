@@ -25,6 +25,61 @@ use serde_json::Value;
 /// `UserProfileModalV2`'s editing experiment (module 591179).
 const WYSIWYG_EDITING: &str = "2026-03-wysiwyg-user-profile-editing";
 
+/// `.backgroundImage_s3DB6Y` (module 927071 `u6`): top 280px blurred banner backdrop with vertical fade,
+/// shared by the full profile modal and the profile editor stage.
+pub(super) fn modal_banner_backdrop(
+    image: std::sync::Arc<gpui::Image>,
+    palette: &super::dm_profile::Palette,
+    light_theme: bool,
+    top_left: f32,
+    top_right: f32,
+    parity: &'static str,
+) -> gpui::Div {
+    let modal_bg = palette
+        .theme
+        .map_or_else(|| color("--background-base-lower"), |t| t.modal_background);
+    let modal_fade_end = palette.theme.map_or(modal_bg, |t| {
+        super::profile_theme::blend_over(t.modal_background, t.modal_inner_stops().1)
+    });
+    div()
+        .parity(parity)
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(280.))
+        .rounded_tl(px(top_left))
+        .rounded_tr(px(top_right))
+        .overflow_hidden()
+        .child(
+            img(image)
+                .size_full()
+                .rounded_tl(px(top_left))
+                .rounded_tr(px(top_right))
+                .object_fit(gpui::ObjectFit::Cover)
+                .opacity(if light_theme { 0.4 } else { 0.3 }),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_tl(px(top_left))
+                .rounded_tr(px(top_right))
+                .backdrop_blur(px(15.))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(
+                        Rgba {
+                            a: 0.,
+                            ..modal_fade_end
+                        },
+                        0.,
+                    ),
+                    gpui::linear_color_stop(modal_fade_end, 1.),
+                )),
+        )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
     /// `WIDGETS` ("Board"): the profile's widgets, first when it has any.
@@ -1554,19 +1609,24 @@ impl Root {
                 .text_color(default)
                 .child(value)
         };
-        let member = guild.and_then(|guild| {
-            self.stores
-                .guild(guild)
-                .zip(self.stores.members.get(guild, user))
-        });
-        let Some((guild, member)) = member else {
+        let guild_info = guild.and_then(|guild| self.stores.guild(guild));
+        let is_me = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|me| me.id == user);
+        let member = guild.and_then(|guild| self.stores.members.get(guild, user));
+        let Some(guild) = guild_info.filter(|_| member.is_some() || is_me) else {
             return text(account_date).into_any_element();
         };
         let guild_id = guild.id;
         let guild_name = guild.name.clone();
         let guild_acronym = guild.acronym();
         let guild_has_icon = guild.icon.is_some();
-        let joined_date = member.joined_at.as_deref().and_then(profile_date);
+        let joined_iso = member
+            .and_then(|m| m.joined_at.as_deref())
+            .or_else(|| (is_me && !guild.joined_at.is_empty()).then_some(guild.joined_at.as_str()));
+        let joined_date = joined_iso.and_then(profile_date);
         let guild_image = self.images.get(&format!("guild:{guild_id}")).cloned();
         let clyde = self.with_tip(
             format!("full-profile-clyde-tip-{user}"),
@@ -4108,46 +4168,16 @@ impl Root {
         let modal_bg = palette
             .theme
             .map_or_else(|| color("--background-base-lower"), |t| t.modal_background);
-        let modal_fade_end = palette.theme.map_or(modal_bg, |t| {
-            super::profile_theme::blend_over(t.modal_background, t.modal_inner_stops().1)
-        });
         let inner_radius = (geo.radius - 1.).max(0.);
         let top_banner_backdrop = banner_img.map(|image| {
-            // `.backgroundImage_s3DB6Y` (927071.js:7177-7184): top 280px blurred banner backdrop with vertical fade.
-            div()
-                .parity("full-profile-banner-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(280.))
-                .rounded_t(px(inner_radius))
-                .overflow_hidden()
-                .child(
-                    img(image)
-                        .size_full()
-                        .rounded_t(px(inner_radius))
-                        .object_fit(gpui::ObjectFit::Cover)
-                        .opacity(if light_theme { 0.4 } else { 0.3 }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded_t(px(inner_radius))
-                        .backdrop_blur(px(15.))
-                        .bg(gpui::linear_gradient(
-                            180.,
-                            gpui::linear_color_stop(
-                                Rgba {
-                                    a: 0.,
-                                    ..modal_fade_end
-                                },
-                                0.,
-                            ),
-                            gpui::linear_color_stop(modal_fade_end, 1.),
-                        )),
-                )
+            modal_banner_backdrop(
+                image,
+                &palette,
+                light_theme,
+                inner_radius,
+                inner_radius,
+                "full-profile-banner-backdrop",
+            )
         });
         let top_band = geo
             .sys_pad

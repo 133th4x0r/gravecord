@@ -169,6 +169,18 @@ impl Status {
             _ => "round",
         }
     }
+    fn shape_tag(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Mobile => "mobile",
+            Self::Idle => "idle",
+            Self::Dnd => "dnd",
+            Self::Offline => "offline",
+            Self::Typing => "typing",
+            Self::Hidden => "hidden",
+            Self::Streaming => "streaming",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1247,6 +1259,86 @@ impl Root {
         .parity("full-profile-avatar")
     }
 
+    /// 86.4px avatar decoration overlay centered over a 72px placeholder avatar in the profile editor's
+    /// Decoration tile (`999618` `L`, `Size::PanelTile`), animating only on hover.
+    pub(super) fn panel_tile_decoration_overlay(
+        &self,
+        decoration: &AvatarDecoration,
+        hovered: bool,
+        tile_key: String,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let g = Size::PanelTile.geometry();
+        let scale = self.ui_scale.get();
+        let cdn_side = super::cdn::side_for(g.art, scale);
+        let static_deco = self.decoration_static_image(decoration, cdn_side, cx);
+        let visible =
+            super::motion::window_visible() && !super::voice_video::is_fake_unfocused();
+        let want_anim = should_animate_decoration(
+            super::motion::window_active(),
+            visible,
+            hovered,
+            super::motion::reduced(),
+            true,
+            super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Icons),
+        );
+        let anim_deco = if want_anim {
+            self.decoration_animated_image(decoration, cdn_side, true, cx)
+        } else {
+            None
+        };
+        let pixels = (g.art * scale).ceil() as u32;
+        let anim_ready = anim_deco.as_ref().is_some_and(|img| {
+            self.gif_tiles
+                .borrow()
+                .has_frame_for(&tile_key, img, (pixels, pixels), true)
+        });
+        let anim_layer = if want_anim
+            && let Some(anim_img) = anim_deco
+        {
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(if anim_ready { 1. } else { 0.004 })
+                    .child(self.media_tile_weak(
+                        &tile_key,
+                        anim_img,
+                        gif_tiles::TileLook {
+                            pixels: (pixels, pixels),
+                            radius: 0.,
+                            cover: true,
+                            post: None,
+                            wanted: true,
+                        },
+                    )),
+            )
+        } else {
+            None
+        };
+        let static_layer = (!anim_ready).then_some(static_deco).flatten().map(|image| {
+            gpui::img(image)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain)
+        });
+        if static_layer.is_none() && anim_layer.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .left(px(-g.inset))
+                .top(px(-g.inset))
+                .size(px(g.art))
+                .children(static_layer)
+                .children(anim_layer)
+                .into_any_element(),
+        )
+    }
+
     /// Cozy chat avatar decoration overlay (`48px` centered over a `40px` avatar, module 549587 `eX`), playing while
     /// the message group is hovered or `AlwaysAnimate::Icons` is enabled.
     pub(super) fn chat_avatar_decoration(
@@ -1609,7 +1701,7 @@ impl Root {
                 let key = format!(
                     "{key}:{}:{}:{}:{baked_sku}:{}:{ring_tag}:{}",
                     geometry.base as u32,
-                    status.cutout_tag(),
+                    status.shape_tag(),
                     base_decoration.is_some(),
                     u32::from_be_bytes(tint),
                     u8::from(hover_dim)
@@ -2728,5 +2820,44 @@ mod tests {
             [240, 20, 20, 255],
             "decoration must paint above the 40% veil (not dimmed)"
         );
+    }
+
+    #[test]
+    fn dnd_status_dot_cuts_transparent_bar_at_modal_sizes() {
+        let avatar = RgbaImage::from_pixel(120, 120, Rgba([255, 255, 255, 255]));
+        let tint = [0xda, 0x3e, 0x44, 0xff];
+        assert_ne!(
+            Status::Dnd.shape_tag(),
+            Status::Online.shape_tag(),
+            "animation cache key must distinguish DND bar from solid Online circle"
+        );
+        for size in [Size::Modal, Size::ModalCompact] {
+            let g = size.geometry();
+            let grid = g.canvas_grid(1.);
+            let pad = grid.pad_px as f32;
+            let spec = Spec::from_grid(size, grid, Status::Dnd, tint, None);
+            for hovered in [false, true] {
+                let composed = compose_with_hover(&avatar, None, spec, hovered);
+                let cx = (g.center + pad).floor() as u32;
+                let cy = (g.center + pad).floor() as u32;
+                assert_eq!(
+                    composed.get_pixel(cx, cy).0[3],
+                    0,
+                    "{size:?} (hovered={hovered}) DND center bar must be transparent cutout"
+                );
+                let above_y = (g.center - g.status * 0.35 + pad).floor() as u32;
+                let below_y = (g.center + g.status * 0.35 + pad).floor() as u32;
+                assert_eq!(
+                    composed.get_pixel(cx, above_y).0,
+                    tint,
+                    "{size:?} (hovered={hovered}) top of DND circle must be opaque red"
+                );
+                assert_eq!(
+                    composed.get_pixel(cx, below_y).0,
+                    tint,
+                    "{size:?} (hovered={hovered}) bottom of DND circle must be opaque red"
+                );
+            }
+        }
     }
 }

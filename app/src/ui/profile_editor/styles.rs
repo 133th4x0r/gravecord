@@ -1071,11 +1071,16 @@ impl Root {
     /// Apply: in the Nitro preview the style is only tried; otherwise it becomes a pending change (an account
     /// without Nitro is sent to the Nitro page when it saves).
     fn profile_editor_styles_apply(&mut self, cx: &mut Context<Self>) {
-        let saved = self
-            .stores
-            .current_user
-            .as_ref()
-            .and_then(|user| user.display_name_styles.as_deref().cloned());
+        let guild = self.profile_editor.as_ref().and_then(|open| open.guild);
+        let saved = match (self.stores.current_user.as_ref(), guild) {
+            (Some(user), Some(guild_id)) => self
+                .stores
+                .members
+                .get(guild_id, user.id)
+                .and_then(|member| member.display_name_styles.clone()),
+            (Some(user), None) => user.display_name_styles.as_deref().cloned(),
+            (None, _) => None,
+        };
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };

@@ -70,12 +70,12 @@ impl Open {
                 .pending
                 .profile_effect
                 .unwrap_or(self.saved.equipped.profile_effect)
-                .or(self.saved.inherited.profile_effect),
+                .or(self.saved.inherited.equipped.profile_effect),
             profile_frame: self
                 .pending
                 .profile_frame
                 .unwrap_or(self.saved.equipped.profile_frame)
-                .or(self.saved.inherited.profile_frame),
+                .or(self.saved.inherited.equipped.profile_frame),
         }
     }
 }
@@ -442,7 +442,7 @@ impl Root {
             &open.pending,
             &open.saved.equipped,
             self.profile_editor_banner_affordance(),
-            &open.saved.inherited,
+            &open.saved.inherited.equipped,
         );
         if items.is_empty() {
             return None;

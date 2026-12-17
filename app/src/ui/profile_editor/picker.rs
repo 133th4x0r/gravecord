@@ -1137,22 +1137,56 @@ impl Root {
                     .left(px(8.))
                     .top(px(5.))
                     .size(px(32.))
-                    .rounded_full()
-                    .overflow_hidden()
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .when(placeholder, |this| {
+                                // Measured in the capture's golden: the gray avatar and its lighter mark.
+                                this.bg(rgba(0x717177ff))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        gpui::svg()
+                                            .path("icons/sb_discord.svg")
+                                            .size(px(20.))
+                                            .text_color(rgba(0xb1b1b4ff)),
+                                    )
+                            })
+                            .children(avatar.map(|image| img(image).size(px(32.)).rounded_full())),
+                    )
+                    // Module 872200 + 778712 (`SIZE_32`: status 10px, stroke 3px, offset 0):
+                    // placeholder avatar carries an online status dot (`#706F74` dark, `#aaaab2` light).
                     .when(placeholder, |this| {
-                        // Measured in the capture's golden: the gray avatar and its lighter mark.
-                        this.bg(rgba(0x717177ff))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                gpui::svg()
-                                    .path("icons/sb_discord.svg")
-                                    .size(px(20.))
-                                    .text_color(rgba(0xb1b1b4ff)),
-                            )
-                    })
-                    .children(avatar.map(|image| img(image).size(px(32.)).rounded_full())),
+                        let dot_color = if matches!(
+                            crate::ui::theme(),
+                            crate::ui::Theme::Light
+                        ) {
+                            rgba(0xaaaab2ff)
+                        } else {
+                            rgba(0x706f74ff)
+                        };
+                        this.child(
+                            div()
+                                .absolute()
+                                .right(px(-3.))
+                                .bottom(px(-3.))
+                                .size(px(16.))
+                                .rounded_full()
+                                .bg(solid("--background-surface-high"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .size(px(10.))
+                                        .rounded_full()
+                                        .bg(dot_color),
+                                ),
+                        )
+                    }),
             )
             .child(if named {
                 div().absolute().left(px(52.)).top(px(11.)).child(text(
@@ -1229,20 +1263,23 @@ impl Root {
         let choice = picker.choice;
         match picker.kind {
             Kind::Nameplate => {
-                let saved = me.nameplate.as_ref().map(|plate| plate.sku_id);
+                let saved = if open.guild.is_some() {
+                    open.saved.nameplate
+                } else {
+                    me.nameplate.as_ref().map(|plate| plate.sku_id)
+                };
                 open.pending.nameplate = (choice != saved).then_some(choice);
             }
             Kind::Decoration => {
-                let saved = open
-                    .guild
-                    .and_then(|guild_id| {
-                        self.stores
-                            .members
-                            .get(guild_id, me.id)
-                            .and_then(|member| member.avatar_decoration.as_ref())
-                    })
-                    .or(me.avatar_decoration.as_deref())
-                    .map(|d| d.sku_id);
+                let saved = match open.guild {
+                    Some(guild_id) => self
+                        .stores
+                        .members
+                        .get(guild_id, me.id)
+                        .and_then(|member| member.avatar_decoration.as_ref())
+                        .map(|d| d.sku_id),
+                    None => me.avatar_decoration.as_ref().map(|d| d.sku_id),
+                };
                 open.pending.avatar_decoration = (choice != saved).then_some(choice);
             }
             Kind::Effect => {

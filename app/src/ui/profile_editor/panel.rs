@@ -120,11 +120,47 @@ fn group(title: &'static str) -> Div {
 enum EditableTile {
     Avatar,
     Decoration,
+    Theme,
     Banner,
 }
 
+/// Module 999618 `L`: the decoration tile draws the user's real avatar only on hover/focus when
+/// this profile carries its own decoration; unhovered or inheriting from main uses the placeholder.
+pub(super) fn decoration_tile_shows_user_avatar(
+    has_decoration: bool,
+    is_fallback: bool,
+    hovered: bool,
+) -> bool {
+    has_decoration && !is_fallback && hovered
+}
+
 impl Root {
-    // The three square image controls share module 930349's overlay.
+    /// Module 927071 `iC` + 684732 `ih.l`: server profile Reset Theme button when this server has
+    /// its own saved or pending theme colours.
+    pub(super) fn profile_editor_theme_affordance(&self) -> Option<bool> {
+        let open = self.profile_editor.as_ref()?;
+        if open.mode != Mode::Main
+            || open.saving.is_some()
+            || !self.profile_editor_premium()
+            || open.guild.is_none()
+            || !open.has_own_theme_colors()
+        {
+            return None;
+        }
+        Some(true)
+    }
+
+    pub(super) fn profile_editor_drop_theme(&mut self, cx: &mut Context<Self>) {
+        if self.profile_editor_theme_affordance().is_none() {
+            return;
+        }
+        if let Some(open) = self.profile_editor.as_mut() {
+            open.pending.theme_colors = open.saved.theme_colors.map(|_| None);
+        }
+        cx.notify();
+    }
+
+    // The square image/theme controls share module 930349's overlay.
     // A removal appears on hover. A reset to the main profile stays visible.
     fn profile_tile_button(
         &self,
@@ -147,6 +183,14 @@ impl Root {
                 self.profile_editor_decoration_affordance()?,
                 "pJsnPf",
                 "2U4Bga",
+            ),
+            EditableTile::Theme => (
+                "profile-editor-theme-delete",
+                "profile-editor-theme-delete-button",
+                "profile-editor-tile-theme-group",
+                self.profile_editor_theme_affordance()?,
+                "L+GmoR",
+                "L+GmoR",
             ),
             EditableTile::Banner => (
                 "profile-editor-banner-delete",
@@ -180,6 +224,7 @@ impl Root {
                 match target {
                     EditableTile::Avatar => this.profile_editor_drop_avatar(cx),
                     EditableTile::Decoration => this.profile_editor_drop_decoration(cx),
+                    EditableTile::Theme => this.profile_editor_drop_theme(cx),
                     EditableTile::Banner => this.profile_editor_drop_banner(cx),
                 }
             }));
@@ -381,11 +426,7 @@ impl Root {
         let frame = equipped.profile_frame;
         let premium = self.profile_editor_premium();
         let guild_mode = open.guild.is_some();
-        let theme_pending = open
-            .pending
-            .theme_colors
-            .flatten()
-            .or(open.saved.theme_colors);
+        let theme_pending = open.preview_theme_colors();
         let banner_image = open
             .banner_image
             .clone()
@@ -427,10 +468,28 @@ impl Root {
                 this.profile_editor_pick_image(super::upload::Target::Avatar, cx);
             }));
         let deco_affordance = self.profile_tile_button(EditableTile::Decoration, cx);
+        let deco_is_fallback = user.avatar_decoration.is_some() && deco_affordance.is_none();
+        let deco_hovered = self.avatar_hovered("profile-editor-tile-decoration");
         let deco_a11y = if user.avatar_decoration.is_some() {
             dc_intl::t("HykynS")
         } else {
             dc_intl::t("3Xph0/")
+        };
+        let placeholder_avatar = || {
+            div()
+                .relative()
+                .size(px(72.))
+                .rounded_full()
+                .bg(rgba(0x46494fff))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path("icons/sb_discord.svg")
+                        .size(px(44.))
+                        .text_color(rgba(0x6f7073ff)),
+                )
         };
         let decoration_tile = tile("profile-editor-tile-decoration", 100., 100.)
             .group("profile-editor-tile-decoration-group")
@@ -439,54 +498,59 @@ impl Root {
             .flex()
             .items_center()
             .justify_center()
-            .child(if user.avatar_decoration.is_some() {
-                self.decorated_avatar_custom(
-                    user,
-                    crate::ui::member_avatars::AvatarOptions {
-                        guild: open_guild,
-                        status: crate::ui::member_avatars::HIDDEN_STATUS,
-                        size: crate::ui::member_avatars::Size::PanelTile,
-                        probe: false,
-                        hovered: self.avatar_hovered("profile-editor-tile-decoration"),
-                        only_animate_decoration_on_hover: true,
-                        typing: false,
-                        avatar_override: custom_avatar,
-                        decoration_override: Some(user.avatar_decoration.as_deref()),
-                        speaking_ring: None,
-                        tile_scope: "pedit-panel",
-                    },
-                    cx,
-                )
-                .into_any_element()
-            } else {
-                // `emptyPreview_-9W-th`: the avatar dimmed to gray inside a dotted ring 8px outside it.
-                div()
-                    .relative()
-                    .size(px(72.))
-                    .rounded_full()
-                    .bg(rgba(0x46494fff))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        svg()
-                            .path("icons/sb_discord.svg")
-                            .size(px(44.))
-                            .text_color(rgba(0x6f7073ff)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-8.))
-                            .left(px(-8.))
-                            .size(px(88.))
-                            .rounded_full()
-                            .border_2()
-                            .border_dashed()
-                            .border_color(rgba(0x97979f33)),
+            .child(
+                if decoration_tile_shows_user_avatar(
+                    user.avatar_decoration.is_some(),
+                    deco_is_fallback,
+                    deco_hovered,
+                ) {
+                    self.decorated_avatar_custom(
+                        user,
+                        crate::ui::member_avatars::AvatarOptions {
+                            guild: open_guild,
+                            status: crate::ui::member_avatars::HIDDEN_STATUS,
+                            size: crate::ui::member_avatars::Size::PanelTile,
+                            probe: false,
+                            hovered: deco_hovered,
+                            only_animate_decoration_on_hover: true,
+                            typing: false,
+                            avatar_override: custom_avatar,
+                            decoration_override: Some(user.avatar_decoration.as_deref()),
+                            speaking_ring: None,
+                            tile_scope: "pedit-panel",
+                        },
+                        cx,
                     )
                     .into_any_element()
-            })
+                } else if let Some(decoration) = user.avatar_decoration.as_deref() {
+                    // Module 999618 `L`: unhovered or main-profile fallback draws the decoration
+                    // around the placeholder Clyde avatar (`avatarPlaceholderSrc`).
+                    let tile_key = format!("pedit-panel-deco-{}", decoration.sku_id);
+                    placeholder_avatar()
+                        .children(self.panel_tile_decoration_overlay(
+                            decoration,
+                            deco_hovered,
+                            tile_key,
+                            cx,
+                        ))
+                        .into_any_element()
+                } else {
+                    // `emptyPreview_-9W-th`: the avatar dimmed to gray inside a dotted ring 8px outside it.
+                    placeholder_avatar()
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-8.))
+                                .left(px(-8.))
+                                .size(px(88.))
+                                .rounded_full()
+                                .border_2()
+                                .border_dashed()
+                                .border_color(rgba(0x97979f33)),
+                        )
+                        .into_any_element()
+                },
+            )
             .children(user.avatar_decoration.is_none().then(|| {
                 div()
                     .absolute()
@@ -625,6 +689,7 @@ impl Root {
                 )
         };
         let theme_tile = tile("profile-editor-tile-theme", 100., 100.)
+            .group("profile-editor-tile-theme-group")
             .bg(linear_gradient(
                 180.,
                 linear_color_stop(rgba((theme_colors[0] << 8) | 0xff), 0.),
@@ -636,6 +701,7 @@ impl Root {
             .justify_between()
             .child(swatch(theme_colors[0]))
             .child(swatch(theme_colors[1]))
+            .children(self.profile_tile_button(EditableTile::Theme, cx))
             .when(
                 super::super::plugin_hooks::fake_profile_themes::enabled_nitro_first().is_some(),
                 |this| {
@@ -701,8 +767,7 @@ impl Root {
                 .child(servers::locked(content, locked))
         };
         let mut groups = div().flex().flex_col().gap(px(24.));
-        if guild_mode {
-            let intro = self.profile_editor_server_intro(premium, cx);
+        if guild_mode && let Some(intro) = self.profile_editor_server_intro(premium, cx) {
             groups = groups.child(div().when(!premium, |this| this.mb(px(-12.))).child(intro));
         }
         groups = groups
@@ -1036,23 +1101,27 @@ impl Root {
 
     pub(super) fn profile_editor_pick(&mut self, kind: Kind, cx: &mut Context<Self>) {
         let current = self.profile_editor.as_ref().map(|open| match kind {
-            Kind::Nameplate => open.pending.nameplate.unwrap_or(
-                self.stores
-                    .current_user
-                    .as_ref()
-                    .and_then(|user| user.nameplate.as_ref().map(|plate| plate.sku_id)),
-            ),
+            Kind::Nameplate => open.pending.nameplate.unwrap_or_else(|| {
+                if open.guild.is_some() {
+                    open.saved.nameplate
+                } else {
+                    self.stores
+                        .current_user
+                        .as_ref()
+                        .and_then(|user| user.nameplate.as_ref().map(|plate| plate.sku_id))
+                }
+            }),
             Kind::Decoration => open.pending.avatar_decoration.unwrap_or_else(|| {
                 let me = self.stores.current_user.as_ref()?;
-                let member_deco = open.guild.and_then(|guild_id| {
-                    self.stores
+                match open.guild {
+                    Some(guild_id) => self
+                        .stores
                         .members
                         .get(guild_id, me.id)
                         .and_then(|member| member.avatar_decoration.as_ref())
-                });
-                member_deco
-                    .or(me.avatar_decoration.as_deref())
-                    .map(|d| d.sku_id)
+                        .map(|d| d.sku_id),
+                    None => me.avatar_decoration.as_deref().map(|d| d.sku_id),
+                }
             }),
             Kind::Effect => open
                 .pending
@@ -1106,7 +1175,7 @@ impl Root {
         {
             self.dismiss_profile_content(super::NAME_STYLES_NEW_CONTENT);
         }
-        let user = self.stores.current_user.clone().unwrap_or_default();
+        let user = self.profile_editor_user();
         if let Some(open) = self.profile_editor.as_mut() {
             let start = open
                 .trying
@@ -1131,27 +1200,18 @@ impl Root {
     }
 }
 
-/// The banner colour the profile shows: the pending choice, the saved accent/theme colour, or `fallback`
-/// (module 927071 suggests a colour from the avatar when none is set).
+/// The banner colour the profile shows: the pending choice, the saved or inherited accent/theme colour,
+/// or `fallback` (module 927071 suggests a colour from the avatar when none is set).
 pub(super) fn banner_color_with_fallback(open: &Open, fallback: Option<u32>) -> u32 {
-    open.pending
-        .accent_color
-        .flatten()
-        .or(open.saved.accent_color)
-        .or_else(|| {
-            open.pending
-                .theme_colors
-                .flatten()
-                .or(open.saved.theme_colors)
-                .map(|pair| pair[0])
-        })
+    open.preview_accent_color()
+        .or_else(|| open.preview_theme_colors().map(|pair| pair[0]))
         .or(fallback)
         .unwrap_or(0x5c64f4)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TileState, customization_tile_a11y_label};
+    use super::{TileState, customization_tile_a11y_label, decoration_tile_shows_user_avatar};
 
     #[test]
     fn profile_customization_tile_930349_copy_and_state() {
@@ -1168,5 +1228,28 @@ mod tests {
                 show_overlay_on_hover: false,
             }
         );
+    }
+
+    #[test]
+    fn decoration_tile_only_shows_user_avatar_on_hover_for_own_decoration() {
+        assert!(!decoration_tile_shows_user_avatar(true, false, false));
+        assert!(!decoration_tile_shows_user_avatar(true, true, false));
+        assert!(!decoration_tile_shows_user_avatar(false, false, false));
+        assert!(!decoration_tile_shows_user_avatar(true, true, true));
+        assert!(!decoration_tile_shows_user_avatar(false, false, true));
+        assert!(decoration_tile_shows_user_avatar(true, false, true));
+    }
+
+    #[test]
+    fn per_server_profile_strings_resolve_from_locale() {
+        assert!(dc_intl::t("gBIG/N").contains("for each server."));
+        assert!(!dc_intl::t("rSe9ra").is_empty());
+        assert_eq!(dc_intl::t("jVai8N"), "Server Bio");
+        assert_eq!(dc_intl::t("ZzAR2Y"), "Bio");
+        assert!(!dc_intl::t("5AFxuK").is_empty());
+        assert!(!dc_intl::t("yPJ9xr").is_empty());
+        assert!(!dc_intl::t("AXiE0i").is_empty());
+        assert!(!dc_intl::t("LPJmL/").is_empty());
+        assert!(!dc_intl::t("L+GmoR").is_empty());
     }
 }
