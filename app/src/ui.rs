@@ -9768,7 +9768,10 @@ impl Root {
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        if keystroke.key == "c" && keystroke.modifiers.control {
+        if keystroke.key == "c"
+            && keystroke.modifiers.control
+            && !crate::editor::is_altgr_text(keystroke)
+        {
             let text = self.selected_text();
             if !text.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));

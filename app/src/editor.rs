@@ -76,6 +76,11 @@ pub(crate) fn install_ime_input(window: &Window) {
     }
 }
 
+/// Windows reports AltGr as Ctrl+Alt. With a character of its own the press is typing, not a shortcut.
+pub(crate) fn is_altgr_text(stroke: &gpui::Keystroke) -> bool {
+    stroke.modifiers.control && stroke.modifiers.alt && stroke.key_char.is_some()
+}
+
 /// The composer's text: 16px on 22px lines. Other fields (the quick switcher's 22px) set their own.
 pub const LINE_HEIGHT: f32 = 22.;
 pub const FONT_SIZE: f32 = 16.;
@@ -1272,6 +1277,8 @@ impl Editor {
         }
         let stroke = &event.keystroke;
         let (control, shift) = (stroke.modifiers.control, stroke.modifiers.shift);
+        // AltGr+Z is `ż` on a Polish keyboard, not an undo.
+        let command = control && !is_altgr_text(stroke);
         // While the input method composes, it owns these keys.
         if self.is_composing() {
             return;
@@ -1391,19 +1398,19 @@ impl Editor {
                 let at = buffer.line_end();
                 move_to(buffer, at);
             }
-            "a" if control => buffer.select_all(),
-            "z" if control && shift => buffer.redo(),
-            "z" if control => buffer.undo(),
-            "y" if control => buffer.redo(),
-            "c" | "x" if control && masked => {}
-            "c" if control && !buffer.selection().is_empty() => {
+            "a" if command => buffer.select_all(),
+            "z" if command && shift => buffer.redo(),
+            "z" if command => buffer.undo(),
+            "y" if command => buffer.redo(),
+            "c" | "x" if command && masked => {}
+            "c" if command && !buffer.selection().is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.unwrap_or_default()));
             }
-            "x" if control && !buffer.selection().is_empty() => {
+            "x" if command && !buffer.selection().is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.unwrap_or_default()));
                 buffer.backspace();
             }
-            "v" if control => {
+            "v" if command => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     buffer.insert(&text);
                 }
@@ -1416,8 +1423,7 @@ impl Editor {
                 }
             }
             _ => {
-                let altgr =
-                    stroke.modifiers.control && stroke.modifiers.alt && stroke.key_char.is_some();
+                let altgr = is_altgr_text(stroke);
                 let plain = !stroke.modifiers.platform
                     && !stroke.modifiers.function
                     && (!stroke.modifiers.control || altgr)
@@ -3256,6 +3262,53 @@ mod navigation_tests {
             })
             .unwrap();
         assert_eq!(*events.borrow(), vec!["submit"]);
+    }
+
+    #[gpui::test]
+    fn altgr_letters_are_not_ctrl_shortcuts(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, cx| Editor::new(style(), cx));
+        cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+        let press = |key: &str, alt: bool, typed: Option<&str>| KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    control: true,
+                    alt,
+                    ..Default::default()
+                },
+                key: key.to_owned(),
+                key_char: typed.map(str::to_owned),
+            },
+            is_held: false,
+            prefer_character_input: typed.is_some(),
+        };
+        window
+            .update(cx, |editor, window, cx| {
+                editor.insert("testowanie", cx);
+                editor.insert(" abc", cx);
+                editor.buffer.set_caret(0);
+                editor.buffer.select_to(4);
+                // The first four are the Polish programmers' layout.
+                for (key, typed) in [
+                    ("a", "ą"),
+                    ("c", "ć"),
+                    ("x", "ź"),
+                    ("z", "ż"),
+                    ("y", "y"),
+                    ("v", "v"),
+                ] {
+                    editor.on_key(&press(key, true, Some(typed)), window, cx);
+                    assert_eq!(editor.text(), "testowanie abc", "AltGr+{key}");
+                    assert_eq!(editor.selected_text(), "test", "AltGr+{key}");
+                }
+                editor.on_key(&press("c", false, None), window, cx);
+                editor.on_key(&press("z", false, None), window, cx);
+                assert_ne!(editor.text(), "testowanie abc");
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("test".to_owned())
+        );
     }
 
     #[gpui::test]
