@@ -1575,6 +1575,8 @@ where
 /// and delivers 20 ms [`dc_media::screen::AudioChunk`]s for a Go Live device stream.
 pub(crate) struct DeviceAudioCapture {
     stop: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1584,11 +1586,22 @@ impl DeviceAudioCapture {
         mut on_chunk: impl FnMut(dc_media::screen::AudioChunk) + Send + 'static,
     ) -> Result<Self, &'static str> {
         let stop = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
+        let worker_failed = failed.clone();
+        let worker_finished = finished.clone();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), &'static str>>(1);
         let thread = std::thread::Builder::new()
             .name("dc-voice-device-audio".into())
             .spawn(move || {
+                struct MarkFinished(Arc<AtomicBool>);
+                impl Drop for MarkFinished {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _done = MarkFinished(worker_finished);
                 let host = cpal::default_host();
                 let wanted = device_name.filter(|name| !name.is_empty());
                 let device = match wanted {
@@ -1615,35 +1628,34 @@ impl DeviceAudioCapture {
                 let (ring, mut read) = rtrb::RingBuffer::new(RING);
                 let capture = StereoCapture::new(config.sample_rate(), ring);
                 let stream_config = pulse_buffer(&host, config.config());
-                let failed = Arc::new(AtomicBool::new(false));
                 let stream = match config.sample_format() {
                     cpal::SampleFormat::F32 => build_stereo_input_stream::<f32>(
                         &device,
                         &stream_config,
                         capture,
                         &worker_stop,
-                        &failed,
+                        &worker_failed,
                     ),
                     cpal::SampleFormat::I16 => build_stereo_input_stream::<i16>(
                         &device,
                         &stream_config,
                         capture,
                         &worker_stop,
-                        &failed,
+                        &worker_failed,
                     ),
                     cpal::SampleFormat::I32 => build_stereo_input_stream::<i32>(
                         &device,
                         &stream_config,
                         capture,
                         &worker_stop,
-                        &failed,
+                        &worker_failed,
                     ),
                     cpal::SampleFormat::U16 => build_stereo_input_stream::<u16>(
                         &device,
                         &stream_config,
                         capture,
                         &worker_stop,
-                        &failed,
+                        &worker_failed,
                     ),
                     _ => Err("Audio input sample format is not supported"),
                 };
@@ -1664,7 +1676,8 @@ impl DeviceAudioCapture {
                     "go live capture device audio opened"
                 );
                 let _ = ready_tx.send(Ok(()));
-                while !worker_stop.load(Ordering::Acquire) && !failed.load(Ordering::Acquire) {
+                while !worker_stop.load(Ordering::Acquire) && !worker_failed.load(Ordering::Acquire)
+                {
                     let mut drained = false;
                     while let Ok(frame) = read.pop() {
                         drained = true;
@@ -1685,6 +1698,8 @@ impl DeviceAudioCapture {
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(Self {
                 stop,
+                failed,
+                finished,
                 thread: Some(thread),
             }),
             Ok(Err(error)) => {
@@ -1696,6 +1711,26 @@ impl DeviceAudioCapture {
                 stop.store(true, Ordering::Release);
                 Err("Capture device audio input timed out")
             }
+        }
+    }
+
+    /// Whether the audio worker reported a fatal error or exited without a stop request.
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+            || (self.finished.load(Ordering::Acquire) && !self.stop.load(Ordering::Acquire))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_flags(
+        stop: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
+        finished: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            stop,
+            failed,
+            finished,
+            thread: None,
         }
     }
 }
@@ -1942,5 +1977,26 @@ mod tests {
             assert!((pair[0] - 0.25).abs() < 1e-5);
             assert!((pair[1] - 0.25).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn device_audio_capture_reports_fatal_error_and_unrequested_worker_exit() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let cap = DeviceAudioCapture::from_test_flags(stop.clone(), failed.clone(), finished.clone());
+        assert!(!cap.failed());
+
+        // Worker exiting without stop is reported as failed.
+        finished.store(true, Ordering::Release);
+        assert!(cap.failed());
+
+        // Worker exiting after an explicit stop is not reported as failed.
+        stop.store(true, Ordering::Release);
+        assert!(!cap.failed());
+
+        // A fatal cpal callback error is always reported as failed.
+        failed.store(true, Ordering::Release);
+        assert!(cap.failed());
     }
 }

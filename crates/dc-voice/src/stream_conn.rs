@@ -74,6 +74,9 @@ fn capture_start_error(error: &dc_media::Error) -> &'static str {
 }
 
 fn device_start_error(error: &dc_media::Error) -> &'static str {
+    if matches!(error, dc_media::Error::DeviceDisconnected(_)) {
+        return DEVICE_CAPTURE_NOT_FOUND;
+    }
     let text = error.to_string();
     if text == dc_media::camera::NOT_FOUND {
         DEVICE_CAPTURE_NOT_FOUND
@@ -227,7 +230,7 @@ pub(crate) struct StreamControlState {
 
 struct DeviceCapture {
     /// Dropped before `video` so audio callbacks stop before the capture worker shuts down.
-    _audio: Option<crate::audio::DeviceAudioCapture>,
+    audio: Option<crate::audio::DeviceAudioCapture>,
     video: dc_media::camera::StreamWorker,
     soundshare_failed: bool,
 }
@@ -369,7 +372,7 @@ impl Capture {
             #[cfg(any(windows, target_os = "linux"))]
             Self::Screen(worker) => worker.stop_for_replacement(CaptureStop::LIMIT),
             Self::Device(device) => {
-                drop(device._audio);
+                drop(device.audio);
                 device.video.stop_for_replacement(CaptureStop::LIMIT)
             }
             other => {
@@ -459,10 +462,27 @@ impl Capture {
         let _ = backend;
         "OpenH264"
     }
+    fn effective_limits(&self, source: &StreamSource) -> Limits {
+        let mut limits = source.limits();
+        if let Self::Device(device) = self {
+            let (width, height) = device.video.dimensions();
+            limits.width = width;
+            limits.height = height;
+            limits.resolution = Some(device.video.max_resolution());
+        }
+        limits
+    }
+
     fn soundshare_failed(&self) -> bool {
         match self {
             Self::Screen(worker) => worker.soundshare_failed(),
-            Self::Device(device) => device.soundshare_failed,
+            Self::Device(device) => {
+                device.soundshare_failed
+                    || device
+                        .audio
+                        .as_ref()
+                        .is_some_and(crate::audio::DeviceAudioCapture::failed)
+            }
             Self::Synthetic(..) => false,
             #[cfg(feature = "sim")]
             Self::Sim(_) => false,
@@ -673,6 +693,32 @@ fn capture_end_reason(source_closed: bool) -> DisconnectReason {
     }
 }
 
+/// Bounded retry window when a capture device is transiently `BUSY` (e.g. during
+/// `STREAM_SERVER_UPDATE` reconnect while the previous connection is closing its handle).
+const DEVICE_BUSY_RETRY_TIMEOUT: Duration = Duration::from_millis(2500);
+const DEVICE_BUSY_RETRY_STEP: Duration = Duration::from_millis(125);
+
+fn start_device_with_busy_retry<T>(
+    timeout: Duration,
+    step: Duration,
+    mut start: impl FnMut() -> dc_media::Result<T>,
+) -> dc_media::Result<T> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match start() {
+            Ok(worker) => return Ok(worker),
+            Err(error)
+                if error.to_string() == dc_media::camera::BUSY
+                    && std::time::Instant::now() < deadline =>
+            {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                std::thread::sleep(step.min(remaining));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn start_capture(
     source: StreamSource,
     active_codec: VideoCodec,
@@ -684,15 +730,19 @@ fn start_capture(
 ) -> Result<Capture, &'static str> {
     // Only H.264 streams attach to `dc_clips::recorder()`. HEVC/AV1 streams leave the clip buffer
     // untouched so standalone H.264 game clip capture keeps recording without interruption.
-    let video_tap = clips.clone();
-    let video = move |frame: EncodedFrame| {
-        if frame.codec == dc_media::VideoCodec::H264
-            && let Some(tap) = video_tap.as_ref()
-        {
-            tap.push_video(&frame);
-        }
-        if frames.try_send(frame).is_err() {
-            dropped.store(true, Ordering::Release);
+    let make_video = || {
+        let video_tap = clips.clone();
+        let frames = frames.clone();
+        let dropped = dropped.clone();
+        move |frame: EncodedFrame| {
+            if frame.codec == dc_media::VideoCodec::H264
+                && let Some(tap) = video_tap.as_ref()
+            {
+                tap.push_video(&frame);
+            }
+            if frames.try_send(frame).is_err() {
+                dropped.store(true, Ordering::Release);
+            }
         }
     };
     let audio_tap = clips.clone();
@@ -723,6 +773,7 @@ fn start_capture(
                         },
                     )
                 });
+            let video = make_video();
             #[cfg(any(windows, target_os = "linux"))]
             let worker = screen::Worker::start_at(settings, start, video, sound);
             #[cfg(not(any(windows, target_os = "linux")))]
@@ -765,18 +816,22 @@ fn start_capture(
                         },
                     )
                 });
-            let worker = dc_media::camera::StreamWorker::start_at(settings.clone(), start, video)
-                .map_err(|error| {
-                    warn!(
-                        %error,
-                        codec = active_codec.wire_name(),
-                        width = settings.width,
-                        height = settings.height,
-                        fps = settings.fps,
-                        "capture device stream could not start"
-                    );
-                    device_start_error(&error)
-                })?;
+            let worker = start_device_with_busy_retry(
+                DEVICE_BUSY_RETRY_TIMEOUT,
+                DEVICE_BUSY_RETRY_STEP,
+                || dc_media::camera::StreamWorker::start_at(settings.clone(), start, make_video()),
+            )
+            .map_err(|error| {
+                warn!(
+                    %error,
+                    codec = active_codec.wire_name(),
+                    width = settings.width,
+                    height = settings.height,
+                    fps = settings.fps,
+                    "capture device stream could not start"
+                );
+                device_start_error(&error)
+            })?;
             worker.set_bitrate(start);
             let (audio_capture, soundshare_failed) = if device.sound {
                 match crate::audio::DeviceAudioCapture::start(device.audio_device, sound) {
@@ -790,7 +845,7 @@ fn start_capture(
                 (None, false)
             };
             Ok(Capture::Device(DeviceCapture {
-                _audio: audio_capture,
+                audio: audio_capture,
                 video: worker,
                 soundshare_failed,
             }))
@@ -801,10 +856,10 @@ fn start_capture(
             fps,
             bitrate,
         } => {
-            if let Some(tap) = clips {
+            if let Some(tap) = clips.clone() {
                 test_tone(tap);
             }
-            Synthetic::start(width, height, fps, bitrate, video)
+            Synthetic::start(width, height, fps, bitrate, make_video())
                 .map(|source| Capture::Synthetic(source, width, height))
                 .map_err(|_| "Test source could not start")
         }
@@ -1516,6 +1571,12 @@ pub(crate) async fn run(
                     if let Some(task) = ws_resume_task.take() {
                         task.abort();
                     }
+                    // Release capture hardware before waiting on the WebSocket close handshake so
+                    // a STREAM_SERVER_UPDATE replacement connection can reopen the device promptly.
+                    drop(capture.take());
+                    if let Some(task) = capture_task.take() {
+                        task.abort();
+                    }
                     if announced && sending && let Some(sock) = ws.as_mut() {
                         let _ = text(sock, signal::video(ssrc, None)).await;
                     }
@@ -1769,6 +1830,10 @@ pub(crate) async fn run(
                             warn!(panicked = error.is_panic(), "stream capture task failed");
                             SCREEN_CAPTURE_FAILED
                         })??;
+                        if let Some(source) = source.as_ref() {
+                            let limits = started.effective_limits(source);
+                            sent_dims = Some((limits.width, limits.height));
+                        }
                         started.set_codec(active_outbound_codec);
                         shown_locally = started.show_locally(hub.clone(), owner);
                         last_local_preview = controls.borrow().local_preview;
@@ -1844,8 +1909,10 @@ pub(crate) async fn run(
                             "stream source reconfigured in place"
                         );
                     }
-                    if capture_stop.is_none() && announce_update_pending && announced && ws.is_some() && !discovering && !resuming && let Some(source) = source.as_ref() {
-                        text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::video(ssrc, Some((video_ssrc, rtx_ssrc, Context::Stream, Some(source.limits()))))).await?;
+                    if capture_stop.is_none() && announce_update_pending && announced && ws.is_some() && !discovering && !resuming && let (Some(source), Some(cap)) = (source.as_ref(), capture.as_ref()) {
+                        let limits = cap.effective_limits(source);
+                        sent_dims = Some((limits.width, limits.height));
+                        text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::video(ssrc, Some((video_ssrc, rtx_ssrc, Context::Stream, Some(limits))))).await?;
                         announce_update_pending = false;
                     }
                     // Capture starts once the connection is secured or waiting; the blocking start runs off the loop.
@@ -1912,8 +1979,10 @@ pub(crate) async fn run(
                         return Ok(reason);
                     }
                     // Announce the source once, as soon as both ends are ready for it.
-                    if !announced && capture.is_some() && ws.is_some() && transport.is_some() && !discovering && !resuming && let Some(source) = source.as_ref() {
-                        let bitrate = source.limits().bitrate;
+                    if !announced && ws.is_some() && transport.is_some() && !discovering && !resuming && let (Some(source), Some(cap)) = (source.as_ref(), capture.as_ref()) {
+                        let limits = cap.effective_limits(source);
+                        sent_dims = Some((limits.width, limits.height));
+                        let bitrate = limits.bitrate;
                         let min_bitrate = overrides
                             .min_bitrate
                             .unwrap_or(STREAM_MIN_BITRATE)
@@ -1937,10 +2006,10 @@ pub(crate) async fn run(
                         video.set_keyframe_interval(keyframe_interval);
                         video.set_screen_share(true);
                         video.set_congestion_window(true);
-                        video.set_framerate(source.limits().framerate);
+                        video.set_framerate(limits.framerate);
                         video.set_round_trip(stream_round_trip(&loss_tracker, video_ssrc, ssrc, now));
                         sender = Some(video);
-                        text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::video(ssrc, Some((video_ssrc, rtx_ssrc, Context::Stream, Some(source.limits()))))).await?;
+                        text_or_resume(&mut ws, &mut reconnect, transport.is_some(), signal::video(ssrc, Some((video_ssrc, rtx_ssrc, Context::Stream, Some(limits))))).await?;
                         announced = true;
                         debug!("stream source announced");
                     }
@@ -5240,14 +5309,19 @@ mod tests {
             settings.clone(),
             screen::BITRATE_STANDARD,
             |stop, target, opened, emit| {
-                opened();
+                let (w, h) = (target.width as u32, target.height as u32);
+                opened(w, h);
                 let mut shade = 30u8;
                 while !stop.load(Ordering::Acquire) {
                     let mut rgba = vec![shade; target.width * target.height * 4];
                     for px in rgba.as_chunks_mut::<4>().0.iter_mut().take(target.width) {
                         px[3] = 255;
                     }
-                    emit(rgba)?;
+                    emit(dc_media::camera::CapturedFrame {
+                        width: w,
+                        height: h,
+                        rgba,
+                    })?;
                     shade = shade.wrapping_add(11);
                     std::thread::sleep(Duration::from_millis(15));
                 }
@@ -5260,7 +5334,7 @@ mod tests {
         .expect("fake device stream started");
 
         let capture = Capture::Device(DeviceCapture {
-            _audio: None,
+            audio: None,
             video: worker,
             soundshare_failed: false,
         });
@@ -5315,10 +5389,15 @@ mod tests {
             settings,
             screen::BITRATE_STANDARD,
             |_stop, target, opened, emit| {
-                opened();
-                emit(vec![99u8; target.width * target.height * 4])?;
-                Err(dc_media::Error::Unavailable(
-                    dc_media::camera::NOT_FOUND.into(),
+                let (w, h) = (target.width as u32, target.height as u32);
+                opened(w, h);
+                emit(dc_media::camera::CapturedFrame {
+                    width: w,
+                    height: h,
+                    rgba: vec![99u8; target.width * target.height * 4],
+                })?;
+                Err(dc_media::Error::device_disconnected(
+                    "The camera was disconnected",
                 ))
             },
             move |frame| {
@@ -5327,7 +5406,7 @@ mod tests {
         )
         .expect("unplug fake device opened");
         let unplug_capture = Capture::Device(DeviceCapture {
-            _audio: None,
+            audio: None,
             video: unplug_worker,
             soundshare_failed: false,
         });
@@ -5343,5 +5422,116 @@ mod tests {
         assert_eq!(reason, Some(DisconnectReason::Failed(DEVICE_CAPTURE_UNPLUGGED)));
         assert!(ended_locally(reason.as_ref().unwrap()));
         assert!(unplug_capture.stop_for_replacement());
+    }
+
+    #[test]
+    fn device_capture_reports_audio_worker_death_and_negotiated_limits() {
+        // A 720p-only device started at 1080p must announce 1280x720, not 1920x1080.
+        let settings = dc_media::camera::DeviceStreamSettings::new(
+            "mf:720p-card".into(),
+            screen::Resolution::P1080,
+            30,
+        )
+        .unwrap();
+        let source = StreamSource::Device(DeviceSource {
+            settings: settings.clone(),
+            audio_device: None,
+            sound: true,
+        });
+        let worker = dc_media::camera::StreamWorker::start_with_source(
+            settings,
+            screen::BITRATE_STANDARD,
+            |stop, _target, opened, emit| {
+                opened(1280, 720);
+                while !stop.load(Ordering::Acquire) {
+                    emit(dc_media::camera::CapturedFrame {
+                        width: 1280,
+                        height: 720,
+                        rgba: vec![64u8; 1280 * 720 * 4],
+                    })?;
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                Ok(())
+            },
+            |_| {},
+        )
+        .expect("fake device started");
+
+        let audio_stop = Arc::new(AtomicBool::new(false));
+        let audio_failed = Arc::new(AtomicBool::new(false));
+        let audio_finished = Arc::new(AtomicBool::new(false));
+        let capture = Capture::Device(DeviceCapture {
+            audio: Some(crate::audio::DeviceAudioCapture::from_test_flags(
+                audio_stop.clone(),
+                audio_failed.clone(),
+                audio_finished.clone(),
+            )),
+            video: worker,
+            soundshare_failed: false,
+        });
+
+        let limits = capture.effective_limits(&source);
+        assert_eq!((limits.width, limits.height), (1280, 720));
+        assert_eq!(limits.resolution, Some((1280, 720)));
+
+        // Healthy audio worker -> soundshare_failed is false.
+        assert!(!capture.soundshare_failed());
+        // Worker dies silently without a stop request -> reported via soundshare_failed.
+        audio_finished.store(true, Ordering::Release);
+        assert!(capture.soundshare_failed());
+        // Reset finished and simulate fatal cpal error callback -> also reported.
+        audio_finished.store(false, Ordering::Release);
+        assert!(!capture.soundshare_failed());
+        audio_failed.store(true, Ordering::Release);
+        assert!(capture.soundshare_failed());
+
+        assert!(capture.stop_for_replacement());
+    }
+
+    #[test]
+    fn device_start_retries_transient_busy_and_stops_immediately_on_other_errors() {
+        let mut attempts = 0usize;
+        let ok = start_device_with_busy_retry(
+            Duration::from_millis(300),
+            Duration::from_millis(5),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(dc_media::Error::Unavailable(dc_media::camera::BUSY.into()))
+                } else {
+                    Ok(42usize)
+                }
+            },
+        );
+        assert_eq!(ok.unwrap(), 42);
+        assert_eq!(attempts, 3);
+
+        // Persistent BUSY times out cleanly and maps to DEVICE_CAPTURE_BUSY.
+        let mut busy_attempts = 0usize;
+        let err = start_device_with_busy_retry(
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            || -> dc_media::Result<()> {
+                busy_attempts += 1;
+                Err(dc_media::Error::Unavailable(dc_media::camera::BUSY.into()))
+            },
+        )
+        .unwrap_err();
+        assert!(busy_attempts >= 2);
+        assert_eq!(device_start_error(&err), DEVICE_CAPTURE_BUSY);
+
+        // Non-BUSY errors (e.g. DENIED) fail immediately without retrying.
+        let mut denied_attempts = 0usize;
+        let err = start_device_with_busy_retry(
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            || -> dc_media::Result<()> {
+                denied_attempts += 1;
+                Err(dc_media::Error::Unavailable(dc_media::camera::DENIED.into()))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(denied_attempts, 1);
+        assert_eq!(device_start_error(&err), DEVICE_CAPTURE_DENIED);
     }
 }
