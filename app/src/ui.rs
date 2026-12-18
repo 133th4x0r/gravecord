@@ -16548,6 +16548,13 @@ impl Root {
             Row::SkeletonBefore(flat) | Row::SkeletonAfter(flat) => self.skeleton_row(*flat),
             Row::Spacer => div().h(px(40.)).into_any_element(),
             Row::PluginScheduled(item) => self.scheduled_phantom_row(item, cx),
+            // `.isUnread_4TfzT5`: where the day changes at the first unread message the date divider itself turns
+            // red and carries the NEW pill.
+            Row::NewDivider
+                if row_ix > 0 && matches!(self.rows.get(row_ix - 1), Some(Row::Divider(_))) =>
+            {
+                div().into_any_element()
+            }
             Row::NewDivider => self.new_divider(),
             Row::PostIntro => self.forum_post_intro(),
             Row::PostActions => self.forum_post_actions(cx),
@@ -16570,20 +16577,25 @@ impl Root {
                 let width = theme_layout()
                     .and_then(|layout| layout.shell.divider_thickness)
                     .unwrap_or(1.);
+                let unread = matches!(self.rows.get(row_ix + 1), Some(Row::NewDivider));
+                let red = color("--background-feedback-notification");
                 // Keep the existing row height when widening the date separator.
                 div()
                     .pt(px(25. - width))
                     .pl(px(16.))
-                    .pr(px(30.))
+                    .pr(px(if unread { 14. } else { 30. }))
                     .child(
                         div()
+                            .relative()
                             .h(px(width))
                             .when(width > 1., |line| line.rounded(px(width)))
                             .flex()
                             .items_center()
                             .justify_center()
-                            // `.divider_4TfzT5` (`560338`): `border-top: thin solid var(--border-subtle)`.
-                            .bg(color("--border-subtle"))
+                            // `.divider_4TfzT5` (`560338`): `border-top: thin solid var(--border-subtle)`, in
+                            // `--divider-color` with `.isUnread_4TfzT5`.
+                            .bg(if unread { red } else { color("--border-subtle") })
+                            .when(unread, |line| line.child(Self::new_pill((width - 1.) * 0.5)))
                             .child(
                                 div()
                                     .px(px(4.))
@@ -16591,7 +16603,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--text-muted"))
+                                    .text_color(if unread { red } else { color("--text-muted") })
                                     .child(date.clone()),
                             ),
                     )

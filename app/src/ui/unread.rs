@@ -286,37 +286,42 @@ impl Root {
                     .h(px(width))
                     .when(width > 1., |line| line.rounded(px(width)))
                     .bg(red)
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(0.))
-                            .top(px(-6. + center))
-                            .h(px(13.))
-                            .flex()
-                            .child(
-                                svg()
-                                    .path("icons/new_pill_cap.svg")
-                                    .w(px(8.))
-                                    .h(px(13.))
-                                    .flex_none()
-                                    .text_color(red),
-                            )
-                            .child(
-                                div()
-                                    .h(px(13.))
-                                    .pl(px(1.))
-                                    .pr(px(4.))
-                                    .rounded_r(px(4.))
-                                    .bg(red)
-                                    .text_size(px(10.))
-                                    .line_height(px(13.))
-                                    .font_weight(FontWeight(700.))
-                                    .text_color(color("--white"))
-                                    .child(dc_intl::tr("NEW")),
-                            ),
-                    ),
+                    .child(Self::new_pill(center)),
             )
             .into_any_element()
+    }
+
+    /// `.endCap_4TfzT5` with its `unreadPillCap`: the NEW pill at the end of a divider line, 13px tall and centred
+    /// on the line.
+    pub(super) fn new_pill(center: f32) -> gpui::Div {
+        let red = color("--background-feedback-notification");
+        div()
+            .absolute()
+            .right(px(0.))
+            .top(px(-6. + center))
+            .h(px(13.))
+            .flex()
+            .child(
+                svg()
+                    .path("icons/new_pill_cap.svg")
+                    .w(px(8.))
+                    .h(px(13.))
+                    .flex_none()
+                    .text_color(red),
+            )
+            .child(
+                div()
+                    .h(px(13.))
+                    .pl(px(1.))
+                    .pr(px(4.))
+                    .rounded_r(px(4.))
+                    .bg(red)
+                    .text_size(px(10.))
+                    .line_height(px(13.))
+                    .font_weight(FontWeight(700.))
+                    .text_color(color("--white"))
+                    .child(dc_intl::tr("NEW")),
+            )
     }
 
     /// The blue bar over the messages (`NewMessagesBar`, module 383055, built in module 891522 when
