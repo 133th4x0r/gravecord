@@ -289,6 +289,68 @@ pub(super) fn dragged_width(start_width: f32, start_x: f32, x: f32, page_width: 
     (start_width + (start_x - x)).clamp(MIN_WIDTH, max)
 }
 
+/// Whether a view's list follows its bottom: a bottom-aligned list with no anchor sits past its last row, and a
+/// scrolled one is at its end (the side view's `isAtBottom`, as `Root::is_at_bottom` for the chat).
+pub(super) fn list_at_bottom(list: &ListState) -> bool {
+    list.logical_scroll_top().item_ix >= list.item_count() || list.is_scrolled_to_end() == Some(true)
+}
+
+impl Root {
+    /// Module 596344 passes `isAtBottom(channelId)` into `receiveMessage`, and every scroller reports its own
+    /// channel's dimensions: a channel shown only beside the chat takes the side view's position, so a view kept at
+    /// its bottom cuts the oldest messages instead of the newest (module 755364 `truncateTop` / `truncateBottom`).
+    pub(super) fn sync_side_scroll_state(&mut self, channel: Id) {
+        if self.channel == Some(channel) {
+            return;
+        }
+        let mut shown = false;
+        let mut at_bottom = false;
+        for side in self.side_views().filter(|side| side.channel == channel) {
+            shown = true;
+            at_bottom |= list_at_bottom(&side.list);
+        }
+        if !shown {
+            return;
+        }
+        if let Some(window) = self.stores.windows.get_mut(&channel) {
+            window.at_bottom = at_bottom;
+            if at_bottom {
+                window.anchor_message_id = None;
+            }
+        }
+    }
+
+    /// A send from a side view's composer: its window follows the bottom, as the chat's does for its own sends.
+    /// Returns whether the views showing `channel` scroll to the sent message once its row is built.
+    pub(super) fn side_send_follows(&mut self, channel: Id) -> bool {
+        if self.channel == Some(channel) || !self.side_views().any(|side| side.channel == channel) {
+            return false;
+        }
+        match self.stores.windows.get_mut(&channel) {
+            Some(window) if window.has_more_after => false,
+            Some(window) => {
+                window.at_bottom = true;
+                window.anchor_message_id = None;
+                true
+            }
+            None => true,
+        }
+    }
+
+    /// Module 891522 `componentDidUpdate`: a new last message in state SENDING scrolls the list to its bottom
+    /// (`setScrollToBottom`), in every view that shows `channel`.
+    pub(super) fn scroll_side_views_to_end(&mut self, channel: Id) {
+        for kind in [SideKind::Thread, SideKind::Popout] {
+            if self.side_view(kind).is_some_and(|side| side.channel == channel) {
+                self.refresh_side_view(kind);
+                if let Some(side) = self.side_view(kind) {
+                    side.list.scroll_to_end();
+                }
+            }
+        }
+    }
+}
+
 impl Root {
     /// The open view of `kind`, if any.
     pub(super) fn side_view(&self, kind: SideKind) -> Option<&SideView> {

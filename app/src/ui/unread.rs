@@ -492,6 +492,10 @@ impl Root {
     /// condition; its `.barBase` `transition: opacity .15s` has nothing to run from, so it appears and goes at once.
     pub(super) fn jump_to_present_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.channel?;
+        // Module 891522 tests `o.error` first: the error bar takes the place of this one.
+        if self.shows_messages_error_bar(channel) {
+            return None;
+        }
         let state = self.stores.window(channel);
         let forced = DETACHED.with(|set| set.borrow().contains(&channel));
         // `hasMoreAfter && ready`, or BetterBackreading's early Jump To Present while scrolled >= 5 messages up.
@@ -576,6 +580,133 @@ impl Root {
         )
     }
 
+    /// Whether the open channel's list shows `messagesErrorBar_j9Vvzj`: a page failed while messages are loaded.
+    /// With nothing loaded the centred load error (`messages_load_error`) shows instead.
+    fn shows_messages_error_bar(&self, channel: Id) -> bool {
+        shows_error_bar(
+            self.stores
+                .windows
+                .get(&channel)
+                .is_some_and(|window| window.error),
+            self.stores
+                .messages
+                .get(&channel)
+                .is_some_and(|list| !list.is_empty()),
+        )
+    }
+
+    /// `messagesErrorBar_j9Vvzj` (`Ez` in module 383055, rendered by module 891522 whenever `o.error`): "Messages
+    /// Failed To Load" with a "Try Again" button, or the pulsing ellipsis while the reload runs (`loading:
+    /// o.loadingMore`). A `.bottomBar` the error class does not move: `bottom: calc(56px + 28px)` and an 8px bottom
+    /// margin above the list's bottom, 4px by 8px padding, critical notice colours.
+    pub(super) fn messages_error_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let channel = self.channel?;
+        if !self.shows_messages_error_bar(channel) {
+            return None;
+        }
+        let loading = self
+            .stores
+            .windows
+            .get(&channel)
+            .is_some_and(|window| window.loading_more);
+        let action = if loading {
+            div()
+                .flex_none()
+                .pr(px(12.))
+                .child(pulsing_ellipsis(
+                    "messages-error-bar-spinner",
+                    color("--notice-text-critical"),
+                ))
+                .into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(super::theme_radii().sm_or(8.)))
+                .bg(color("--control-secondary-background-default"))
+                .hover(|style| style.bg(color("--control-secondary-background-hover")))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(600.))
+                .child(dc_intl::t("TdQXA8"))
+                .into_any_element()
+        };
+        Some(
+            div()
+                .absolute()
+                .bottom(px(ERROR_BAR_BOTTOM))
+                .left(px(0.))
+                .right(px(0.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("messages-error-bar")
+                        .debug_selector(|| "messages-error-bar".to_owned())
+                        .occlude()
+                        .min_h(px(44.))
+                        .min_w(px(284.))
+                        .py(px(4.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(super::theme_radii().lg_or(16.)))
+                        .border_1()
+                        .border_color(color("--border-feedback-critical"))
+                        .bg(color("--notice-background-critical"))
+                        .text_color(color("--notice-text-critical"))
+                        .shadow(vec![super::shadow_medium()])
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reload_failed_window(channel, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .pl(px(4.))
+                                .pr(px(12.))
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight(500.))
+                                .truncate()
+                                .child(dc_intl::t("1zUvlw")),
+                        )
+                        .child(action),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The error bar's click: `fetchMessages({channelId, limit: lX.h("renderStream.reload"), truncate: true})`. A
+    /// window cut off from the newest message reloads through `jumpToPresent`, as a plain first page is not taken
+    /// while `hasMoreAfter` (`should_ignore_initial_load`).
+    pub(super) fn reload_failed_window(&mut self, channel: Id, cx: &mut Context<Self>) {
+        if self.channel != Some(channel) {
+            return;
+        }
+        let detached = self
+            .stores
+            .windows
+            .get(&channel)
+            .is_some_and(|window| window.has_more_after);
+        if detached {
+            self.jump_to_present(cx);
+        } else {
+            let limit = message_window::page_size(self.viewport.1, false, 16.);
+            self.fetch_window_spec(message_window::FetchSpec {
+                channel,
+                limit,
+                truncate: true,
+                started_ms: now_ms(),
+                ..message_window::FetchSpec::default()
+            });
+        }
+        super::regions::wake_kinds(cx, &[super::regions::Kind::Messages]);
+        cx.notify();
+    }
+
     /// `jumpToPresent(channelId, lX.h("renderStream.jumpToPresent"))`: drops the window and loads the newest page,
     /// then the view scrolls to its end.
     pub(super) fn jump_to_present(&mut self, cx: &mut Context<Self>) {
@@ -589,6 +720,48 @@ impl Root {
 
 /// How far `--elevation-low` reaches under its box.
 const ELEVATION_LOW_REACH: f32 = 2.;
+
+/// `.bottomBar_j9Vvzj{bottom: calc(var(--custom-channel-textarea-text-area-height) + 28px); margin-block: 0 8px}`
+/// with the text area height of `:root` (56px, stylesheet 419070), which `.messagesErrorBar_j9Vvzj` keeps.
+const ERROR_BAR_BOTTOM: f32 = 56. + 28. + 8.;
+
+/// Module 891522 `if(o.error) i = <Ez .../>`: the error bar shows whenever the window's last load failed, here only
+/// with messages loaded, as an empty list shows the centred load error.
+pub(super) fn shows_error_bar(error: bool, loaded: bool) -> bool {
+    error && loaded
+}
+
+/// `Spinner` of type `PULSING_ELLIPSIS` (css 193433): a 28px box centring three 6px dots 2px apart, resting at
+/// opacity .3 and pulsing opacity 1, .3, 1 with scale 1, .8, 1 in 1.4s ease-in-out, the dots .2s apart, in `tint`
+/// (`.spinnerItem_j9Vvzj`).
+pub(super) fn pulsing_ellipsis(key: &'static str, tint: gpui::Rgba) -> gpui::Div {
+    use gpui::{Animation, AnimationExt as _};
+    let dot = |index: usize| {
+        div()
+            .size(px(6.))
+            .mr(px(2.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().rounded(px(3.)).bg(tint).size(px(6.)).with_animation(
+                gpui::SharedString::from(format!("{key}-dot-{index}")),
+                Animation::new(std::time::Duration::from_millis(1400)).repeat(),
+                move |element, delta| {
+                    let wave = super::nitro_purchase::pulse_wave(delta - 0.2 / 1.4 * index as f32);
+                    element
+                        .size(px(6. * (1. - 0.2 * wave)))
+                        .opacity(1. - 0.7 * wave)
+                },
+            ))
+    };
+    div()
+        .w(px(28.))
+        .flex()
+        .justify_center()
+        .child(dot(0))
+        .child(dot(1))
+        .child(dot(2))
+}
 
 /// `.newMessagesBar_j9Vvzj { box-shadow: var(--elevation-low) }` (stylesheet 996969), computed in the capture
 /// channel/unread as `rgba(0,0,0,.2) 0 1px 0 0, rgba(0,0,0,.04) 0 1.5px 0 0, rgba(0,0,0,.04) 0 2px 0 0`.
@@ -663,6 +836,10 @@ pub(super) fn bar_text(count: usize, estimated: bool, time: &str, date: Option<S
 #[cfg(all(test, feature = "capture"))]
 #[path = "unread/window_tests.rs"]
 mod window_tests;
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "unread/parity_tests.rs"]
+mod parity_tests;
 
 #[cfg(test)]
 mod tests {

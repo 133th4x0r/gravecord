@@ -3834,6 +3834,11 @@ impl Root {
                 {
                     self.sync_window_scroll_state(ch);
                 }
+                if name == "MESSAGE_CREATE"
+                    && let Some(ch) = event_channel.and_then(|id| id.parse::<Id>().ok())
+                {
+                    self.sync_side_scroll_state(ch);
+                }
                 if name == "MESSAGE_UPDATE"
                     && affects_open_channel
                     && let Some(id) = data["id"].as_str().and_then(|s| s.parse::<Id>().ok())

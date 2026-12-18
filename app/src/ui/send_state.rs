@@ -644,6 +644,8 @@ impl Root {
             w.at_bottom = true;
             w.anchor_message_id = None;
         }
+        // A thread beside the chat or a popped-out call's chat sends through the same path.
+        let side = self.side_send_follows(channel);
         if shown && let Some(message) = message.clone() {
             self.insert_local(message);
         }
@@ -682,6 +684,9 @@ impl Root {
             self.list.scroll_to_end();
         } else {
             self.restore_scroll_anchor(anchor);
+        }
+        if side {
+            self.scroll_side_views_to_end(channel);
         }
         Some(id)
     }
