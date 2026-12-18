@@ -28,12 +28,7 @@ use windows::{
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const UNAVAILABLE: &str = "Camera is busy or unavailable. Check Windows Settings > Privacy & security > Camera and allow desktop apps to access your camera.";
-/// Another app holds the camera: it opened it for itself, or took it over while it was streaming here.
-const BUSY: &str =
-    "The camera is in use by another app. Close that app or turn its camera off, then try again.";
-/// Windows refused the camera to desktop apps (Settings > Privacy & security > Camera).
-const DENIED: &str = "Windows is blocking camera access. Allow desktop apps to use your camera in Windows Settings > Privacy & security > Camera.";
-const TIMEOUT: &str = "Camera stopped delivering frames; check the device and try again";
+use crate::camera::{BUSY, DENIED, TIMEOUT};
 
 type R<T> = std::result::Result<T, &'static str>;
 

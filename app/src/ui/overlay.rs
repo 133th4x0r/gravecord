@@ -1189,7 +1189,7 @@ impl Root {
             return false;
         }
         let window_stream = self.own_started().is_some_and(|started| {
-            matches!(started.info.id, dc_media::screen::SourceId::Window(_))
+            matches!(started.screen_id(), Some(dc_media::screen::SourceId::Window(_)))
         });
         decision::capture_excluded(window_stream, self.streamer_content_protection())
     }

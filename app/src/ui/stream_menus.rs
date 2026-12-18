@@ -607,7 +607,13 @@ impl Root {
         }
         rows.push((go_live::separator(tint), 17.));
         rows.push((go_live::group_label(dc_intl::tr("Resolution"), tint), 36.));
+        let is_device = self
+            .own_started()
+            .is_some_and(|started| started.is_device());
         for resolution in STREAM_RESOLUTIONS {
+            if is_device && resolution == Resolution::Source {
+                continue;
+            }
             let label = go_live::resolution_text(resolution);
             let content = if resolution_shows_premium(&prefs, account, resolution) {
                 go_live::premium_label(label)

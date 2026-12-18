@@ -316,6 +316,42 @@ fn stream_backoff() -> dc_gateway::backoff::Backoff {
     dc_gateway::backoff::Backoff::new(Duration::from_secs(1), Duration::from_secs(10))
 }
 
+/// What a stream we send captures: a display/window or a capture device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum StartedSource {
+    Screen(dc_media::screen::SourceId, u32, u32, u32, String),
+    Device {
+        device_id: String,
+        audio_device: Option<String>,
+    },
+}
+
+impl StartedSource {
+    pub(super) fn from_screen(source: &dc_media::screen::Source) -> Self {
+        Self::Screen(
+            source.id,
+            source.width,
+            source.height,
+            source.refresh_hz,
+            source.name.clone(),
+        )
+    }
+
+    pub(super) fn to_screen_source(&self) -> Option<dc_media::screen::Source> {
+        match self {
+            Self::Screen(id, width, height, refresh_hz, name) => Some(dc_media::screen::Source {
+                id: *id,
+                name: name.clone(),
+                width: *width,
+                height: *height,
+                refresh_hz: *refresh_hz,
+                icon: None,
+            }),
+            Self::Device { .. } => None,
+        }
+    }
+}
+
 /// What a stream we send was started with.
 #[derive(Clone, Debug)]
 pub(super) struct Started {
@@ -323,9 +359,29 @@ pub(super) struct Started {
     #[cfg(target_os = "linux")]
     pub _pick: Option<Arc<dc_media::screen::StreamPick>>,
     pub name: String,
-    pub info: dc_media::screen::Source,
+    pub source: StartedSource,
     pub quality: (dc_media::screen::Resolution, u32),
     pub icon: Option<Arc<RenderImage>>,
+}
+
+impl Started {
+    pub(super) fn screen_id(&self) -> Option<dc_media::screen::SourceId> {
+        match &self.source {
+            StartedSource::Screen(id, ..) => Some(*id),
+            StartedSource::Device { .. } => None,
+        }
+    }
+
+    pub(super) fn device_id(&self) -> Option<&str> {
+        match &self.source {
+            StartedSource::Device { device_id, .. } => Some(device_id.as_str()),
+            StartedSource::Screen(..) => None,
+        }
+    }
+
+    pub(super) fn is_device(&self) -> bool {
+        matches!(self.source, StartedSource::Device { .. })
+    }
 }
 
 /// What the call view needs of a stream: its state and, for ours, what it was started with.
@@ -1922,6 +1978,14 @@ impl Root {
         } else {
             let devices = dc_voice::camera_devices();
             let device = super::settings::voice_camera::chosen(&devices).unwrap_or_default();
+            if self.own_stream_uses_camera_device(&device, &devices) {
+                self.camera_error = Some(
+                    "This device is currently being shared as a Go Live stream. Stop streaming or choose another camera."
+                        .to_owned(),
+                );
+                cx.notify();
+                return;
+            }
             match self.voice.camera.closing.take() {
                 // The test camera is still closing: the call opens the device once it is free.
                 Some(closing) => {
@@ -1936,6 +2000,21 @@ impl Root {
             }
         }
         cx.notify();
+    }
+
+    /// Whether our active Go Live capture-device stream currently holds `camera_device` (empty means default camera).
+    fn own_stream_uses_camera_device(
+        &self,
+        camera_device: &str,
+        devices: &[dc_media::camera::CameraDevice],
+    ) -> bool {
+        let Some(started) = self.own_started() else {
+            return false;
+        };
+        let Some(stream_device_id) = started.device_id() else {
+            return false;
+        };
+        super::go_live::same_camera_device(Some(camera_device), stream_device_id, devices)
     }
 
     /// `Event::VideoState` and `Event::CameraFailed`; true when the event was one of them.
@@ -2053,7 +2132,7 @@ impl Root {
         };
         let (guild, channel) = (call.guild, call.channel);
         let guild = (guild != 0).then_some(guild);
-        self.clips_stream_starting(&started.name, started.info.id);
+        self.clips_stream_starting(&started.name, started.screen_id());
         let key = match guild {
             Some(guild) => StreamKey::Guild {
                 guild,
@@ -2138,10 +2217,10 @@ impl Root {
             let source_changed = live
                 .started
                 .as_ref()
-                .is_none_or(|prev| prev.info.id != started.info.id || prev.name != started.name);
+                .is_none_or(|prev| prev.source != started.source || prev.name != started.name);
             let quality = started.quality;
-            let clip_meta = source_changed.then(|| (started.name.clone(), started.info.id));
-            live.source = Some(source);
+            let clip_meta = source_changed.then(|| (started.name.clone(), started.screen_id()));
+            live.source = Some(source.clone());
             live.started = Some(started);
             live.controls.reconfigure(source);
             if let Some((name, id)) = clip_meta {
@@ -2502,14 +2581,13 @@ impl Root {
                 #[cfg(target_os = "linux")]
                 _pick: None,
                 name: "Synthetic".to_owned(),
-                info: dc_media::screen::Source {
-                    id: dc_media::screen::SourceId::Display(1),
-                    name: "Synthetic".to_owned(),
+                source: StartedSource::Screen(
+                    dc_media::screen::SourceId::Display(1),
                     width,
                     height,
-                    refresh_hz: fps,
-                    icon: None,
-                },
+                    fps,
+                    "Synthetic".to_owned(),
+                ),
                 quality: if asked.is_some() {
                     (dc_media::screen::Resolution::Source, fps)
                 } else {
@@ -2754,6 +2832,15 @@ impl Root {
         if let Some(call) = &self.call
             && call.controls.camera_wanted()
         {
+            let devices = dc_voice::camera_devices();
+            if self.own_stream_uses_camera_device(&id, &devices) {
+                self.camera_error = Some(
+                    "This device is currently being shared as a Go Live stream. Stop streaming or choose another camera."
+                        .to_owned(),
+                );
+                cx.notify();
+                return;
+            }
             call.controls.set_camera(Some(id));
         }
         cx.notify();
@@ -3074,7 +3161,7 @@ impl Root {
                     info!("stream: both dispatches in, connecting");
                 }
                 live.connected = true;
-                let source = live.source;
+                let source = live.source.clone();
                 let controls = live.controls.clone();
                 let generation = live.generation;
                 let _ = self.requests.send(Request::StreamConnect {
@@ -3175,8 +3262,12 @@ impl Root {
             .detach();
             return;
         }
+        let device_error = match &event {
+            StreamEvent::Ended { reason } => dc_voice::device_stream_error(reason),
+            _ => None,
+        };
         if let Some(update) = live.tracker.connection(&event) {
-            self.stream_changed(update, true, cx);
+            self.stream_changed_with_detail(update, true, device_error, cx);
         }
     }
 
@@ -3241,7 +3332,7 @@ impl Root {
         let hub = call.controls.hub();
         let _ = self.requests.send(Request::StreamConnect {
             join,
-            source: live.source,
+            source: live.source.clone(),
             hub,
             controls: live.controls.clone(),
             generation,
@@ -3339,7 +3430,7 @@ impl Root {
                         #[cfg(target_os = "linux")]
                         _pick: None,
                         name: display_name,
-                        info: source,
+                        source: StartedSource::from_screen(&source),
                         quality: (resolution_used, fps_used),
                         icon,
                     },
@@ -3360,6 +3451,16 @@ impl Root {
 
     /// Records a status change; an ended stream is dropped, and the gateway told when it does not know yet.
     fn stream_changed(&mut self, update: StreamUpdate, tell_gateway: bool, cx: &mut Context<Self>) {
+        self.stream_changed_with_detail(update, tell_gateway, None, cx);
+    }
+
+    fn stream_changed_with_detail(
+        &mut self,
+        update: StreamUpdate,
+        tell_gateway: bool,
+        device_error: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         info!(status = ?update.status, viewers = update.viewers, "stream status");
         let key = update.key;
         if let StreamStatus::Ended(reason) = update.status {
@@ -3408,6 +3509,11 @@ impl Root {
                     && !matches!(live.last.status, StreamStatus::Ended(_))
                 {
                     self.screen_capture_denied(cx);
+                } else if let Some(detail) = device_error
+                    && live.last.role == Role::Send
+                    && !matches!(live.last.status, StreamStatus::Ended(_))
+                {
+                    self.put_critical_toast(detail.to_owned(), cx);
                 } else if let Some(message) =
                     share_error_message(live.last.role, live.last.status, reason)
                 {
