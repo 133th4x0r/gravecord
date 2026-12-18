@@ -260,6 +260,8 @@ pub(crate) fn shared_custom_theme_message_request(
 pub(crate) struct ShareCheckpoint {
     pub card_type: super::checkpoint::CheckpointCardType,
     pub label: String,
+    /// The share batch this picker started; while it is `Root::checkpoint_share_batch` the picker is sending.
+    pub batch: Option<u64>,
 }
 
 pub(crate) struct Forward {
@@ -924,18 +926,36 @@ impl Root {
             }
             return;
         }
-        if let Some(cp_share) = forward.checkpoint {
-            // Module 323692 (`iC`) / 796104 (`jA`): posts `checkpoint_card_type` + optional note
-            // to each chosen destination without closing Checkpoint.
-            for destination in &forward.selected {
-                let _ = self
-                    .requests
-                    .send(super::checkpoint::share_checkpoint_request(
-                        destination.channel(),
-                        &note,
-                        cp_share.card_type,
-                    ));
+        if forward.checkpoint.is_some() {
+            // Module 323692 (`iC`) / 796104 (`jA`): posts `checkpoint_card_type` + optional note to each chosen
+            // destination; the picker stays open in its sending state until every reply is in
+            // (`handle_checkpoint_share_reply`), then closes only when all of them succeeded.
+            let mut forward = forward;
+            if self.checkpoint_share_sending(&forward) {
+                self.forward = Some(forward);
+                return;
             }
+            let batch = super::checkpoint::next_share_batch();
+            let card_type = forward.checkpoint.as_ref().map(|c| c.card_type);
+            if let (Some(card_type), Some(cp_share)) = (card_type, forward.checkpoint.as_mut()) {
+                cp_share.batch = Some(batch);
+                for destination in &forward.selected {
+                    let _ = self
+                        .requests
+                        .send(super::checkpoint::share_checkpoint_request(
+                            destination.channel(),
+                            &note,
+                            card_type,
+                            batch,
+                        ));
+                }
+                self.checkpoint_share_batch = Some(super::checkpoint::ShareBatch {
+                    id: batch,
+                    pending: forward.selected.len(),
+                    failed: false,
+                });
+            }
+            self.forward = Some(forward);
             cx.notify();
             return;
         }
@@ -1715,6 +1735,7 @@ impl Root {
         let forward = self.forward.as_ref()?;
         let results = self.forward_results(forward);
         let count = forward.selected.len();
+        let cp_sending = self.checkpoint_share_sending(forward);
         let max_dest = if forward.moment.is_some() {
             MAX_MOMENT_DESTINATIONS
         } else {
@@ -2268,8 +2289,8 @@ impl Root {
                             .border_1()
                             .border_color(color("--control-primary-border-default"))
                             .bg(color("--control-primary-background-default"))
-                            .when(count == 0, |this| this.opacity(0.5))
-                            .when(count > 0, |this| this.cursor_pointer())
+                            .when(count == 0 || cp_sending, |this| this.opacity(0.5))
+                            .when(count > 0 && !cp_sending, |this| this.cursor_pointer())
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2840,6 +2861,7 @@ mod tests {
                         ShareCheckpoint {
                             card_type: CheckpointCardType::Default,
                             label: String::new(),
+                            batch: None,
                         },
                         window,
                         cx,
@@ -2855,17 +2877,51 @@ mod tests {
 
                     root.forward.as_mut().unwrap().selected =
                         vec![Destination::Channel(11), Destination::Dm(22)];
-                    root.send_forward(Some("my year".to_owned()), cx);
-                    assert!(root.forward.is_none());
+                    root.send_forward(Some("@silent my year".to_owned()), cx);
+                    // The picker stays open, sending, until every reply is in.
+                    assert!(root.forward.is_some());
+                    assert!(root.checkpoint_share_sending(root.forward.as_ref().unwrap()));
                     let sent: Vec<Request> = std::iter::from_fn(|| queue.try_recv()).collect();
                     assert_eq!(sent.len(), 2);
+                    let mut keys = Vec::new();
                     for (request, channel) in sent.iter().zip([11u64, 22]) {
                         assert!(matches!(request, Request::Rest { method, route, body: Some(b), .. }
                             if *method == reqwest::Method::POST
                                 && *route == format!("/channels/{channel}/messages")
                                 && b["checkpoint_card_type"] == CheckpointCardType::Default.wire()
-                                && b["content"] == "my year"));
+                                && b["content"] == "my year"
+                                && b["flags"] == dc_state::SUPPRESS_NOTIFICATIONS_FLAG));
+                        if let Request::Rest { key: Some(key), .. } = request {
+                            keys.push(key.clone());
+                        }
                     }
+                    // A second send while sending posts nothing.
+                    root.send_forward(None, cx);
+                    assert!(queue.try_recv().is_none());
+
+                    // One failure and one later success: one critical toast, the picker stays open.
+                    assert!(root.handle_checkpoint_response(&keys[0], &json!({ "_error": "403" }), cx));
+                    assert!(root.app_toast.is_none(), "no toast before the last reply");
+                    assert!(root.handle_checkpoint_response(&keys[1], &json!({ "id": "1" }), cx));
+                    assert!(root.app_toast.as_ref().is_some_and(|t| t.critical));
+                    assert!(root.forward.is_some());
+                    assert!(!root.checkpoint_share_sending(root.forward.as_ref().unwrap()));
+
+                    // A retry that fully succeeds closes the picker with one success toast.
+                    root.app_toast = None;
+                    root.send_forward(None, cx);
+                    let keys: Vec<String> = std::iter::from_fn(|| queue.try_recv())
+                        .filter_map(|r| match r {
+                            Request::Rest { key, .. } => key,
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(keys.len(), 2);
+                    for key in &keys {
+                        assert!(root.handle_checkpoint_response(key, &json!({ "id": "2" }), cx));
+                    }
+                    assert!(root.forward.is_none());
+                    assert!(root.app_toast.as_ref().is_some_and(|t| t.success && !t.critical));
                 });
             })
             .unwrap()

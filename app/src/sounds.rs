@@ -428,6 +428,37 @@ fn external_cache() -> &'static Mutex<HashMap<String, Arc<Decoded>>> {
     EXT_CACHE.get_or_init(Mutex::default)
 }
 
+/// Eviction generation of the external cache, and the generation at which each prefix was last evicted.
+/// Both change only while the cache lock is held.
+static EVICT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn evicted_prefixes() -> &'static Mutex<HashMap<String, u64>> {
+    static EVICTED: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    EVICTED.get_or_init(Mutex::default)
+}
+
+fn eviction_generation() -> u64 {
+    EVICT_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Caches a decoded track unless its name was evicted after `since` (a loader that started before an eviction
+/// must not put its result back), returning whether it was kept.
+fn cache_unless_evicted(name: &str, decoded: &Arc<Decoded>, since: u64) -> bool {
+    let Ok(mut files) = external_cache().lock() else {
+        return false;
+    };
+    let evicted_since = evicted_prefixes().lock().is_ok_and(|evicted| {
+        evicted
+            .iter()
+            .any(|(prefix, generation)| *generation > since && name.starts_with(prefix.as_str()))
+    });
+    if evicted_since {
+        return false;
+    }
+    files.insert(name.to_owned(), decoded.clone());
+    true
+}
+
 fn external_disk_path(cache_name: &str) -> Option<std::path::PathBuf> {
     if cache_name.is_empty()
         || !cache_name
@@ -475,6 +506,14 @@ pub(crate) fn play_decoded(decoded: Arc<Decoded>, volume: f32) -> Handle {
 }
 
 pub(crate) fn load_external_cached(cache_name: &str, url: &str) -> Result<Arc<Decoded>, String> {
+    load_external_cached_since(cache_name, url, eviction_generation())
+}
+
+fn load_external_cached_since(
+    cache_name: &str,
+    url: &str,
+    since: u64,
+) -> Result<Arc<Decoded>, String> {
     if let Some(decoded) = external_cache()
         .lock()
         .ok()
@@ -486,9 +525,7 @@ pub(crate) fn load_external_cached(cache_name: &str, url: &str) -> Result<Arc<De
         && let Ok(decoded) = dc_voice::sound::decode_any(bytes)
     {
         let arc = Arc::new(decoded);
-        if let Ok(mut files) = external_cache().lock() {
-            files.insert(cache_name.to_owned(), arc.clone());
-        }
+        cache_unless_evicted(cache_name, &arc, since);
         return Ok(arc);
     }
     static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
@@ -526,9 +563,7 @@ pub(crate) fn load_external_cached(cache_name: &str, url: &str) -> Result<Arc<De
         }
     }
     let arc = Arc::new(decoded);
-    if let Ok(mut files) = external_cache().lock() {
-        files.insert(cache_name.to_owned(), arc.clone());
-    }
+    cache_unless_evicted(cache_name, &arc, since);
     Ok(arc)
 }
 
@@ -548,10 +583,11 @@ pub(crate) fn play_external_cached(cache_name: &str, url: &str, volume: f32) -> 
     let cache_key = cache_name.to_owned();
     let fetch_url = url.to_owned();
     let waiting = handle.clone();
+    let since = eviction_generation();
     let _ = std::thread::Builder::new()
         .name("gravecord-plugin-sound".into())
         .spawn(move || {
-            if let Ok(decoded) = load_external_cached(&cache_key, &fetch_url)
+            if let Ok(decoded) = load_external_cached_since(&cache_key, &fetch_url, since)
                 && !waiting.is_stopped()
             {
                 start_decoded_playback(decoded, volume, Output::Default, false, &waiting);
@@ -580,6 +616,7 @@ pub(crate) fn play_external_loop(cache_name: &str, url: &str, initial_gain: f32)
     let cache_key = cache_name.to_owned();
     let fetch_url = url.to_owned();
     let waiting = handle.clone();
+    let since = eviction_generation();
     let _ = std::thread::Builder::new()
         .name("gravecord-loop-sound".into())
         .spawn(move || {
@@ -630,13 +667,14 @@ pub(crate) fn play_external_loop(cache_name: &str, url: &str, initial_gain: f32)
                         Ok(Arc::new(d))
                     })
             };
-            if let Ok(arc) = decoded {
-                if let Ok(mut files) = external_cache().lock() {
-                    files.insert(cache_key, arc.clone());
-                }
-                if !waiting.is_stopped() {
-                    dc_voice::sound::play_looped(arc, 1.0, Output::Default, &waiting);
-                }
+            // A stopped loop is not cached: Checkpoint stops its loop before evicting, so the stop check and the
+            // eviction generation together keep a late decode out of RAM.
+            if let Ok(arc) = decoded
+                && !waiting.is_stopped()
+                && cache_unless_evicted(&cache_key, &arc, since)
+                && !waiting.is_stopped()
+            {
+                dc_voice::sound::play_looped(arc, 1.0, Output::Default, &waiting);
             }
         });
     handle
@@ -644,8 +682,13 @@ pub(crate) fn play_external_loop(cache_name: &str, url: &str, initial_gain: f32)
 
 /// Drops decoded external audio buffers whose cache name starts with `prefix` from RAM
 /// (their compressed disk cache remains untouched).
+/// A loader still running for an evicted name does not cache its result afterwards.
 pub(crate) fn evict_external_cache_prefix(prefix: &str) {
     if let Ok(mut files) = external_cache().lock() {
+        let generation = EVICT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        if let Ok(mut evicted) = evicted_prefixes().lock() {
+            evicted.insert(prefix.to_owned(), generation);
+        }
         files.retain(|key, _| !key.starts_with(prefix));
     }
 }
@@ -1065,6 +1108,33 @@ mod tests {
         visit(&src, &src.join("sounds.rs"), &mut found);
         assert!(found.is_empty(), "{found:#?}");
         assert!(super::silenced());
+    }
+
+    /// A loader that started before an eviction of its prefix does not cache its result; one that started
+    /// after it, or under another prefix, does.
+    #[test]
+    fn an_evicted_prefix_keeps_late_loads_out_of_the_cache() {
+        let decoded = Arc::new(Decoded {
+            rate: 48_000,
+            channels: 1,
+            samples: vec![0.0; 4],
+        });
+        let cached = |name: &str| {
+            external_cache()
+                .lock()
+                .is_ok_and(|files| files.contains_key(name))
+        };
+        let before = eviction_generation();
+        evict_external_cache_prefix("evtest-a-");
+        assert!(!cache_unless_evicted("evtest-a-bgm", &decoded, before));
+        assert!(!cached("evtest-a-bgm"));
+        assert!(cache_unless_evicted("evtest-b-bgm", &decoded, before));
+        assert!(cached("evtest-b-bgm"));
+        let after = eviction_generation();
+        assert!(cache_unless_evicted("evtest-a-bgm", &decoded, after));
+        assert!(cached("evtest-a-bgm"));
+        evict_external_cache_prefix("evtest-");
+        assert!(!cached("evtest-a-bgm") && !cached("evtest-b-bgm"));
     }
 
     #[test]

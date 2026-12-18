@@ -2037,6 +2037,11 @@ pub struct Root {
     checkpoint_fetching: bool,
     /// Pending entrypoint awaiting `GET /checkpoint` before opening the overlay.
     checkpoint_pending_open: Option<checkpoint::PendingOpen>,
+    /// Sidekick message text waiting for its DM channel to open; kept outside the overlay state so closing
+    /// Checkpoint does not drop a send already clicked.
+    checkpoint_sidekick_pending: Option<String>,
+    /// The Checkpoint card share whose replies are still coming in.
+    checkpoint_share_batch: Option<checkpoint::ShareBatch>,
     /// Decoded Checkpoint 2026 APNG loops keyed by `checkpoint::APNG_PREFIX`.
     checkpoint_apng: std::collections::HashMap<String, checkpoint::ApngAnim>,
     /// Avatar relaunch coachmark (`BUILD_A_BEAR_RELAUNCH_COACHMARK = 913`) shown after closing Checkpoint.
@@ -2939,6 +2944,8 @@ impl Root {
             checkpoint_2026: None,
             checkpoint_fetching: false,
             checkpoint_pending_open: None,
+            checkpoint_sidekick_pending: None,
+            checkpoint_share_batch: None,
             checkpoint_apng: std::collections::HashMap::new(),
             checkpoint_relaunch_coachmark: false,
             game_server_success_modal: None,

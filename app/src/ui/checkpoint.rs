@@ -73,6 +73,21 @@ pub(crate) const KEY_SHARE: &str = "checkpoint:share";
 pub(crate) const KEY_SIDEKICK_DM_CHANNEL: &str = "checkpoint:sidekick-dm-channel";
 pub(crate) const KEY_SIDEKICK_DM_SEND: &str = "checkpoint:sidekick-dm-send";
 
+/// A Checkpoint card share in flight: one post per picked destination, answered as one result
+/// (`323692.js` `iC` awaits `796104.js` `jA`, which uses `Promise.allSettled` and throws on the first rejection).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShareBatch {
+    pub id: u64,
+    pub pending: usize,
+    pub failed: bool,
+}
+
+/// A fresh id for the next share batch.
+pub(crate) fn next_share_batch() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Full-screen overlay transition duration (`361158.js` / `535978.css`: `150ms ease-in-out`).
 const OVERLAY_TRANSITION_MS: f64 = 150.0;
 /// Content layer enter timing when crossing between stats and lab screens (`1437.js` `I7`: delay 200ms, duration 125ms).
@@ -1102,7 +1117,6 @@ pub(crate) struct CheckpointState {
     pub sidekick_editing: bool,
     pub sidekick_dm_sending: bool,
     pub sidekick_dm_sent: bool,
-    pub sidekick_pending: Option<String>,
     pub volume: f32,
     pub muted: bool,
     pub volume_slider_open: bool,
@@ -1169,7 +1183,6 @@ impl CheckpointState {
             sidekick_editing: false,
             sidekick_dm_sending: false,
             sidekick_dm_sent: false,
-            sidekick_pending: None,
             volume: prefs.volume,
             muted: prefs.muted,
             volume_slider_open: false,
@@ -1664,6 +1677,12 @@ impl ParsedCardStats {
     }
 }
 
+/// `privacy.allow_game_friend_dms_in_discord` (field 26, a `BoolValue`) read as `e?.value ?? true`
+/// (`253932.js` `eJ`): unset (None, also before settings load) is on; an empty wrapper (Some(0)) is off.
+fn game_friend_dms_allowed(setting: Option<u64>) -> bool {
+    setting != Some(0)
+}
+
 /// REST request builders (`796104.js`, `138399`).
 pub(crate) fn get_checkpoint_request() -> Request {
     Request::Rest {
@@ -1693,23 +1712,33 @@ pub(crate) fn reset_checkpoint_request() -> Request {
     }
 }
 
+/// One card post of a share batch (`796104.js` `jA` -> `138399` `_sendMessage`): the ordinary message body, so a
+/// leading `@silent` becomes SUPPRESS_NOTIFICATIONS, plus `checkpoint_card_type`. The key carries the batch so a
+/// late reply from an earlier picker is told apart from the current one.
 pub(crate) fn share_checkpoint_request(
     channel_id: dc_state::Id,
     content: &str,
     card_type: CheckpointCardType,
+    batch: u64,
 ) -> Request {
-    let nonce = dc_proto::pin::nonce_at(chrono::Utc::now().timestamp_millis().max(0) as u64);
+    let mut body = crate::net::send_body(channel_id, content, None);
+    body["checkpoint_card_type"] = json!(card_type.wire());
     Request::Rest {
-        key: Some(KEY_SHARE.to_owned()),
+        key: Some(format!("{KEY_SHARE}:{batch}")),
         method: reqwest::Method::POST,
         route: format!("/channels/{channel_id}/messages"),
-        body: Some(json!({
-            "content": content,
-            "nonce": nonce,
-            "tts": false,
-            "flags": 0,
-            "checkpoint_card_type": card_type.wire(),
-        })),
+        body: Some(body),
+    }
+}
+
+/// The sidekick message post (`796104.js` `fr` -> `sendMessage(..., {location:"checkpoint-sidekick"})`): the
+/// ordinary message body, so `@silent` and the nonce follow the normal send path.
+fn sidekick_message_request(channel: dc_state::Id, content: &str) -> Request {
+    Request::Rest {
+        key: Some(KEY_SIDEKICK_DM_SEND.to_owned()),
+        method: reqwest::Method::POST,
+        route: format!("/channels/{channel}/messages"),
+        body: Some(crate::net::send_body(channel, content, None)),
     }
 }
 
@@ -2632,6 +2661,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> bool {
         let (ok, body) = unwrap_rest_response(envelope);
+        if let Some(batch) = key
+            .strip_prefix(KEY_SHARE)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .and_then(|id| id.parse::<u64>().ok())
+        {
+            let failed = !ok || body.get("_error").is_some() || body.get("code").is_some();
+            self.handle_checkpoint_share_reply(batch, failed, cx);
+            return true;
+        }
         match key {
             KEY_GET => {
                 if !self.checkpoint_fetching || self.checkpoint_2026.is_some() {
@@ -2693,41 +2731,17 @@ impl Root {
                 }
                 true
             }
-            KEY_SHARE => {
-                if !ok || body.get("_error").is_some() || body.get("code").is_some() {
-                    self.put_critical_toast(dc_intl::t("iufib1").to_owned(), cx);
-                } else {
-                    self.show_success_toast(dc_intl::t("kwmYkt").to_owned(), cx);
-                }
-                cx.notify();
-                true
-            }
             KEY_SIDEKICK_DM_CHANNEL => {
+                // The text lives on Root, so a send clicked before Checkpoint closed still goes out
+                // (`796104.js` `fr` holds it in its closure until `sendMessage`).
+                let msg = self.checkpoint_sidekick_pending.take();
                 if ok
                     && let Some(cid) = body["id"]
                         .as_str()
                         .and_then(|s| s.parse::<dc_state::Id>().ok())
                 {
-                    let msg = self
-                        .checkpoint_2026
-                        .as_mut()
-                        .and_then(|cp| cp.sidekick_pending.take())
-                        .unwrap_or_default();
-                    if !msg.is_empty() {
-                        let nonce = dc_proto::pin::nonce_at(
-                            chrono::Utc::now().timestamp_millis().max(0) as u64,
-                        );
-                        let _ = self.requests.send(Request::Rest {
-                            key: Some(KEY_SIDEKICK_DM_SEND.to_owned()),
-                            method: reqwest::Method::POST,
-                            route: format!("/channels/{cid}/messages"),
-                            body: Some(json!({
-                                "content": msg,
-                                "nonce": nonce,
-                                "tts": false,
-                                "flags": 0,
-                            })),
-                        });
+                    if let Some(msg) = msg {
+                        let _ = self.requests.send(sidekick_message_request(cid, &msg));
                     } else if let Some(cp) = self.checkpoint_2026.as_mut() {
                         cp.sidekick_dm_sending = false;
                         cx.notify();
@@ -2735,7 +2749,6 @@ impl Root {
                 } else {
                     if let Some(cp) = self.checkpoint_2026.as_mut() {
                         cp.sidekick_dm_sending = false;
-                        cp.sidekick_pending = None;
                     }
                     self.put_critical_toast(cp_str("fEptJP").to_owned(), cx);
                     cx.notify();
@@ -2745,7 +2758,6 @@ impl Root {
             KEY_SIDEKICK_DM_SEND => {
                 if let Some(cp) = self.checkpoint_2026.as_mut() {
                     cp.sidekick_dm_sending = false;
-                    cp.sidekick_pending = None;
                     if ok && body.get("_error").is_none() && body.get("code").is_none() {
                         cp.sidekick_dm_sent = true;
                         cp.sidekick_editing = false;
@@ -2980,9 +2992,7 @@ impl Root {
         {
             return true;
         }
-        // `privacy.allow_game_friend_dms_in_discord` (26, a `BoolValue`); only an explicit `true` counts here
-        // because an empty wrapper (turned off) cannot be told apart from an unset one.
-        self.stores.proto_varint(&[8, 26], 1) == Some(1)
+        game_friend_dms_allowed(self.stores.proto_varint(&[8, 26], 1))
             && !self
                 .stores
                 .game_relationships
@@ -3006,22 +3016,79 @@ impl Root {
             if count == 0 || count > SIDEKICK_MAX_CHARS || sk.user.id.is_empty() {
                 return;
             }
+            // `_sendMessage` strips a leading `@silent`; a message that is nothing else has no content to post.
+            if dc_state::split_silent_prefix(&trimmed).1.trim().is_empty() {
+                return;
+            }
             (sk.user.id.clone(), trimmed)
         };
         if !self.can_dm_sidekick(&recipient_id) {
             return;
         }
+        let Ok(recipient) = recipient_id.parse::<dc_state::Id>() else {
+            return;
+        };
         if let Some(cp) = self.checkpoint_2026.as_mut() {
             cp.sidekick_dm_sending = true;
-            cp.sidekick_pending = Some(trimmed);
         }
-        let _ = self.requests.send(Request::Rest {
-            key: Some(KEY_SIDEKICK_DM_CHANNEL.to_owned()),
-            method: reqwest::Method::POST,
-            route: "/users/@me/channels".to_owned(),
-            body: Some(json!({ "recipient_id": recipient_id })),
-        });
+        // `308528.js` `getOrEnsurePrivateChannel`: an existing 1:1 DM is used as is; otherwise
+        // `POST /users/@me/channels {recipients:[id]}` first.
+        if let Some(channel) = self.dm_channel_for_user(recipient) {
+            let _ = self
+                .requests
+                .send(sidekick_message_request(channel, &trimmed));
+        } else {
+            self.checkpoint_sidekick_pending = Some(trimmed);
+            let _ = self.requests.send(Request::Rest {
+                key: Some(KEY_SIDEKICK_DM_CHANNEL.to_owned()),
+                method: reqwest::Method::POST,
+                route: "/users/@me/channels".to_owned(),
+                body: Some(json!({ "recipients": [recipient_id] })),
+            });
+        }
         cx.notify();
+    }
+
+    /// One reply of a card share batch: the batch shows one toast when its last reply is in (critical
+    /// `iufib1` if any post failed, else success `kwmYkt`) and closes its picker only when all succeeded.
+    fn handle_checkpoint_share_reply(&mut self, batch: u64, failed: bool, cx: &mut Context<Self>) {
+        let Some(state) = self.checkpoint_share_batch.as_mut().filter(|b| b.id == batch) else {
+            return;
+        };
+        state.pending = state.pending.saturating_sub(1);
+        state.failed |= failed;
+        if state.pending > 0 {
+            return;
+        }
+        let any_failed = state.failed;
+        self.checkpoint_share_batch = None;
+        let picker_of_batch = self
+            .forward
+            .as_ref()
+            .and_then(|f| f.checkpoint.as_ref())
+            .is_some_and(|c| c.batch == Some(batch));
+        if any_failed {
+            if picker_of_batch
+                && let Some(c) = self.forward.as_mut().and_then(|f| f.checkpoint.as_mut())
+            {
+                c.batch = None;
+            }
+            self.put_critical_toast(dc_intl::t("iufib1").to_owned(), cx);
+        } else {
+            if picker_of_batch {
+                self.close_forward(cx);
+            }
+            self.show_success_toast(dc_intl::t("kwmYkt").to_owned(), cx);
+        }
+        cx.notify();
+    }
+
+    /// True while the Checkpoint share started from this picker is waiting for replies.
+    pub(super) fn checkpoint_share_sending(&self, forward: &super::forward::Forward) -> bool {
+        let Some(batch) = forward.checkpoint.as_ref().and_then(|c| c.batch) else {
+            return false;
+        };
+        self.checkpoint_share_batch.is_some_and(|b| b.id == batch)
     }
 
     /// Official Account Popout Entry (`913417.js` `ti`, `306695.css` `menuOverlay_nitlyF` / `menuItemInner_nitlyF`, `477235.css`).
@@ -3145,6 +3212,7 @@ impl Root {
         Some(
             div()
                 .id("checkpoint-user-profile-popout-card")
+                .debug_selector(|| "checkpoint-user-profile-popout-card".into())
                 .w_full()
                 .rounded(px(8.))
                 .bg(overlay_bg)
@@ -7147,6 +7215,7 @@ impl Root {
                     super::forward::ShareCheckpoint {
                         card_type,
                         label: card_label.clone(),
+                        batch: None,
                     },
                     window,
                     cx,
@@ -7611,6 +7680,68 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Entity, Render, Window};
+
+    /// Draws Root's profile popout layer on its own, as the popout stack does.
+    struct ProfileHost {
+        root: Entity<Root>,
+    }
+
+    impl Render for ProfileHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let layer = self
+                .root
+                .update(cx, |root, cx| root.profile_layer(window, cx));
+            div().size_full().children(layer)
+        }
+    }
+
+    /// The Checkpoint card is laid out in the own profile popout (`395377.js`: `I&&(0,s.jsx)(ex,...)` with
+    /// `I=i.id===l.id`) and not in someone else's.
+    #[test]
+    fn own_profile_popout_lays_out_the_checkpoint_card() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                const ME: dc_state::Id = 7001;
+                const OTHER: dc_state::Id = 7002;
+                let anchor = gpui::Bounds::new(gpui::point(px(40.), px(40.)), gpui::size(px(8.), px(8.)));
+                root.update(&mut app, |root, cx| {
+                    root.stores.current_user = Some(dc_state::User {
+                        id: ME,
+                        username: "me".to_owned(),
+                        ..dc_state::User::default()
+                    });
+                    root.stores.experiments.set_override(EXP_MAIN, Some(1));
+                    root.open_profile(ME, anchor, false, cx);
+                });
+                let shown = root.clone();
+                let (_host, cx) = app.add_window_view(|_, cx| {
+                    cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                    ProfileHost { root: shown }
+                });
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("checkpoint-user-profile-popout-card").is_some());
+
+                root.update(cx, |root, cx| root.open_profile(OTHER, anchor, false, cx));
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("checkpoint-user-profile-popout-card").is_none());
+
+                root.update(cx, |root, cx| {
+                    root.stores.experiments.set_override(EXP_MAIN, Some(0));
+                    root.open_profile(ME, anchor, false, cx);
+                });
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("checkpoint-user-profile-popout-card").is_none());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn visibility_gates_and_end_conditions_follow_official_experiments_and_bits() {
@@ -7797,12 +7928,33 @@ mod tests {
                 if method == reqwest::Method::DELETE && route == "/checkpoint/reset"
         ));
         assert!(matches!(
-            share_checkpoint_request(123, "look at my year", CheckpointCardType::CharacterOnly),
-            Request::Rest { method, route, body: Some(b), .. }
-                if method == reqwest::Method::POST
+            share_checkpoint_request(123, "look at my year", CheckpointCardType::CharacterOnly, 7),
+            Request::Rest { key: Some(key), method, route, body: Some(b) }
+                if key == "checkpoint:share:7"
+                    && method == reqwest::Method::POST
                     && route == "/channels/123/messages"
                     && b["content"] == "look at my year"
+                    && b["flags"] == 0
+                    && b["mobile_network_type"] == "unknown"
                     && b["checkpoint_card_type"] == 1
+        ));
+        // `_sendMessage` turns a leading `@silent` into SUPPRESS_NOTIFICATIONS for card posts too.
+        let (Request::Rest { body: Some(a), .. }, Request::Rest { body: Some(b), .. }) = (
+            share_checkpoint_request(5, "@silent my year", CheckpointCardType::Default, 1),
+            share_checkpoint_request(6, "@silent my year", CheckpointCardType::Default, 1),
+        ) else {
+            panic!("share posts carry a body");
+        };
+        assert_eq!(a["content"], "my year");
+        assert_eq!(a["flags"], dc_state::SUPPRESS_NOTIFICATIONS_FLAG);
+        assert_ne!(a["nonce"], b["nonce"], "each destination gets its own nonce");
+        assert!(matches!(
+            sidekick_message_request(9, "@silent gg"),
+            Request::Rest { key: Some(key), route, body: Some(b), .. }
+                if key == KEY_SIDEKICK_DM_SEND
+                    && route == "/channels/9/messages"
+                    && b["content"] == "gg"
+                    && b["flags"] == dc_state::SUPPRESS_NOTIFICATIONS_FLAG
         ));
         assert_eq!(bgm_url_for_slide(CheckpointSlide::Home), AUDIO_BGM_HOME);
         assert_eq!(bgm_url_for_slide(CheckpointSlide::VoiceStats), AUDIO_BGM_VOICE_MESSAGES);
@@ -7819,6 +7971,13 @@ mod tests {
     }
 
     #[test]
+    fn game_friend_dms_default_to_allowed_when_unset() {
+        assert!(game_friend_dms_allowed(None));
+        assert!(!game_friend_dms_allowed(Some(0)));
+        assert!(game_friend_dms_allowed(Some(1)));
+    }
+
+    #[test]
     fn apng_budget_bounds_download_size_and_decoded_memory() {
         // Clyde logo (256x256 x 151 ~= 39.6 MB) and globe (256x190 x 121 ~= 23.5 MB) fit.
         assert!(apng_within_budget(256, 256, 151));
@@ -7831,8 +7990,51 @@ mod tests {
         assert!(!apng_within_budget(100, 100, 0));
         assert!(!apng_within_budget(1, 1, APNG_MAX_FRAMES + 1));
         assert!(decode_apng_frames(&[]).is_none());
-        let oversized = vec![0u8; APNG_MAX_DOWNLOAD_BYTES + 1];
-        assert!(decode_apng_frames(&oversized).is_none());
+
+        // A real two-frame APNG decodes to two frames with their delays.
+        let small = test_apng(2, 2, 2, 2);
+        let anim = decode_apng_frames(&small).expect("a small APNG decodes");
+        assert_eq!(anim.frames.len(), 2);
+        assert_eq!(anim.total_ms, 66);
+        // acTL declaring more frames than the cap is refused before any frame is decoded.
+        assert!(decode_apng_frames(&test_apng(2, 2, APNG_MAX_FRAMES as u32 + 1, 1)).is_none());
+        // 1024x1024 RGBA x 13 frames = 52 MiB decoded, over the 48 MiB budget.
+        assert!(decode_apng_frames(&test_apng(1024, 1024, 13, 1)).is_none());
+        // Only the download cap can refuse a valid image padded past it.
+        let mut padded = small.clone();
+        padded.resize(APNG_MAX_DOWNLOAD_BYTES + 1, 0);
+        assert!(decode_apng_frames(&padded).is_none());
+    }
+
+    /// An RGBA APNG of `written` frames (each 33 ms) whose acTL declares `declared` frames.
+    fn test_apng(width: u32, height: u32, declared: u32, written: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_animated(declared, 0).unwrap();
+            encoder.set_frame_delay(33, 1000).unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            let pixels = vec![0x80u8; (width * height * 4) as usize];
+            for _ in 0..written {
+                writer.write_image_data(&pixels).unwrap();
+            }
+            let _ = writer.finish();
+        }
+        out
+    }
+
+    /// One real 1x1 frame, so release paths run `drop_image` on something.
+    fn one_frame_anim() -> ApngAnim {
+        let buffer = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]));
+        ApngAnim {
+            frames: vec![(
+                Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
+                100,
+            )],
+            total_ms: 100,
+        }
     }
 
     #[test]
@@ -8092,14 +8294,22 @@ mod tests {
                     assert_eq!(root.checkpoint_2026.as_ref().unwrap().sidekick_text, "hello\n");
                     assert!(drain(&mut queue).is_empty());
 
-                    // First send captures trimmed text and opens DM channel once.
+                    // `@silent` alone leaves nothing to post.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_text = " @silent ".to_owned();
+                    root.send_sidekick_dm(cx);
+                    assert!(drain(&mut queue).is_empty());
+
+                    // First send captures trimmed text and opens DM channel once, with the official body.
                     root.checkpoint_2026.as_mut().unwrap().sidekick_text = "  gg this year  ".to_owned();
                     root.send_sidekick_dm(cx);
                     let reqs = drain(&mut queue);
                     assert_eq!(reqs.len(), 1);
                     assert!(matches!(
                         &reqs[0],
-                        Request::Rest { route, .. } if route == "/users/@me/channels"
+                        Request::Rest { route, body: Some(b), .. }
+                            if route == "/users/@me/channels"
+                                && b["recipients"] == json!([sidekick_id])
+                                && b.get("recipient_id").is_none()
                     ));
                     assert!(root.checkpoint_2026.as_ref().unwrap().sidekick_dm_sending);
 
@@ -8137,6 +8347,55 @@ mod tests {
                     root.checkpoint_2026.as_mut().unwrap().sidekick_text = "again".to_owned();
                     root.send_sidekick_dm(cx);
                     assert!(drain(&mut queue).is_empty());
+
+                    // With a 1:1 DM already open, the message goes straight to it.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_dm_sent = false;
+                    root.stores.private_channels.push(dc_state::PrivateChannel {
+                        id: 424242,
+                        kind: 1,
+                        recipients: vec![uid],
+                        last_message_id: 0,
+                        name: None,
+                        icon: None,
+                        application_id: None,
+                        owner_id: None,
+                        flags: 0,
+                        message_request: false,
+                        spam: false,
+                        request_timestamp: None,
+                        blocked_user_warning_dismissed: false,
+                    });
+                    root.send_sidekick_dm(cx);
+                    let reqs = drain(&mut queue);
+                    assert_eq!(reqs.len(), 1);
+                    assert!(matches!(
+                        &reqs[0],
+                        Request::Rest { key: Some(key), route, body: Some(b), .. }
+                            if key == KEY_SIDEKICK_DM_SEND
+                                && route == "/channels/424242/messages"
+                                && b["content"] == "again"
+                    ));
+                    root.stores.private_channels.retain(|dm| dm.id != 424242);
+                    assert!(root.handle_checkpoint_response(KEY_SIDEKICK_DM_SEND, &json!({ "id": "2" }), cx));
+
+                    // A send clicked just before Checkpoint closes still goes out once the channel opens.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_dm_sent = false;
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_text = "late".to_owned();
+                    root.send_sidekick_dm(cx);
+                    assert_eq!(drain(&mut queue).len(), 1);
+                    root.checkpoint_2026 = None;
+                    assert!(root.handle_checkpoint_response(
+                        KEY_SIDEKICK_DM_CHANNEL,
+                        &json!({ "id": "999002" }),
+                        cx
+                    ));
+                    let reqs = drain(&mut queue);
+                    assert!(matches!(
+                        reqs.as_slice(),
+                        [Request::Rest { route, body: Some(b), .. }]
+                            if route == "/channels/999002/messages" && b["content"] == "late"
+                    ));
+                    assert!(root.checkpoint_sidekick_pending.is_none());
                 });
             })
             .unwrap()
@@ -8225,10 +8484,7 @@ mod tests {
                     let key = apng_key("clyde-1");
                     root.checkpoint_apng.insert(
                         key.clone(),
-                        ApngAnim {
-                            frames: Vec::new(),
-                            total_ms: 100,
-                        },
+                        one_frame_anim(),
                     );
                     root.requested.insert(key.clone());
                     assert!(root.close_top_overlay_modal(cx));
@@ -8284,10 +8540,7 @@ mod tests {
                     let key = apng_key("clyde-1");
                     root.checkpoint_apng.insert(
                         key.clone(),
-                        ApngAnim {
-                            frames: Vec::new(),
-                            total_ms: 100,
-                        },
+                        one_frame_anim(),
                     );
                     root.requested.insert(key);
                     root.close_checkpoint_2026(cx);
