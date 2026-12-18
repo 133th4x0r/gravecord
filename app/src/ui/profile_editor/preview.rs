@@ -317,7 +317,7 @@ impl Root {
                     if let Some(open) = this.profile_editor.as_mut() {
                         open.badge_customize_open = !open.badge_customize_open;
                         open.avatar_menu_open = false;
-                        open.banner_color = None;
+                        open.color_picker = None;
                         open.tag_select_open = false;
                     }
                     cx.notify();
@@ -1756,6 +1756,7 @@ impl Root {
                             if let Some(open) = this.profile_editor.as_mut() {
                                 open.mode = Mode::Main;
                                 open.tab = Tab::Board;
+                                open.color_picker = None;
                             }
                             cx.notify();
                         })),
@@ -1867,7 +1868,7 @@ impl Root {
             open.avatar_menu_open = false;
             open.banner_menu_open = false;
             open.picker = None;
-            open.banner_color = None;
+            open.color_picker = None;
             open.tag_select_open = false;
             open.badge_customize_open = false;
             open.game_picker = None;
@@ -2470,6 +2471,312 @@ mod tests {
                 assert_eq!(root.profile_editor_theme(), Some([0x220044, 0x110022]));
             });
             vcx.run_until_parked();
+        });
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn profile_theme_swatches_open_picker_and_save_on_main_and_server_profiles() {
+        use super::super::colour::{SUGGESTED, Target};
+        with_editor_window(|root, mut vcx| {
+            root.update(&mut vcx, |root, cx| {
+                let ready = serde_json::json!({
+                    "user": {
+                        "id": "42",
+                        "username": "alice",
+                        "global_name": "Alice",
+                        "premium_type": 2
+                    },
+                    "guilds": [
+                        {
+                            "id": "100",
+                            "name": "Alpha",
+                            "features": [],
+                            "joined_at": "2024-03-10T12:00:00.000000+00:00",
+                            "roles": [{ "id": "100", "name": "@everyone", "color": 0, "position": 0 }],
+                            "members": [
+                                {
+                                    "user": { "id": "42", "username": "alice" },
+                                    "roles": [],
+                                    "joined_at": "2024-03-10T12:00:00.000000+00:00"
+                                }
+                            ]
+                        }
+                    ],
+                    "user_settings_proto": ""
+                });
+                root.stores.dispatch("READY", &ready);
+                let main_profile = serde_json::json!({
+                    "user_profile": {
+                        "theme_colors": [0x220044, 0x110022]
+                    }
+                });
+                root.fetched
+                    .insert("profile:42".to_owned(), main_profile.clone());
+                root.profile_editor_apply_profile(&main_profile, true, cx);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+
+            let anchor = |root: &gpui::Entity<crate::ui::Root>,
+                          vcx: &gpui::VisualTestContext,
+                          key: &str| {
+                root.read_with(vcx, |root, _| {
+                    root.tip_anchors
+                        .borrow()
+                        .get(key)
+                        .copied()
+                        .unwrap_or_else(|| panic!("missing anchor {key}"))
+                })
+            };
+
+            // 1. Main profile: click primary swatch -> opens Theme(0) picker 8px to its right.
+            let primary_box = anchor(&root, &vcx, "profile-editor-theme-primary");
+            let secondary_box = anchor(&root, &vcx, "profile-editor-theme-secondary");
+            vcx.simulate_click(primary_box.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(
+                    open.color_picker.as_ref().map(|s| s.target),
+                    Some(Target::Theme(0)),
+                    "clicking primary theme box must open the primary colour picker"
+                );
+            });
+            let popout_box = anchor(&root, &vcx, "profile-editor-colour-popout");
+            assert_eq!(
+                popout_box.left() - gpui::px(1.),
+                primary_box.right() + gpui::px(8.),
+                "theme colour popout must open 8px right of the clicked 32px swatch"
+            );
+
+            // Pick a suggested colour for Primary and verify pending change + live preview.
+            let swatch2 = anchor(&root, &vcx, "colour-suggested-2");
+            vcx.simulate_click(swatch2.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(
+                    open.pending.theme_colors,
+                    Some(Some([SUGGESTED[2], 0x110022]))
+                );
+                assert_eq!(root.profile_editor_theme(), Some([SUGGESTED[2], 0x110022]));
+                assert!(open.has_changes());
+            });
+
+            // 2. Click accent swatch while primary popout is open -> switches to Theme(1) in one click.
+            vcx.simulate_click(secondary_box.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(
+                    open.color_picker.as_ref().map(|s| s.target),
+                    Some(Target::Theme(1)),
+                    "clicking accent theme box must switch to the accent colour picker"
+                );
+            });
+            let swatch4 = anchor(&root, &vcx, "colour-suggested-4");
+            vcx.simulate_click(swatch4.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(
+                    open.pending.theme_colors,
+                    Some(Some([SUGGESTED[2], SUGGESTED[4]]))
+                );
+                let writes = open.pending.writes(&open.saved.equipped);
+                assert_eq!(writes.len(), 1);
+                assert_eq!(writes[0].method, reqwest::Method::PATCH);
+                assert_eq!(writes[0].route, "/users/@me/profile");
+                assert_eq!(
+                    writes[0].body,
+                    serde_json::json!({"theme_colors": [SUGGESTED[2], SUGGESTED[4]]})
+                );
+            });
+
+            // Clicking the active swatch toggles the popout closed.
+            vcx.simulate_click(secondary_box.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                assert!(
+                    root.profile_editor.as_ref().unwrap().color_picker.is_none(),
+                    "clicking active theme swatch again must toggle the popout closed"
+                );
+            });
+
+            // 3. Server profile: switch to Guild 100 (inheriting main's saved [0x220044, 0x110022]).
+            root.update(&mut vcx, |root, cx| {
+                root.profile_editor_select_guild(Some(100), cx);
+                let guild_profile = serde_json::json!({
+                    "user_profile": { "theme_colors": [0x220044, 0x110022] },
+                    "guild_member_profile": null
+                });
+                root.profile_editor_apply_profile(&guild_profile, true, cx);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+
+            let srv_primary = anchor(&root, &vcx, "profile-editor-theme-primary");
+            let srv_secondary = anchor(&root, &vcx, "profile-editor-theme-secondary");
+            vcx.simulate_click(srv_primary.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(open.guild, Some(100));
+                assert_eq!(
+                    open.color_picker.as_ref().map(|s| s.target),
+                    Some(Target::Theme(0))
+                );
+            });
+            let swatch3 = anchor(&root, &vcx, "colour-suggested-3");
+            vcx.simulate_click(swatch3.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            vcx.simulate_click(srv_secondary.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            let swatch0 = anchor(&root, &vcx, "colour-suggested-0");
+            vcx.simulate_click(swatch0.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(
+                    open.pending.theme_colors,
+                    Some(Some([SUGGESTED[3], SUGGESTED[0]]))
+                );
+                assert!(open.has_own_theme_colors());
+                let writes = open.pending.writes(&open.saved.equipped);
+                assert_eq!(writes.len(), 1);
+                assert_eq!(writes[0].method, reqwest::Method::PATCH);
+                assert_eq!(writes[0].route, "/guilds/100/profile/@me");
+                assert_eq!(
+                    writes[0].body,
+                    serde_json::json!({"theme_colors": [SUGGESTED[3], SUGGESTED[0]]})
+                );
+            });
+
+            // Server Reset Theme clears the unsaved server override and closes the theme picker.
+            root.update(&mut vcx, |root, cx| {
+                root.profile_editor_drop_theme(cx);
+            });
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(open.pending.theme_colors, None);
+                assert!(open.color_picker.is_none());
+                assert_eq!(root.profile_editor_theme(), Some([0x220044, 0x110022]));
+            });
+        });
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn profile_theme_swatches_no_nitro_server_locked_and_preview_nitro_edits_trying() {
+        use super::super::colour::{SUGGESTED, Target};
+        with_editor_window(|root, mut vcx| {
+            root.update(&mut vcx, |root, cx| {
+                let ready = serde_json::json!({
+                    "user": {
+                        "id": "42",
+                        "username": "freeuser",
+                        "global_name": "FreeUser",
+                        "premium_type": 0
+                    },
+                    "guilds": [
+                        {
+                            "id": "100",
+                            "name": "Alpha",
+                            "features": [],
+                            "joined_at": "2024-03-10T12:00:00.000000+00:00",
+                            "roles": [{ "id": "100", "name": "@everyone", "color": 0, "position": 0 }],
+                            "members": [
+                                {
+                                    "user": { "id": "42", "username": "freeuser" },
+                                    "roles": [],
+                                    "joined_at": "2024-03-10T12:00:00.000000+00:00"
+                                }
+                            ]
+                        }
+                    ],
+                    "user_settings_proto": ""
+                });
+                root.stores.dispatch("READY", &ready);
+                // Enter Preview Nitro try-it-out mode from the main profile.
+                if let Some(open) = root.profile_editor.as_mut() {
+                    open.mode = super::super::Mode::Nitro;
+                    open.tab = super::super::Tab::Activity;
+                    open.trying.set_preset(0);
+                }
+                cx.notify();
+            });
+            vcx.run_until_parked();
+
+            let anchor = |root: &gpui::Entity<crate::ui::Root>,
+                          vcx: &gpui::VisualTestContext,
+                          key: &str| {
+                root.read_with(vcx, |root, _| {
+                    root.tip_anchors
+                        .borrow()
+                        .get(key)
+                        .copied()
+                        .unwrap_or_else(|| panic!("missing anchor {key}"))
+                })
+            };
+
+            // 1. In Preview Nitro (Mode::Nitro), clicking primary and accent boxes opens the picker and
+            // updates `trying` without creating any saveable pending changes.
+            let try_primary = anchor(&root, &vcx, "profile-editor-theme-primary");
+            let try_secondary = anchor(&root, &vcx, "profile-editor-theme-secondary");
+            vcx.simulate_click(try_primary.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(
+                    open.color_picker.as_ref().map(|s| s.target),
+                    Some(Target::Theme(0))
+                );
+            });
+            let swatch2 = anchor(&root, &vcx, "colour-suggested-2");
+            vcx.simulate_click(swatch2.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            vcx.simulate_click(try_secondary.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            let swatch4 = anchor(&root, &vcx, "colour-suggested-4");
+            vcx.simulate_click(swatch4.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                let open = root.profile_editor.as_ref().unwrap();
+                assert_eq!(open.trying.theme_colors(), [SUGGESTED[2], SUGGESTED[4]]);
+                assert_eq!(root.profile_editor_theme(), Some([SUGGESTED[2], SUGGESTED[4]]));
+                assert_eq!(open.pending.theme_colors, None);
+                assert!(!open.has_changes());
+            });
+
+            // 2. On a Server Profile without Nitro, Theme & Banner is locked (module 927071 lC disabled):
+            // clicking the swatches does not open the picker or set pending changes.
+            root.update(&mut vcx, |root, cx| {
+                if let Some(open) = root.profile_editor.as_mut() {
+                    open.mode = super::super::Mode::Main;
+                    open.tab = super::super::Tab::Board;
+                    open.color_picker = None;
+                }
+                root.profile_editor_select_guild(Some(100), cx);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+
+            let locked_primary = anchor(&root, &vcx, "profile-editor-theme-primary");
+            let locked_secondary = anchor(&root, &vcx, "profile-editor-theme-secondary");
+            vcx.simulate_click(locked_primary.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            vcx.simulate_click(locked_secondary.center(), gpui::Modifiers::default());
+            vcx.run_until_parked();
+            root.update(&mut vcx, |root, cx| {
+                // Direct call is also guarded on Mode::Main without Nitro.
+                root.profile_editor_open_theme_color(0, cx);
+                let open = root.profile_editor.as_ref().unwrap();
+                assert!(open.color_picker.is_none());
+                assert_eq!(open.pending.theme_colors, None);
+                assert!(!open.has_changes());
+            });
         });
     }
 }

@@ -300,7 +300,7 @@ pub(super) struct Open {
     mode: Mode,
     tab: Tab,
     picker: Option<picker::State>,
-    banner_color: Option<colour::State>,
+    color_picker: Option<colour::State>,
     styles: Option<styles::State>,
     /// The Nitro preview's choices (never saved): name style, theme colours, banner preset.
     trying: styles::Trying,
@@ -804,7 +804,7 @@ impl Root {
             mode: Mode::Main,
             tab: Tab::Board,
             picker: None,
-            banner_color: None,
+            color_picker: None,
             styles: None,
             trying: styles::Trying::default(),
             name,
@@ -901,8 +901,8 @@ impl Root {
             open.widget_modal = None;
         } else if open.picker.is_some() {
             open.picker = None;
-        } else if open.banner_color.is_some() {
-            open.banner_color = None;
+        } else if open.color_picker.is_some() {
+            open.color_picker = None;
         } else if open.styles.is_some() {
             open.styles = None;
         } else if open.badge_customize_open {
@@ -1758,7 +1758,7 @@ impl Root {
         let root = root
             .children(expand)
             .child(close)
-            .children(self.profile_editor_banner_popout(cx))
+            .children(self.profile_editor_colour_popout_layer(cx))
             .children(self.profile_editor_banner_actions(window, cx))
             .children(self.profile_editor_badge_popout(cx))
             .children(self.profile_editor_server_list(cx))
@@ -1829,21 +1829,41 @@ impl Root {
         });
     }
 
-    /// The banner colour popout over the editor, and the click-away layer that closes it.
-    fn profile_editor_banner_popout(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let geometry = self.profile_editor.as_ref()?.geometry;
-        self.profile_editor.as_ref()?.banner_color.as_ref()?;
-        // The layer fills the editor, so the popout is placed in the editor's own coordinates: 10px right of the
-        // Banner Color tile, level with its top (`animatorRight_98D4cN` in the banner-color capture).
-        let tile = self
-            .tip_anchors
-            .borrow()
-            .get("profile-editor-tile-banner")
-            .copied();
-        let (x, y) = match tile {
-            // The probe fills the tile inside its 1px border.
-            Some(tile) => banner_popout_origin(
-                (f32::from(tile.right()) + 1., f32::from(tile.top()) - 1.),
+    /// The banner or profile theme colour popout over the editor (`nE.Y` + `nS.VN`, modules 265872 & 508274).
+    fn profile_editor_colour_popout_layer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.profile_editor.as_ref()?;
+        let geometry = open.geometry;
+        let target = open.color_picker.as_ref()?.target;
+        let (anchor_key, hit_key, spacing, border_inset) = match target {
+            colour::Target::Banner => (
+                "profile-editor-tile-banner",
+                "profile-editor-tile-banner",
+                10.,
+                1.,
+            ),
+            colour::Target::Theme(0) => (
+                "profile-editor-theme-primary",
+                "profile-editor-theme-primary-hit",
+                8.,
+                0.,
+            ),
+            colour::Target::Theme(1) => (
+                "profile-editor-theme-secondary",
+                "profile-editor-theme-secondary-hit",
+                8.,
+                0.,
+            ),
+            _ => return None,
+        };
+        let anchor = self.tip_anchors.borrow().get(anchor_key).copied();
+        let (x, y) = match anchor {
+            Some(at) => colour_popout_origin(
+                (
+                    f32::from(at.left()) - border_inset,
+                    f32::from(at.right()) + border_inset,
+                    f32::from(at.top()) - border_inset,
+                ),
+                spacing,
                 (geometry.left, geometry.top),
                 (geometry.width, geometry.height),
             ),
@@ -1861,18 +1881,19 @@ impl Root {
         let popout = self.profile_editor_colour_popout_div(x, y, cx)?;
         Some(
             gpui::deferred(popout.on_mouse_down_out(cx.listener(
-                |this, event: &gpui::MouseDownEvent, _, cx| {
-                    // Own trigger toggles on click; outside clicks close and pass through (265872 clickTrap: false).
+                move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    // Own trigger toggles on click; outside clicks (including the other theme swatch) close and
+                    // pass through (265872 clickTrap: false).
                     if this
                         .tip_anchors
                         .borrow()
-                        .get("profile-editor-tile-banner")
+                        .get(hit_key)
                         .is_some_and(|at| at.contains(&event.position))
                     {
                         return;
                     }
                     if let Some(open) = this.profile_editor.as_mut() {
-                        open.banner_color = None;
+                        open.color_picker = None;
                     }
                     cx.notify();
                 },
@@ -2732,6 +2753,14 @@ impl Root {
                 }
             }
             ["banner-color"] => self.profile_editor_script_banner(cx),
+            ["theme-color", which] => {
+                let slot = match *which {
+                    "primary" | "0" => 0,
+                    "accent" | "secondary" | "1" => 1,
+                    _ => return format!("profile-editor: bad theme-color slot {which}"),
+                };
+                self.profile_editor_open_theme_color(slot, cx);
+            }
             ["banner-menu"] => self.profile_editor_open_banner_actions(cx),
             ["avatar-menu"] => {
                 let premium = self.profile_editor_premium();
@@ -2957,18 +2986,40 @@ pub(super) fn profile_save_error_message(is_guild: bool, guild_tag_error: Option
     dc_intl::t("84MExs").to_owned()
 }
 
-/// The banner colour popout's origin in the editor's coordinates, from the tile's window-space top-right corner and the
-/// editor's window-space origin and size: 10px right of the tile and level with it, kept inside the editor.
-fn banner_popout_origin(
-    (tile_right, tile_top): (f32, f32),
+/// The colour popout's origin in the editor's coordinates (`265872`: `position: "right"`, `align: "top"`,
+/// `autoInvert: true`, `nudgeAlignIntoViewport: true`), clamped inside the editor.
+fn colour_popout_origin(
+    (anchor_left, anchor_right, anchor_top): (f32, f32, f32),
+    spacing: f32,
     (editor_left, editor_top): (f32, f32),
     (editor_width, editor_height): (f32, f32),
 ) -> (f32, f32) {
     // `customColorPicker_BorJ2C` at 254x314 in the banner-color capture.
     let (width, height) = (254., 314.);
-    let x = (tile_right + 10. - editor_left).min(editor_width - width).max(0.);
-    let y = (tile_top - editor_top).min(editor_height - height).max(0.);
+    let right_x = anchor_right + spacing - editor_left;
+    let x = if right_x + width <= editor_width {
+        right_x
+    } else {
+        (anchor_left - spacing - width - editor_left)
+            .min(editor_width - width)
+            .max(0.)
+    };
+    let y = (anchor_top - editor_top).min(editor_height - height).max(0.);
     (x, y)
+}
+
+#[cfg(test)]
+fn banner_popout_origin(
+    (tile_right, tile_top): (f32, f32),
+    editor_origin: (f32, f32),
+    editor_size: (f32, f32),
+) -> (f32, f32) {
+    colour_popout_origin(
+        (tile_right - 208., tile_right, tile_top),
+        10.,
+        editor_origin,
+        editor_size,
+    )
 }
 
 #[cfg(test)]

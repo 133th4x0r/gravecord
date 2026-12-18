@@ -134,6 +134,21 @@ pub(super) fn decoration_tile_shows_user_avatar(
     has_decoration && !is_fallback && hovered
 }
 
+/// Module 927071 `iv` + module 317097 `bJ` + module 498596 `Tr.NonText` (3.0): true when a theme swatch has low
+/// contrast against its white 2px border (`isLowContrast_Z2TFt5`).
+pub(super) fn swatch_low_contrast(rgb: u32) -> bool {
+    let channel = |shift: u32| {
+        let c = ((rgb >> shift) & 0xff) as f32 / 255.;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+    (1.0 + 0.05) / (lum + 0.05) < 3.0
+}
+
 impl Root {
     /// Module 927071 `iC` + 684732 `ih.l`: server profile Reset Theme button when this server has
     /// its own saved or pending theme colours.
@@ -156,6 +171,13 @@ impl Root {
         }
         if let Some(open) = self.profile_editor.as_mut() {
             open.pending.theme_colors = open.saved.theme_colors.map(|_| None);
+            if open
+                .color_picker
+                .as_ref()
+                .is_some_and(|state| matches!(state.target, super::colour::Target::Theme(_)))
+            {
+                open.color_picker = None;
+            }
         }
         cx.notify();
     }
@@ -207,6 +229,7 @@ impl Root {
             ("clips_trash", dc_intl::t("N86XcP"), dc_intl::t(remove))
         };
         let control = crate::ui::keyboard::ring_when_focused(div().id(button))
+            .block_mouse_except_scroll()
             .focusable()
             .tab_index(0)
             .aria_label(label)
@@ -404,6 +427,9 @@ impl Root {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(open) = this.profile_editor.as_mut() {
                             open.panel_collapsed = !open.panel_collapsed;
+                            if open.panel_collapsed {
+                                open.color_picker = None;
+                            }
                         }
                         cx.notify();
                     }))
@@ -426,7 +452,7 @@ impl Root {
         let frame = equipped.profile_frame;
         let premium = self.profile_editor_premium();
         let guild_mode = open.guild.is_some();
-        let theme_pending = open.preview_theme_colors();
+        let theme_colors = self.profile_editor_theme_tile_colors(open, user);
         let banner_image = open
             .banner_image
             .clone()
@@ -669,38 +695,14 @@ impl Root {
             )
             .children(unstyled.then(|| div().flex_none().mr(px(8.)).child(plus_badge())))
             .on_click(cx.listener(|this, _, _, cx| this.profile_editor_open_styles(cx)));
-        // `iC` / `iy` of module 927071: the theme's two colours as a top-to-bottom gradient with a swatch at each end
-        // (`gradient_Z2TFt5`, `swatchOuter_Z2TFt5` 32px, `swatchInner_Z2TFt5` 16px with a 2px white border and 2px
-        // padding).
-        let theme_colors = theme_pending.unwrap_or([banner, banner]);
-        let swatch = |value: u32| {
-            div()
-                .size(px(32.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .size(px(24.))
-                        .rounded(px(8.))
-                        .border_2()
-                        .border_color(color("--white"))
-                        .bg(rgba((value << 8) | 0xff)),
-                )
-        };
-        let theme_tile = tile("profile-editor-tile-theme", 100., 100.)
+        // `iC` / `iy` / `iI` / `iv` / `ib` / `ij` of module 927071: the theme's two colours as a top-to-bottom
+        // gradient with two clickable swatches (`gradient_Z2TFt5`, `swatchButton_Z2TFt5`, `swatchOuter_Z2TFt5` 32px,
+        // `swatchInner_Z2TFt5` 24px with a 2px white border and low-contrast ring on light colours). Each swatch's
+        // `:before` spans the full tile width and half its height (`50px`) so the top half opens Primary and the
+        // bottom half opens Accent.
+        let theme_tile = self
+            .profile_editor_theme_tile("profile-editor-tile-theme", 100., theme_colors, locked, cx)
             .group("profile-editor-tile-theme-group")
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(rgba((theme_colors[0] << 8) | 0xff), 0.),
-                linear_color_stop(rgba((theme_colors[1] << 8) | 0xff), 1.),
-            ))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_between()
-            .child(swatch(theme_colors[0]))
-            .child(swatch(theme_colors[1]))
             .children(self.profile_tile_button(EditableTile::Theme, cx))
             .when(
                 super::super::plugin_hooks::fake_profile_themes::enabled_nitro_first().is_some(),
@@ -708,6 +710,10 @@ impl Root {
                     this.child(
                         div()
                             .id("fake-profile-themes-copy-tile")
+                            .block_mouse_except_scroll()
+                            .absolute()
+                            .top(px(41.))
+                            .left(px(20.))
                             .px(px(6.))
                             .py(px(2.))
                             .rounded(px(4.))
@@ -715,6 +721,7 @@ impl Root {
                             .text_size(px(10.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--white"))
+                            .cursor_pointer()
                             .child("Copy 3y3")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -917,6 +924,7 @@ impl Root {
                         if let Some(open) = this.profile_editor.as_mut() {
                             open.mode = Mode::Nitro;
                             open.tab = super::Tab::Activity;
+                            open.color_picker = None;
                             open.trying.start();
                         }
                         cx.notify();
@@ -953,6 +961,7 @@ impl Root {
                         if let Some(open) = this.profile_editor.as_mut() {
                             open.mode = Mode::Main;
                             open.tab = super::Tab::Board;
+                            open.color_picker = None;
                         }
                         cx.notify();
                     })),
@@ -982,36 +991,8 @@ impl Root {
                     )),
             )
             .on_click(cx.listener(|this, _, _, cx| this.profile_editor_open_styles(cx)));
-        let swatch = |value: u32, top: bool| {
-            div()
-                .absolute()
-                .left(px(88.))
-                .top(px(if top { 0. } else { 68. }))
-                .size(px(32.))
-                .rounded(px(8.))
-                .border_2()
-                .border_color(rgba(0xffffffff))
-                .child(
-                    div()
-                        .size_full()
-                        .rounded(px(6.))
-                        .bg(rgba((value << 8) | 0xff)),
-                )
-        };
-        let theme_tile = div()
-            .id("profile-editor-try-theme")
-            .relative()
-            .w(px(208.))
-            .h(px(100.))
-            .rounded(px(8.))
-            .overflow_hidden()
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(rgba((theme[0] << 8) | 0xff), 0.),
-                linear_color_stop(rgba((theme[1] << 8) | 0xff), 1.),
-            ))
-            .child(swatch(theme[0], true))
-            .child(swatch(theme[1], false));
+        let theme_tile =
+            self.profile_editor_theme_tile("profile-editor-try-theme", 208., theme, false, cx);
         let banner_tile = tile("profile-editor-try-banner", 208., 100.)
             .children(self.profile_editor_preset_banner().map(|image| {
                 img(image)
@@ -1138,14 +1119,129 @@ impl Root {
         cx.notify();
     }
 
+    /// Module 927071 `iy` / `iI` / `iv` / `ib` / `ij` + module 871524 (`Z2TFt5`) + module 930349 `nk.Y`:
+    /// renders the profile theme gradient tile with clickable primary (top half) and accent (bottom half) swatches.
+    fn profile_editor_theme_tile(
+        &self,
+        id: &'static str,
+        width: f32,
+        colors: [u32; 2],
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let swatch = |slot: usize, value: u32| {
+            let (hit_id, swatch_id, group_name, label_key) = if slot == 0 {
+                (
+                    "profile-editor-theme-primary-hit",
+                    "profile-editor-theme-primary",
+                    "profile-editor-theme-primary-group",
+                    "1PvTpO",
+                )
+            } else {
+                (
+                    "profile-editor-theme-secondary-hit",
+                    "profile-editor-theme-secondary",
+                    "profile-editor-theme-secondary-group",
+                    "stG76C",
+                )
+            };
+            let low_contrast = swatch_low_contrast(value);
+            let inner = div()
+                .size(px(24.))
+                .rounded(px(8.))
+                .border_2()
+                .border_color(color("--white"))
+                .bg(rgba((value << 8) | 0xff))
+                .when(low_contrast, |d| {
+                    let ring = color("--neutral-33").into();
+                    d.shadow(vec![
+                        gpui::BoxShadow {
+                            color: ring,
+                            offset: gpui::point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(1.),
+                            inset: true,
+                        },
+                        gpui::BoxShadow {
+                            color: ring,
+                            offset: gpui::point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(1.),
+                            inset: false,
+                        },
+                        crate::ui::shadow_high(),
+                    ])
+                })
+                .when(!disabled, |d| {
+                    d.group_hover(group_name, |s| s.size(px(28.)))
+                });
+            let outer = div()
+                .id(swatch_id)
+                .relative()
+                .size(px(32.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(self.anchor_probe(swatch_id))
+                .child(inner);
+            let mut hit = crate::ui::keyboard::ring_when_focused(div().id(hit_id))
+                .group(group_name)
+                .relative()
+                .flex_1()
+                .w_full()
+                .flex()
+                .justify_center()
+                .aria_label(dc_intl::t(label_key))
+                .child(self.anchor_probe(hit_id))
+                .child(outer);
+            hit = if slot == 0 {
+                hit.items_start()
+            } else {
+                hit.items_end()
+            };
+            if !disabled {
+                hit = hit
+                    .focusable()
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.profile_editor_open_theme_color(slot, cx);
+                    }));
+            }
+            hit
+        };
+        div()
+            .id(id)
+            .relative()
+            .w(px(width))
+            .h(px(100.))
+            .flex_none()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(color("--border-muted"))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(rgba((colors[0] << 8) | 0xff), 0.),
+                linear_color_stop(rgba((colors[1] << 8) | 0xff), 1.),
+            ))
+            .when(disabled, |d| d.opacity(0.5))
+            .flex()
+            .flex_col()
+            .child(swatch(0, colors[0]))
+            .child(swatch(1, colors[1]))
+    }
+
     pub(super) fn profile_editor_open_banner_color(&mut self, cx: &mut Context<Self>) {
-        if self
-            .profile_editor
-            .as_ref()
-            .is_some_and(|open| open.banner_color.is_some())
-        {
+        if self.profile_editor.as_ref().is_some_and(|open| {
+            open.color_picker
+                .as_ref()
+                .is_some_and(|state| state.target == super::colour::Target::Banner)
+        }) {
             if let Some(open) = self.profile_editor.as_mut() {
-                open.banner_color = None;
+                open.color_picker = None;
             }
             cx.notify();
             return;
@@ -1157,13 +1253,75 @@ impl Root {
             .map(|(open, user)| self.profile_editor_banner_color(open, user))
             .unwrap_or(0x5c64f4);
         if let Some(open) = self.profile_editor.as_mut() {
-            open.banner_color = Some(super::colour::State::new(
+            open.banner_menu_open = false;
+            open.avatar_menu_open = false;
+            open.badge_customize_open = false;
+            open.tag_select_open = false;
+            open.select_open = false;
+            open.color_picker = Some(super::colour::State::new(
                 super::colour::Target::Banner,
                 initial,
                 cx,
             ));
         }
         cx.notify();
+    }
+
+    /// Module 927071 `iC` / `iQ` / `ij`: opens or toggles the colour picker popout for the primary (`slot == 0`) or
+    /// accent (`slot == 1`) profile theme swatch. Locked on `Mode::Main` without Nitro; works in `Mode::Nitro`
+    /// try-it-out preview and for Nitro accounts on both main and server profiles.
+    pub(super) fn profile_editor_open_theme_color(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if slot >= 2 {
+            return;
+        }
+        let premium = self.profile_editor_premium();
+        let Some(open) = self.profile_editor.as_ref() else {
+            return;
+        };
+        if open.saving.is_some() || (open.mode == Mode::Main && !premium) {
+            return;
+        }
+        let target = super::colour::Target::Theme(slot);
+        if open
+            .color_picker
+            .as_ref()
+            .is_some_and(|state| state.target == target)
+        {
+            if let Some(open) = self.profile_editor.as_mut() {
+                open.color_picker = None;
+            }
+            cx.notify();
+            return;
+        }
+        let initial = self
+            .stores
+            .current_user
+            .as_ref()
+            .map(|user| self.profile_editor_theme_tile_colors(open, user)[slot])
+            .unwrap_or(0x5c64f4);
+        if let Some(open) = self.profile_editor.as_mut() {
+            open.banner_menu_open = false;
+            open.avatar_menu_open = false;
+            open.badge_customize_open = false;
+            open.tag_select_open = false;
+            open.select_open = false;
+            open.color_picker = Some(super::colour::State::new(target, initial, cx));
+        }
+        cx.notify();
+    }
+
+    /// Module 101928 `A` + module 927071 `iC` / `iJ`: the `[primary, secondary]` pair shown in the theme tile and
+    /// used as the starting value when picking a swatch.
+    pub(super) fn profile_editor_theme_tile_colors(&self, open: &Open, user: &User) -> [u32; 2] {
+        if open.mode == Mode::Nitro {
+            return open.trying.theme_colors();
+        }
+        open.preview_theme_colors()
+            .or_else(|| self.avatar_palette_pair(user))
+            .unwrap_or_else(|| {
+                let banner = self.profile_editor_banner_color(open, user);
+                [banner, banner]
+            })
     }
 
     pub(super) fn profile_editor_open_styles(&mut self, cx: &mut Context<Self>) {
@@ -1190,6 +1348,7 @@ impl Root {
     fn profile_editor_surprise(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.profile_editor.as_mut() {
             open.trying.surprise();
+            open.color_picker = None;
         }
         cx.notify();
     }
@@ -1211,7 +1370,10 @@ pub(super) fn banner_color_with_fallback(open: &Open, fallback: Option<u32>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{TileState, customization_tile_a11y_label, decoration_tile_shows_user_avatar};
+    use super::{
+        TileState, customization_tile_a11y_label, decoration_tile_shows_user_avatar,
+        swatch_low_contrast,
+    };
 
     #[test]
     fn profile_customization_tile_930349_copy_and_state() {
@@ -1251,5 +1413,17 @@ mod tests {
         assert!(!dc_intl::t("AXiE0i").is_empty());
         assert!(!dc_intl::t("LPJmL/").is_empty());
         assert!(!dc_intl::t("L+GmoR").is_empty());
+    }
+
+    #[test]
+    fn theme_swatch_low_contrast_and_labels_match_927071() {
+        for k in ["1PvTpO", "stG76C", "WTqQ5e", "XFIqyk"] {
+            assert!(dc_intl::has_key(k), "missing theme swatch key {k}");
+        }
+        // `#422586` vs white (~12.1:1) is not low contrast; `#e4e2d3` vs white (~1.3:1) is.
+        assert!(!swatch_low_contrast(0x422586));
+        assert!(swatch_low_contrast(0xe4e2d3));
+        assert!(swatch_low_contrast(0xffffff));
+        assert!(!swatch_low_contrast(0x000000));
     }
 }

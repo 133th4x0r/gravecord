@@ -150,7 +150,7 @@ impl Root {
         open.banner_menu_open = false;
         open.avatar_menu_open = false;
         open.picker = None;
-        open.banner_color = None;
+        open.color_picker = None;
         open.styles = None;
         open.tag_select_open = false;
         open.badge_customize_open = false;
