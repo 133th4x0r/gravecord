@@ -193,13 +193,7 @@ pub fn extract_font_urls(css: &str) -> Vec<String> {
 }
 
 pub fn decode_font_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.starts_with(b"wOF2") {
-        wuff::decompress_woff2(bytes).ok()
-    } else if bytes.len() >= 12 {
-        Some(bytes.to_vec())
-    } else {
-        None
-    }
+    crate::themes::decode_font_bytes(bytes)
 }
 
 pub fn save_cached_metadata(entries: &[GoogleFontEntry]) {

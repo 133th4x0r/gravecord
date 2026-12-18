@@ -839,7 +839,7 @@ impl Root {
             .child(
                 div()
                     .size(px(AVATAR))
-                    .rounded(px(12.))
+                    .rounded(px(super::theme_radii().rail_icon_or(12.)))
                     .bg(color("--background-mod-subtle"))
                     .p(px(3.))
                     .child(self.mini(id, 16., 0, 10.)),
@@ -850,8 +850,11 @@ impl Root {
     /// A mini server icon of a folder preview: `corner` is its quarter of the 2x2 grid (the rounded one is the
     /// outer corner: 13px at 19px, 10px at 16px; the others 4px).
     fn mini(&self, id: Id, size: f32, corner: usize, outer: f32) -> AnyElement {
+        let theme_radii = super::theme_radii();
+        let inner = theme_radii.rail_icon.or(theme_radii.xs).unwrap_or(4.);
+        let outer = theme_radii.rail_icon_or(outer);
         let radii = |tile: gpui::Div| {
-            let tile = tile.rounded(px(4.));
+            let tile = tile.rounded(px(inner));
             match corner {
                 0 => tile.rounded_tl(px(outer)),
                 1 => tile.rounded_tr(px(outer)),
@@ -866,7 +869,7 @@ impl Root {
                     .child(
                         img(image.clone())
                             .size(px(size))
-                            .rounded(px(4.))
+                            .rounded(px(inner))
                             .map_corner(corner, outer),
                     )
                     .into_any_element(),
@@ -1133,11 +1136,13 @@ impl Root {
         let hovered_over = self.rail_folders.over == Some(Over::Center(id));
         // The icon half and the preview half of `folderButtonContent_RTMSuZ` slide over the 48px window, 150ms
         // ease-out: the preview shows while closed, the icon while open.
+        let folder_radius = super::theme_radii().rail_icon_or(12.);
+        let folder_outer_radius = super::theme_radii().rail_icon_or(16.);
         let icon_half = div().flex_none().size(px(FOLDER)).p(px(4.)).child(
             div()
                 .id(SharedString::from(format!("folder-icon-{id}")))
                 .size(px(AVATAR))
-                .rounded(px(12.))
+                .rounded(px(folder_radius))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1158,20 +1163,24 @@ impl Root {
                 .flex_none()
                 .size(px(FOLDER))
                 .p(px(4.))
-                .rounded(px(16.))
+                .rounded(px(folder_outer_radius))
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(tint.map_or(color("--background-mod-subtle"), |tint| {
                     if solid { tint } else { with_alpha(tint, 0.4) }
                 }))
-                .child(img(image).size(px(icon_px)).rounded(px(8.)))
+                .child(
+                    img(image)
+                        .size(px(icon_px))
+                        .rounded(px(super::theme_radii().rail_icon_or(8.))),
+                )
         } else {
             div()
                 .flex_none()
                 .size(px(FOLDER))
                 .p(px(4.))
-                .rounded(px(16.))
+                .rounded(px(folder_outer_radius))
                 // `color-mix(in srgb, var(--custom-folder-color), transparent 60%)`.
                 .bg(tint.map_or(color("--background-mod-subtle"), |tint| {
                     with_alpha(tint, 0.4)
@@ -1192,7 +1201,7 @@ impl Root {
             .id(SharedString::from(format!("folder-{id}")))
             .relative()
             .size(px(FOLDER))
-            .rounded(px(12.))
+            .rounded(px(folder_radius))
             .overflow_hidden()
             .cursor_pointer()
             .child(content)
@@ -1368,7 +1377,7 @@ trait MapCorner {
 
 impl MapCorner for gpui::Img {
     fn map_corner(self, corner: usize, outer: f32) -> Self {
-        let this = self.rounded(px(4.));
+        let this = self.rounded(px(super::theme_radii().rail_icon.or(super::theme_radii().xs).unwrap_or(4.)));
         match corner {
             0 => this.rounded_tl(px(outer)),
             1 => this.rounded_tr(px(outer)),

@@ -579,6 +579,13 @@ pub(crate) fn theme_radii() -> dc_themes::ThemeRadii {
     crate::themes::active_radii(theme())
 }
 
+pub(crate) fn theme_surfaces() -> dc_themes::ThemeSurfaces {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return dc_themes::ThemeSurfaces::default();
+    }
+    crate::themes::active_surfaces(theme())
+}
+
 /// `.chat_z_gUBg.hasSidebar_z_gUBg` under a colour theme: the column's top and right borders with the 12px corner,
 /// laid over its rows. The column has no surface of its own there (each row lays its layer on the window's gradient),
 /// so borders drawn on the column itself would lie on the bare gradient.
@@ -1112,7 +1119,7 @@ fn message_edge(tint: gpui::Rgba, thickness: Option<f32>) -> gpui::Div {
     }
 }
 
-fn has_theme_panel_labels() -> bool {
+pub(super) fn has_theme_panel_labels() -> bool {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
         || settings::client_theme::active().is_some()
     {
@@ -1130,6 +1137,9 @@ fn panel_label_slot(id: &'static str) -> Option<dc_themes::PanelLabelSlot> {
         "panel-frame-members" => dc_themes::PanelLabelSlot::Members,
         "panel-frame-account-frame" => dc_themes::PanelLabelSlot::Panels,
         "panel-frame-input-frame" => dc_themes::PanelLabelSlot::Composer,
+        "panel-frame-friends-header" => dc_themes::PanelLabelSlot::FriendsHeader,
+        "panel-frame-friends-list" => dc_themes::PanelLabelSlot::FriendsList,
+        "panel-frame-friends-activity" => dc_themes::PanelLabelSlot::FriendsActivity,
         _ => return None,
     })
 }
@@ -1179,7 +1189,7 @@ fn theme_panel_label(
 
 /// One panel of a floating-panel theme around `content`: the theme's fill and corner radius, its border drawn over
 /// the edge so the content keeps its size.
-fn theme_panel(
+pub(super) fn theme_panel(
     id: &'static str,
     layout: dc_themes::ThemeLayout,
     content: impl IntoElement,
@@ -9992,13 +10002,22 @@ impl Root {
     }
 
     /// A floating theme can dock the Inbox and window controls next to
-    /// search. Keep the regular bar for calls, special routes and narrow panes.
-    fn chat_title_gap(&self) -> Option<f32> {
+    /// search or into the Friends header. Keep the regular bar for calls, special routes and narrow panes.
+    pub(super) fn chat_title_gap(&self) -> Option<f32> {
         let layout = theme_layout()?;
+        let friends_page = self.guild.is_none()
+            && self.channel.is_none()
+            && !self.nitro_open
+            && !self.discover_active()
+            && !self.quests_active()
+            && !self.shop_active()
+            && !self.message_requests_active()
+            && !self.library_active()
+            && !self.in_favorites();
         if !layout.shell.chat_header_bar
             || (self.desktop_tabs_enabled && self.channel_tabs.tabs.len() > 1)
             || plugin_hooks::collapsible_ui::title_bar_collapsed()
-            || !self.composer_reachable()
+            || (!self.composer_reachable() && !friends_page)
             || self.library_active()
             || self.message_requests_active()
             || self.onboarding_flow_active()
@@ -10185,7 +10204,7 @@ impl Root {
             .child(self.titlebar_actions(false, cx))
     }
 
-    fn titlebar_actions(&self, embedded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn titlebar_actions(&self, embedded: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let update_button = self.update_button(cx);
         div()
             .occlude()
@@ -12191,22 +12210,24 @@ impl Root {
                         cx,
                     )),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .h(self.user_panel_height.unwrap_or(px(58.)) - px(8.)),
-            )
-            // `sidebar_pog62O::after`: 8px of `--background-base-lowest` along the bottom, from the left edge to 1px
-            // short of the right, above the list's border; `.custom-theme-background .sidebar_pog62O:after{display:none}`.
-            .children(settings::client_theme::active().is_none().then(|| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .right(px(1.))
-                    .bottom_0()
-                    .h(px(8.))
-                    .bg(color("--background-base-lowest"))
-            }))
+            .when(theme_layout().is_none(), |list| {
+                list.child(
+                    div()
+                        .flex_none()
+                        .h(self.user_panel_height.unwrap_or(px(58.)) - px(8.)),
+                )
+                // `sidebar_pog62O::after`: 8px of `--background-base-lowest` along the bottom, from the left edge to 1px
+                // short of the right, above the list's border; `.custom-theme-background .sidebar_pog62O:after{display:none}`.
+                .children(settings::client_theme::active().is_none().then(|| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right(px(1.))
+                        .bottom_0()
+                        .h(px(8.))
+                        .bg(color("--background-base-lowest"))
+                }))
+            })
     }
 
     fn sidebar_unread_pill(
@@ -12220,12 +12241,13 @@ impl Root {
         let frame = motion::unread_bar::frame(id, scope, top, current)?;
         let mentions = frame.data.mentions;
         let target = frame.data.target;
+        let bottom_inset = if theme_layout().is_some() { 8. } else { 24. };
         Some(
             div()
                 .absolute()
                 .when(top, |d| d.top(px(8. + frame.offset_y)))
-                // The floating user panel overlaps the last 16px of the list.
-                .when(!top, |d| d.bottom(px(24. - frame.offset_y)))
+                // The floating user panel overlaps the last 16px of the list unless panels are separated.
+                .when(!top, |d| d.bottom(px(bottom_inset - frame.offset_y)))
                 .left_0()
                 .right_0()
                 .flex()
@@ -12236,7 +12258,7 @@ impl Root {
                         .block_mouse_except_scroll()
                         .h(px(24.))
                         .px(px(8.))
-                        .rounded_full()
+                        .rounded(px(theme_radii().round_or(12.)))
                         .bg(color(if mentions {
                             "--background-feedback-notification"
                         } else {
@@ -21778,6 +21800,7 @@ impl Render for Root {
                         } else if self.in_favorites() && self.channel.is_none() {
                             self.favorites_empty_state(cx)
                         } else if self.guild.is_none() && self.channel.is_none() {
+                            chat_page = true;
                             self.regions.place(
                                 regions::Kind::Friends,
                                 regions::style_of(regions::Kind::Friends),

@@ -6,8 +6,8 @@
 
 use dc_themes::{
     FontFaceSpec, GradientSpec, PanelLabel, PanelLabelSlot, ResolvedTheme, ThemeBackground,
-    ThemeDiagnostics, ThemeLayout, ThemeMeta, ThemeRadii, compile_stylesheets, extract_imports,
-    parse_meta,
+    ThemeDiagnostics, ThemeLayout, ThemeMeta, ThemeRadii, ThemeSurfaces, compile_stylesheets,
+    extract_imports, parse_meta,
 };
 use dc_tokens::Theme;
 use gpui::{RenderImage, Rgba, rgba};
@@ -995,6 +995,15 @@ pub fn active_radii(base_theme: Theme) -> ThemeRadii {
     ensure_compiled_locked(&mut rt, base_theme).radii
 }
 
+/// Active component-level surface and text colour overrides (settings sidebar/search/nav, DM list items).
+pub fn active_surfaces(base_theme: Theme) -> ThemeSurfaces {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return ThemeSurfaces::default();
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).surfaces
+}
+
 /// Active border label for a main-window panel slot (`::before`/`::after { content }`), if any.
 pub fn active_panel_label(base_theme: Theme, slot: PanelLabelSlot) -> Option<PanelLabel> {
     if !ACTIVE.load(Ordering::Relaxed) {
@@ -1213,11 +1222,18 @@ pub fn take_unregistered_font_bytes(base_theme: Theme) -> (Vec<Vec<u8>>, Option<
             if !path.is_file() || rt.registered_font_paths.contains(&path) {
                 continue;
             }
-            if let Ok(bytes) = std::fs::read(&path)
-                && !bytes.is_empty()
-            {
-                rt.registered_font_paths.insert(path);
-                out.push(bytes);
+            if let Ok(raw) = std::fs::read(&path) {
+                if let Some(bytes) = decode_font_bytes(&raw) {
+                    if bytes.as_slice() != raw.as_slice() {
+                        let _ = write_atomic(&path, &bytes);
+                    }
+                    rt.registered_font_paths.insert(path);
+                    out.push(bytes);
+                } else {
+                    rt.failed_urls
+                        .insert(face.url.clone(), "Cached font decode failed".to_owned());
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
     }
@@ -1225,6 +1241,29 @@ pub fn take_unregistered_font_bytes(base_theme: Theme) -> (Vec<Vec<u8>>, Option<
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
     (out, next_wait)
+}
+
+/// Decodes WOFF2 (`wOF2`) and WOFF1 (`wOFF`) font containers to raw SFNT (TTF/OTF) bytes and
+/// validates the SFNT/TTC header so unsupported containers or error pages never reach the text system.
+pub(crate) fn decode_font_bytes(data: &[u8]) -> Option<Vec<u8>> {
+    let decoded = if data.starts_with(b"wOF2") {
+        wuff::decompress_woff2(data).ok()?
+    } else if data.starts_with(b"wOFF") {
+        wuff::decompress_woff1(data).ok()?
+    } else {
+        data.to_vec()
+    };
+    is_sfnt_font(&decoded).then_some(decoded)
+}
+
+fn is_sfnt_font(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    matches!(
+        &bytes[..4],
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1" | b"ttcf"
+    )
 }
 
 /// Handles a completed `Request::PluginFetchBytes` response for `theme:css:`, `theme:font:`, or `theme:bg:`.
@@ -1269,14 +1308,7 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
             if data.len() <= MAX_FONT_BYTES
                 && let Some(path) = cached_font_path(url)
             {
-                // Decompress WOFF2 (`wOF2` magic) to TTF/OTF for DirectWrite / GPUI
-                let decoded = if data.starts_with(b"wOF2") {
-                    wuff::decompress_woff2(data).ok()
-                } else {
-                    Some(data.to_vec())
-                };
-                if let Some(font_bytes) = decoded
-                    && !font_bytes.is_empty()
+                if let Some(font_bytes) = decode_font_bytes(data)
                     && write_atomic(&path, &font_bytes).is_ok()
                 {
                     rt.failed_urls.remove(url);
@@ -2246,5 +2278,112 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn minimal_woff1_bytes() -> Vec<u8> {
+        // Minimal valid WOFF1 container with 1 uncompressed 4-byte SFNT table (`head`).
+        let table_data = [0x01u8, 0x02, 0x03, 0x04];
+        let header_len: u32 = 44;
+        let dir_len: u32 = 20;
+        let data_offset = header_len + dir_len;
+        let total_woff_len = data_offset + table_data.len() as u32;
+        let total_sfnt_size: u32 = 12 + 16 + table_data.len() as u32;
+        let mut buf = Vec::with_capacity(total_woff_len as usize);
+        buf.extend_from_slice(b"wOFF");
+        buf.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // flavor (TrueType)
+        buf.extend_from_slice(&total_woff_len.to_be_bytes());
+        buf.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
+        buf.extend_from_slice(&total_sfnt_size.to_be_bytes());
+        buf.extend_from_slice(&1u16.to_be_bytes()); // majorVersion
+        buf.extend_from_slice(&0u16.to_be_bytes()); // minorVersion
+        buf.extend_from_slice(&0u32.to_be_bytes()); // metaOffset
+        buf.extend_from_slice(&0u32.to_be_bytes()); // metaLength
+        buf.extend_from_slice(&0u32.to_be_bytes()); // metaOrigLength
+        buf.extend_from_slice(&0u32.to_be_bytes()); // privOffset
+        buf.extend_from_slice(&0u32.to_be_bytes()); // privLength
+        // TableDirectoryEntry (20 bytes)
+        buf.extend_from_slice(b"head");
+        buf.extend_from_slice(&data_offset.to_be_bytes());
+        buf.extend_from_slice(&(table_data.len() as u32).to_be_bytes()); // compLength
+        buf.extend_from_slice(&(table_data.len() as u32).to_be_bytes()); // origLength
+        buf.extend_from_slice(&0x0102_0304u32.to_be_bytes()); // origChecksum
+        buf.extend_from_slice(&table_data);
+        buf
+    }
+
+    #[test]
+    fn decode_font_bytes_handles_woff1_sfnt_and_rejects_invalid_data() {
+        let woff1 = minimal_woff1_bytes();
+        let sfnt = decode_font_bytes(&woff1).expect("WOFF1 should decompress to SFNT");
+        assert_eq!(&sfnt[..4], &[0x00, 0x01, 0x00, 0x00]);
+        assert_eq!(decode_font_bytes(&sfnt).as_deref(), Some(sfnt.as_slice()));
+        assert!(decode_font_bytes(b"<!doctype html><html>404</html>").is_none());
+        assert!(decode_font_bytes(b"wOFFtruncated").is_none());
+        assert!(decode_font_bytes(b"wOF2truncated").is_none());
+    }
+
+    #[test]
+    fn cached_woff1_is_healed_and_corrupt_cache_is_rejected() {
+        let woff_url = "https://example.org/test-woff1-cached.woff";
+        let bad_url = "https://example.org/test-woff1-corrupt.woff";
+        let css = format!(
+            r#"
+@font-face {{ font-family: 'TestWoff1'; src: url('{woff_url}') format('woff'); }}
+@font-face {{ font-family: 'TestCorrupt'; src: url('{bad_url}') format('woff'); }}
+"#
+        );
+        let _guard = TestQuickCssGuard::install(&css);
+        let woff_path = cached_font_path(woff_url).expect("woff cache path");
+        let bad_path = cached_font_path(bad_url).expect("bad cache path");
+        let _ = write_atomic(&woff_path, &minimal_woff1_bytes());
+        let _ = write_atomic(&bad_path, b"not a font");
+
+        let (fonts, _) = take_unregistered_font_bytes(Theme::Darker);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(&fonts[0][..4], &[0x00, 0x01, 0x00, 0x00]);
+
+        let healed = std::fs::read(&woff_path).expect("healed file");
+        assert_eq!(&healed[..4], &[0x00, 0x01, 0x00, 0x00]);
+        assert!(!bad_path.exists());
+        assert!(!has_font_faces_for(Theme::Darker, "TestCorrupt"));
+
+        let _ = std::fs::remove_file(&woff_path);
+    }
+
+    #[test]
+    fn fetched_woff1_is_decompressed_and_invalid_font_is_marked_failed() {
+        let woff_url = "https://example.org/test-woff1-fetched.woff";
+        let bad_url = "https://example.org/test-woff1-fetched-404.woff";
+        let css = format!(
+            r#"
+@font-face {{ font-family: 'FetchedWoff1'; src: url('{woff_url}') format('woff'); }}
+@font-face {{ font-family: 'FetchedBad'; src: url('{bad_url}') format('woff'); }}
+"#
+        );
+        let _guard = TestQuickCssGuard::install(&css);
+        let woff_path = cached_font_path(woff_url).expect("woff cache path");
+        let bad_path = cached_font_path(bad_url).expect("bad cache path");
+        let _ = std::fs::remove_file(&woff_path);
+        let _ = std::fs::remove_file(&bad_path);
+
+        assert!(handle_fetched_bytes(
+            &format!("theme:font:{woff_url}"),
+            Some(&minimal_woff1_bytes()),
+            None,
+        ));
+        assert!(handle_fetched_bytes(
+            &format!("theme:font:{bad_url}"),
+            Some(b"<!doctype html>404"),
+            None,
+        ));
+
+        let stored = std::fs::read(&woff_path).expect("decoded SFNT should be cached");
+        assert_eq!(&stored[..4], &[0x00, 0x01, 0x00, 0x00]);
+        assert!(!bad_path.exists());
+        assert!(has_font_faces_for(Theme::Darker, "FetchedWoff1"));
+        assert!(!has_font_faces_for(Theme::Darker, "FetchedBad"));
+
+        let _ = std::fs::remove_file(&woff_path);
     }
 }

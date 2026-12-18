@@ -35,6 +35,24 @@ pub(crate) enum Panel {
     Members,
     /// `.channelTextArea_z_gUBg`: the message composer.
     Composer,
+    /// `.container_zrUwGA > .container_ybUK7Z`: the Friends page header (module 415017).
+    FriendsHeader,
+    /// `.peopleColumn_zrUwGA`: the Friends page list column (module 415017).
+    FriendsList,
+    /// `.nowPlayingColumn_zrUwGA`: the Friends page Active Now column (module 415017).
+    FriendsActivity,
+    /// `.sidebar_cR4ic2`: the User Settings sidebar (module 639876).
+    SettingsSidebar,
+    /// `.fixedContent_cR4ic2 .wrapper_UcGqzv`: the User Settings search input (module 639876).
+    SettingsSearch,
+    /// `.item_xyJHva`: User Settings sidebar navigation item (module 686380).
+    SettingsItem,
+    /// `.item_xyJHva.active_xyJHva`: selected User Settings sidebar navigation item (module 686380).
+    SettingsItemActive,
+    /// `.interactive_zln_tS`: DM / Home sidebar list item (module 763097).
+    DmItem,
+    /// `.interactive_zln_tS.interactiveSelected_zln_tS`: selected DM / Home sidebar list item (module 763097).
+    DmItemSelected,
     /// `.scroller_5dqHTG`: the server list inner scroller.
     GuildScroller,
     /// `.svg_hqZPsU > mask`: the server icon rounded mask.
@@ -93,6 +111,13 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" | "membersWrap_86es0b" => Panel::Members,
         "channelTextArea_z_gUBg" => Panel::Composer,
+        "peopleColumn_zrUwGA" => Panel::FriendsList,
+        "nowPlayingColumn_zrUwGA" => Panel::FriendsActivity,
+        "sidebar_cR4ic2" => Panel::SettingsSidebar,
+        "item_xyJHva" => Panel::SettingsItem,
+        "item_xyJHva.active_xyJHva" => Panel::SettingsItemActive,
+        "interactive_zln_tS" => Panel::DmItem,
+        "interactive_zln_tS.interactiveSelected_zln_tS" => Panel::DmItemSelected,
         "scroller_5dqHTG" => Panel::GuildScroller,
         "wrapper_XpIUHy" | "avatar_2i8Bfm" | "replyAvatar_2i8Bfm" => Panel::Avatar,
         "mentioned_SY_P2T:before" | "mentioned_SY_P2T::before" => Panel::MentionEdge,
@@ -119,6 +144,7 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "border-width",
     "border-color",
     "border-radius",
+    "color",
     "background-color",
     "fill",
     "background",
@@ -199,6 +225,9 @@ pub enum PanelLabelSlot {
     Messages,
     Composer,
     Members,
+    FriendsHeader,
+    FriendsList,
+    FriendsActivity,
 }
 
 impl PanelLabelSlot {
@@ -211,6 +240,9 @@ impl PanelLabelSlot {
             Panel::Messages | Panel::ChatContent => Self::Messages,
             Panel::Composer => Self::Composer,
             Panel::Members => Self::Members,
+            Panel::FriendsHeader => Self::FriendsHeader,
+            Panel::FriendsList => Self::FriendsList,
+            Panel::FriendsActivity => Self::FriendsActivity,
             _ => return None,
         })
     }
@@ -241,6 +273,9 @@ pub struct PanelLabels {
     pub messages: Option<PanelLabel>,
     pub composer: Option<PanelLabel>,
     pub members: Option<PanelLabel>,
+    pub friends_header: Option<PanelLabel>,
+    pub friends_list: Option<PanelLabel>,
+    pub friends_activity: Option<PanelLabel>,
 }
 
 impl PanelLabels {
@@ -252,6 +287,9 @@ impl PanelLabels {
             && self.messages.is_none()
             && self.composer.is_none()
             && self.members.is_none()
+            && self.friends_header.is_none()
+            && self.friends_list.is_none()
+            && self.friends_activity.is_none()
     }
 
     pub fn get(&self, slot: PanelLabelSlot) -> Option<&PanelLabel> {
@@ -263,6 +301,9 @@ impl PanelLabels {
             PanelLabelSlot::Messages => self.messages.as_ref(),
             PanelLabelSlot::Composer => self.composer.as_ref(),
             PanelLabelSlot::Members => self.members.as_ref(),
+            PanelLabelSlot::FriendsHeader => self.friends_header.as_ref(),
+            PanelLabelSlot::FriendsList => self.friends_list.as_ref(),
+            PanelLabelSlot::FriendsActivity => self.friends_activity.as_ref(),
         }
     }
 
@@ -275,7 +316,38 @@ impl PanelLabels {
             PanelLabelSlot::Messages => self.messages = Some(label),
             PanelLabelSlot::Composer => self.composer = Some(label),
             PanelLabelSlot::Members => self.members = Some(label),
+            PanelLabelSlot::FriendsHeader => self.friends_header = Some(label),
+            PanelLabelSlot::FriendsList => self.friends_list = Some(label),
+            PanelLabelSlot::FriendsActivity => self.friends_activity = Some(label),
         }
+    }
+}
+
+/// Component-level surface and text colour overrides extracted from class rules
+/// (e.g. `.sidebar_cR4ic2`, `.fixedContent_cR4ic2 .wrapper_UcGqzv`, `.item_xyJHva`, `.interactive_zln_tS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThemeSurfaces {
+    pub settings_sidebar_bg: Option<u32>,
+    pub settings_search_bg: Option<u32>,
+    pub settings_item_color: Option<u32>,
+    pub settings_item_active_color: Option<u32>,
+    pub dm_item_color: Option<u32>,
+    pub dm_item_selected_color: Option<u32>,
+}
+
+pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> ThemeSurfaces {
+    let color = |panel: Panel, prop: &str| {
+        props
+            .get(&(panel, prop.to_owned()))
+            .and_then(|v| parse_color(v))
+    };
+    ThemeSurfaces {
+        settings_sidebar_bg: color(Panel::SettingsSidebar, "background-color"),
+        settings_search_bg: color(Panel::SettingsSearch, "background-color"),
+        settings_item_color: color(Panel::SettingsItem, "color"),
+        settings_item_active_color: color(Panel::SettingsItemActive, "color"),
+        dm_item_color: color(Panel::DmItem, "color"),
+        dm_item_selected_color: color(Panel::DmItemSelected, "color"),
     }
 }
 

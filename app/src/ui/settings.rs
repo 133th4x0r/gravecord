@@ -714,7 +714,7 @@ fn button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .border_1()
         .border_color(color(border))
         .bg(color(background))
@@ -994,7 +994,7 @@ impl Row {
             .min_h(px(48.))
             .mx(px(-12.))
             .p(px(12.))
-            .rounded(px(16.))
+            .rounded(px(super::theme_radii().lg_or(16.)))
             .when(self.clickable, |this| {
                 this.cursor_pointer()
                     .hover(|style| style.bg(color("--interactive-background-hover")))
@@ -1035,12 +1035,12 @@ fn badge(text: &'static str) -> impl IntoElement {
         .flex_none()
         .h(px(16.))
         .px(px(8.))
-        .rounded_full()
+        .rounded(px(super::theme_radii().round_or(8.)))
         .bg(color("--badge-primary-background"))
         .text_size(px(12.))
         .line_height(px(16.))
         .font_weight(FontWeight(600.))
-        .text_color(gpui::white())
+        .text_color(color("--badge-primary-text"))
         .child(text)
 }
 
@@ -1048,7 +1048,7 @@ fn badge(text: &'static str) -> impl IntoElement {
 fn tile(icon_name: &str, background: &str, tint: &str) -> impl IntoElement {
     div()
         .size(px(48.))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .bg(color(background))
         .flex()
         .items_center()
@@ -1146,7 +1146,7 @@ fn info_notice(
         .flex_none()
         .size(px(32.))
         .mt(px(-7.))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .flex()
         .items_center()
         .justify_center()
@@ -1173,7 +1173,7 @@ fn info_notice(
         .flex()
         .gap(px(16.))
         .p(px(12.))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .border_1()
         .border_color(color("--inlinenotice-border-info"))
         .bg(color("--background-feedback-mod-info"))
@@ -1554,6 +1554,25 @@ impl Root {
         let handle = self.stop(&format!("settings-nav-{nav_id}"), cx);
         self.join("settings-nav", super::keyboard::Nav::List, &handle);
         // Only the page's own layer is open: a dialog above it takes the tab order.
+        let surfaces = super::theme_surfaces();
+        let nav_fg = if destructive {
+            color("--text-feedback-critical")
+        } else if active {
+            surfaces
+                .settings_item_active_color
+                .map(gpui::rgba)
+                .unwrap_or_else(|| color("--text-strong"))
+        } else {
+            surfaces
+                .settings_item_color
+                .map(gpui::rgba)
+                .unwrap_or_else(|| color("--text-muted"))
+        };
+        let nav_icon_fg = if destructive {
+            color("--icon-feedback-critical")
+        } else {
+            nav_fg
+        };
         let item = super::keyboard::focusable(
             div().id(SharedString::from(format!("settings-nav-{nav_id}"))),
             &handle,
@@ -1565,20 +1584,14 @@ impl Root {
         .h(px(36.))
         .p(px(8.))
         .pl(px(8. + slide.offset))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .flex()
         .items_center()
         .justify_between()
         .cursor_pointer()
         // The Log Out entry (`item_xyJHva destructive_xyJHva`) carries an inline `color: var(--text-feedback-critical)`
         // and `var(--icon-feedback-critical)` on its icon, so hover leaves its colours alone.
-        .text_color(color(if destructive {
-            "--text-feedback-critical"
-        } else if active {
-            "--text-strong"
-        } else {
-            "--text-muted"
-        }))
+        .text_color(nav_fg)
         // `.item_xyJHva.active_xyJHva`: `transition: background-color .3s ease`. A row that is not the open one has
         // no transition (`:hover:not(.active) { transition: none }`), so the fill only fades in.
         .map(|this| {
@@ -1640,13 +1653,7 @@ impl Root {
                         .path(entry.icon_path())
                         .size(px(20.))
                         .flex_none()
-                        .text_color(color(if destructive {
-                            "--icon-feedback-critical"
-                        } else if active {
-                            "--text-strong"
-                        } else {
-                            "--text-muted"
-                        })),
+                        .text_color(nav_icon_fg),
                 )
                 .child(
                     div()
@@ -1798,7 +1805,7 @@ impl Root {
             .top(px(0.))
             .w(px(2.))
             .h(px(total))
-            .rounded(px(1.))
+            .rounded(px(super::theme_radii().round_or(1.)))
             .bg(color("--background-mod-subtle"))
             .when(open_page, |track| {
                 track.child(
@@ -1808,7 +1815,7 @@ impl Root {
                         .top(px(thumb_top))
                         .w(px(2.))
                         .h(px(thumb_height))
-                        .rounded_full()
+                        .rounded(px(super::theme_radii().round_or(1.)))
                         .bg(color("--interactive-text-active")),
                 )
             });
@@ -1884,6 +1891,12 @@ impl Root {
         // (`currentColor`).
         let handle = self.stop("settings-nav-profile", cx);
         let focused = self.keyboard_mode() && self.keys.stops.has_focus(&handle);
+        let surfaces = super::theme_surfaces();
+        let radii = super::theme_radii();
+        let profile_muted = surfaces
+            .settings_item_color
+            .map(gpui::rgba)
+            .unwrap_or_else(|| color("--text-muted"));
         super::keyboard::focusable(
             div().id("settings-edit-profiles"),
             &handle,
@@ -1894,12 +1907,12 @@ impl Root {
         .relative()
         .h(px(64.))
         .p(px(8.))
-        .rounded(px(8.))
+        .rounded(px(radii.sm_or(8.)))
         .flex()
         .items_center()
         .gap(px(12.))
         .cursor_pointer()
-        .text_color(color("--text-muted"))
+        .text_color(profile_muted)
         .hover(|style| {
             style
                 .bg(color("--background-mod-muted"))
@@ -1912,9 +1925,13 @@ impl Root {
         .child(
             div()
                 .size(px(48.))
-                .rounded_full()
+                .rounded(px(radii.avatar_or(24.)))
                 .overflow_hidden()
-                .children(avatar.map(|image| img(image).size(px(48.)).rounded_full())),
+                .children(avatar.map(|image| {
+                    img(image)
+                        .size(px(48.))
+                        .rounded(px(radii.avatar_or(24.)))
+                })),
         )
         .child(
             div()
@@ -1939,6 +1956,7 @@ impl Root {
                         .child(dc_intl::tr("Edit Profiles"))
                         .child(
                             mask_icon("settings_edit_pencil", 12., "--text-muted")
+                                .text_color(profile_muted)
                                 .group_hover("settings-edit-profiles", |style| {
                                     style.text_color(color("--text-strong"))
                                 }),
@@ -1967,7 +1985,7 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(4.))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
             // `wrapper_UcGqzv` focused: `--input-border-active` (search-voice-darker-cozy dump).
             .border_color(color(if focused {
@@ -1975,7 +1993,10 @@ impl Root {
             } else {
                 "--input-border-default"
             }))
-            .bg(color("--input-background-default"))
+            .bg(super::theme_surfaces()
+                .settings_search_bg
+                .map(gpui::rgba)
+                .unwrap_or_else(|| color("--input-background-default")))
             // Focused: `outline: 2px solid var(--custom-input-focus-border-color); outline-offset: -2px` (448400 css,
             // `.wrapper_UcGqzv:has(input:focus)`), a 2px ring inside the border box.
             .relative()
@@ -1986,7 +2007,7 @@ impl Root {
                     .left(px(-1.))
                     .right(px(-1.))
                     .bottom(px(-1.))
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_radii().sm_or(8.)))
                     .border_2()
                     .border_color(color("--input-border-active"))
             }))
@@ -2278,12 +2299,17 @@ impl Root {
             .flex_none()
             .w(px(SETTINGS_SIDEBAR_WIDTH))
             .h_full()
-            .when(!full, |this| this.rounded_l(px(11.)))
+            .when(!full, |this| {
+                this.rounded_l(px(super::theme_radii().md_or(11.)))
+            })
             .pt(px(16.))
             .pl(px(12.))
             .border_r_1()
             .border_color(color("--border-muted"))
-            .bg(client_theme::solid("--background-base-lower"))
+            .bg(super::theme_surfaces()
+                .settings_sidebar_bg
+                .map(gpui::rgba)
+                .unwrap_or_else(|| client_theme::solid("--background-base-lower")))
             .flex()
             .flex_col()
             .child(
@@ -2941,7 +2967,9 @@ impl Root {
                             .occlude()
                             .absolute()
                             .inset_0()
-                            .when(!full, |this| this.rounded_br(px(11.)))
+                            .when(!full, |this| {
+                                this.rounded_br(px(super::theme_radii().md_or(11.)))
+                            })
                             .bg(client_theme::solid("--background-base-low"))
                             .child(cover),
                     )
@@ -3021,7 +3049,7 @@ impl Root {
                                         .flex_none()
                                         .h(px(34.))
                                         .px(px(14.))
-                                        .rounded(px(8.))
+                                        .rounded(px(super::theme_radii().sm_or(8.)))
                                         .bg(color("--control-secondary-background-default"))
                                         .cursor_pointer()
                                         .flex()
@@ -3098,7 +3126,9 @@ impl Root {
                             .occlude()
                             .absolute()
                             .inset_0()
-                            .when(!full, |this| this.rounded_br(px(11.)))
+                            .when(!full, |this| {
+                                this.rounded_br(px(super::theme_radii().md_or(11.)))
+                            })
                             .bg(client_theme::solid("--background-base-low"))
                             .child(cover),
                     )
@@ -3151,7 +3181,9 @@ impl Root {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .when(!full, |this| this.rounded_r(px(11.)))
+            .when(!full, |this| {
+                this.rounded_r(px(super::theme_radii().md_or(11.)))
+            })
             .flex()
             .flex_col()
             .bg(client_theme::solid("--background-base-low"))
@@ -3189,7 +3221,7 @@ impl Root {
                         div()
                             .id("settings-close")
                             .size(px(32.))
-                            .rounded(px(8.))
+                            .rounded(px(super::theme_radii().sm_or(8.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -3274,7 +3306,7 @@ impl Root {
             .size_full()
             .max_w(px(1400.))
             .when(!full, |this| {
-                this.rounded(px(12.))
+                this.rounded(px(super::theme_radii().md_or(12.)))
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .shadow(vec![super::shadow_high()])

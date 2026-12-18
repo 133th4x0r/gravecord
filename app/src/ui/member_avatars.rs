@@ -620,9 +620,11 @@ fn compose_with_hover(
         if let Some(border) = spec.square_status_border
             && !matches!(spec.status, Status::Hidden | Status::Typing)
         {
-            let inner = (geometry.base * 0.25).clamp(6., 16.).round();
-            let bw = (inner * 0.25).clamp(1.5, 4.).round();
-            let edge = geometry.base + geometry.inset.min(bw + 1.);
+            // CSS `.wrapper_XpIUHy::after`: fixed 8x8 square with 2px border straddling the
+            // bottom-right corner (`bottom: -4px; right: -4px`) across all avatar sizes.
+            let inner = 8.0_f32;
+            let bw = 2.0_f32;
+            let edge = geometry.base + geometry.inset.min(4.0);
             let outer_min = edge - inner - bw * 2.;
             let inner_min = outer_min + bw;
             let inner_max = inner_min + inner;
@@ -2982,5 +2984,21 @@ mod tests {
         // Bottom-right corner carries the square status color inside its dark border.
         let status_px = composed.get_pixel(pad + 30, pad + 30).0;
         assert_eq!(status_px, tint);
+
+        // Modal (120px) keeps a compact 8x8 inner square at the bottom-right corner instead of scaling to ~30px.
+        let modal_avatar = RgbaImage::from_pixel(120, 120, Rgba([40, 80, 160, 255]));
+        let mg = Size::Modal.geometry();
+        let mgrid = mg.canvas_grid(1.);
+        let mpad = mgrid.pad_px;
+        let mspec = Spec::from_grid(Size::Modal, mgrid, Status::Online, tint, None)
+            .with_theme(true, Some(border));
+        let mcomposed = compose_with_hover(&modal_avatar, None, mspec, false);
+        assert_eq!(mcomposed.get_pixel(mpad, mpad).0, [40, 80, 160, 255]);
+        assert_eq!(mcomposed.get_pixel(mpad + 118, mpad + 118).0, tint);
+        // Inside the avatar, well away from the 12x12 outer corner badge, stays avatar blue.
+        assert_eq!(
+            mcomposed.get_pixel(mpad + 100, mpad + 100).0,
+            [40, 80, 160, 255]
+        );
     }
 }

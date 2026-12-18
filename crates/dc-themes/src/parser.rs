@@ -6,8 +6,9 @@ use crate::aliases::expand_aliases;
 use crate::color::{eval_numeric, parse_color, split_top_level};
 use crate::layout::{
     LABEL_PROPS, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot, PanelLabels, ThemeLayout,
-    ThemeRadii, derive_layout, derive_radii, discord_length_default, eval_length,
-    expand_box_shorthand, panel_of_class, parse_css_content, parse_font_weight,
+    ThemeRadii, ThemeSurfaces, derive_layout, derive_radii, derive_surfaces,
+    discord_length_default, eval_length, expand_box_shorthand, panel_of_class, parse_css_content,
+    parse_font_weight,
 };
 use cssparser::{Parser, ParserInput, Token};
 use dc_tokens::Theme;
@@ -127,6 +128,8 @@ pub struct ResolvedTheme {
     pub radii: ThemeRadii,
     /// Small border labels extracted from `::before` / `::after { content: "..." }` on known panels.
     pub panel_labels: PanelLabels,
+    /// Component-level surface and text colour overrides (settings sidebar/search/nav, DM list items).
+    pub surfaces: ThemeSurfaces,
     /// A theme can style the direct messages tile independently of the window.
     pub home_fill: Option<HomeFill>,
     /// Diagnostic counts & warnings for the user.
@@ -306,6 +309,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     );
     let radii = derive_radii(&resolved_vars, &resolved_panel_props, universal_radius);
     let panel_labels = derive_panel_labels(&extra_labels, &resolved_vars, base_theme);
+    let surfaces = derive_surfaces(&resolved_panel_props);
 
     let custom_vars_count = resolved_vars.len();
     let resolved_tokens = tokens.len();
@@ -323,6 +327,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         layout,
         radii,
         panel_labels,
+        surfaces,
         diagnostics: ThemeDiagnostics {
             total_rules: state.total_rules,
             matched_rules: state.matched_rules,
@@ -545,52 +550,7 @@ fn parse_rule_list(
                     } else if !panels.is_empty() {
                         state.matched_rules += 1;
                         let (decls, nested_rules) = parse_declaration_block_with_nested(nested);
-                        for (name, value, important) in decls {
-                            if !PANEL_PROPS.contains(&name.as_str()) {
-                                continue;
-                            }
-                            for (longhand, side) in expand_box_shorthand(&name, &value) {
-                                for &(panel, specificity) in &panels {
-                                    state.order_seq += 1;
-                                    // The shorthand in Midnight's popup rules is a solid fill.
-                                    // Put it on the same cascade as background-color, leaving
-                                    // panel images and gradients to the regular background code.
-                                    let name = if longhand == "background" {
-                                        if !matches!(
-                                            panel,
-                                            Panel::Menu
-                                                | Panel::Tooltip
-                                                | Panel::Picker
-                                                | Panel::Autocomplete
-                                                | Panel::Inbox
-                                                | Panel::Toolbar
-                                                | Panel::Suggestions
-                                        ) {
-                                            continue;
-                                        }
-                                        "background-color".to_owned()
-                                    } else {
-                                        longhand.clone()
-                                    };
-                                    let d = PanelDecl {
-                                        panel,
-                                        decl: RawDecl {
-                                            scope: VariableScope::Root,
-                                            name,
-                                            value: side.clone(),
-                                            important,
-                                            specificity,
-                                            order: state.order_seq,
-                                        },
-                                    };
-                                    if let Some(ref mut cb) = active_container {
-                                        cb.panel_decls.push(d);
-                                    } else {
-                                        state.panel_decls.push(d);
-                                    }
-                                }
-                            }
-                        }
+                        push_panel_decls(&panels, decls, state, &mut active_container);
                         for (nested_sel, nested_decls) in nested_rules {
                             if let Some(hover) = match_nested_label_pseudo(&nested_sel) {
                                 push_label_decls(
@@ -605,6 +565,17 @@ fn parse_rule_list(
                                     state,
                                     &mut active_container,
                                 );
+                            } else {
+                                let composed = compose_nested_selector(&selector, &nested_sel);
+                                let sub_panels = match_panel_selectors(&composed, base_theme);
+                                if !sub_panels.is_empty() {
+                                    push_panel_decls(
+                                        &sub_panels,
+                                        nested_decls,
+                                        state,
+                                        &mut active_container,
+                                    );
+                                }
                             }
                         }
                     } else if !label_targets.is_empty() {
@@ -612,19 +583,48 @@ fn parse_rule_list(
                         let decls = parse_declaration_block(nested);
                         push_label_decls(&label_targets, decls, state, &mut active_container);
                     } else {
-                        state.unsupported_rules += 1;
-                        if state.unsupported_samples.len() < 12 && !selector.is_empty() {
-                            let compact = selector.split_whitespace().collect::<Vec<_>>().join(" ");
-                            let clipped = if compact.len() > 72 {
-                                format!("{}...", &compact[..compact.floor_char_boundary(69)])
+                        let (_decls, nested_rules) = parse_declaration_block_with_nested(nested);
+                        let mut matched_nested = false;
+                        for (nested_sel, nested_decls) in nested_rules {
+                            let composed = compose_nested_selector(&selector, &nested_sel);
+                            let sub_panels = match_panel_selectors(&composed, base_theme);
+                            if !sub_panels.is_empty() {
+                                matched_nested = true;
+                                push_panel_decls(
+                                    &sub_panels,
+                                    nested_decls,
+                                    state,
+                                    &mut active_container,
+                                );
                             } else {
-                                compact
-                            };
-                            if !state.unsupported_samples.contains(&clipped) {
-                                state.unsupported_samples.push(clipped);
+                                let sub_labels = match_panel_label_selectors(&composed, base_theme);
+                                if !sub_labels.is_empty() {
+                                    matched_nested = true;
+                                    push_label_decls(
+                                        &sub_labels,
+                                        nested_decls,
+                                        state,
+                                        &mut active_container,
+                                    );
+                                }
                             }
                         }
-                        skip_block(nested);
+                        if matched_nested {
+                            state.matched_rules += 1;
+                        } else {
+                            state.unsupported_rules += 1;
+                            if state.unsupported_samples.len() < 12 && !selector.is_empty() {
+                                let compact = selector.split_whitespace().collect::<Vec<_>>().join(" ");
+                                let clipped = if compact.len() > 72 {
+                                    format!("{}...", &compact[..compact.floor_char_boundary(69)])
+                                } else {
+                                    compact
+                                };
+                                if !state.unsupported_samples.contains(&clipped) {
+                                    state.unsupported_samples.push(clipped);
+                                }
+                            }
+                        }
                     }
                     Ok::<_, cssparser::ParseError<'_, ()>>(())
                 });
@@ -860,7 +860,14 @@ fn parse_declaration_block_inner(
                     out.push((norm_name, clean_val.to_owned(), important));
                 }
             }
-            Token::Delim('&') if capture_nested => {
+            Token::Delim('&' | '.' | '>' | '+' | '~' | '*')
+            | Token::Colon
+            | Token::IDHash(_)
+            | Token::Hash(_)
+            | Token::SquareBracketBlock
+                if capture_nested =>
+            {
+                skip_nested_if_needed(parser, &tok);
                 let mut sel_end = parser.position();
                 let mut hit_block = false;
                 while !parser.is_exhausted() {
@@ -939,6 +946,87 @@ struct ScopeMatch {
     allow_font: bool,
     allow_universal_radius: bool,
     excludes_avatars: bool,
+}
+
+fn push_panel_decls(
+    panels: &[(Panel, u16)],
+    decls: Vec<(String, String, bool)>,
+    state: &mut CollectState,
+    active_container: &mut Option<&mut ContainerBlock>,
+) {
+    for (name, value, important) in decls {
+        if !PANEL_PROPS.contains(&name.as_str()) {
+            continue;
+        }
+        for (longhand, side) in expand_box_shorthand(&name, &value) {
+            for &(panel, specificity) in panels {
+                state.order_seq += 1;
+                // The shorthand in popup and sidebar rules is a solid fill. Put it on the
+                // same cascade as background-color, leaving panel images and gradients to
+                // the regular background code.
+                let name = if longhand == "background" {
+                    if !matches!(
+                        panel,
+                        Panel::Menu
+                            | Panel::Tooltip
+                            | Panel::Picker
+                            | Panel::Autocomplete
+                            | Panel::Inbox
+                            | Panel::Toolbar
+                            | Panel::Suggestions
+                            | Panel::SettingsSidebar
+                            | Panel::SettingsSearch
+                    ) {
+                        continue;
+                    }
+                    "background-color".to_owned()
+                } else {
+                    longhand.clone()
+                };
+                let d = PanelDecl {
+                    panel,
+                    decl: RawDecl {
+                        scope: VariableScope::Root,
+                        name,
+                        value: side.clone(),
+                        important,
+                        specificity,
+                        order: state.order_seq,
+                    },
+                };
+                if let Some(cb) = active_container.as_deref_mut() {
+                    cb.panel_decls.push(d);
+                } else {
+                    state.panel_decls.push(d);
+                }
+            }
+        }
+    }
+}
+
+/// Composes a CSS Nesting child selector list against its parent selector list.
+fn compose_nested_selector(parent_list: &str, child_list: &str) -> String {
+    let parent_clean = strip_css_comments(parent_list);
+    let child_clean = strip_css_comments(child_list);
+    let mut parts = Vec::new();
+    for parent in split_top_level(&parent_clean, ',') {
+        let p = parent.trim();
+        if p.is_empty() {
+            continue;
+        }
+        for child in split_top_level(&child_clean, ',') {
+            let c = child.trim();
+            if c.is_empty() {
+                continue;
+            }
+            if c.contains('&') {
+                parts.push(c.replace('&', p));
+            } else {
+                parts.push(format!("{p} {c}"));
+            }
+        }
+    }
+    parts.join(", ")
 }
 
 fn push_label_decls(
@@ -1080,6 +1168,8 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
         [.., ".svg_XpIUHy", "rect" | "circle" | "g"] => (Panel::AvatarStatusHide, 2),
         [.., ".chat_z_gUBg", ".subtitleContainer_z_gUBg"] => (Panel::ChatHeader, 2),
         [.., ".content_z_gUBg", ".membersWrap_86es0b"] => (Panel::Members, 2),
+        [.., ".container_zrUwGA", ".container_ybUK7Z"] => (Panel::FriendsHeader, 2),
+        [.., ".fixedContent_cR4ic2", ".wrapper_UcGqzv"] => (Panel::SettingsSearch, 2),
         _ => return None,
     };
     Some(hover)
@@ -1117,18 +1207,23 @@ fn match_panel_label_selectors(
             continue;
         };
         let class_token = &last[..base_len];
-        let Some(panel) = class_token.strip_prefix('.').and_then(panel_of_class) else {
-            continue;
+        let (panel, scopes, mut specificity) = match (class_token, rest) {
+            (".container_ybUK7Z", [prefix @ .., ".container_zrUwGA"]) => {
+                (Panel::FriendsHeader, prefix, 20u16)
+            }
+            _ => {
+                let Some(panel) = class_token.strip_prefix('.').and_then(panel_of_class) else {
+                    continue;
+                };
+                match (panel, rest) {
+                    (Panel::ChatHeader, [prefix @ .., ".chat_z_gUBg"]) => (panel, prefix, 20u16),
+                    (Panel::Members, [prefix @ .., ".content_z_gUBg"]) => (panel, prefix, 20u16),
+                    (_, prefix) => (panel, prefix, 10u16),
+                }
+            }
         };
         let Some(slot) = PanelLabelSlot::from_panel(panel) else {
             continue;
-        };
-        // Allow direct parent wrappers Discord puts around these panels (`.chat_z_gUBg > .subtitleContainer_z_gUBg`,
-        // `.content_z_gUBg > .membersWrap_86es0b`) plus root scopes, rejecting unrelated sub-containers (e.g. DM VC).
-        let (scopes, mut specificity) = match (panel, rest) {
-            (Panel::ChatHeader, [prefix @ .., ".chat_z_gUBg"]) => (prefix, 20u16),
-            (Panel::Members, [prefix @ .., ".content_z_gUBg"]) => (prefix, 20u16),
-            (_, prefix) => (prefix, 10u16),
         };
         if hover {
             specificity = specificity.saturating_add(10);
@@ -1544,6 +1639,9 @@ fn derive_panel_labels(
         PanelLabelSlot::Messages,
         PanelLabelSlot::Composer,
         PanelLabelSlot::Members,
+        PanelLabelSlot::FriendsHeader,
+        PanelLabelSlot::FriendsList,
+        PanelLabelSlot::FriendsActivity,
     ] {
         let get = |hover: bool, prop: &str| {
             expanded
@@ -3192,6 +3290,90 @@ body {
         assert_eq!(
             res.panel_labels.panels.as_ref().map(|l| l.text.as_str()),
             Some("user")
+        );
+    }
+
+    #[test]
+    fn friends_panel_labels_nested_surfaces_and_badge_aliases_are_extracted() {
+        let css = r#"
+:root {
+    --bg-3: #1d1d1d;
+    --bg-4: #141414;
+    --text-0: #141414;
+    --text-3: #b0b0b0;
+    --text-4: #808080;
+    --accent-2: #aa77ee;
+    --label-color: #808080;
+    --label-hover-color: #aa77ee;
+    --label-font-weight: 500;
+    --panel-labels: on;
+    --badge-background-default: var(--accent-2);
+    --badge-text-default: var(--text-0);
+}
+.sidebar_cR4ic2 {
+    background-color: var(--bg-3);
+}
+.fixedContent_cR4ic2 {
+    .wrapper_UcGqzv {
+        background-color: var(--bg-4);
+    }
+}
+.item_xyJHva {
+    color: var(--text-4);
+}
+.item_xyJHva.active_xyJHva {
+    color: var(--text-3);
+}
+.interactive_zln_tS {
+    color: var(--text-4);
+}
+.interactive_zln_tS.interactiveSelected_zln_tS {
+    color: var(--text-3);
+}
+@container body style(--panel-labels: on) {
+    .container_zrUwGA > .container_ybUK7Z,
+    .peopleColumn_zrUwGA,
+    .nowPlayingColumn_zrUwGA {
+        &::after {
+            display: block;
+            color: var(--label-color);
+            font-weight: var(--label-font-weight);
+            top: -10px;
+            left: 8px;
+            background-color: var(--bg-4);
+            padding: 0 4px;
+            font-size: 16px;
+        }
+        &:hover::after {
+            color: var(--label-hover-color);
+        }
+    }
+    .container_zrUwGA > .container_ybUK7Z:after { content: 'friends'; }
+    .peopleColumn_zrUwGA::after { content: 'friends list'; }
+    .nowPlayingColumn_zrUwGA::after { content: 'activity'; }
+}
+"#;
+        let res = compile_stylesheets(&[css], Theme::Darker);
+        assert_eq!(res.tokens.get("--badge-primary-background"), Some(&0xaa77_eeff));
+        assert_eq!(res.tokens.get("--badge-primary-text"), Some(&0x1414_14ff));
+        assert_eq!(res.surfaces.settings_sidebar_bg, Some(0x1d1d_1dff));
+        assert_eq!(res.surfaces.settings_search_bg, Some(0x1414_14ff));
+        assert_eq!(res.surfaces.settings_item_color, Some(0x8080_80ff));
+        assert_eq!(res.surfaces.settings_item_active_color, Some(0xb0b0_b0ff));
+        assert_eq!(res.surfaces.dm_item_color, Some(0x8080_80ff));
+        assert_eq!(res.surfaces.dm_item_selected_color, Some(0xb0b0_b0ff));
+
+        let friends_header = res.panel_labels.friends_header.as_ref().expect("friends header label");
+        assert_eq!(friends_header.text, "friends");
+        assert_eq!(friends_header.color, Some(0x8080_80ff));
+        assert_eq!(friends_header.hover_color, Some(0xaa77_eeff));
+        assert_eq!(
+            res.panel_labels.friends_list.as_ref().map(|l| l.text.as_str()),
+            Some("friends list")
+        );
+        assert_eq!(
+            res.panel_labels.friends_activity.as_ref().map(|l| l.text.as_str()),
+            Some("activity")
         );
     }
 }
