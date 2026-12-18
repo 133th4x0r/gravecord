@@ -4191,7 +4191,11 @@ impl Root {
         let modal_bg = palette
             .theme
             .map_or_else(|| color("--background-base-lower"), |t| t.modal_background);
-        let modal_radius = radii.lg_or(geo.radius);
+        let modal_radius = if geo.radius > 0. {
+            radii.lg_or(geo.radius)
+        } else {
+            0.
+        };
         let inner_radius = (modal_radius - 1.).max(0.);
         let top_banner_backdrop = banner_img.map(|image| {
             modal_banner_backdrop(

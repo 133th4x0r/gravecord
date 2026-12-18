@@ -10007,6 +10007,7 @@ impl Root {
         let layout = theme_layout()?;
         let friends_page = self.guild.is_none()
             && self.channel.is_none()
+            && self.friends_initialized()
             && !self.nitro_open
             && !self.discover_active()
             && !self.quests_active()
@@ -21800,7 +21801,7 @@ impl Render for Root {
                         } else if self.in_favorites() && self.channel.is_none() {
                             self.favorites_empty_state(cx)
                         } else if self.guild.is_none() && self.channel.is_none() {
-                            chat_page = true;
+                            chat_page = self.friends_initialized();
                             self.regions.place(
                                 regions::Kind::Friends,
                                 regions::style_of(regions::Kind::Friends),

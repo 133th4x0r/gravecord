@@ -1006,8 +1006,16 @@ fn push_panel_decls(
 
 /// Composes a CSS Nesting child selector list against its parent selector list.
 fn compose_nested_selector(parent_list: &str, child_list: &str) -> String {
+    // A crafted theme must not multiply selectors without bound; an empty result matches nothing.
+    const MAX_NESTED_SELECTOR_BYTES: usize = 4096;
+    const MAX_COMPOSED_SELECTOR_BYTES: usize = 64 * 1024;
+    if parent_list.len() > MAX_NESTED_SELECTOR_BYTES || child_list.len() > MAX_NESTED_SELECTOR_BYTES
+    {
+        return String::new();
+    }
     let parent_clean = strip_css_comments(parent_list);
     let child_clean = strip_css_comments(child_list);
+    let mut budget = MAX_COMPOSED_SELECTOR_BYTES;
     let mut parts = Vec::new();
     for parent in split_top_level(&parent_clean, ',') {
         let p = parent.trim();
@@ -1019,6 +1027,15 @@ fn compose_nested_selector(parent_list: &str, child_list: &str) -> String {
             if c.is_empty() {
                 continue;
             }
+            let need = if c.contains('&') {
+                c.len() + c.matches('&').count() * p.len()
+            } else {
+                p.len() + 1 + c.len()
+            };
+            if need > budget {
+                return String::new();
+            }
+            budget -= need;
             if c.contains('&') {
                 parts.push(c.replace('&', p));
             } else {

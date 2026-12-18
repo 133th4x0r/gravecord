@@ -1249,11 +1249,39 @@ pub(crate) fn decode_font_bytes(data: &[u8]) -> Option<Vec<u8>> {
     let decoded = if data.starts_with(b"wOF2") {
         wuff::decompress_woff2(data).ok()?
     } else if data.starts_with(b"wOFF") {
+        if !woff1_decoded_size_ok(data) {
+            return None;
+        }
         wuff::decompress_woff1(data).ok()?
     } else {
         data.to_vec()
     };
     is_sfnt_font(&decoded).then_some(decoded)
+}
+
+/// The most a WOFF1 file may decode to.
+const MAX_DECODED_FONT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Whether the table directory of a WOFF1 file promises no more than [`MAX_DECODED_FONT_BYTES`], so a small file
+/// cannot ask for gigabytes.
+fn woff1_decoded_size_ok(data: &[u8]) -> bool {
+    let Some(count) = data.get(12..14) else {
+        return false;
+    };
+    let tables = usize::from(u16::from_be_bytes([count[0], count[1]]));
+    let Some(directory) = data.get(44..44 + tables * 20) else {
+        return false;
+    };
+    let mut total = 12 + 16 * tables as u64;
+    for entry in directory.as_chunks::<20>().0 {
+        let compressed = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]);
+        let original = u32::from_be_bytes([entry[12], entry[13], entry[14], entry[15]]);
+        total += (u64::from(compressed.max(original)) + 3) & !3;
+        if total > MAX_DECODED_FONT_BYTES {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_sfnt_font(bytes: &[u8]) -> bool {
@@ -2320,6 +2348,10 @@ mod tests {
         assert_eq!(decode_font_bytes(&sfnt).as_deref(), Some(sfnt.as_slice()));
         assert!(decode_font_bytes(b"<!doctype html><html>404</html>").is_none());
         assert!(decode_font_bytes(b"wOFFtruncated").is_none());
+        // One table that claims 4 GB.
+        let mut huge = minimal_woff1_bytes();
+        huge[44 + 12..44 + 16].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(decode_font_bytes(&huge).is_none());
         assert!(decode_font_bytes(b"wOF2truncated").is_none());
     }
 
