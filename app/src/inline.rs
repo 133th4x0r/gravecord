@@ -2208,6 +2208,33 @@ impl Inline {
             });
         }
         let Some(selectable) = self.selectable.clone() else {
+            // Text that cannot be selected (a bio, a description) still shows the hand over its links.
+            if self.on_piece_click.is_some() || self.on_piece_click_at.is_some() {
+                let laid = self.laid.clone();
+                let pieces = self.pieces.clone();
+                let line_height = self.line_height;
+                let on_link = move |position: Point<Pixels>| {
+                    laid.borrow()
+                        .piece_at(position - bounds.origin, line_height)
+                        .and_then(|piece| pieces.get(piece))
+                        .is_some_and(|piece| piece.hover.is_some() || piece.hover_underline)
+                };
+                let initial = hitbox.is_hovered(window) && on_link(window.mouse_position());
+                if initial {
+                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                }
+                let last = Cell::new(initial);
+                let cursor_hitbox = hitbox.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let over = cursor_hitbox.is_hovered(window) && on_link(event.position);
+                    if last.replace(over) != over {
+                        window.refresh();
+                    }
+                });
+            }
             return;
         };
         let line_height = self.line_height;
