@@ -1160,6 +1160,18 @@ fn tint_bytes(tint: Rgba) -> [u8; 4] {
     ]
 }
 
+#[cfg(all(test, feature = "capture"))]
+pub(crate) fn cached_tints(anim: Anim) -> Vec<[u8; 4]> {
+    with(|store| {
+        store
+            .images
+            .keys()
+            .filter(|(kind, _, _, _, _)| *kind == anim)
+            .map(|(_, _, _, tint, _)| *tint)
+            .collect()
+    })
+}
+
 /// Draws the icon `id` (any stable name of one button, e.g. `"tray-mic"`): `anim` at `size` logical pixels in
 /// `tint` (the button's text colour, the official `currentColor`). `state` is the hook argument (the marker the next
 /// toggle plays: `Some("mute")` while unmuted, `Some("unmute")` while muted, ...; `None` for soundboard, activity and

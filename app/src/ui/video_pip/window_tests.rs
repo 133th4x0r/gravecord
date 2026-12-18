@@ -140,3 +140,127 @@ fn pip_resize_blocks_behind_and_title_press_does_not_start_drag() {
         cx.run_until_parked();
     });
 }
+
+#[test]
+fn pip_stream_icons_stay_light_under_dark_white_theme() {
+    window_test(|app| {
+        let dark_white_css = r#"
+            :root { --colors: on; --bg-4: #16191d; --text-0: var(--bg-4); }
+            @container root style(--colors: on) {
+                body, .theme-dark:not(.custom-user-profile-theme) {
+                    --white: var(--text-0);
+                    --text-overlay-light: var(--text-0);
+                }
+            }
+        "#;
+        let _theme_guard = crate::themes::TestQuickCssGuard::install(dark_white_css);
+        assert_eq!(crate::ui::color("--white"), gpui::rgba(0x1619_1dff));
+
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        let guild = 10;
+        let voice_chan = 20;
+        let text_chan = 30;
+        let streamer = 99;
+        root.update(app, |root, cx| {
+            root.stores.current_user = Some(dc_state::User {
+                id: 42,
+                username: "viewer".to_owned(),
+                global_name: Some("Viewer".to_owned()),
+                ..Default::default()
+            });
+            root.stores.session_id = Some("sess-1".to_owned());
+            root.stores.users.insert(
+                streamer,
+                dc_state::User {
+                    id: streamer,
+                    username: "streamer".to_owned(),
+                    global_name: Some("Streamer".to_owned()),
+                    ..Default::default()
+                },
+            );
+            root.guild = Some(guild);
+            root.channel = Some(text_chan);
+            let states = root.stores.voice_states.entry(guild).or_default();
+            states.push(dc_state::VoiceState {
+                user_id: 42,
+                channel_id: voice_chan,
+                session_id: "sess-1".to_owned(),
+                self_mute: false,
+                self_deaf: false,
+                mute: false,
+                deaf: false,
+                suppress: false,
+                request_to_speak_timestamp: None,
+                self_video: false,
+                self_stream: false,
+                discoverable: None,
+                connected_at: None,
+            });
+            states.push(dc_state::VoiceState {
+                user_id: streamer,
+                channel_id: voice_chan,
+                session_id: "s".to_owned(),
+                self_mute: false,
+                self_deaf: false,
+                mute: false,
+                deaf: false,
+                suppress: false,
+                request_to_speak_timestamp: None,
+                self_video: false,
+                self_stream: true,
+                discoverable: None,
+                connected_at: None,
+            });
+            root.fake_guild_call(guild, voice_chan);
+            root.stream_watch(
+                dc_voice::streams::StreamKey::Guild {
+                    guild,
+                    channel: voice_chan,
+                    owner: streamer,
+                },
+                cx,
+            );
+            root.video_pip.moved = Some(std::time::Instant::now());
+            cx.notify();
+        });
+
+        let shown = root.clone();
+        let (_host, cx) = app.add_window_view(|_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Host {
+                root: shown,
+                behind_left: 0,
+                behind_right: 0,
+            }
+        });
+        cx.run_until_parked();
+
+        // Both stream PiP buttons must lay out in the bottom right.
+        let popout_bounds = cx
+            .debug_bounds("video-pip-popout")
+            .expect("no video-pip-popout bounds");
+        let stop_bounds = cx
+            .debug_bounds("video-pip-stop")
+            .expect("no video-pip-stop bounds");
+        assert!(popout_bounds.size.width > px(0.));
+        assert!(stop_bounds.size.width > px(0.));
+
+        // Popout icon uses Theme::Dark `--interactive-text-default` (`#c5c6ca`), not the darkened `--white`.
+        let want = gpui::rgba(dc_tokens::Theme::Dark.color("--interactive-text-default"));
+        assert_eq!(super::popout_icon().style().text.color, Some(want.into()));
+
+        // Stop-stream Lottie icon actually rasterized with the light `--interactive-text-default` tint,
+        // not the dark `--white` (`#16191d`) tint.
+        let tints = super::lottie_icon::cached_tints(super::Anim::ScreenShare);
+        assert!(
+            tints.contains(&[0xc5, 0xc6, 0xca, 0xff]),
+            "expected light Theme::Dark --interactive-text-default tint, got {tints:x?}"
+        );
+        assert!(
+            !tints.contains(&[0x16, 0x19, 0x1d, 0xff]),
+            "stop-stream icon was painted with darkened --white: {tints:x?}"
+        );
+    });
+}

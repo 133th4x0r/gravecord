@@ -326,6 +326,14 @@ fn mid(name: &str) -> Rgba {
     rgba(Theme::Midnight.color(name))
 }
 
+fn mid_icon(name: &str, size: f32, token: &str) -> gpui::Svg {
+    gpui::svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(size))
+        .flex_none()
+        .text_color(mid(token))
+}
+
 /// The notice over the sharer's own tile while no window of the client is focused (modules 638480, 919706, 200749:
 /// `root_eYyGVJ` over the tile, a `body-md/semibold` header 4px above a `body-sm/medium` line, 4px of padding).
 fn own_preview_paused() -> AnyElement {
@@ -2647,13 +2655,19 @@ impl Root {
                     .gap(px(4.))
                     .text_size(px(if compact { 14. } else { 16. }))
                     .line_height(px(if compact { 18. } else { 20. }))
-                    .text_color(rgba(0xffffffff))
+                    .text_color(mid("--control-overlay-secondary-text-default"))
                     .when(stream_tile && !idle, |this| {
-                        this.child(icon("voice_view_stream", 16., "--white"))
+                        this.child(mid_icon(
+                            "voice_view_stream",
+                            16.,
+                            "--control-overlay-secondary-text-default",
+                        ))
                     })
                     // `eb` of module 175203 (`titleIcon_7NOr2f`, size "xs" 16px, `currentColor`), user tiles only, drawn
                     // while idle too.
-                    .children(mark.map(|mark| icon(mark, 16., "--white")))
+                    .children(mark.map(|mark| {
+                        mid_icon(mark, 16., "--control-overlay-secondary-text-default")
+                    }))
                     .when(!idle, |this| {
                         this.child(
                             div()
@@ -2697,7 +2711,11 @@ impl Root {
                 };
                 this.open_tile_menu(subject, true, event.position(), cx);
             }))
-            .child(icon("voice_view_more", 16., "--white"));
+            .child(mid_icon(
+                "voice_view_more",
+                16.,
+                "--control-overlay-secondary-text-default",
+            ));
         let outside = self.vv.outside;
         let media = self.tile_media_for(person);
         let video = matches!(media, TileMedia::Video(_));
@@ -3057,8 +3075,8 @@ impl Root {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(color("--opacity-black-60"))
-                        .child(icon(glyph, 32., "--white")),
+                        .bg(mid("--opacity-black-60"))
+                        .child(mid_icon(glyph, 32., "--white")),
                 )
             })
             .children(indicators)
