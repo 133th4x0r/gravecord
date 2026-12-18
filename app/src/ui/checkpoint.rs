@@ -47,7 +47,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CYAN_PRIMARY: u32 = 0x34e2f1ff;
-const CYAN_SHADOW: u32 = 0x1482a7ff;
+const BTN_BORDER_DEFAULT: u32 = 0x1482a7ff;
+const BTN_SHADOW_DEFAULT: u32 = 0x3fc7d2ff;
 const CARD_SERVER_BG: u32 = 0x04363abf;
 const CHECKPOINT_WHITE: u32 = 0xdfdfdfff;
 const LAB_PANEL_BG: u32 = 0x071519e6;
@@ -57,6 +58,13 @@ const LAB_TILE_BG: u32 = 0x0c1e24ee;
 pub(crate) const STORE_KEY: &str = "Checkpoint2026Store";
 /// Image cache prefix for decoded Checkpoint 2026 APNG animations (`323692.js`).
 pub(crate) const APNG_PREFIX: &str = "cp-apng:";
+/// Hard download-size cap for Checkpoint APNG fetches (8 MiB).
+pub(crate) const APNG_MAX_DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
+/// Hard decoded-pixel RAM budget per APNG animation (`width * height * 4 * frames <= 48 MiB`).
+/// Loops exceeding this budget return `None` and fall back to the shipped static PNG.
+pub(crate) const APNG_MAX_DECODED_BYTES: u64 = 48 * 1024 * 1024;
+/// Maximum number of frames decoded for one APNG loop before falling back to static art.
+pub(crate) const APNG_MAX_FRAMES: usize = 300;
 
 pub(crate) const KEY_GET: &str = "checkpoint:get";
 pub(crate) const KEY_COMPLETE: &str = "checkpoint:complete";
@@ -65,10 +73,11 @@ pub(crate) const KEY_SHARE: &str = "checkpoint:share";
 pub(crate) const KEY_SIDEKICK_DM_CHANNEL: &str = "checkpoint:sidekick-dm-channel";
 pub(crate) const KEY_SIDEKICK_DM_SEND: &str = "checkpoint:sidekick-dm-send";
 
-/// Full-screen overlay transition duration (`535978.css` `.layer_9a2e1c`: `150ms ease-in-out`).
+/// Full-screen overlay transition duration (`361158.js` / `535978.css`: `150ms ease-in-out`).
 const OVERLAY_TRANSITION_MS: f64 = 150.0;
-/// Slide enter fade-in (`1437.js` `Jl`: `350ms cubic-bezier(.33, 1, .68, 1)`).
-const SLIDE_ENTER_MS: f64 = 350.0;
+/// Content layer enter timing when crossing between stats and lab screens (`1437.js` `I7`: delay 200ms, duration 125ms).
+const CONTENT_ENTER_DELAY_MS: f64 = 200.0;
+const CONTENT_ENTER_MS: f64 = 125.0;
 /// Character save beam-out duration (`323692.js` exit animation).
 const BEAM_OUT_MS: f64 = 750.0;
 /// Keyboard arrow throttle (`323692.js` `aX`: `500ms`).
@@ -76,11 +85,10 @@ const ARROW_THROTTLE_MS: u64 = 500;
 /// Emoji 3D cube auto-rotation speeds (`323692.js` `rc`: `70 deg/s` X, `40 deg/s` Y).
 const CUBE_ROT_X_DEG_PER_SEC: f64 = 70.0;
 const CUBE_ROT_Y_DEG_PER_SEC: f64 = 40.0;
-
-/// Sidekick preset messages (`323692.js` `ry` + `496558.js`).
-const SIDEKICK_PRESETS: [&str; 7] = [
-    "5XqqXc", "m163cv", "fnOOv7", "PLcLdx", "9s8yXv", "hDXaQ/", "P4hgY/",
-];
+/// Redraw step for the auto-rotating emoji cube.
+const CUBE_FRAME_MS: f64 = 33.0;
+/// Maximum character count for the sidekick message textarea (`323692.js` `ry`).
+const SIDEKICK_MAX_CHARS: usize = 250;
 
 /// Renders an app SVG icon tinted with an explicit `Rgba` color.
 fn icon(name: &str, sz: f32, tint: gpui::Rgba) -> gpui::Svg {
@@ -115,16 +123,108 @@ impl ApngAnim {
         }
         Some(self.frames[0].0.clone())
     }
+
+    /// Milliseconds until the next frame boundary, or `None` if static.
+    pub(crate) fn next_frame_in_ms(&self, now_ms: f64) -> Option<f64> {
+        if self.frames.len() <= 1 || self.total_ms == 0 || motion::reduced() {
+            return None;
+        }
+        let t = (now_ms.max(0.0) as u64 % u64::from(self.total_ms)) as u32;
+        let mut acc = 0u32;
+        for (_, dur) in &self.frames {
+            acc = acc.saturating_add(*dur);
+            if t < acc {
+                return Some(f64::from((acc - t).max(16)));
+            }
+        }
+        Some(16.0)
+    }
 }
 
-/// Decodes raw PNG/APNG bytes off the UI thread into BGRA `RenderImage` frames.
+/// Reads the declared `num_frames` from an APNG's `acTL` chunk without decoding pixel data.
+fn apng_declared_frames(bytes: &[u8]) -> Option<u32> {
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut pos = 8usize;
+    while pos.checked_add(12).is_some_and(|end| end <= bytes.len()) {
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().ok()?) as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(len)?;
+        if data_end.checked_add(4)? > bytes.len() {
+            break;
+        }
+        if kind == b"acTL" && len >= 8 {
+            return Some(u32::from_be_bytes(
+                bytes[data_start..data_start + 4].try_into().ok()?,
+            ));
+        }
+        if kind == b"IDAT" || kind == b"IEND" {
+            break;
+        }
+        pos = data_end + 4;
+    }
+    None
+}
+
+thread_local! {
+    /// APNG keys whose decode was refused (over budget or unreadable) in this session: they stay on the static
+    /// image and are not downloaded again.
+    static APNG_STATIC_ONLY: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn mark_apng_static_only(key: &str) {
+    APNG_STATIC_ONLY.with(|keys| {
+        keys.borrow_mut().insert(key.to_owned());
+    });
+}
+
+fn apng_is_static_only(key: &str) -> bool {
+    APNG_STATIC_ONLY.with(|keys| keys.borrow().contains(key))
+}
+
+/// Checks whether an APNG canvas and frame count fit within the decoded RAM and frame caps.
+pub(crate) fn apng_within_budget(width: u32, height: u32, frames: usize) -> bool {
+    if width == 0 || height == 0 || frames == 0 || frames > APNG_MAX_FRAMES {
+        return false;
+    }
+    let Some(bytes) = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|px| px.checked_mul(4))
+        .and_then(|frame_bytes| frame_bytes.checked_mul(frames as u64))
+    else {
+        return false;
+    };
+    bytes <= APNG_MAX_DECODED_BYTES
+}
+
+/// Decodes raw PNG/APNG bytes off the UI thread into BGRA `RenderImage` frames, respecting
+/// download and decoded-memory budgets (`APNG_MAX_DOWNLOAD_BYTES`, `APNG_MAX_DECODED_BYTES`).
 fn decode_apng_frames(bytes: &[u8]) -> Option<ApngAnim> {
+    if bytes.is_empty() || bytes.len() > APNG_MAX_DOWNLOAD_BYTES {
+        return None;
+    }
+    use image::ImageDecoder as _;
     let decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).ok()?;
+    let (w, h) = decoder.dimensions();
+    if !apng_within_budget(w, h, 1) {
+        return None;
+    }
     let mut frames = Vec::new();
     let mut total_ms = 0u32;
     if decoder.is_apng().unwrap_or(false) {
+        if let Some(declared) = apng_declared_frames(bytes)
+            && !apng_within_budget(w, h, declared as usize)
+        {
+            return None;
+        }
         let apng = decoder.apng().ok()?;
         for decoded in apng.into_frames() {
+            if !apng_within_budget(w, h, frames.len() + 1) {
+                return None;
+            }
             let Ok(frame) = decoded else { continue };
             let (num, den) = frame.delay().numer_denom_ms();
             let delay_ms = if den == 0 || num == 0 {
@@ -142,9 +242,6 @@ fn decode_apng_frames(bytes: &[u8]) -> Option<ApngAnim> {
             let render_img = Arc::new(RenderImage::new(vec![image::Frame::new(rgba_buf)]));
             frames.push((render_img, delay_ms));
             total_ms = total_ms.saturating_add(delay_ms);
-            if frames.len() >= 180 {
-                break;
-            }
         }
     } else {
         let dyn_img = image::load_from_memory(bytes).ok()?;
@@ -206,6 +303,7 @@ pub(crate) struct PendingOpen {
     pub close_status_popout: bool,
     pub close_profile_popout: bool,
     pub dismiss_relaunch_on_success: bool,
+    pub card: Option<SharedString>,
 }
 
 /// Server availability mode from `GET /checkpoint` (`402102.u`).
@@ -688,13 +786,9 @@ impl CheckpointStats {
         let mut out = Self::default();
         if let Some(stats) = body.get("stats").filter(|v| v.is_object()) {
             out.has_personal = true;
-            out.voice_minutes = stats["voice"]["total_voice_minutes"]
-                .as_f64()
-                .map(|f| f.round() as u64)
-                .or_else(|| stats["voice"]["total_voice_minutes"].as_u64())
-                .unwrap_or(0);
+            out.voice_minutes = json_count(&stats["voice"]["total_voice_minutes"]);
             out.voice_percentile = stats["voice"]["total_voice_minutes_percentile"].as_f64();
-            out.messages_sent = stats["messages"]["num_messages_sent"].as_u64().unwrap_or(0);
+            out.messages_sent = json_count(&stats["messages"]["num_messages_sent"]);
             out.messages_percentile = stats["messages"]["num_messages_sent_percentile"].as_f64();
             if let Some(arr) = stats["guilds"]["guilds"].as_array() {
                 for g in arr {
@@ -703,38 +797,34 @@ impl CheckpointStats {
                         id: json_id_str(&gobj["id"]),
                         name: gobj["name"].as_str().unwrap_or("").to_owned(),
                         icon: gobj["icon"].as_str().map(str::to_owned),
-                        days: g["num_days_interacted"].as_u64().unwrap_or(0),
+                        days: json_count(&g["num_days_interacted"]),
                         days_percentile: g["num_days_interacted_percentile"].as_f64(),
                     });
                 }
             }
-            out.emojis_sent = stats["emojis"]["num_emojis_sent"].as_u64().unwrap_or(0);
+            out.emojis_sent = json_count(&stats["emojis"]["num_emojis_sent"]);
             out.emojis_percentile = stats["emojis"]["num_emojis_sent_percentile"].as_f64();
             if let Some(arr) = stats["emojis"]["emojis"].as_array() {
                 for e in arr {
                     out.emojis.push(parse_emoji(e));
                 }
             }
-            out.total_games_played = stats["games"]["total_games_played"].as_u64().unwrap_or(0);
+            out.total_games_played = json_count(&stats["games"]["total_games_played"]);
             out.games_percentile = stats["games"]["total_games_played_percentile"].as_f64();
-            out.total_days_played = stats["games"]["total_days_played"].as_u64().unwrap_or(0);
+            out.total_days_played = json_count(&stats["games"]["total_days_played"]);
             out.days_played_percentile = stats["games"]["total_days_played_percentile"].as_f64();
             if let Some(arr) = stats["games"]["games"].as_array() {
                 for entry in arr {
                     let mut g = parse_game(&entry["game"]);
-                    g.sessions = entry["num_sessions"].as_u64().unwrap_or(0);
+                    g.sessions = json_count(&entry["num_sessions"]);
                     out.games.push(g);
                 }
             }
             if let Some(sk) = stats.get("sidekick").filter(|v| v.is_object()) {
                 out.sidekick = Some(CheckpointSidekick {
                     user: parse_person(&sk["user"]),
-                    messages: sk["num_messages_sent"].as_u64().unwrap_or(0),
-                    voice_minutes: sk["num_voice_minutes"]
-                        .as_f64()
-                        .map(|f| f.round() as u64)
-                        .or_else(|| sk["num_voice_minutes"].as_u64())
-                        .unwrap_or(0),
+                    messages: json_count(&sk["num_messages_sent"]),
+                    voice_minutes: json_count(&sk["num_voice_minutes"]),
                 });
             }
             if let Some(arr) = stats["users"].as_array() {
@@ -743,14 +833,15 @@ impl CheckpointStats {
                     out.squad.push(parse_person(obj));
                 }
             }
-            out.power_level = stats["power"]["power_level"].as_u64().unwrap_or(0);
+            out.power_level = json_count(&stats["power"]["power_level"]);
             out.power_percentile = stats["power"]["power_level_percentile"]
                 .as_f64()
                 .unwrap_or(0.0);
         }
         if let Some(gs) = body.get("global_stats").filter(|v| v.is_object()) {
-            out.global.voice_peak_hour_utc = gs["voice"]["peak_hour_utc"].as_u64().map(|h| h as u32);
-            out.global.words_sent = gs["messages"]["num_words_sent"].as_u64().unwrap_or(0);
+            out.global.voice_peak_hour_utc =
+                json_count_opt(&gs["voice"]["peak_hour_utc"]).map(|h| h as u32);
+            out.global.words_sent = json_count(&gs["messages"]["num_words_sent"]);
             if let Some(arr) = gs["guilds"]["guilds_by_members"].as_array() {
                 for g in arr {
                     let gobj = if g.get("guild").is_some() { &g["guild"] } else { g };
@@ -763,7 +854,7 @@ impl CheckpointStats {
                     });
                 }
             }
-            out.global.emojis_sent = gs["emojis"]["num_emojis_sent"].as_u64().unwrap_or(0);
+            out.global.emojis_sent = json_count(&gs["emojis"]["num_emojis_sent"]);
             if let Some(arr) = gs["emojis"]["emojis"].as_array() {
                 for e in arr {
                     let eobj = if e.get("emoji").is_some() { &e["emoji"] } else { e };
@@ -786,12 +877,51 @@ impl CheckpointStats {
                 .as_array()
                 .and_then(|a| a.first())
                 .map(|e| parse_game(if e.get("game").is_some() { &e["game"] } else { e }));
-            out.global.users_played_every_day = gs["games"]["num_users_played_every_day"]
-                .as_u64()
-                .unwrap_or(0);
+            out.global.users_played_every_day =
+                json_count(&gs["games"]["num_users_played_every_day"]);
         }
         out
     }
+}
+
+fn json_count(v: &Value) -> u64 {
+    v.as_u64()
+        .or_else(|| {
+            v.as_f64()
+                .filter(|f| f.is_finite())
+                .map(|f| f.round().max(0.0) as u64)
+        })
+        .unwrap_or(0)
+}
+
+fn json_count_opt(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| {
+        v.as_f64()
+            .filter(|f| f.is_finite())
+            .map(|f| f.round().max(0.0) as u64)
+    })
+}
+
+/// Official `819648` / `7584.js` `convertSurrogateToName`: `:name:` for custom emoji,
+/// `:{surrogate_name}:` for unicode surrogates.
+fn top_emoji_label(name: &str, has_id: bool) -> String {
+    if has_id {
+        format!(":{name}:")
+    } else {
+        format!(
+            ":{}:",
+            super::server_sounds::surrogate_name(name).unwrap_or("")
+        )
+    }
+}
+
+/// Resolves a unicode emoji surrogate to its app twemoji `(cache_key, url)` pair if known.
+fn unicode_emoji_asset(surrogates: &str) -> Option<(String, String)> {
+    let file = dc_tokens::emoji_file(surrogates)?;
+    Some((
+        format!("emoji:{surrogates}"),
+        format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+    ))
 }
 
 fn json_id_str(v: &Value) -> String {
@@ -947,7 +1077,7 @@ pub(crate) fn should_show_relaunch(
 /// Active Checkpoint 2026 full-screen experience state.
 pub(crate) struct CheckpointState {
     pub slide: CheckpointSlide,
-    pub slide_enter_ms: f64,
+    pub content_enter_ms: f64,
     pub opened_at_ms: f64,
     pub closing_at_ms: Option<f64>,
     pub beam_out_started_ms: Option<f64>,
@@ -968,18 +1098,17 @@ pub(crate) struct CheckpointState {
     pub cube_yaw_offset: f64,
     pub cube_pitch_offset: f64,
     pub cube_drag_origin: Option<(f32, f32)>,
-    pub sidekick_preset_idx: usize,
     pub sidekick_text: String,
     pub sidekick_editing: bool,
+    pub sidekick_dm_sending: bool,
     pub sidekick_dm_sent: bool,
-    pub share_sent_channel: Option<dc_state::Id>,
+    pub sidekick_pending: Option<String>,
     pub volume: f32,
     pub muted: bool,
     pub volume_slider_open: bool,
     pub current_bgm_url: Option<&'static str>,
     pub bgm_handle: Option<dc_voice::sound::Handle>,
     pub last_arrow_nav: Option<Instant>,
-    pub anim_tick_running: bool,
 }
 
 impl CheckpointState {
@@ -1011,7 +1140,7 @@ impl CheckpointState {
         };
         Self {
             slide: initial_slide,
-            slide_enter_ms: now_ms,
+            content_enter_ms: now_ms - CONTENT_ENTER_DELAY_MS - CONTENT_ENTER_MS,
             opened_at_ms: now_ms,
             closing_at_ms: None,
             beam_out_started_ms: None,
@@ -1036,18 +1165,17 @@ impl CheckpointState {
             cube_yaw_offset: 0.0,
             cube_pitch_offset: 0.0,
             cube_drag_origin: None,
-            sidekick_preset_idx: 0,
-            sidekick_text: cp_str(SIDEKICK_PRESETS[0]).to_owned(),
+            sidekick_text: String::new(),
             sidekick_editing: false,
+            sidekick_dm_sending: false,
             sidekick_dm_sent: false,
-            share_sent_channel: None,
+            sidekick_pending: None,
             volume: prefs.volume,
             muted: prefs.muted,
             volume_slider_open: false,
             current_bgm_url: None,
             bgm_handle: None,
             last_arrow_nav: None,
-            anim_tick_running: false,
         }
     }
 
@@ -1428,23 +1556,23 @@ impl ParsedCardStats {
         // Official flat wire format (`819648.q6`):
         let total_voice_minutes = obj
             .get("total_voice_minutes")
-            .and_then(|v| v.as_f64().map(|f| f.round() as u64).or_else(|| v.as_u64()))
-            .or_else(|| stats["voice"]["total_voice_minutes"].as_u64())
+            .and_then(json_count_opt)
+            .or_else(|| json_count_opt(&stats["voice"]["total_voice_minutes"]))
             .unwrap_or(0);
         let num_messages_sent = obj
             .get("num_messages_sent")
-            .and_then(Value::as_u64)
-            .or_else(|| stats["messages"]["num_messages_sent"].as_u64())
+            .and_then(json_count_opt)
+            .or_else(|| json_count_opt(&stats["messages"]["num_messages_sent"]))
             .unwrap_or(0);
         let num_emojis_sent = obj
             .get("num_emojis_sent")
-            .and_then(Value::as_u64)
-            .or_else(|| stats["emojis"]["num_emojis_sent"].as_u64())
+            .and_then(json_count_opt)
+            .or_else(|| json_count_opt(&stats["emojis"]["num_emojis_sent"]))
             .unwrap_or(0);
         let total_days_played = obj
             .get("total_days_played")
-            .and_then(Value::as_u64)
-            .or_else(|| stats["games"]["total_days_played"].as_u64())
+            .and_then(json_count_opt)
+            .or_else(|| json_count_opt(&stats["games"]["total_days_played"]))
             .unwrap_or(0);
 
         let top_guild = obj.get("top_guild").filter(|v| v.is_object());
@@ -1461,7 +1589,7 @@ impl ParsedCardStats {
             .map(str::to_owned);
         let top_guild_days = obj
             .get("top_guild_num_days_interacted")
-            .and_then(Value::as_u64)
+            .map(json_count)
             .unwrap_or(0);
 
         let top_emoji = obj.get("top_emoji").filter(|v| v.is_object());
@@ -1487,7 +1615,7 @@ impl ParsedCardStats {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
-        let power_level = obj.get("power_level").and_then(Value::as_u64).unwrap_or(0);
+        let power_level = obj.get("power_level").map(json_count).unwrap_or(0);
         let power_percentile = obj
             .get("power_level_percentile")
             .and_then(Value::as_f64)
@@ -1549,9 +1677,9 @@ pub(crate) fn get_checkpoint_request() -> Request {
 pub(crate) fn save_character_request(traits: &CheckpointTraits) -> Request {
     Request::Rest {
         key: Some(KEY_COMPLETE.to_owned()),
-        method: reqwest::Method::PUT,
-        route: "/checkpoint/character".to_owned(),
-        body: Some(json!({ "character": traits.to_json() })),
+        method: reqwest::Method::POST,
+        route: "/checkpoint/complete".to_owned(),
+        body: Some(traits.to_json()),
     }
 }
 
@@ -1559,14 +1687,15 @@ pub(crate) fn save_character_request(traits: &CheckpointTraits) -> Request {
 pub(crate) fn reset_checkpoint_request() -> Request {
     Request::Rest {
         key: Some(KEY_RESET.to_owned()),
-        method: reqwest::Method::POST,
+        method: reqwest::Method::DELETE,
         route: "/checkpoint/reset".to_owned(),
-        body: Some(json!({})),
+        body: None,
     }
 }
 
 pub(crate) fn share_checkpoint_request(
     channel_id: dc_state::Id,
+    content: &str,
     card_type: CheckpointCardType,
 ) -> Request {
     let nonce = dc_proto::pin::nonce_at(chrono::Utc::now().timestamp_millis().max(0) as u64);
@@ -1575,7 +1704,7 @@ pub(crate) fn share_checkpoint_request(
         method: reqwest::Method::POST,
         route: format!("/channels/{channel_id}/messages"),
         body: Some(json!({
-            "content": "",
+            "content": content,
             "nonce": nonce,
             "tts": false,
             "flags": 0,
@@ -1660,23 +1789,81 @@ fn checkpoint_spinner(stroke_color: gpui::Rgba) -> AnyElement {
     .into_any_element()
 }
 
-/// Official `994641.js` (`en.f`) neo-brutalist sharp shadow button (`0px` radius, `2px` border, `4px 4px` hard shadow).
+fn brighten_rgba(c: u32, factor: f32) -> gpui::Rgba {
+    let r = (((c >> 24) & 0xff) as f32 * factor).min(255.0) as u8;
+    let g = (((c >> 16) & 0xff) as f32 * factor).min(255.0) as u8;
+    let b = (((c >> 8) & 0xff) as f32 * factor).min(255.0) as u8;
+    let a = (c & 0xff) as u8;
+    rgba(
+        ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32),
+    )
+}
+
+/// Official `994641.js` (`en.l` / `.button_5QfLe8`): transparent outline button, 1px currentColor border, no shadow.
+fn outline_button(
+    id: impl Into<gpui::ElementId>,
+    primary_rgba: u32,
+) -> gpui::Stateful<gpui::Div> {
+    let hover_border = brighten_rgba(primary_rgba, 1.2);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(rgba(primary_rgba))
+        .text_color(rgba(primary_rgba))
+        .cursor_pointer()
+        .hover(move |s| s.border_color(hover_border).text_color(hover_border))
+}
+
+/// Official `994641.js` (`en.f` / `.shadow_5QfLe8`): sharp shadow button (`0px` radius, `2px` border, `4px 4px` hard shadow).
+/// Filled variant uses `primary_rgba` background and black 2px border (`.filled_vDbele`); disabled drops the shadow
+/// and switches to `--border-normal` / `--text-subtle`.
 fn brutalist_button(
     id: impl Into<gpui::ElementId>,
+    primary_rgba: u32,
     border_rgba: u32,
     shadow_rgba: u32,
     filled: bool,
     disabled: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let bg = if filled {
-        rgba(border_rgba)
+    let bg = if disabled {
+        rgba(0x000000ff)
+    } else if filled {
+        rgba(primary_rgba)
     } else {
         rgba(0x000000ff)
     };
-    let fg = if filled {
+    let fg = if disabled {
+        color("--text-subtle")
+    } else if filled {
+        rgba(0x000000ff)
+    } else {
+        rgba(primary_rgba)
+    };
+    let border_col = if disabled {
+        color("--border-normal")
+    } else if filled {
         rgba(0x000000ff)
     } else {
         rgba(border_rgba)
+    };
+    // `filter: brightness(1.2)` on hover: black stays black, colours scale by 1.2.
+    let hover_bg = if filled {
+        brighten_rgba(primary_rgba, 1.2)
+    } else {
+        rgba(0x000000ff)
+    };
+    let hover_fg = if filled {
+        rgba(0x000000ff)
+    } else {
+        brighten_rgba(primary_rgba, 1.2)
+    };
+    let hover_border = if filled {
+        rgba(0x000000ff)
+    } else {
+        brighten_rgba(border_rgba, 1.2)
     };
     div()
         .id(id)
@@ -1686,56 +1873,107 @@ fn brutalist_button(
         .bg(bg)
         .text_color(fg)
         .border_2()
-        .border_color(rgba(border_rgba))
-        .shadow(vec![BoxShadow {
-            color: rgba(shadow_rgba).into(),
-            offset: point(px(4.), px(4.)),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .border_color(border_col)
         .when(!disabled, |d| {
-            d.cursor_pointer().active(|s| {
-                s.shadow(Vec::new()).ml(px(4.)).mt(px(4.)).mr(px(-4.)).mb(px(-4.))
+            d.shadow(vec![BoxShadow {
+                color: rgba(shadow_rgba).into(),
+                offset: point(px(4.), px(4.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg).border_color(hover_border))
+            .active(|s| {
+                s.shadow(Vec::new())
+                    .ml(px(4.))
+                    .mt(px(4.))
+                    .mr(px(-4.))
+                    .mb(px(-4.))
             })
         })
-        .when(disabled, |d| d.opacity(0.45))
 }
 
-/// Top-right sharp 32x32 control button (`738964.css` / `740281.css`).
+/// Top-right sharp 32x32 control button (`994641` `en.l` size `sm`).
 fn top_control_button(
     id: impl Into<gpui::ElementId>,
     primary_rgba: u32,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover_bg = (primary_rgba & 0xffff_ff00) | 0x26;
-    div()
-        .id(id)
-        .size(px(32.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(rgba(primary_rgba))
-        .bg(rgba(0x00000066))
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgba(hover_bg)))
+    outline_button(id, primary_rgba).size(px(32.))
 }
 
-/// Corner bracket frame used on Share card previews (`456410.css`).
+/// Paints a solid polygon with one chamfered corner (used for `.logo_frvJop`, `.footer_bcgTHb`, `.powerContainer_YGli6m`).
+fn chamfered_fill(
+    fill: gpui::Rgba,
+    corner: ChamferCorner,
+) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let x0 = f32::from(bounds.origin.x);
+            let y0 = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            let x1 = x0 + w;
+            let y1 = y0 + h;
+            let mut pb = PathBuilder::fill();
+            match corner {
+                ChamferCorner::BottomRightQuarter => {
+                    pb.move_to(point(px(x0), px(y0)));
+                    pb.line_to(point(px(x1), px(y0)));
+                    pb.line_to(point(px(x1), px(y0 + h * 0.75)));
+                    pb.line_to(point(px(x0 + w * 0.75), px(y1)));
+                    pb.line_to(point(px(x0), px(y1)));
+                }
+                ChamferCorner::TopRightPx(dx, dy) => {
+                    pb.move_to(point(px(x0), px(y0)));
+                    pb.line_to(point(px((x1 - dx).max(x0)), px(y0)));
+                    pb.line_to(point(px(x1), px((y0 + dy).min(y1))));
+                    pb.line_to(point(px(x1), px(y1)));
+                    pb.line_to(point(px(x0), px(y1)));
+                }
+                ChamferCorner::BottomRightPx(dx, dy) => {
+                    pb.move_to(point(px(x0), px(y0)));
+                    pb.line_to(point(px(x1), px(y0)));
+                    pb.line_to(point(px(x1), px((y1 - dy).max(y0))));
+                    pb.line_to(point(px((x1 - dx).max(x0)), px(y1)));
+                    pb.line_to(point(px(x0), px(y1)));
+                }
+            }
+            pb.close();
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, fill);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+    .into_any_element()
+}
+
+#[derive(Clone, Copy)]
+enum ChamferCorner {
+    BottomRightQuarter,
+    TopRightPx(f32, f32),
+    BottomRightPx(f32, f32),
+}
+
+/// Corner bracket frame used on Share card previews (`34494.css` `.frame`, inset `-2px`).
 fn corner_frame(primary_rgba: u32, active: bool) -> impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     move |el| {
         if !active {
             return el;
         }
         let c = rgba(primary_rgba);
-        el.child(div().absolute().top(px(-4.)).left(px(-4.)).w(px(12.)).h(px(2.)).bg(c))
-            .child(div().absolute().top(px(-4.)).left(px(-4.)).w(px(2.)).h(px(12.)).bg(c))
-            .child(div().absolute().top(px(-4.)).right(px(-4.)).w(px(12.)).h(px(2.)).bg(c))
-            .child(div().absolute().top(px(-4.)).right(px(-4.)).w(px(2.)).h(px(12.)).bg(c))
-            .child(div().absolute().bottom(px(-4.)).left(px(-4.)).w(px(12.)).h(px(2.)).bg(c))
-            .child(div().absolute().bottom(px(-4.)).left(px(-4.)).w(px(2.)).h(px(12.)).bg(c))
-            .child(div().absolute().bottom(px(-4.)).right(px(-4.)).w(px(12.)).h(px(2.)).bg(c))
-            .child(div().absolute().bottom(px(-4.)).right(px(-4.)).w(px(2.)).h(px(12.)).bg(c))
+        el.child(div().absolute().top(px(-2.)).left(px(-2.)).w(px(12.)).h(px(2.)).bg(c))
+            .child(div().absolute().top(px(-2.)).left(px(-2.)).w(px(2.)).h(px(12.)).bg(c))
+            .child(div().absolute().top(px(-2.)).right(px(-2.)).w(px(12.)).h(px(2.)).bg(c))
+            .child(div().absolute().top(px(-2.)).right(px(-2.)).w(px(2.)).h(px(12.)).bg(c))
+            .child(div().absolute().bottom(px(-2.)).left(px(-2.)).w(px(12.)).h(px(2.)).bg(c))
+            .child(div().absolute().bottom(px(-2.)).left(px(-2.)).w(px(2.)).h(px(12.)).bg(c))
+            .child(div().absolute().bottom(px(-2.)).right(px(-2.)).w(px(12.)).h(px(2.)).bg(c))
+            .child(div().absolute().bottom(px(-2.)).right(px(-2.)).w(px(2.)).h(px(12.)).bg(c))
     }
 }
 
@@ -1918,6 +2156,67 @@ impl Root {
         }
     }
 
+    /// Returns the APNG keys currently painted on the active Checkpoint slide.
+    fn active_checkpoint_apng_keys(&self) -> Vec<String> {
+        let Some(cp) = self.checkpoint_2026.as_ref() else {
+            return Vec::new();
+        };
+        let pal = cp.palette_for_slide();
+        let mut keys = vec![apng_key(&format!("clyde-{}", pal.id))];
+        match cp.slide {
+            CheckpointSlide::Introduction => keys.push(apng_key("globe")),
+            CheckpointSlide::VoiceStats => keys.push(apng_key("voice-bg")),
+            CheckpointSlide::MessagesStats => keys.push(apng_key("messages")),
+            CheckpointSlide::GameTimeStats => keys.push(apng_key("gametime")),
+            _ => {}
+        }
+        keys
+    }
+
+    /// Releases all decoded Checkpoint APNG frames, drops their GPU textures, and clears their
+    /// `requested` entries so reopening Checkpoint can fetch them again.
+    pub(crate) fn release_checkpoint_apng(&mut self, cx: &mut Context<Self>) {
+        let anims: Vec<_> = self.checkpoint_apng.drain().collect();
+        self.requested.retain(|k| !k.starts_with(APNG_PREFIX));
+        if !anims.is_empty() {
+            cx.defer(move |cx| {
+                for (_, anim) in anims {
+                    for (img, _) in anim.frames {
+                        cx.drop_image(img, None);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Evicts decoded Checkpoint APNG animations that are not painted on the current slide.
+    fn evict_unused_checkpoint_apng(&mut self, cx: &mut Context<Self>) {
+        let keep = self.active_checkpoint_apng_keys();
+        let mut retired = Vec::new();
+        let mut removed_keys = Vec::new();
+        self.checkpoint_apng.retain(|k, anim| {
+            if keep.iter().any(|wanted| wanted == k) {
+                true
+            } else {
+                removed_keys.push(k.clone());
+                for (img, _) in anim.frames.drain(..) {
+                    retired.push(img);
+                }
+                false
+            }
+        });
+        for k in removed_keys {
+            self.requested.remove(&k);
+        }
+        if !retired.is_empty() {
+            cx.defer(move |cx| {
+                for img in retired {
+                    cx.drop_image(img, None);
+                }
+            });
+        }
+    }
+
     /// Receives raw bytes for a Checkpoint 2026 APNG asset and decodes it off the UI thread.
     pub(crate) fn checkpoint_apng_fetched(
         &mut self,
@@ -1925,6 +2224,10 @@ impl Root {
         bytes: Vec<u8>,
         cx: &mut Context<Self>,
     ) {
+        if self.checkpoint_2026.is_none() || bytes.len() > APNG_MAX_DOWNLOAD_BYTES {
+            self.requested.remove(key);
+            return;
+        }
         let key_owned = key.to_owned();
         cx.spawn(async move |this, cx| {
             let decoded = cx
@@ -1932,83 +2235,72 @@ impl Root {
                 .spawn(async move { decode_apng_frames(&bytes) })
                 .await;
             let _ = this.update(cx, |root, cx| {
-                if let Some(anim) = decoded {
-                    root.checkpoint_apng.insert(key_owned, anim);
-                    root.ensure_checkpoint_anim_tick(cx);
-                    cx.notify();
+                let needed = root.checkpoint_2026.is_some()
+                    && root
+                        .active_checkpoint_apng_keys()
+                        .iter()
+                        .any(|k| k == &key_owned);
+                if !needed {
+                    root.requested.remove(&key_owned);
+                    if let Some(anim) = decoded {
+                        cx.defer(move |cx| {
+                            for (img, _) in anim.frames {
+                                cx.drop_image(img, None);
+                            }
+                        });
+                    }
+                    return;
+                }
+                match decoded {
+                    Some(anim) => {
+                        root.checkpoint_apng.insert(key_owned, anim);
+                        cx.notify();
+                    }
+                    None => mark_apng_static_only(&key_owned),
                 }
             });
         })
         .detach();
     }
 
-    pub(crate) fn checkpoint_apng_failed(&mut self, key: &str, _cx: &mut Context<Self>) {
-        self.requested.remove(key);
+    /// One-shot timer that finalizes the 150ms close transition started at `close_at`. The motion clock only
+    /// moves when a frame is drawn, so the timer matches the close it was scheduled for instead of reading it.
+    fn schedule_checkpoint_close_finalize(&self, close_at: f64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(OVERLAY_TRANSITION_MS as u64 + 16))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.checkpoint_2026.as_ref().and_then(|cp| cp.closing_at_ms) == Some(close_at) {
+                    root.finalize_close_checkpoint_2026(cx);
+                }
+            });
+        })
+        .detach();
     }
 
-    /// Drives continuous animations (APNG loops, 3D Emoji Cube, beam-out, open/close transitions)
-    /// while Checkpoint 2026 is open and motion is not reduced or frozen.
-    fn ensure_checkpoint_anim_tick(&mut self, cx: &mut Context<Self>) {
-        let Some(cp) = self.checkpoint_2026.as_mut() else {
-            return;
-        };
-        if cp.anim_tick_running {
-            return;
-        }
-        cp.anim_tick_running = true;
+    /// One-shot timer to finish the 750ms save beam-out animation after `POST /checkpoint/complete` succeeds.
+    fn schedule_checkpoint_beam_finish(&self, beam_at: f64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
-                let keep_going = this
-                    .update(cx, |root, cx| {
-                        let now_ms = motion::now();
-                        let Some(cp) = root.checkpoint_2026.as_mut() else {
-                            return false;
-                        };
-                        if let Some(close_at) = cp.closing_at_ms
-                            && (motion::reduced() || now_ms - close_at >= OVERLAY_TRANSITION_MS)
-                        {
-                            root.finalize_close_checkpoint_2026(cx);
-                            return false;
-                        }
-                        if let Some(beam_at) = cp.beam_out_started_ms
-                            && (motion::reduced() || now_ms - beam_at >= BEAM_OUT_MS)
-                        {
-                            cp.beam_out_started_ms = None;
-                            root.complete_checkpoint_save_transition(cx);
-                            return true;
-                        }
-                        if motion::is_frozen() {
-                            return true;
-                        }
-                        let needs_redraw = !motion::reduced()
-                            && (now_ms - cp.opened_at_ms < OVERLAY_TRANSITION_MS + 50.0
-                                || now_ms - cp.slide_enter_ms < SLIDE_ENTER_MS + 50.0
-                                || cp.closing_at_ms.is_some()
-                                || cp.beam_out_started_ms.is_some()
-                                || matches!(
-                                    cp.slide,
-                                    CheckpointSlide::Introduction
-                                        | CheckpointSlide::VoiceStats
-                                        | CheckpointSlide::MessagesStats
-                                        | CheckpointSlide::EmojiStats
-                                        | CheckpointSlide::GameTimeStats
-                                        | CheckpointSlide::Summary
-                                        | CheckpointSlide::Share
-                                )
-                                || !root.checkpoint_apng.is_empty());
-                        if needs_redraw {
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
+            cx.background_executor()
+                .timer(Duration::from_millis(BEAM_OUT_MS as u64 + 16))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                let should_finish = root
+                    .checkpoint_2026
+                    .as_ref()
+                    .is_some_and(|cp| {
+                        cp.beam_out_started_ms == Some(beam_at)
+                            && cp.slide == CheckpointSlide::FinalizeCharacter
+                            && cp.saved_character
+                    });
+                if should_finish {
+                    if let Some(cp) = root.checkpoint_2026.as_mut() {
+                        cp.beam_out_started_ms = None;
+                    }
+                    root.complete_checkpoint_save_transition(cx);
                 }
-            }
+            });
         })
         .detach();
     }
@@ -2026,7 +2318,7 @@ impl Root {
         }
         if !motion::reduced() {
             let ak = apng_key(name);
-            if !self.checkpoint_apng.contains_key(&ak) {
+            if !self.checkpoint_apng.contains_key(&ak) && !apng_is_static_only(&ak) {
                 self.want_image(ak, apng_url.to_owned(), cx);
             }
         }
@@ -2118,6 +2410,8 @@ impl Root {
         for e in emojis_to_load {
             if let Some(url) = checkpoint_emoji_url(e) {
                 wanted.push((checkpoint_emoji_key(e), url));
+            } else if let Some(pair) = unicode_emoji_asset(&e.name) {
+                wanted.push(pair);
             }
         }
 
@@ -2224,6 +2518,31 @@ impl Root {
         dismiss_relaunch_on_success: bool,
         cx: &mut Context<Self>,
     ) {
+        self.open_checkpoint_2026_with_card(
+            close_status_popout,
+            close_profile_popout,
+            dismiss_relaunch_on_success,
+            None,
+            cx,
+        );
+    }
+
+    pub(crate) fn open_checkpoint_2026_from_card(
+        &mut self,
+        card_id: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_checkpoint_2026_with_card(false, false, false, Some(card_id), cx);
+    }
+
+    fn open_checkpoint_2026_with_card(
+        &mut self,
+        close_status_popout: bool,
+        close_profile_popout: bool,
+        dismiss_relaunch_on_success: bool,
+        card: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         if self.checkpoint_fetching || self.checkpoint_2026.is_some() {
             return;
         }
@@ -2232,28 +2551,28 @@ impl Root {
             close_status_popout,
             close_profile_popout,
             dismiss_relaunch_on_success,
+            card,
         });
         let _ = self.requests.send(get_checkpoint_request());
         cx.notify();
     }
 
-    /// Begins the 150ms close animation (`535978.css`), or closes immediately under reduced motion.
-    pub(crate) fn close_checkpoint_2026(&mut self) {
+    /// Begins the 150ms close fade (`361158.js`, kept under reduced motion without scale),
+    /// or closes immediately when the clock is frozen.
+    pub(crate) fn close_checkpoint_2026(&mut self, cx: &mut Context<Self>) {
         let Some(cp) = self.checkpoint_2026.as_mut() else {
             return;
         };
         if let Some(handle) = cp.bgm_handle.take() {
             handle.stop();
         }
-        if motion::reduced() || motion::is_frozen() {
-            self.checkpoint_2026 = None;
-            if self.stores.content_dismissed(DISMISS_INTRO)
-                && !self.stores.content_dismissed(DISMISS_RELAUNCH)
-            {
-                self.checkpoint_relaunch_coachmark = true;
-            }
+        if motion::is_frozen() {
+            self.finalize_close_checkpoint_2026(cx);
         } else if cp.closing_at_ms.is_none() {
-            cp.closing_at_ms = Some(motion::now());
+            let close_at = motion::now();
+            cp.closing_at_ms = Some(close_at);
+            self.schedule_checkpoint_close_finalize(close_at, cx);
+            cx.notify();
         }
     }
 
@@ -2266,6 +2585,8 @@ impl Root {
             handle.stop();
         }
         self.checkpoint_2026 = None;
+        self.release_checkpoint_apng(cx);
+        crate::sounds::evict_external_cache_prefix("cp26-");
         if self.stores.content_dismissed(DISMISS_INTRO)
             && !self.stores.content_dismissed(DISMISS_RELAUNCH)
         {
@@ -2291,6 +2612,7 @@ impl Root {
         }
         // Opening Checkpoint from any entrypoint dismisses the guild rail intro (`338803.rX`).
         self.dismiss_profile_content(DISMISS_INTRO);
+        crate::fonts::ensure_munro_loaded(cx);
 
         let has_nitro = self.stores.account.premium_type.unwrap_or(0) > 0;
         let prefs = CheckpointPrefs::load();
@@ -2299,11 +2621,10 @@ impl Root {
         self.checkpoint_2026 = Some(state);
         self.sync_checkpoint_bgm();
         self.request_checkpoint_assets(cx);
-        self.ensure_checkpoint_anim_tick(cx);
         cx.notify();
     }
 
-    /// Handles REST replies for `/checkpoint`, `/checkpoint/character`, `/checkpoint/reset`, share, and sidekick DM.
+    /// Handles REST replies for `/checkpoint`, `/checkpoint/complete`, `/checkpoint/reset`, share, and sidekick DM.
     pub(crate) fn handle_checkpoint_response(
         &mut self,
         key: &str,
@@ -2313,6 +2634,9 @@ impl Root {
         let (ok, body) = unwrap_rest_response(envelope);
         match key {
             KEY_GET => {
+                if !self.checkpoint_fetching || self.checkpoint_2026.is_some() {
+                    return true;
+                }
                 let is_err = !ok
                     || body.get("_error").is_some()
                     || body.get("code").is_some()
@@ -2323,7 +2647,14 @@ impl Root {
                             && body.get("availability").is_none()));
                 if is_err {
                     self.checkpoint_fetching = false;
-                    self.checkpoint_pending_open = None;
+                    if let Some(p) = self.checkpoint_pending_open.take() {
+                        if p.close_status_popout {
+                            self.status_popout = None;
+                        }
+                        if p.close_profile_popout {
+                            self.profile = None;
+                        }
+                    }
                     self.put_critical_toast(cp_str("fEptJP").to_owned(), cx);
                     cx.notify();
                     return true;
@@ -2339,8 +2670,15 @@ impl Root {
                         self.put_critical_toast(cp_str("fEptJP").to_owned(), cx);
                     } else {
                         cp.saved_character = true;
-                        if cp.beam_out_started_ms.is_none() {
-                            self.complete_checkpoint_save_transition(cx);
+                        if cp.slide == CheckpointSlide::FinalizeCharacter {
+                            if motion::reduced() || motion::is_frozen() {
+                                self.complete_checkpoint_save_transition(cx);
+                            } else {
+                                let beam_at = motion::now();
+                                cp.beam_out_started_ms = Some(beam_at);
+                                self.play_checkpoint_sfx("cp26-beam-out", AUDIO_SFX_BEAM_OUT);
+                                self.schedule_checkpoint_beam_finish(beam_at, cx);
+                            }
                         }
                     }
                     cx.notify();
@@ -2357,9 +2695,9 @@ impl Root {
             }
             KEY_SHARE => {
                 if !ok || body.get("_error").is_some() || body.get("code").is_some() {
-                    self.put_critical_toast(cp_str("fEptJP").to_owned(), cx);
+                    self.put_critical_toast(dc_intl::t("iufib1").to_owned(), cx);
                 } else {
-                    self.show_success_toast(cp_str("T7cl+Y").to_owned(), cx);
+                    self.show_success_toast(dc_intl::t("kwmYkt").to_owned(), cx);
                 }
                 cx.notify();
                 true
@@ -2372,10 +2710,10 @@ impl Root {
                 {
                     let msg = self
                         .checkpoint_2026
-                        .as_ref()
-                        .map(|cp| cp.sidekick_text.clone())
+                        .as_mut()
+                        .and_then(|cp| cp.sidekick_pending.take())
                         .unwrap_or_default();
-                    if !msg.trim().is_empty() {
+                    if !msg.is_empty() {
                         let nonce = dc_proto::pin::nonce_at(
                             chrono::Utc::now().timestamp_millis().max(0) as u64,
                         );
@@ -2390,19 +2728,32 @@ impl Root {
                                 "flags": 0,
                             })),
                         });
+                    } else if let Some(cp) = self.checkpoint_2026.as_mut() {
+                        cp.sidekick_dm_sending = false;
+                        cx.notify();
                     }
                 } else {
+                    if let Some(cp) = self.checkpoint_2026.as_mut() {
+                        cp.sidekick_dm_sending = false;
+                        cp.sidekick_pending = None;
+                    }
                     self.put_critical_toast(cp_str("fEptJP").to_owned(), cx);
+                    cx.notify();
                 }
                 true
             }
             KEY_SIDEKICK_DM_SEND => {
-                if ok && body.get("_error").is_none() && body.get("code").is_none() {
-                    if let Some(cp) = self.checkpoint_2026.as_mut() {
+                if let Some(cp) = self.checkpoint_2026.as_mut() {
+                    cp.sidekick_dm_sending = false;
+                    cp.sidekick_pending = None;
+                    if ok && body.get("_error").is_none() && body.get("code").is_none() {
                         cp.sidekick_dm_sent = true;
                         cp.sidekick_editing = false;
+                        cp.sidekick_text.clear();
+                    } else {
+                        self.put_critical_toast(cp_str("fEptJP").to_owned(), cx);
                     }
-                } else {
+                } else if !ok || body.get("_error").is_some() || body.get("code").is_some() {
                     self.put_critical_toast(cp_str("fEptJP").to_owned(), cx);
                 }
                 cx.notify();
@@ -2418,7 +2769,10 @@ impl Root {
         };
         let was_lab = cp.slide.is_lab();
         cp.slide = next;
-        cp.slide_enter_ms = motion::now();
+        cp.beam_out_started_ms = None;
+        if was_lab != next.is_lab() {
+            cp.content_enter_ms = motion::now();
+        }
         cp.hovered_trait_id = None;
         cp.more_dropdown_open = false;
         cp.sidekick_editing = false;
@@ -2435,6 +2789,7 @@ impl Root {
         if next.is_lab() && !was_lab {
             self.play_checkpoint_sfx("cp26-trait-enter", AUDIO_SFX_TRAIT_ENTER);
         }
+        self.evict_unused_checkpoint_apng(cx);
         self.sync_checkpoint_bgm();
         self.request_checkpoint_assets(cx);
         cx.notify();
@@ -2461,11 +2816,6 @@ impl Root {
             self.trigger_checkpoint_save(cx);
             return;
         }
-        if cp.slide == CheckpointSlide::Share {
-            self.close_checkpoint_2026();
-            cx.notify();
-            return;
-        }
         let is_home = cp.slide == CheckpointSlide::Home;
         if let Some(next) = cp.next_slide() {
             if is_home {
@@ -2474,6 +2824,8 @@ impl Root {
                 self.play_checkpoint_sfx("cp26-next", AUDIO_SFX_NEXT);
             }
             self.goto_checkpoint_slide(next, cx);
+        } else {
+            self.close_checkpoint_2026(cx);
         }
     }
 
@@ -2501,14 +2853,7 @@ impl Root {
         }
         cp.saving = true;
         let traits = cp.traits.clone();
-        self.play_checkpoint_sfx("cp26-beam-out", AUDIO_SFX_BEAM_OUT);
         let _ = self.requests.send(save_character_request(&traits));
-        if motion::reduced() || motion::is_frozen() {
-            self.complete_checkpoint_save_transition(cx);
-        } else if let Some(cp) = self.checkpoint_2026.as_mut() {
-            cp.beam_out_started_ms = Some(motion::now());
-            self.ensure_checkpoint_anim_tick(cx);
-        }
         cx.notify();
     }
 
@@ -2544,53 +2889,44 @@ impl Root {
         }
     }
 
-    /// Official keyboard handler (`323692.js` `aX`): ArrowLeft/ArrowRight (500ms throttle, skipped while typing), Escape.
+    /// Official keyboard handler (`323692.js` `aX`): ArrowLeft/ArrowRight (500ms throttle, skipped while typing).
+    /// Escape is handled in `Root::close_top_overlay_modal`.
     pub(crate) fn checkpoint_key_down(
         &mut self,
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.forward.is_some() {
+            return false;
+        }
         let Some(cp) = self.checkpoint_2026.as_mut() else {
             return false;
         };
         let key = event.keystroke.key.as_str();
-        if key == "escape" {
-            if cp.more_dropdown_open {
-                cp.more_dropdown_open = false;
-                cx.notify();
-                return true;
-            }
-            if cp.volume_slider_open {
-                cp.volume_slider_open = false;
-                cx.notify();
-                return true;
-            }
-            if cp.sidekick_editing {
-                cp.sidekick_editing = false;
-                cx.notify();
-                return true;
-            }
-            self.close_checkpoint_2026();
-            cx.notify();
-            return true;
-        }
 
-        // Editable sidekick special message input (`323692.js` `ry`).
-        if cp.slide == CheckpointSlide::Sidekick && cp.sidekick_editing && !cp.sidekick_dm_sent {
+        // Editable sidekick special message textarea (`323692.js` `ry`: maxLength 250, Enter inserts newline).
+        if cp.slide == CheckpointSlide::Sidekick
+            && cp.sidekick_editing
+            && !cp.sidekick_dm_sent
+            && !cp.sidekick_dm_sending
+        {
             if key == "backspace" {
                 cp.sidekick_text.pop();
                 cx.notify();
                 return true;
             }
             if key == "enter" {
-                self.send_sidekick_dm(cx);
+                if cp.sidekick_text.chars().count() < SIDEKICK_MAX_CHARS {
+                    cp.sidekick_text.push('\n');
+                    cx.notify();
+                }
                 return true;
             }
             if let Some(ch) = &event.keystroke.key_char
                 && !event.keystroke.modifiers.control
                 && !event.keystroke.modifiers.alt
                 && !event.keystroke.modifiers.platform
-                && cp.sidekick_text.chars().count() < 200
+                && cp.sidekick_text.chars().count() < SIDEKICK_MAX_CHARS
             {
                 cp.sidekick_text.push_str(ch);
                 cx.notify();
@@ -2617,21 +2953,73 @@ impl Root {
         false
     }
 
+    /// Official `570287.js` (`A`): whether the sidekick can be messaged from Checkpoint.
+    pub(crate) fn can_dm_sidekick(&self, user_id: &str) -> bool {
+        let Ok(uid) = user_id.parse::<dc_state::Id>() else {
+            return false;
+        };
+        if self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|me| me.id == uid)
+        {
+            return false;
+        }
+        if self.stores.relationships.get(&uid) == Some(&1) {
+            return true;
+        }
+        let restricted = self
+            .stores
+            .proto_ids(&dc_proto::settings::DM_RESTRICTED_GUILDS);
+        if self
+            .stores
+            .guilds
+            .iter()
+            .any(|g| !restricted.contains(&g.id) && self.stores.members.get(g.id, uid).is_some())
+        {
+            return true;
+        }
+        // `privacy.allow_game_friend_dms_in_discord` (26, a `BoolValue`); only an explicit `true` counts here
+        // because an empty wrapper (turned off) cannot be told apart from an unset one.
+        self.stores.proto_varint(&[8, 26], 1) == Some(1)
+            && !self
+                .stores
+                .game_relationships
+                .applications_for_user(uid, dc_state::game_relationships::FRIEND)
+                .is_empty()
+    }
+
     fn send_sidekick_dm(&mut self, cx: &mut Context<Self>) {
-        let Some(cp) = self.checkpoint_2026.as_ref() else {
-            return;
+        let (recipient_id, trimmed) = {
+            let Some(cp) = self.checkpoint_2026.as_ref() else {
+                return;
+            };
+            if cp.sidekick_dm_sent || cp.sidekick_dm_sending {
+                return;
+            }
+            let Some(sk) = cp.stats.sidekick.as_ref() else {
+                return;
+            };
+            let trimmed = cp.sidekick_text.trim().to_owned();
+            let count = trimmed.chars().count();
+            if count == 0 || count > SIDEKICK_MAX_CHARS || sk.user.id.is_empty() {
+                return;
+            }
+            (sk.user.id.clone(), trimmed)
         };
-        let Some(sk) = cp.stats.sidekick.as_ref() else {
+        if !self.can_dm_sidekick(&recipient_id) {
             return;
-        };
-        if cp.sidekick_text.trim().is_empty() || sk.user.id.is_empty() {
-            return;
+        }
+        if let Some(cp) = self.checkpoint_2026.as_mut() {
+            cp.sidekick_dm_sending = true;
+            cp.sidekick_pending = Some(trimmed);
         }
         let _ = self.requests.send(Request::Rest {
             key: Some(KEY_SIDEKICK_DM_CHANNEL.to_owned()),
             method: reqwest::Method::POST,
             route: "/users/@me/channels".to_owned(),
-            body: Some(json!({ "recipient_id": sk.user.id })),
+            body: Some(json!({ "recipient_id": recipient_id })),
         });
         cx.notify();
     }
@@ -2741,7 +3129,7 @@ impl Root {
             "--background-surface-highest"
         });
         let hover_bg = palette.token(if palette.themed {
-            "--user-profile-background-hover"
+            "--user-profile-overlay-background-hover"
         } else {
             "--interactive-background-hover"
         });
@@ -2831,7 +3219,9 @@ impl Root {
             .flex()
             .items_center()
             .justify_center()
-            // Exact `.introButton_5W92_n`: `linear-gradient(-45deg, #000, rgba(0,0,0,.5) 50%, #000)` over `#34E2F1`.
+            // `.introButton_5W92_n`: `linear-gradient(-45deg, #000, rgba(0,0,0,.5) 50%, #000)` over `#34E2F1`.
+            // Composites to alpha 1.0 at both corners and 0.5 along the center diagonal.
+            .child(div().absolute().inset_0().rounded_full().bg(rgba(0x00000080)))
             .child(
                 div()
                     .absolute()
@@ -2839,8 +3229,19 @@ impl Root {
                     .rounded_full()
                     .bg(linear_gradient(
                         315.,
-                        linear_color_stop(rgba(0x000000cc), 0.0),
-                        linear_color_stop(rgba(0x00000066), 0.5),
+                        linear_color_stop(rgba(0x000000ff), 0.0),
+                        linear_color_stop(rgba(0x00000000), 0.5),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(rgba(0x000000ff), 0.0),
+                        linear_color_stop(rgba(0x00000000), 0.5),
                     )),
             )
             .child(
@@ -2849,7 +3250,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("checkpoint", 20., rgba(0xffffffff))),
+                    .child(icon("checkpoint", 24., rgba(0xffffffff))),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_checkpoint_2026(false, false, false, cx);
@@ -2888,16 +3289,87 @@ impl Root {
             && !self.layers_open()
     }
 
-    /// Official Intro Coachmark popout beside Guild Rail (`193408.js` `L.A`).
+    /// Official Intro Coachmark popout beside Guild Rail (`193408.js` `L.A`, mana popover `43105` / `81IzEA`).
     pub(crate) fn checkpoint_coachmark_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.checkpoint_intro_coachmark_visible() {
             return None;
         }
         let graphic = self.images.get(COACHMARK_GRAPHIC_KEY).cloned();
-        let bg = color("--background-surface-highest");
+        let bg = color("--background-surface-high");
         let border = color("--border-subtle");
         let strong = color("--text-strong");
-        let muted = color("--text-muted");
+        let subtle = color("--text-subtle");
+
+        // Module 31188 left-pointing caret (`caretConfig: { align: "start" }`).
+        let left_caret = div()
+            .absolute()
+            .left(px(-17.))
+            .top(px(16.))
+            .w(px(22.))
+            .h(px(14.))
+            .child(
+                svg()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(22.))
+                    .h(px(14.))
+                    .path("icons/popout_caret_down.svg")
+                    .text_color(bg)
+                    .with_transformation(gpui::Transformation::rotate(gpui::Radians(
+                        std::f32::consts::FRAC_PI_2,
+                    ))),
+            )
+            .child(
+                svg()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(22.))
+                    .h(px(14.))
+                    .path("icons/popover_caret_stroke.svg")
+                    .text_color(border)
+                    .with_transformation(gpui::Transformation::rotate(gpui::Radians(
+                        std::f32::consts::FRAC_PI_2,
+                    ))),
+            );
+
+        let close_btn = div()
+            .id("checkpoint-intro-coachmark-close")
+            .group("checkpoint-intro-coachmark-close")
+            .absolute()
+            .top(px(4.))
+            .right(px(4.))
+            .size(px(32.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|style| {
+                style
+                    .bg(color("--control-icon-only-background-hover"))
+                    .border_color(color("--border-subtle"))
+            })
+            .active(|style| {
+                style
+                    .bg(color("--control-icon-only-background-active"))
+                    .border_color(color("--border-subtle"))
+            })
+            .child(
+                icon("modal_close", 16., color("--icon-strong")).group_hover(
+                    "checkpoint-intro-coachmark-close",
+                    |style| style.text_color(color("--control-icon-only-icon-hover")),
+                ),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.dismiss_profile_content(DISMISS_INTRO);
+                cx.notify();
+                cx.stop_propagation();
+            }));
 
         let card = div()
             .id("checkpoint-intro-coachmark")
@@ -2905,70 +3377,56 @@ impl Root {
             .absolute()
             .left(px(76.))
             .top(px(84.))
-            .w(px(280.))
+            .w(px(240.))
+            // The 16px padding, less the 1px ring drawn as a border here.
+            .p(px(15.))
             .rounded(px(12.))
             .bg(bg)
             .border_1()
             .border_color(border)
-            .shadow(vec![BoxShadow {
-                color: hsla(0., 0., 0., 0.36),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(24.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .shadow(vec![super::shadow_high()])
+            .flex()
+            .flex_col()
+            .items_center()
+            .text_center()
             .occlude()
-            // Left caret pointing at rail tile (`caretConfig: { align: "start" }`)
+            .child(left_caret)
+            .child(close_btn)
+            // `.graphic` margin 16px auto 20px, `.graphic--md` max-width 144px, 16:9 (144x81)
             .child(
                 div()
-                    .absolute()
-                    .left(px(-6.))
-                    .top(px(16.))
-                    .size(px(12.))
-                    .bg(bg)
-                    .border_l_1()
-                    .border_b_1()
-                    .border_color(border),
-            )
-            // 16:9 full-bleed banner (`/assets/88d859762a7a6e23.webp`)
-            .child(
-                div()
-                    .relative()
+                    .mt(px(16.))
+                    .mb(px(20.))
                     .w_full()
-                    .h(px(158.))
-                    .rounded_t(px(12.))
-                    .overflow_hidden()
-                    .bg(rgba(0x082328ff))
-                    .when_some(graphic, |d, im| {
-                        d.child(img(im).size_full().object_fit(ObjectFit::Cover))
-                    })
+                    .flex()
+                    .justify_center()
                     .child(
                         div()
-                            .id("checkpoint-intro-coachmark-close")
-                            .absolute()
-                            .top(px(8.))
-                            .right(px(8.))
-                            .size(px(24.))
-                            .rounded_full()
-                            .bg(rgba(0x00000099))
+                            .w(px(144.))
+                            .h(px(81.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .cursor_pointer()
-                            .child(icon("close", 14., rgba(0xffffffff)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dismiss_profile_content(DISMISS_INTRO);
-                                cx.notify();
-                                cx.stop_propagation();
-                            })),
+                            .overflow_hidden()
+                            .when_some(graphic, |d, im| {
+                                d.child(
+                                    img(im)
+                                        .w(px(144.))
+                                        .h(px(81.))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                            }),
                     ),
             )
+            // `.header`: heading-sm/semibold 16/20 + body-sm/normal 14/18 in --text-subtle, mb 20
             .child(
                 div()
-                    .p(px(16.))
+                    .mb(px(20.))
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .items_center()
+                    .gap(px(4.))
                     .child(
                         div()
                             .text_size(px(16.))
@@ -2981,31 +3439,42 @@ impl Root {
                         div()
                             .text_size(px(14.))
                             .line_height(px(18.))
-                            .text_color(muted)
+                            .text_color(subtle)
                             .child(cp_str("BFc4lY")),
-                    )
-                    .child(
-                        div()
-                            .id("checkpoint-intro-coachmark-launch")
-                            .mt(px(4.))
-                            .h(px(36.))
-                            .w_full()
-                            .rounded(px(8.))
-                            .bg(color("--control-primary-background-default"))
-                            .hover(|s| s.bg(color("--control-primary-background-hover")))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgba(0xffffffff))
-                            .child(cp_str("UjtEWE"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_checkpoint_2026(false, false, false, cx);
-                                cx.stop_propagation();
-                            })),
                     ),
+            )
+            // Full-width size sm primary button (`UjtEWE`)
+            .child(
+                div()
+                    .id("checkpoint-intro-coachmark-launch")
+                    .w_full()
+                    .h(px(32.))
+                    .px(px(11.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(color("--control-primary-border-default"))
+                    .bg(color("--control-primary-background-default"))
+                    .hover(|s| {
+                        s.bg(color("--control-primary-background-hover"))
+                            .border_color(color("--control-primary-border-hover"))
+                    })
+                    .active(|s| {
+                        s.bg(color("--control-primary-background-active"))
+                            .border_color(color("--control-primary-border-active"))
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color("--control-primary-text-default"))
+                    .child(cp_str("UjtEWE"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_checkpoint_2026(false, false, false, cx);
+                        cx.stop_propagation();
+                    })),
             );
 
         Some(deferred(card).with_priority(6).into_any_element())
@@ -3184,7 +3653,7 @@ impl Root {
         let has_stats = stats.is_some();
         let char_and_stats = has_char && has_stats;
 
-        let width = if large {
+        let width: f32 = if large {
             408.0
         } else if char_and_stats {
             432.0
@@ -3193,9 +3662,9 @@ impl Root {
         };
         let min_height = if large { 544.0 } else { 284.0 };
         let logo_size = if large { 88.0 } else { 44.0 };
-        let logo_icon = if large { 54.0 } else { 26.0 };
-        let footer_h = if large { 42.0 } else { 28.0 };
-        let char_size = if large { 360.0 } else { 196.0 };
+        let logo_icon = if large { 60.0 } else { 30.0 };
+        let footer_h = 28.0;
+        let char_size = if large { 448.0 } else { 224.0 };
         let has_cta = cta_click.is_some();
 
         let texture_img = self
@@ -3207,16 +3676,16 @@ impl Root {
         let black = rgba(0x000000ff);
         let stat_row = |lead: AnyElement, text: String| -> AnyElement {
             div()
-                .h(px(18.))
+                .h(px(16.))
                 .px(px(4.))
                 .bg(rgba(palette.tertiary))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(8.))
                 .overflow_hidden()
                 .child(
                     div()
-                        .size(px(14.))
+                        .size(px(16.))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -3228,8 +3697,8 @@ impl Root {
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_size(px(14.))
+                        .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(black)
                         .child(text),
@@ -3240,7 +3709,7 @@ impl Root {
         let stats_col = stats.map(|st| {
             let mut rows: Vec<AnyElement> = Vec::new();
             rows.push(stat_row(
-                icon("mic", 13., black).into_any_element(),
+                icon("mic", 16., black).into_any_element(),
                 format_card_voice(st.total_voice_minutes),
             ));
             let msg_txt = if st.num_messages_sent > 0 {
@@ -3248,14 +3717,17 @@ impl Root {
             } else {
                 cp_fmt("foKBCN", &[("count", "0")])
             };
-            rows.push(stat_row(icon("chat_bubble", 13., black).into_any_element(), msg_txt));
+            rows.push(stat_row(
+                icon("chat_bubble", 16., black).into_any_element(),
+                msg_txt,
+            ));
 
             if let Some(gname) = &st.top_guild_name {
                 let g_lead: AnyElement = st
                     .top_guild_id
                     .as_deref()
                     .and_then(|gid| self.images.get(&format!("cp-guild:{gid}")).cloned())
-                    .map(|im| img(im).size(px(14.)).object_fit(ObjectFit::Cover).into_any_element())
+                    .map(|im| img(im).size(px(16.)).object_fit(ObjectFit::Cover).into_any_element())
                     .unwrap_or_else(|| {
                         let initial = gname
                             .chars()
@@ -3263,14 +3735,14 @@ impl Root {
                             .map(|c| c.to_uppercase().to_string())
                             .unwrap_or_else(|| "?".to_owned());
                         div()
-                            .size(px(14.))
+                            .size(px(16.))
                             .bg(rgba(0x00000033))
                             .border_1()
                             .border_color(black)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(black)
                             .child(initial)
                             .into_any_element()
@@ -3282,7 +3754,10 @@ impl Root {
             } else {
                 cp_str("GultYJ").to_owned()
             };
-            rows.push(stat_row(icon("discover_header_servers", 13., black).into_any_element(), days_txt));
+            rows.push(stat_row(
+                icon("discover_header_servers", 16., black).into_any_element(),
+                days_txt,
+            ));
 
             let emo_txt = if st.num_emojis_sent > 0 {
                 format_num(st.num_emojis_sent)
@@ -3290,23 +3765,46 @@ impl Root {
                 cp_fmt("RHYx1k", &[("count", "0")])
             };
             rows.push(stat_row(
-                icon("reaction", 13., black).into_any_element(),
+                icon("reaction", 16., black).into_any_element(),
                 emo_txt,
             ));
             if st.num_emojis_sent > 0
                 && let Some(ename) = &st.top_emoji_name
             {
-                let e_lead: AnyElement = st
-                    .top_emoji_id
-                    .as_deref()
-                    .and_then(|eid| self.images.get(&format!("cp-emoji:{eid}")).cloned())
-                    .map(|im| img(im).size(px(14.)).object_fit(ObjectFit::Contain).into_any_element())
-                    .unwrap_or_else(|| icon("reaction", 13., black).into_any_element());
-                let label = if st.top_emoji_id.is_some() {
-                    format!(":{ename}:")
+                let e_lead: AnyElement = if let Some(eid) = st.top_emoji_id.as_deref() {
+                    self.images
+                        .get(&format!("cp-emoji:{eid}"))
+                        .cloned()
+                        .map(|im| {
+                            img(im)
+                                .size(px(16.))
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element()
+                        })
+                        .unwrap_or_else(|| icon("reaction", 16., black).into_any_element())
                 } else {
-                    ename.clone()
+                    self.images
+                        .get(&format!("emoji:{ename}"))
+                        .cloned()
+                        .map(|im| {
+                            img(im)
+                                .size(px(16.))
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element()
+                        })
+                        .unwrap_or_else(|| {
+                            div()
+                                .size(px(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(13.))
+                                .line_height(px(16.))
+                                .child(ename.clone())
+                                .into_any_element()
+                        })
                 };
+                let label = top_emoji_label(ename, st.top_emoji_id.is_some());
                 rows.push(stat_row(e_lead, label));
             }
 
@@ -3316,7 +3814,7 @@ impl Root {
                 cp_str("mg1NPe").to_owned()
             };
             rows.push(stat_row(
-                icon("overlay_game_controller", 13., black).into_any_element(),
+                icon("overlay_game_controller", 16., black).into_any_element(),
                 played_txt,
             ));
             if st.total_days_played > 0
@@ -3326,8 +3824,8 @@ impl Root {
                     .top_game_id
                     .as_deref()
                     .and_then(|gid| self.images.get(&format!("cp-game-icon:{gid}")).cloned())
-                    .map(|im| img(im).size(px(14.)).object_fit(ObjectFit::Cover).into_any_element())
-                    .unwrap_or_else(|| icon("overlay_game_controller", 13., black).into_any_element());
+                    .map(|im| img(im).size(px(16.)).object_fit(ObjectFit::Cover).into_any_element())
+                    .unwrap_or_else(|| icon("overlay_game_controller", 16., black).into_any_element());
                 rows.push(stat_row(gm_lead, game_name.clone()));
             }
 
@@ -3336,50 +3834,89 @@ impl Root {
                 .min_w(px(0.))
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .when(char_and_stats, |d| {
+                .when(char_and_stats && !has_cta, |d| {
                     d.justify_center()
+                        .gap(px(14.))
                         .py(px(12.))
-                        .pl(px(12.))
-                        .pr(px(16.))
-                        .when(has_cta, |d| d.pb(px(44.)))
+                        .pl(px(16.))
+                        .pr(px(24.))
+                })
+                .when(char_and_stats && has_cta, |d| {
+                    d.justify_center()
+                        .gap(px(12.))
+                        .pt(px(12.))
+                        .pb(px(52.))
+                        .px(px(16.))
                 })
                 .when(!char_and_stats, |d| {
-                    d.pt(px(logo_size + 12.))
+                    d.gap(px(8.))
+                        .pt(px(logo_size + 12.))
                         .pb(px(footer_h + 16.))
                         .px(px(12.))
                 })
                 .children(rows)
         });
 
+        let char_pb = if large {
+            24.0
+        } else if has_cta {
+            28.0
+        } else {
+            12.0
+        };
         let char_col = traits.map(|tr| {
             div()
                 .flex_1()
                 .min_w(px(0.))
+                .overflow_hidden()
                 .flex()
-                .items_center()
+                .items_end()
                 .justify_center()
-                .pb(px(if large { 24. } else { 22. }))
-                .pt(px(if large { 36. } else { 20. }))
+                .pb(px(char_pb))
                 .child(self.render_character_stack(tr, char_size))
         });
 
-        // Vertical wordmark (`CHECKPOINT` along top-right or center-right divider in char+stats)
+        // Official `.wordmark_53vI71`: 44px (88 lg) wide, aspect 44/103 (full) or 44/49 (short), flush top-right
+        // or inset-inline-end `min(50% + 16px, 100% - logo - 4px - wordmark_w)` on char+stats.
+        let wm_w: f32 = if large { 88.0 } else { 44.0 };
+        let wm_h = if has_char {
+            if large { 206.0 } else { 103.0 }
+        } else {
+            49.0
+        };
+        let wm_right = if char_and_stats {
+            (width * 0.5 + 16.0).min(width - logo_size - 4.0 - wm_w)
+        } else {
+            0.0
+        };
         let wordmark = div()
             .absolute()
-            .top(px(8.))
-            .when(char_and_stats, |d| d.left(px(width * 0.5 - 38.)))
-            .when(!char_and_stats, |d| d.right(px(6.)))
-            .px(px(4.))
-            .py(px(2.))
+            .top_0()
+            .right(px(wm_right))
+            .w(px(wm_w))
+            .h(px(wm_h))
             .bg(rgba(palette.primary))
-            .text_size(px(if large { 11. } else { 8. }))
-            .font_weight(FontWeight::BOLD)
-            .text_color(black)
-            .child("2026");
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .font_family(super::nitro::NITRO_FONT)
+                    .text_size(px(if large { 22. } else { 11. }))
+                    .line_height(px(if large { 24. } else { 12. }))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(black)
+                    .child("2026"),
+            );
 
         let cta_el = cta_click.map(|cb| {
-            let fetching = self.checkpoint_fetching;
+            let fetching = self.checkpoint_fetching
+                && self
+                    .checkpoint_pending_open
+                    .as_ref()
+                    .and_then(|p| p.card.as_deref())
+                    == Some(id_prefix.as_str());
             let lead: AnyElement = if fetching {
                 checkpoint_spinner(black)
             } else {
@@ -3412,6 +3949,32 @@ impl Root {
                 }))
         });
 
+        let footer_el = (!large).then(|| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .h(px(footer_h))
+                .pl(px(12.))
+                .pr(px(20.))
+                .flex()
+                .items_center()
+                .child(chamfered_fill(
+                    rgba(palette.primary),
+                    ChamferCorner::TopRightPx(13.0, 12.0),
+                ))
+                .child(
+                    div()
+                        .relative()
+                        .font_family(super::nitro::NITRO_FONT)
+                        .text_size(px(12.))
+                        .line_height(px(14.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(black)
+                        .child(cp_str("CdU/PF").to_uppercase()),
+                )
+        });
+
         div()
             .id(SharedString::from(id_prefix))
             .relative()
@@ -3433,41 +3996,25 @@ impl Root {
             // Content columns
             .children(char_col)
             .children(stats_col)
-            // Top-left primary Clyde logo corner badge (`.logo_frvJop`)
+            // Top-left chamfered Clyde logo corner badge (`192339.js`, `.logo_frvJop`)
             .child(
                 div()
                     .absolute()
                     .top_0()
                     .left_0()
                     .size(px(logo_size))
-                    .bg(rgba(palette.primary))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("checkpoint", logo_icon, black)),
+                    .child(chamfered_fill(
+                        rgba(palette.primary),
+                        ChamferCorner::BottomRightQuarter,
+                    ))
+                    .child(div().relative().child(icon("sb_discord", logo_icon, black))),
             )
             .child(wordmark)
-            // Bottom-left primary `"CHECKPOINT"` footer ribbon (`.footer_bcgTHb`)
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .h(px(footer_h))
-                    .pl(px(12.))
-                    .pr(px(16.))
-                    .bg(rgba(palette.primary))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(if large { 16. } else { 12. }))
-                            .line_height(px(if large { 18. } else { 14. }))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .text_color(black)
-                            .child(cp_str("CdU/PF").to_uppercase()),
-                    ),
-            )
+            // Bottom-left chamfered `"CHECKPOINT"` footer ribbon (`.footer_bcgTHb`; omitted on large Summary card)
+            .children(footer_el)
             .children(cta_el)
             .into_any_element()
     }
@@ -3487,18 +4034,19 @@ impl Root {
             .or_else(|| traits.as_ref().map(CheckpointTraits::palette_id))
             .unwrap_or(1);
         let palette = palette_for_id(pal_id);
-        let cta: Option<CardCta> = if self.checkpoint_main_enabled() {
-            Some(Box::new(|this, cx| {
-                this.open_checkpoint_2026(false, false, false, cx);
-            }))
-        } else {
-            None
-        };
         let id = format!(
             "cp26-chat-card-{}-{}",
             pal_id,
             stats.as_ref().map(|s| s.num_messages_sent).unwrap_or(0)
         );
+        let cta: Option<CardCta> = if self.checkpoint_main_enabled() {
+            let card_id = SharedString::from(id.clone());
+            Some(Box::new(move |this, cx| {
+                this.open_checkpoint_2026_from_card(card_id.clone(), cx);
+            }))
+        } else {
+            None
+        };
         self.render_checkpoint_card_surface(
             CardSurfaceSpec {
                 traits: traits.as_ref(),
@@ -3522,14 +4070,10 @@ impl Root {
         let persona = v2025_persona(card_id);
         let black = rgba(0x000000ff);
 
-        let msgs = data_val["num_messages_sent"].as_u64().unwrap_or(0);
-        let voice_min = data_val["total_voice_minutes"]
-            .as_f64()
-            .map(|f| f.round() as u64)
-            .or_else(|| data_val["total_voice_minutes"].as_u64())
-            .unwrap_or(0);
-        let emojis = data_val["num_emojis_sent"].as_u64().unwrap_or(0);
-        let power_lvl = data_val["power_level"].as_u64().unwrap_or(0);
+        let msgs = json_count(&data_val["num_messages_sent"]);
+        let voice_min = json_count(&data_val["total_voice_minutes"]);
+        let emojis = json_count(&data_val["num_emojis_sent"]);
+        let power_lvl = json_count(&data_val["power_level"]);
         let power_pct = data_val["power_level_percentile"].as_f64().unwrap_or(0.0);
         let power_bars = ((power_pct / 10.0).round() as usize).clamp(1, 9);
 
@@ -3541,19 +4085,41 @@ impl Root {
         let art_img = self.images.get(&art_key).cloned();
         let bg_img = self.images.get(V2025_ASSET_BG_KEY).cloned();
 
+        let stat_img_box = |inner: AnyElement| -> AnyElement {
+            div()
+                .size(px(14.))
+                .bg(black)
+                .border_1()
+                .border_color(black)
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(inner)
+                .into_any_element()
+        };
+
         let row = |lead: AnyElement, label: String| -> AnyElement {
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(div().size(px(14.)).flex_none().flex().items_center().justify_center().child(lead))
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(lead),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .text_size(px(13.))
-                        .line_height(px(16.))
+                        .text_size(px(14.))
+                        .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(black)
                         .child(label),
@@ -3561,29 +4127,83 @@ impl Root {
                 .into_any_element()
         };
 
-        let emoji_label = top_emoji
-            .and_then(|e| e["emoji_name"].as_str())
-            .filter(|s| !s.is_empty())
-            .map(|n| {
-                if top_emoji.and_then(|e| e["emoji_id"].as_str()).is_some() {
-                    format!(":{n}:")
-                } else {
-                    n.to_owned()
-                }
-            })
-            .unwrap_or_else(|| cp_str("fn+gnp").to_owned());
+        let (emoji_lead, emoji_label): (AnyElement, String) = if let Some(te) = top_emoji
+            && let Some(ename) = te["emoji_name"].as_str().filter(|s| !s.is_empty())
+        {
+            let eid = te["emoji_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+            let lead = if let Some(id) = eid {
+                self.images
+                    .get(&format!("cp-emoji:{id}"))
+                    .cloned()
+                    .map(|im| stat_img_box(img(im).size_full().object_fit(ObjectFit::Contain).into_any_element()))
+                    .unwrap_or_else(|| icon("reaction", 16., black).into_any_element())
+            } else {
+                self.images
+                    .get(&format!("emoji:{ename}"))
+                    .cloned()
+                    .map(|im| stat_img_box(img(im).size_full().object_fit(ObjectFit::Contain).into_any_element()))
+                    .unwrap_or_else(|| {
+                        stat_img_box(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(12.))
+                                .child(ename.to_owned())
+                                .into_any_element(),
+                        )
+                    })
+            };
+            (lead, top_emoji_label(ename, eid.is_some()))
+        } else {
+            (
+                icon("inventory_unknown_game", 16., black).into_any_element(),
+                cp_str("fn+gnp").to_owned(),
+            )
+        };
 
-        let game_label = top_game
-            .and_then(|g| g["application_name"].as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| cp_str("26V/4h").to_owned());
+        let (game_lead, game_label): (AnyElement, String) = if let Some(tg) = top_game
+            && let Some(gname) = tg["application_name"].as_str().filter(|s| !s.is_empty())
+        {
+            let aid = json_id_str(&tg["application_id"]);
+            let lead = (!aid.is_empty())
+                .then(|| self.images.get(&format!("cp-game-icon:{aid}")).cloned())
+                .flatten()
+                .map(|im| stat_img_box(img(im).size_full().object_fit(ObjectFit::Cover).into_any_element()))
+                .unwrap_or_else(|| icon("inventory_unknown_game", 16., black).into_any_element());
+            (lead, gname.to_owned())
+        } else {
+            (
+                icon("inventory_unknown_game", 16., black).into_any_element(),
+                cp_str("26V/4h").to_owned(),
+            )
+        };
 
-        let guild_label = top_guild
-            .and_then(|g| g["guild_name"].as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| cp_str("eoLmk1").to_owned());
+        let (guild_lead, guild_label): (AnyElement, String) = if let Some(tg) = top_guild
+            && let Some(gname) = tg["guild_name"].as_str().filter(|s| !s.is_empty())
+        {
+            let gid = json_id_str(&tg["guild_id"]);
+            let cached_icon = gid
+                .parse::<dc_state::Id>()
+                .ok()
+                .and_then(|id| self.stores.guild(id))
+                .and_then(|g| {
+                    g.icon.as_ref()?;
+                    self.images
+                        .get(&format!("guild:{}", g.id))
+                        .or_else(|| self.images.get(&format!("cp-guild:{}", g.id)))
+                        .cloned()
+                });
+            let lead = cached_icon
+                .map(|im| stat_img_box(img(im).size_full().object_fit(ObjectFit::Cover).into_any_element()))
+                .unwrap_or_else(|| icon("discover_header_servers", 16., black).into_any_element());
+            (lead, gname.to_owned())
+        } else {
+            (
+                icon("inventory_unknown_game", 16., black).into_any_element(),
+                cp_str("eoLmk1").to_owned(),
+            )
+        };
 
         div()
             .id(SharedString::from(format!("cp25-chat-card-{card_id}-{msgs}")))
@@ -3633,32 +4253,23 @@ impl Root {
                             .justify_center()
                             .gap(px(8.))
                             .child(row(
-                                icon("chat_bubble", 14., black).into_any_element(),
+                                icon("chat_bubble", 16., black).into_any_element(),
                                 format_compact(msgs),
                             ))
                             .child(row(
-                                icon("mic", 14., black).into_any_element(),
+                                icon("mic", 16., black).into_any_element(),
                                 format_v2025_voice(voice_min),
                             ))
                             .child(row(
-                                icon("reaction", 14., black).into_any_element(),
+                                icon("reaction", 16., black).into_any_element(),
                                 format_compact(emojis),
                             ))
-                            .child(row(
-                                icon("reaction", 14., black).into_any_element(),
-                                emoji_label,
-                            ))
-                            .child(row(
-                                icon("overlay_game_controller", 14., black).into_any_element(),
-                                game_label,
-                            ))
-                            .child(row(
-                                icon("discover_header_servers", 14., black).into_any_element(),
-                                guild_label,
-                            )),
+                            .child(row(emoji_lead, emoji_label))
+                            .child(row(game_lead, game_label))
+                            .child(row(guild_lead, guild_label)),
                     ),
             )
-            // Top-left clipped power bar container (`.powerContainer_YGli6m`)
+            // Top-left chamfered power bar container (`.powerContainer_YGli6m`: 12px bottom-right cut)
             .child(
                 div()
                     .absolute()
@@ -3668,23 +4279,33 @@ impl Root {
                     .pb(px(4.))
                     .pl(px(8.))
                     .pr(px(12.))
-                    .bg(rgba(persona.primary))
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(div().flex().gap(px(2.)).children((0..10).map(|i| {
-                        div()
-                            .w(px(4.))
-                            .h(px(10.))
-                            .bg(black)
-                            .opacity(if i >= power_bars { 0.3 } else { 1.0 })
-                    })))
+                    .child(chamfered_fill(
+                        rgba(persona.primary),
+                        ChamferCorner::BottomRightPx(12.0, 12.0),
+                    ))
                     .child(
                         div()
+                            .relative()
+                            .flex()
+                            .gap(px(2.))
+                            .children((0..10).map(|i| {
+                                div()
+                                    .w(px(4.))
+                                    .h(px(10.))
+                                    .bg(black)
+                                    .opacity(if i >= power_bars { 0.3 } else { 1.0 })
+                            })),
+                    )
+                    .child(
+                        div()
+                            .relative()
                             .flex()
                             .gap(px(4.))
-                            .text_size(px(11.))
-                            .line_height(px(14.))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
                             .text_color(black)
                             .child("LVL")
                             .child(
@@ -3694,7 +4315,7 @@ impl Root {
                             ),
                     ),
             )
-            // Bottom footer (`.footer_YGli6m`)
+            // Bottom footer (`.footer_YGli6m`: display-sm `font-nitro` 700 at 16px)
             .child(
                 div()
                     .p(px(8.))
@@ -3704,8 +4325,9 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .font_family(super::nitro::NITRO_FONT)
                             .text_size(px(16.))
-                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(black)
                             .child(cp_str("CdU/PF").to_uppercase()),
                     ),
@@ -3714,13 +4336,47 @@ impl Root {
     }
 
     /// Requests all official CDN images needed for a V2026 or V2025 `CHECKPOINT_CARD` in chat (`components::wanted`).
-    pub(crate) fn checkpoint_card_wanted_images(data_val: &Value) -> Vec<(String, String)> {
+    /// Returns empty when the card version is gated off or unsupported (`713235.tm`).
+    pub(crate) fn checkpoint_card_wanted_images(
+        data_val: &Value,
+        cards_enabled: bool,
+    ) -> Vec<(String, String)> {
+        let version = data_val["version"].as_u64();
+        if !card_version_allowed(version, cards_enabled) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
-        if data_val["version"].as_u64() == Some(0) {
+        if version == Some(0) {
             let card_id = data_val["card_id"].as_u64().unwrap_or(0) as u32;
             let persona = v2025_persona(card_id);
             out.push((V2025_ASSET_BG_KEY.to_owned(), V2025_ASSET_BG_URL.to_owned()));
             out.push((format!("cp-v2025-art:{card_id}"), persona.art_url.to_owned()));
+            if let Some(te) = data_val.get("top_emoji").filter(|v| v.is_object()) {
+                if let Some(eid) = te["emoji_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                {
+                    out.push((
+                        format!("cp-emoji:{eid}"),
+                        format!("https://cdn.discordapp.com/emojis/{eid}.png?size=64"),
+                    ));
+                } else if let Some(ename) = te["emoji_name"].as_str()
+                    && let Some(pair) = unicode_emoji_asset(ename)
+                {
+                    out.push(pair);
+                }
+            }
+            if let Some(tg) = data_val.get("top_game").filter(|v| v.is_object()) {
+                let aid = json_id_str(&tg["application_id"]);
+                if !aid.is_empty()
+                    && let Some(hash) = tg["application_image_id"].as_str().filter(|s| !s.is_empty())
+                {
+                    out.push((
+                        format!("cp-game-icon:{aid}"),
+                        format!("https://cdn.discordapp.com/app-icons/{aid}/{hash}.webp?size=64"),
+                    ));
+                }
+            }
             return out;
         }
         out.push((CARD_TEXTURE_KEY.to_owned(), CARD_TEXTURE_URL.to_owned()));
@@ -3753,6 +4409,10 @@ impl Root {
                     format!("cp-emoji:{eid}"),
                     format!("https://cdn.discordapp.com/emojis/{eid}.png?size=64"),
                 ));
+            } else if let Some(ename) = &st.top_emoji_name
+                && let Some(pair) = unicode_emoji_asset(ename)
+            {
+                out.push(pair);
             }
             if let (Some(aid), Some(hash)) = (&st.top_game_id, &st.top_game_icon) {
                 out.push((
@@ -3775,20 +4435,16 @@ impl Root {
         let shadow = pal.shadow;
         let grad_start = pal.gradient_start;
 
-        // 150ms ease-in-out open/close transition (`535978.css`: opacity 0->1, scale 1.1->1.0; no scale when reduced).
-        let open_t = if reduced {
-            1.0
-        } else {
-            Ease::EaseInOut.apply(((now_ms - cp.opened_at_ms) / OVERLAY_TRANSITION_MS).clamp(0.0, 1.0)) as f32
-        };
+        // 150ms ease-in-out open/close transition (`361158.js` / `535978.css`: reduced motion keeps the
+        // opacity fade and only drops the scale(1.1) ramp).
+        let open_elapsed = now_ms - cp.opened_at_ms;
+        let open_t = Ease::EaseInOut
+            .apply((open_elapsed / OVERLAY_TRANSITION_MS).clamp(0.0, 1.0))
+            as f32;
         let layer_t = if let Some(close_at) = cp.closing_at_ms {
-            if reduced {
-                0.0
-            } else {
-                1.0 - Ease::EaseInOut
-                    .apply(((now_ms - close_at) / OVERLAY_TRANSITION_MS).clamp(0.0, 1.0))
-                    as f32
-            }
+            1.0 - Ease::EaseInOut
+                .apply(((now_ms - close_at) / OVERLAY_TRANSITION_MS).clamp(0.0, 1.0))
+                as f32
         } else {
             open_t
         };
@@ -3798,13 +4454,59 @@ impl Root {
             scale: if reduced { 1.0 } else { 1.1 - 0.1 * layer_t },
         };
 
-        // Slide enter fade-in (`1437.js`: 350ms cubic-bezier(.33,1,.68,1)).
-        let slide_t = if reduced {
+        // Content layer transition (`1437.js` `I7`: delay 200ms, duration 125ms, ease-in-out,
+        // hiddenScale 1.02; runs only when crossing between stats screens and lab screens).
+        let content_elapsed = now_ms - cp.content_enter_ms;
+        let content_t = if reduced {
             1.0
         } else {
-            Ease::Bezier(0.33, 1.0, 0.68, 1.0)
-                .apply(((now_ms - cp.slide_enter_ms) / SLIDE_ENTER_MS).clamp(0.0, 1.0)) as f32
+            Ease::EaseInOut
+                .apply(((content_elapsed - CONTENT_ENTER_DELAY_MS) / CONTENT_ENTER_MS).clamp(0.0, 1.0))
+                as f32
         };
+        let content_pose = Pose {
+            scrim: content_t,
+            opacity: content_t.clamp(0.0, 1.0),
+            scale: if reduced {
+                1.0
+            } else {
+                1.02 - 0.02 * content_t
+            },
+        };
+
+        // Schedule the next local animation frame only while the window is visible & active
+        // and something on the current slide is genuinely animating (no 33ms background loop).
+        if motion::window_visible() && motion::window_active() && !motion::is_frozen() {
+            let layer_animating =
+                open_elapsed < OVERLAY_TRANSITION_MS || cp.closing_at_ms.is_some();
+            let content_animating =
+                !reduced && content_elapsed < CONTENT_ENTER_DELAY_MS + CONTENT_ENTER_MS;
+            let beam_animating = !reduced && cp.beam_out_started_ms.is_some();
+            let cube_animating = !reduced && cp.slide == CheckpointSlide::EmojiStats;
+            if layer_animating || content_animating || beam_animating {
+                motion::keep_animating_here();
+            } else if cube_animating {
+                // The cube turns at a constant 70/40 deg/s: a 30 Hz step keeps it smooth at half the redraws.
+                motion::keep_animating_here_from(now_ms + CUBE_FRAME_MS);
+            } else if !reduced {
+                let mut next_wait: Option<f64> = None;
+                for key in self.active_checkpoint_apng_keys() {
+                    if let Some(wait) = self
+                        .checkpoint_apng
+                        .get(&key)
+                        .and_then(|anim| anim.next_frame_in_ms(now_ms))
+                    {
+                        next_wait = Some(match next_wait {
+                            Some(cur) => cur.min(wait),
+                            None => wait,
+                        });
+                    }
+                }
+                if let Some(wait) = next_wait {
+                    motion::keep_animating_here_from(now_ms + wait);
+                }
+            }
+        }
 
         // Top-left 46x46 APNG Clyde logo (`top: 29px, left: 29px`).
         let logo_name = format!("clyde-{}", pal.id);
@@ -3928,8 +4630,7 @@ impl Root {
                 top_control_button("cp26-close-btn", primary)
                     .child(icon("close", 16., rgba(primary)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_checkpoint_2026();
-                        cx.notify();
+                        this.close_checkpoint_2026(cx);
                         cx.stop_propagation();
                     })),
             );
@@ -3965,9 +4666,10 @@ impl Root {
             CheckpointSlide::Share => self.render_slide_share(cp, cx),
         };
 
-        // 9-step icon-morphing progress bar (`nZ`, hidden on Home / Intro / Unavailable).
+        // 9-step icon-morphing progress bar (`nZ`, `.progress_Csz0CI`, hidden on Home / Intro / Unavailable).
         let progress_bar = cp.slide.stage().map(|active_stage| {
             let slides = cp.slides();
+            let locked_dot = color("--border-normal");
             let items = CheckpointStage::ALL
                 .into_iter()
                 .filter(|&st| slides.iter().any(|s| s.stage() == Some(st)))
@@ -3979,10 +4681,25 @@ impl Root {
                     let dot_color = if is_active || unlocked {
                         rgba(primary)
                     } else {
-                        rgba(0xffffff33)
+                        locked_dot
+                    };
+                    let icon_t = motion::value(
+                        motion::key(&("cp26-stage-icon", stage as usize)),
+                        if show_icon { 1.0 } else { 0.0 },
+                        motion::css(150., Ease::EaseOut),
+                    )
+                    .clamp(0.0, 1.0);
+                    let dot_t = 1.0 - icon_t;
+                    let dot_scale = if reduced { 1.0 } else { dot_t };
+                    let icon_scale = if reduced { 1.0 } else { 0.5 + 0.5 * icon_t };
+                    let icon_opacity = if reduced {
+                        icon_t
+                    } else {
+                        (icon_t / 0.6).clamp(0.0, 1.0)
                     };
                     let btn = div()
                         .id(SharedString::from(format!("cp26-stage-{}", stage as usize)))
+                        .relative()
                         .size(px(24.))
                         .flex()
                         .items_center()
@@ -3998,10 +4715,28 @@ impl Root {
                             this.checkpoint_jump_to_stage(stage, cx);
                             cx.stop_propagation();
                         }))
-                        .child(if show_icon {
-                            icon(stage.icon_name(), 16., rgba(primary)).into_any_element()
-                        } else {
-                            div().size(px(8.)).bg(dot_color).into_any_element()
+                        .when(dot_t > 0.01, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(dot_color)
+                                    .opacity(dot_t)
+                                    .paint_scale(dot_scale, point(0.5, 0.5)),
+                            )
+                        })
+                        .when(icon_t > 0.01, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .opacity(icon_opacity)
+                                    .paint_scale(icon_scale, point(0.5, 0.5))
+                                    .child(icon(stage.icon_name(), 16., rgba(primary))),
+                            )
                         });
                     if unlocked {
                         self.with_tip(
@@ -4017,15 +4752,28 @@ impl Root {
                 });
             div()
                 .absolute()
-                .bottom(px(36.))
+                .bottom(px(32.))
                 .left_0()
                 .right_0()
+                .h(px(48.))
                 .flex()
+                .items_center()
                 .justify_center()
-                .child(div().flex().items_center().gap(px(14.)).children(items))
+                .child(div().flex().items_center().gap(px(8.)).children(items))
         });
 
-        // Bottom controls (`a4`, `753875.css`): hidden on Home.
+        // Bottom controls (`a4`, `994641` `en.l` / `en.f`, `616090.css`): hidden on Home.
+        let on_summary_or_share = matches!(cp.slide, CheckpointSlide::Summary | CheckpointSlide::Share);
+        let btn_border = if on_summary_or_share {
+            primary
+        } else {
+            BTN_BORDER_DEFAULT
+        };
+        let btn_shadow = if on_summary_or_share {
+            shadow
+        } else {
+            BTN_SHADOW_DEFAULT
+        };
         let show_bottom_nav = cp.slide != CheckpointSlide::Home;
         let has_prev = cp.prev_slide().is_some();
         let bottom_left = show_bottom_nav.then(|| {
@@ -4035,10 +4783,10 @@ impl Root {
                 .left(px(32.))
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(px(10.))
                 .when(has_prev, |d| {
                     d.child(
-                        brutalist_button("cp26-back-btn", primary, shadow, false, false)
+                        outline_button("cp26-back-btn", primary)
                             .size(px(48.))
                             .child(icon("arrow_large_left", 20., rgba(primary)))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -4048,86 +4796,128 @@ impl Root {
                     )
                 })
                 .when(cp.slide == CheckpointSlide::Summary, |d| {
-                    d.child(
-                        brutalist_button("cp26-replay-btn", primary, shadow, false, false)
-                            .h(px(48.))
-                            .px(px(16.))
-                            .gap(px(8.))
-                            .child(icon("media_replay", 18., rgba(primary)))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(cp_str("u40i9u").to_uppercase()),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.play_checkpoint_sfx("cp26-back", AUDIO_SFX_BACK);
-                                this.goto_checkpoint_slide(CheckpointSlide::Home, cx);
-                                cx.stop_propagation();
-                            })),
-                    )
+                    let replay_btn = outline_button("cp26-replay-btn", primary)
+                        .size(px(48.))
+                        .child(icon("clips_retry", 20., rgba(primary)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.play_checkpoint_sfx("cp26-back", AUDIO_SFX_BACK);
+                            this.goto_checkpoint_slide(CheckpointSlide::Home, cx);
+                            cx.stop_propagation();
+                        }));
+                    d.child(self.with_tip(
+                        "cp26-replay-tip",
+                        Tip::text(cp_str("cWdGf9"), Side::Top),
+                        replay_btn,
+                        cx,
+                    ))
                 })
         });
 
+        let make_done_btn = |cx: &mut Context<Self>| -> AnyElement {
+            brutalist_button("cp26-done-btn", primary, btn_border, btn_shadow, false, false)
+                .h(px(48.))
+                .px(px(16.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .font_family(super::ui_code_font())
+                        .text_size(px(18.))
+                        .line_height(px(24.))
+                        .child(cp_str("i4jeWR").to_uppercase()),
+                )
+                .child(icon("arrow_large_right", 20., rgba(primary)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_checkpoint_2026(cx);
+                    cx.stop_propagation();
+                }))
+                .into_any_element()
+        };
+
         let bottom_right = show_bottom_nav.then(|| {
             let right_btn: Option<AnyElement> = match cp.slide {
-                CheckpointSlide::FinalizeCharacter => Some(
-                    brutalist_button("cp26-save-btn", primary, shadow, true, cp.saving)
+                CheckpointSlide::FinalizeCharacter => {
+                    let disabled = cp.saving || cp.beam_out_started_ms.is_some();
+                    let trail: AnyElement = if cp.saving {
+                        checkpoint_spinner(if disabled {
+                            color("--text-subtle")
+                        } else {
+                            rgba(primary)
+                        })
+                    } else {
+                        icon(
+                            "arrow_large_right",
+                            20.,
+                            if disabled {
+                                color("--text-subtle")
+                            } else {
+                                rgba(primary)
+                            },
+                        )
+                        .into_any_element()
+                    };
+                    Some(
+                        brutalist_button(
+                            "cp26-save-btn",
+                            primary,
+                            btn_border,
+                            btn_shadow,
+                            false,
+                            disabled,
+                        )
                         .h(px(48.))
-                        .px(px(22.))
-                        .gap(px(10.))
+                        .px(px(16.))
+                        .gap(px(8.))
                         .child(
                             div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::EXTRA_BOLD)
-                                .child("SAVE"),
+                                .font_family(super::ui_code_font())
+                                .text_size(px(18.))
+                                .line_height(px(24.))
+                                .child(cp_str("R3BPH+").to_uppercase()),
                         )
-                        .child(icon("arrow_large_right", 18., rgba(0x000000ff)))
+                        .child(trail)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.trigger_checkpoint_save(cx);
                             cx.stop_propagation();
                         }))
                         .into_any_element(),
-                ),
-                CheckpointSlide::Summary if cp.flow == CheckpointFlow::SharedData => Some(
-                    brutalist_button("cp26-share-cta-btn", primary, shadow, true, false)
-                        .h(px(48.))
-                        .px(px(24.))
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::EXTRA_BOLD)
-                                .child(cp_str("T7cl+Y").to_uppercase()),
+                    )
+                }
+                CheckpointSlide::Summary => {
+                    if cp.next_slide().is_some() {
+                        Some(
+                            brutalist_button(
+                                "cp26-share-cta-btn",
+                                primary,
+                                btn_border,
+                                btn_shadow,
+                                true,
+                                false,
+                            )
+                            .h(px(48.))
+                            .px(px(16.))
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .font_family(super::ui_code_font())
+                                    .text_size(px(18.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(cp_str("RDE0Sc").to_uppercase()),
+                            )
+                            .child(icon("clips_share", 20., rgba(0x000000ff)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.checkpoint_advance(cx);
+                                cx.stop_propagation();
+                            }))
+                            .into_any_element(),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.checkpoint_advance(cx);
-                            cx.stop_propagation();
-                        }))
-                        .into_any_element(),
-                ),
-                CheckpointSlide::Summary => None,
-                CheckpointSlide::Share => Some(
-                    brutalist_button("cp26-done-btn", primary, shadow, true, false)
-                        .h(px(48.))
-                        .px(px(22.))
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::EXTRA_BOLD)
-                                .child("DONE"),
-                        )
-                        .child(icon("arrow_large_right", 18., rgba(0x000000ff)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_checkpoint_2026();
-                            cx.notify();
-                            cx.stop_propagation();
-                        }))
-                        .into_any_element(),
-                ),
+                    } else {
+                        Some(make_done_btn(cx))
+                    }
+                }
+                CheckpointSlide::Share => Some(make_done_btn(cx)),
                 _ => cp.next_slide().map(|_| {
-                    brutalist_button("cp26-next-btn", primary, shadow, false, false)
+                    brutalist_button("cp26-next-btn", primary, btn_border, btn_shadow, false, false)
                         .size(px(48.))
                         .child(icon("arrow_large_right", 20., rgba(primary)))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -4161,9 +4951,10 @@ impl Root {
             .child(div().absolute().inset_0().bg(root_bg).opacity(0.92))
             .child(
                 div()
+                    .id("cp26-content-layer")
+                    .posed(content_pose)
                     .absolute()
                     .inset_0()
-                    .opacity(slide_t)
                     .child(slide_body),
             )
             .child(top_left_logo)
@@ -4206,11 +4997,12 @@ impl Root {
                     .gap(px(20.))
                     .child(
                         div()
+                            .font_family(super::nitro::NITRO_FONT)
                             .text_size(px(108.))
                             .line_height(px(104.))
-                            .font_weight(FontWeight::BLACK)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(rgba(CYAN_PRIMARY))
-                            .child("CHECKPOINT"),
+                            .child(cp_str("CdU/PF").to_uppercase()),
                     )
                     .child(
                         div()
@@ -4221,22 +5013,30 @@ impl Root {
                             .child(cp_fmt("xhZ23b", &[("username", &username)])),
                     )
                     .child(
-                        brutalist_button("cp26-home-start", CYAN_PRIMARY, CYAN_SHADOW, false, false)
-                            .mt(px(20.))
-                            .h(px(56.))
-                            .px(px(36.))
-                            .gap(px(14.))
-                            .child(icon("clips_play", 20., rgba(CYAN_PRIMARY)))
-                            .child(
-                                div()
-                                    .text_size(px(22.))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .child("START"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.checkpoint_advance(cx);
-                                cx.stop_propagation();
-                            })),
+                        brutalist_button(
+                            "cp26-home-start",
+                            CYAN_PRIMARY,
+                            BTN_BORDER_DEFAULT,
+                            BTN_SHADOW_DEFAULT,
+                            false,
+                            false,
+                        )
+                        .mt(px(20.))
+                        .h(px(56.))
+                        .px(px(36.))
+                        .gap(px(14.))
+                        .child(icon("clips_play", 20., rgba(CYAN_PRIMARY)))
+                        .child(
+                            div()
+                                .font_family(super::ui_code_font())
+                                .text_size(px(22.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("START"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.checkpoint_advance(cx);
+                            cx.stop_propagation();
+                        })),
                     ),
             )
             .child(
@@ -4278,9 +5078,10 @@ impl Root {
             .px(px(64.))
             .child(
                 div()
-                    .text_size(px(88.))
-                    .line_height(px(88.))
-                    .font_weight(FontWeight::BLACK)
+                    .font_family(crate::fonts::MUNRO_FONT)
+                    .text_size(px(144.))
+                    .line_height(px(144.))
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(rgba(CYAN_PRIMARY))
                     .child("2026"),
             )
@@ -4316,9 +5117,10 @@ impl Root {
             })
             .child(
                 div()
-                    .text_size(px(124.))
-                    .line_height(px(118.))
-                    .font_weight(FontWeight::BLACK)
+                    .font_family(crate::fonts::MUNRO_FONT)
+                    .text_size(px(144.))
+                    .line_height(px(144.))
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(rgba(CYAN_PRIMARY))
                     .child("2026"),
             )
@@ -4363,6 +5165,7 @@ impl Root {
                 div()
                     .max_w(px(760.))
                     .text_center()
+                    .font_family(super::nitro::NITRO_FONT)
                     .text_size(px(30.))
                     .line_height(px(38.))
                     .font_weight(FontWeight::BOLD)
@@ -4493,9 +5296,10 @@ impl Root {
             )
             .child(
                 div()
+                    .font_family(crate::fonts::MUNRO_FONT)
                     .text_size(px(92.))
                     .line_height(px(96.))
-                    .font_weight(FontWeight::BLACK)
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(rgba(0xffffffff))
                     .child(big_value.to_owned()),
             )
@@ -4505,8 +5309,9 @@ impl Root {
                         .px(px(12.))
                         .py(px(4.))
                         .bg(rgba(CYAN_PRIMARY))
+                        .font_family(super::ui_code_font())
                         .text_size(px(13.))
-                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .font_weight(FontWeight::BOLD)
                         .text_color(rgba(0x000000ff))
                         .child(cp_fmt("fOGKA4", &[("percent", &pct.to_string())]).to_uppercase()),
                 )
@@ -4643,8 +5448,9 @@ impl Root {
                     .gap(px(6.))
                     .child(
                         div()
+                            .font_family(super::nitro::NITRO_FONT)
                             .text_size(px(36.))
-                            .font_weight(FontWeight::BLACK)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(rgba(CYAN_PRIMARY))
                             .child(cp_str("FroqRf").to_uppercase()),
                     )
@@ -4705,7 +5511,7 @@ impl Root {
                     .border_2()
                     .border_color(rgba(CYAN_PRIMARY))
                     .shadow(vec![BoxShadow {
-                        color: rgba(CYAN_SHADOW).into(),
+                        color: rgba(BTN_SHADOW_DEFAULT).into(),
                         offset: point(px(6.), px(6.)),
                         blur_radius: px(0.),
                         spread_radius: px(0.),
@@ -4769,8 +5575,10 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
-                                    .text_size(px(56.))
-                                    .font_weight(FontWeight::BLACK)
+                                    .font_family(crate::fonts::MUNRO_FONT)
+                                    .text_size(px(64.))
+                                    .line_height(px(48.))
+                                    .font_weight(FontWeight::NORMAL)
                                     .text_color(rgba(CYAN_PRIMARY))
                                     .child(format_num(top.days)),
                             )
@@ -4884,7 +5692,8 @@ impl Root {
             brutalist_button(
                 SharedString::from(format!("cp26-emoji-pill-{i}")),
                 CYAN_PRIMARY,
-                CYAN_SHADOW,
+                BTN_BORDER_DEFAULT,
+                BTN_SHADOW_DEFAULT,
                 selected,
                 false,
             )
@@ -4893,8 +5702,9 @@ impl Root {
             .gap(px(8.))
             .child(
                 div()
+                    .font_family(super::ui_code_font())
                     .text_size(px(12.))
-                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .font_weight(FontWeight::BOLD)
                     .child(format!("#{}", i + 1)),
             )
             .when_some(e_img, |d, im| {
@@ -4944,9 +5754,10 @@ impl Root {
                     )
                     .child(
                         div()
+                            .font_family(crate::fonts::MUNRO_FONT)
                             .text_size(px(72.))
                             .line_height(px(74.))
-                            .font_weight(FontWeight::BLACK)
+                            .font_weight(FontWeight::NORMAL)
                             .text_color(rgba(0xffffffff))
                             .child(big_num),
                     )
@@ -5010,7 +5821,7 @@ impl Root {
                                 .border_2()
                                 .border_color(rgba(CYAN_PRIMARY))
                                 .shadow(vec![BoxShadow {
-                                    color: rgba(CYAN_SHADOW).into(),
+                                    color: rgba(BTN_SHADOW_DEFAULT).into(),
                                     offset: point(px(6.), px(6.)),
                                     blur_radius: px(0.),
                                     spread_radius: px(0.),
@@ -5099,7 +5910,7 @@ impl Root {
                                     .border_2()
                                     .border_color(rgba(CYAN_PRIMARY))
                                     .shadow(vec![BoxShadow {
-                                        color: rgba(CYAN_SHADOW).into(),
+                                        color: rgba(BTN_SHADOW_DEFAULT).into(),
                                         offset: point(px(5.), px(5.)),
                                         blur_radius: px(0.),
                                         spread_radius: px(0.),
@@ -5153,8 +5964,10 @@ impl Root {
                                 .gap(px(12.))
                                 .child(
                                     div()
-                                        .text_size(px(56.))
-                                        .font_weight(FontWeight::BLACK)
+                                        .font_family(crate::fonts::MUNRO_FONT)
+                                        .text_size(px(64.))
+                                        .line_height(px(48.))
+                                        .font_weight(FontWeight::NORMAL)
                                         .text_color(rgba(CYAN_PRIMARY))
                                         .child(format_num(cp.stats.total_games_played)),
                                 )
@@ -5314,8 +6127,9 @@ impl Root {
                     .gap(px(8.))
                     .child(
                         div()
+                            .font_family(super::nitro::NITRO_FONT)
                             .text_size(px(38.))
-                            .font_weight(FontWeight::BLACK)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(rgba(CYAN_PRIMARY))
                             .child(cp_str("OSo1fB").to_uppercase()),
                     )
@@ -5438,87 +6252,93 @@ impl Root {
                             )),
                     ),
             )
-            // Editable special message box (`323692.js` `ry`) with cycle preset + Send button
-            .child(
-                div()
-                    .w(px(520.))
-                    .p(px(12.))
-                    .bg(rgba(0x000000cc))
-                    .border_2()
-                    .border_color(rgba(if cp.sidekick_editing {
-                        0xffffffff
-                    } else {
-                        CYAN_PRIMARY
-                    }))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .id("cp26-sidekick-input")
-                            .flex_1()
-                            .min_w(px(0.))
-                            .cursor_text()
-                            .text_size(px(14.))
-                            .text_color(rgba(if cp.sidekick_text.is_empty() {
-                                0xdfdfdf66
-                            } else {
-                                0xffffffff
-                            }))
-                            .child(if cp.sidekick_text.is_empty() {
-                                cp_str("//ZYM/").to_owned()
-                            } else if cp.sidekick_editing {
-                                format!("{}|", cp.sidekick_text)
-                            } else {
-                                cp.sidekick_text.clone()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(cp) = this.checkpoint_2026.as_mut() {
-                                    cp.sidekick_editing = true;
-                                    cx.notify();
-                                }
-                                cx.stop_propagation();
-                            })),
-                    )
-                    .child(
-                        top_control_button("cp26-sidekick-cycle", CYAN_PRIMARY)
-                            .child(icon("media_replay", 14., rgba(CYAN_PRIMARY)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(cp) = this.checkpoint_2026.as_mut() {
-                                    cp.sidekick_preset_idx =
-                                        (cp.sidekick_preset_idx + 1) % SIDEKICK_PRESETS.len();
-                                    cp.sidekick_text =
-                                        cp_str(SIDEKICK_PRESETS[cp.sidekick_preset_idx]).to_owned();
-                                    cp.sidekick_dm_sent = false;
-                                    cx.notify();
-                                }
-                                cx.stop_propagation();
-                            })),
-                    )
-                    .child(
-                        brutalist_button(
-                            "cp26-sidekick-send",
-                            CYAN_PRIMARY,
-                            CYAN_SHADOW,
-                            true,
-                            cp.sidekick_dm_sent,
+            // Editable special message box (`323692.js` `ry`): shown only when official `570287.A` allows DMing.
+            .when(self.can_dm_sidekick(&sk.user.id), |d| {
+                let trimmed_len = cp.sidekick_text.trim().chars().count();
+                let can_send = trimmed_len > 0
+                    && trimmed_len <= SIDEKICK_MAX_CHARS
+                    && !cp.sidekick_dm_sent
+                    && !cp.sidekick_dm_sending;
+                let disabled_input = cp.sidekick_dm_sent || cp.sidekick_dm_sending;
+                let placeholder = if cp.sidekick_dm_sent {
+                    cp_str("fjcCk5").to_owned()
+                } else {
+                    cp_fmt("0ZQw/X", &[("name", sk.user.display_name())])
+                };
+                d.child(
+                    div()
+                        .w(px(520.))
+                        .p(px(12.))
+                        .bg(rgba(0x000000cc))
+                        .border_2()
+                        .border_color(rgba(if cp.sidekick_editing && !disabled_input {
+                            0xffffffff
+                        } else {
+                            CYAN_PRIMARY
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .id("cp26-sidekick-input")
+                                .flex_1()
+                                .min_w(px(0.))
+                                .when(!disabled_input, |el| el.cursor_text())
+                                .text_size(px(14.))
+                                .text_color(rgba(if cp.sidekick_text.is_empty() {
+                                    0xdfdfdf66
+                                } else {
+                                    0xffffffff
+                                }))
+                                .child(if cp.sidekick_text.is_empty() {
+                                    placeholder
+                                } else if cp.sidekick_editing && !disabled_input {
+                                    format!("{}|", cp.sidekick_text)
+                                } else {
+                                    cp.sidekick_text.clone()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(cp) = this.checkpoint_2026.as_mut()
+                                        && !cp.sidekick_dm_sent
+                                        && !cp.sidekick_dm_sending
+                                    {
+                                        cp.sidekick_editing = true;
+                                        cx.notify();
+                                    }
+                                    cx.stop_propagation();
+                                })),
                         )
-                        .size(px(34.))
-                        .child(icon(
-                            if cp.sidekick_dm_sent {
-                                "circle_check"
-                            } else {
-                                "send_message"
-                            },
-                            15.,
-                            rgba(0x000000ff),
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.send_sidekick_dm(cx);
-                            cx.stop_propagation();
-                        })),
-                    ),
-            )
+                        .child(
+                            brutalist_button(
+                                "cp26-sidekick-send",
+                                CYAN_PRIMARY,
+                                BTN_BORDER_DEFAULT,
+                                BTN_SHADOW_DEFAULT,
+                                true,
+                                !can_send,
+                            )
+                            .size(px(34.))
+                            .child(icon(
+                                if cp.sidekick_dm_sent {
+                                    "circle_check"
+                                } else {
+                                    "send_message"
+                                },
+                                15.,
+                                if can_send {
+                                    rgba(0x000000ff)
+                                } else {
+                                    color("--text-subtle")
+                                },
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.send_sidekick_dm(cx);
+                                cx.stop_propagation();
+                            })),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -5568,14 +6388,16 @@ impl Root {
                     brutalist_button(
                         SharedString::from(format!("cp26-tab-{}", tab.kind_key())),
                         CYAN_PRIMARY,
-                        CYAN_SHADOW,
+                        BTN_BORDER_DEFAULT,
+                        BTN_SHADOW_DEFAULT,
                         on,
                         false,
                     )
                     .h(px(34.))
                     .px(px(12.))
+                    .font_family(super::ui_code_font())
                     .text_size(px(12.))
-                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .font_weight(FontWeight::BOLD)
                     .child(tab.label().to_uppercase())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(cp) = this.checkpoint_2026.as_mut() {
@@ -5593,15 +6415,17 @@ impl Root {
                     brutalist_button(
                         "cp26-tab-more",
                         CYAN_PRIMARY,
-                        CYAN_SHADOW,
+                        BTN_BORDER_DEFAULT,
+                        BTN_SHADOW_DEFAULT,
                         more_selected || cp.more_dropdown_open,
                         false,
                     )
                     .h(px(34.))
                     .px(px(12.))
                     .gap(px(6.))
+                    .font_family(super::ui_code_font())
                     .text_size(px(12.))
-                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .font_weight(FontWeight::BOLD)
                     .child(more_label.to_uppercase())
                     .child(icon(
                         "chevron_down",
@@ -5630,9 +6454,9 @@ impl Root {
                             .w(px(164.))
                             .bg(rgba(0x000000f2))
                             .border_2()
-                            .border_color(rgba(CYAN_PRIMARY))
+                            .border_color(rgba(BTN_BORDER_DEFAULT))
                             .shadow(vec![BoxShadow {
-                                color: rgba(CYAN_SHADOW).into(),
+                                color: rgba(BTN_SHADOW_DEFAULT).into(),
                                 offset: point(px(4.), px(4.)),
                                 blur_radius: px(0.),
                                 spread_radius: px(0.),
@@ -5729,7 +6553,7 @@ impl Root {
                 }))
                 .when(is_selected, |d| {
                     d.shadow(vec![BoxShadow {
-                        color: rgba(CYAN_SHADOW).into(),
+                        color: rgba(BTN_SHADOW_DEFAULT).into(),
                         offset: point(px(3.), px(3.)),
                         blur_radius: px(0.),
                         spread_radius: px(0.),
@@ -5840,8 +6664,9 @@ impl Root {
                                     .px(px(8.))
                                     .py(px(2.))
                                     .bg(rgba(col))
+                                    .font_family(super::ui_code_font())
                                     .text_size(px(11.))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .font_weight(FontWeight::BOLD)
                                     .text_color(rgba(0x000000ff))
                                     .child(lbl.to_uppercase()),
                             )
@@ -5985,9 +6810,10 @@ impl Root {
             .into_any_element()
     }
 
-    /// Official Summary Slide (`nM`, `58410.css`): 408x544 LG Card on left + 2-column 8-stat grid on right.
+    /// Official Summary Slide (`323692.js` `nM`, `ny`, `nk`, `nD`, `nP`, `nL`; `34494.css` `.summary_NgozOX`).
     fn render_slide_summary(&self, cp: &CheckpointState, cx: &mut Context<Self>) -> AnyElement {
         let pal = cp.palette_for_slide();
+        let primary = rgba(pal.primary);
         let card_stats = ParsedCardStats::from_checkpoint_stats(&cp.stats);
         let lg_card = self.render_checkpoint_card_surface(
             CardSurfaceSpec {
@@ -6001,191 +6827,361 @@ impl Root {
             cx,
         );
 
+        let heading = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_color(primary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("checkpoint", 24., primary))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .child(cp_str("ir6nEQ").to_uppercase()),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(super::nitro::NITRO_FONT)
+                    .text_size(px(44.))
+                    .line_height(px(44.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(cp_str("y4M1na").to_uppercase()),
+            );
+
         if cp.flow == CheckpointFlow::NoSharedData {
             return div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(48.))
-                .px(px(72.))
+                .gap(px(136.))
+                .px(px(64.))
                 .child(lg_card)
                 .child(
                     div()
-                        .max_w(px(420.))
+                        .max_w(px(510.))
                         .flex()
                         .flex_col()
-                        .gap(px(18.))
+                        .gap(px(12.))
+                        .text_color(primary)
+                        .child(heading)
                         .child(
                             div()
-                                .text_size(px(40.))
-                                .line_height(px(42.))
-                                .font_weight(FontWeight::BLACK)
-                                .text_color(rgba(pal.primary))
-                                .child(cp_str("ASrTAc").to_uppercase()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .line_height(px(24.))
-                                .text_color(rgba(CHECKPOINT_WHITE))
-                                .child(cp_str("GL+yOs")),
-                        )
-                        .when_some(self.channel, |d, cid| {
-                            d.child(
-                                brutalist_button(
-                                    "cp26-summary-forward",
-                                    pal.primary,
-                                    pal.shadow,
-                                    true,
-                                    false,
-                                )
-                                .h(px(46.))
-                                .px(px(24.))
+                                .flex()
+                                .flex_col()
+                                .items_start()
+                                .gap(px(32.))
                                 .child(
                                     div()
-                                        .text_size(px(14.))
-                                        .font_weight(FontWeight::EXTRA_BOLD)
-                                        .child(cp_str("T7cl+Y").to_uppercase()),
+                                        .text_size(px(32.))
+                                        .line_height(px(38.4))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(primary)
+                                        .child(cp_str("GL+yOs")),
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.requests.send(share_checkpoint_request(
-                                        cid,
+                                .when(cp.saved_character, |d| {
+                                    d.child(self.checkpoint_forward_button(
+                                        "cp26-summary-forward",
+                                        pal,
                                         CheckpointCardType::CharacterOnly,
-                                    ));
-                                    cx.stop_propagation();
-                                })),
-                            )
-                        }),
+                                        cp_str("tUU3fe").to_owned(),
+                                        cx,
+                                    ))
+                                }),
+                        ),
                 )
                 .into_any_element();
         }
 
-        let stat_cell = |ic: &str, value: String, label: &str| -> AnyElement {
+        let number_stat = |label: &str, value: u64| -> AnyElement {
             div()
-                .w(px(240.))
-                .p(px(12.))
-                .bg(rgba(0x00000080))
-                .border_1()
-                .border_color(rgba((pal.primary & 0xffff_ff00) | 0x66))
+                .min_h(px(76.))
                 .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(icon(ic, 28., rgba(pal.primary)))
+                .flex_col()
+                .gap(px(4.))
+                .text_color(primary)
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.))
+                        .text_size(px(18.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label.to_owned()),
+                )
+                .child(
+                    div()
+                        .font_family(crate::fonts::MUNRO_FONT)
+                        .text_size(px(56.))
+                        .line_height(px(48.))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(format_num(value)),
+                )
+                .into_any_element()
+        };
+
+        let unknown_item_icon = || -> AnyElement {
+            div()
+                .size(px(40.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("inventory_unknown_game", 32., primary))
+                .into_any_element()
+        };
+
+        let item_stat = |label: &str, lead: AnyElement, name: String| -> AnyElement {
+            div()
+                .min_h(px(76.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .text_color(primary)
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label.to_owned()),
+                )
+                .child(
+                    div()
                         .flex()
-                        .flex_col()
+                        .items_center()
+                        .gap(px(12.))
+                        .min_w(px(0.))
+                        .child(lead)
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(px(0.))
                                 .truncate()
                                 .text_size(px(24.))
-                                .line_height(px(28.))
-                                .font_weight(FontWeight::BLACK)
-                                .text_color(rgba(0xffffffff))
-                                .child(value),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgba(pal.primary))
-                                .child(label.to_uppercase()),
+                                .line_height(px(32.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(name),
                         ),
                 )
                 .into_any_element()
         };
 
-        let grid_items = [
-            stat_cell("mic", format_card_voice(card_stats.total_voice_minutes), cp_str("MSrV9z")),
-            stat_cell("chat_bubble", format_num(card_stats.num_messages_sent), cp_str("hhh11L")),
-            stat_cell(
-                "discover_header_servers",
-                card_stats
-                    .top_guild_name
-                    .clone()
-                    .unwrap_or_else(|| cp_str("GultYJ").to_owned()),
-                cp_str("43M941"),
-            ),
-            stat_cell("user_clock", format_num(card_stats.top_guild_days), cp_str("f5S+pt")),
-            stat_cell("reaction", format_num(card_stats.num_emojis_sent), cp_str("xVSlv3")),
-            stat_cell(
-                "reaction",
-                card_stats
-                    .top_emoji_name
-                    .clone()
-                    .unwrap_or_else(|| "-".to_owned()),
-                cp_str("jEBIJ2"),
-            ),
-            stat_cell(
-                "overlay_game_controller",
-                format_num(card_stats.total_days_played),
-                cp_str("y2Y1DD"),
-            ),
-            stat_cell(
-                "overlay_game_controller",
-                card_stats
-                    .top_game_name
-                    .clone()
-                    .unwrap_or_else(|| cp_str("mg1NPe").to_owned()),
-                cp_str("KlujoK"),
-            ),
-        ];
+        let (guild_icon, guild_name) = if let Some(gname) = &card_stats.top_guild_name {
+            let lead = card_stats
+                .top_guild_id
+                .as_deref()
+                .and_then(|gid| self.images.get(&format!("cp-guild:{gid}")).cloned())
+                .map(|im| {
+                    img(im)
+                        .size(px(40.))
+                        .flex_none()
+                        .rounded(px(8.))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                })
+                .unwrap_or_else(|| {
+                    let initial = gname
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "?".to_owned());
+                    div()
+                        .size(px(40.))
+                        .flex_none()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(primary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(initial)
+                        .into_any_element()
+                });
+            (lead, gname.clone())
+        } else {
+            (unknown_item_icon(), cp_str("PoWNfe").to_owned())
+        };
+
+        let (emoji_icon, emoji_name) = if let Some(ename) = &card_stats.top_emoji_name {
+            let lead = if let Some(eid) = card_stats.top_emoji_id.as_deref() {
+                self.images
+                    .get(&format!("cp-emoji:{eid}"))
+                    .cloned()
+                    .map(|im| {
+                        img(im)
+                            .size(px(40.))
+                            .flex_none()
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    })
+                    .unwrap_or_else(unknown_item_icon)
+            } else {
+                self.images
+                    .get(&format!("emoji:{ename}"))
+                    .cloned()
+                    .map(|im| {
+                        img(im)
+                            .size(px(40.))
+                            .flex_none()
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    })
+                    .unwrap_or_else(|| {
+                        div()
+                            .size(px(40.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(30.))
+                            .line_height(px(36.))
+                            .child(ename.clone())
+                            .into_any_element()
+                    })
+            };
+            (lead, top_emoji_label(ename, card_stats.top_emoji_id.is_some()))
+        } else {
+            (unknown_item_icon(), cp_str("PoWNfe").to_owned())
+        };
+
+        let (game_icon, game_name) = if let Some(gname) = &card_stats.top_game_name {
+            let lead = card_stats
+                .top_game_id
+                .as_deref()
+                .and_then(|aid| {
+                    self.images
+                        .get(&format!("cp-game-icon:{aid}"))
+                        .or_else(|| self.images.get(&format!("cp-game:{aid}")))
+                        .cloned()
+                })
+                .map(|im| {
+                    img(im)
+                        .size(px(40.))
+                        .flex_none()
+                        .rounded(px(8.))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                })
+                .unwrap_or_else(unknown_item_icon);
+            (lead, gname.clone())
+        } else {
+            (unknown_item_icon(), cp_str("PoWNfe").to_owned())
+        };
+
+        // 2-column `.stats_NgozOX` (`grid-template-columns: max-content minmax(0, max-content); gap: 42px 96px`)
+        // Order: (voice, messages), (top-server days, top server), (emoji sent, top emoji), (game days, top game).
+        let left_col = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(42.))
+            .child(number_stat(cp_str("MSrV9z"), card_stats.total_voice_minutes))
+            .child(number_stat(cp_str("f5S+pt"), card_stats.top_guild_days))
+            .child(number_stat(cp_str("xVSlv3"), card_stats.num_emojis_sent))
+            .child(number_stat(cp_str("y2Y1DD"), card_stats.total_days_played));
+
+        let right_col = div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(42.))
+            .child(number_stat(cp_str("hhh11L"), card_stats.num_messages_sent))
+            .child(item_stat(cp_str("8XPMJj"), guild_icon, guild_name))
+            .child(item_stat(cp_str("3sARW7"), emoji_icon, emoji_name))
+            .child(item_stat(cp_str("RbT4Zq"), game_icon, game_name));
 
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(48.))
+            .gap(px(136.))
             .px(px(64.))
             .child(lg_card)
             .child(
                 div()
-                    .w(px(504.))
+                    .max_w(px(510.))
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .text_color(rgba(pal.primary))
-                                    .child(cp_str("s4qVni").to_uppercase()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(40.))
-                                    .line_height(px(42.))
-                                    .font_weight(FontWeight::BLACK)
-                                    .text_color(rgba(0xffffffff))
-                                    .child(cp_str("ASrTAc").to_uppercase()),
-                            ),
-                    )
-                    .child(div().flex().flex_wrap().gap(px(12.)).children(grid_items)),
+                    .gap(px(32.))
+                    .text_color(primary)
+                    .child(heading)
+                    .child(div().flex().gap(px(96.)).child(left_col).child(right_col)),
             )
             .into_any_element()
     }
 
-    /// Official Share Slide (`iP`, `456410.css`): 3 live card format previews (`CharacterOnly`, `Default`, `StatsOnly`).
+    /// Official `323692.js` `iC` (`.forward_lAjMnK`): 40px filled forward button opening `ForwardModal`.
+    fn checkpoint_forward_button(
+        &self,
+        id: &'static str,
+        pal: data::CardPalette,
+        card_type: CheckpointCardType,
+        card_label: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        brutalist_button(id, pal.primary, pal.primary, pal.shadow, true, false)
+            .h(px(40.))
+            .px(px(20.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .font_family(super::ui_code_font())
+                    .text_size(px(18.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(cp_str("I3ltXO").to_uppercase()),
+            )
+            .child(icon("shop_share", 20., rgba(0x000000ff)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.play_checkpoint_sfx("cp26-select", AUDIO_SFX_OPTION_SELECT);
+                this.open_share_checkpoint(
+                    super::forward::ShareCheckpoint {
+                        card_type,
+                        label: card_label.clone(),
+                    },
+                    window,
+                    cx,
+                );
+                cx.stop_propagation();
+            }))
+            .into_any_element()
+    }
+
+    /// Official Share Slide (`323692.js` `iP`, `ik`, `iC`; `34494.css` `.share_xvJRtY`).
     fn render_slide_share(&self, cp: &CheckpointState, cx: &mut Context<Self>) -> AnyElement {
         let pal = cp.palette_for_slide();
+        let primary = rgba(pal.primary);
         let card_stats = ParsedCardStats::from_checkpoint_stats(&cp.stats);
-        let active = cp.card_type;
+        // `iP`: all three formats with a saved character, only stats-only without one.
+        let formats: Vec<(CheckpointCardType, &str, bool, bool)> = if cp.saved_character {
+            vec![
+                (CheckpointCardType::CharacterOnly, cp_str("tUU3fe"), true, false),
+                (CheckpointCardType::Default, cp_str("DZQzJn"), true, true),
+                (CheckpointCardType::StatsOnly, cp_str("e2UHGT"), false, true),
+            ]
+        } else {
+            vec![(CheckpointCardType::StatsOnly, cp_str("e2UHGT"), false, true)]
+        };
+        let active = if formats.iter().any(|(ct, _, _, _)| *ct == cp.card_type) {
+            cp.card_type
+        } else {
+            formats[0].0
+        };
 
-        let formats = [
-            (CheckpointCardType::CharacterOnly, cp_str("tUU3fe"), true, false),
-            (CheckpointCardType::Default, cp_str("DZQzJn"), true, true),
-            (CheckpointCardType::StatsOnly, cp_str("e2UHGT"), false, true),
-        ];
+        let active_label = formats
+            .iter()
+            .find(|(ct, _, _, _)| *ct == active)
+            .map(|(_, l, _, _)| (*l).to_owned())
+            .unwrap_or_else(|| cp_str("DZQzJn").to_owned());
 
         let previews = formats.into_iter().map(|(ct, label, show_c, show_s)| {
             let selected = ct == active;
@@ -6200,125 +7196,104 @@ impl Root {
                 },
                 cx,
             );
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    corner_frame(pal.primary, selected)(
+            corner_frame(pal.primary, selected)(
+                div()
+                    .id(SharedString::from(format!("cp26-share-opt-{}", ct.wire())))
+                    .aria_label(SharedString::from(label.to_owned()))
+                    .relative()
+                    .p(px(12.))
+                    .cursor_pointer()
+                    .child(
                         div()
-                            .id(SharedString::from(format!("cp26-share-opt-{}", ct.wire())))
-                            .relative()
-                            .p(px(6.))
-                            .cursor_pointer()
-                            .opacity(if selected { 1.0 } else { 0.65 })
-                            .hover(|s| s.opacity(1.0))
-                            .child(preview_card)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(cp) = this.checkpoint_2026.as_mut() {
-                                    cp.card_type = ct;
-                                    this.play_checkpoint_sfx("cp26-select", AUDIO_SFX_OPTION_SELECT);
-                                    cx.notify();
-                                }
-                                cx.stop_propagation();
-                            })),
-                    ),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgba(if selected { pal.primary } else { CHECKPOINT_WHITE }))
-                        .child(label.to_uppercase()),
-                )
+                            .opacity(if selected { 1.0 } else { 0.8 })
+                            .child(preview_card),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(cp) = this.checkpoint_2026.as_mut() {
+                            cp.card_type = ct;
+                            this.play_checkpoint_sfx("cp26-select", AUDIO_SFX_OPTION_SELECT);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    })),
+            )
         });
 
-        let mut dests: Vec<(dc_state::Id, String)> = Vec::new();
-        if let Some(cid) = self.channel {
-            let name = self
-                .stores
-                .guilds
-                .iter()
-                .flat_map(|g| g.channels.iter())
-                .find(|c| c.id == cid)
-                .map(|c| format!("#{}", c.name))
-                .unwrap_or_else(|| format!("#{cid}"));
-            dests.push((cid, name));
-        }
-        for dm in self.stores.private_channels.iter().take(4) {
-            if dests.iter().any(|(id, _)| *id == dm.id) {
-                continue;
-            }
-            let name = dm
-                .recipients
-                .first()
-                .and_then(|uid| self.stores.users.get(uid))
-                .map(|u| format!("@{}", u.username))
-                .unwrap_or_else(|| format!("DM {}", dm.id));
-            dests.push((dm.id, name));
-        }
+        let heading = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_color(primary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("checkpoint", 24., primary))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .child(cp_str("ir6nEQ").to_uppercase()),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(super::nitro::NITRO_FONT)
+                    .text_size(px(44.))
+                    .line_height(px(44.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(cp_str("RDE0Sc").to_uppercase()),
+            );
 
         div()
             .size_full()
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(20.))
-            .px(px(48.))
+            .px(px(64.))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .gap(px(6.))
+                    .items_start()
+                    .gap(px(60.))
                     .child(
                         div()
-                            .text_size(px(34.))
-                            .font_weight(FontWeight::BLACK)
-                            .text_color(rgba(pal.primary))
-                            .child(cp_str("P5zyko").to_uppercase()),
+                            .flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_x(px(96.))
+                            .gap_y(px(16.))
+                            .child(heading)
+                            .child(
+                                div()
+                                    .max_w(px(459.))
+                                    .pb(px(4.))
+                                    .text_size(px(32.))
+                                    .line_height(px(38.4))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(primary)
+                                    .child(cp_str("KXDPot")),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(15.))
-                            .text_color(rgba(CHECKPOINT_WHITE))
-                            .child(cp_str("KXDPot")),
-                    ),
-            )
-            .child(div().flex().items_center().justify_center().gap(px(24.)).children(previews))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .children(dests.into_iter().map(|(cid, label)| {
-                        let sent = cp.share_sent_channel == Some(cid);
-                        brutalist_button(
-                            SharedString::from(format!("cp26-send-dest-{cid}")),
-                            pal.primary,
-                            pal.shadow,
-                            sent,
-                            false,
-                        )
-                        .h(px(38.))
-                        .px(px(14.))
-                        .gap(px(6.))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(if sent { format!("✓ {label}") } else { label })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(cp) = this.checkpoint_2026.as_mut() {
-                                cp.share_sent_channel = Some(cid);
-                                let ct = cp.card_type;
-                                let _ = this.requests.send(share_checkpoint_request(cid, ct));
-                                this.play_checkpoint_sfx("cp26-select", AUDIO_SFX_OPTION_SELECT);
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        }))
-                    })),
+                            .flex()
+                            .items_end()
+                            .gap(px(16.))
+                            .children(previews),
+                    )
+                    .child(div().flex().items_center().gap(px(16.)).child(
+                        self.checkpoint_forward_button(
+                            "cp26-share-forward",
+                            pal,
+                            active,
+                            active_label,
+                            cx,
+                        ),
+                    )),
             )
             .into_any_element()
     }
@@ -6449,6 +7424,8 @@ impl Root {
                 self.stores.experiments.set_override(EXP_INTRO, Some(0));
                 self.stores.experiments.set_override(EXP_CARDS, Some(0));
                 self.checkpoint_2026 = None;
+                self.release_checkpoint_apng(cx);
+                crate::sounds::evict_external_cache_prefix("cp26-");
                 self.checkpoint_relaunch_coachmark = false;
                 self.rebuild_rows();
                 cx.notify();
@@ -6463,6 +7440,8 @@ impl Root {
                 self.stores.experiments.set_override(EXP_INTRO, Some(1));
                 self.dismiss_profile_content(DISMISS_INTRO);
                 self.checkpoint_2026 = None;
+                self.release_checkpoint_apng(cx);
+                crate::sounds::evict_external_cache_prefix("cp26-");
                 self.checkpoint_relaunch_coachmark = true;
                 cx.notify();
                 "checkpoint relaunch coachmark shown".to_owned()
@@ -6544,6 +7523,7 @@ impl Root {
                     });
                     wanted_imgs.extend(Self::checkpoint_card_wanted_images(
                         &comp_json["checkpoint_data"],
+                        true,
                     ));
                     self.stores.dispatch("MESSAGE_CREATE", &msg_json);
                 }
@@ -6793,20 +7773,36 @@ mod tests {
     fn rest_requests_and_bgm_mapping_match_official_snapshot() {
         assert!(matches!(
             get_checkpoint_request(),
-            Request::Rest { method, route, .. } if method == reqwest::Method::GET && route == "/checkpoint"
+            Request::Rest { method, route, body: None, .. }
+                if method == reqwest::Method::GET && route == "/checkpoint"
         ));
+        let default_traits = CheckpointTraits::default();
         assert!(matches!(
-            save_character_request(&CheckpointTraits::default()),
-            Request::Rest { method, route, .. } if method == reqwest::Method::PUT && route == "/checkpoint/character"
+            save_character_request(&default_traits),
+            Request::Rest { method, route, body: Some(b), .. }
+                if method == reqwest::Method::POST
+                    && route == "/checkpoint/complete"
+                    && b["base"] == default_traits.base
+                    && b["shoes"] == default_traits.shoes
+                    && b["outfit"] == default_traits.outfit
+                    && b["face"] == default_traits.face
+                    && b["hat"] == default_traits.hat
+                    && b["wearable"] == default_traits.wearable
+                    && b["aura"] == default_traits.aura
+                    && b.get("character").is_none()
         ));
         assert!(matches!(
             reset_checkpoint_request(),
-            Request::Rest { method, route, .. } if method == reqwest::Method::POST && route == "/checkpoint/reset"
+            Request::Rest { method, route, body: None, .. }
+                if method == reqwest::Method::DELETE && route == "/checkpoint/reset"
         ));
         assert!(matches!(
-            share_checkpoint_request(123, CheckpointCardType::CharacterOnly),
-            Request::Rest { route, body: Some(b), .. }
-                if route == "/channels/123/messages" && b["checkpoint_card_type"] == 1
+            share_checkpoint_request(123, "look at my year", CheckpointCardType::CharacterOnly),
+            Request::Rest { method, route, body: Some(b), .. }
+                if method == reqwest::Method::POST
+                    && route == "/channels/123/messages"
+                    && b["content"] == "look at my year"
+                    && b["checkpoint_card_type"] == 1
         ));
         assert_eq!(bgm_url_for_slide(CheckpointSlide::Home), AUDIO_BGM_HOME);
         assert_eq!(bgm_url_for_slide(CheckpointSlide::VoiceStats), AUDIO_BGM_VOICE_MESSAGES);
@@ -6820,6 +7816,114 @@ mod tests {
         assert_eq!(format_peak_hour(20), "8:00PM UTC");
         assert_eq!(CheckpointPrefs::default().volume, 1.0);
         assert!(!CheckpointPrefs::default().muted);
+    }
+
+    #[test]
+    fn apng_budget_bounds_download_size_and_decoded_memory() {
+        // Clyde logo (256x256 x 151 ~= 39.6 MB) and globe (256x190 x 121 ~= 23.5 MB) fit.
+        assert!(apng_within_budget(256, 256, 151));
+        assert!(apng_within_budget(256, 190, 121));
+        // Heavy full-canvas slide loops exceed the 48 MiB budget and fall back to static PNGs.
+        assert!(!apng_within_budget(1440, 1108, 81));
+        assert!(!apng_within_budget(720, 1108, 245));
+        assert!(!apng_within_budget(720, 1108, 288));
+        assert!(!apng_within_budget(0, 100, 1));
+        assert!(!apng_within_budget(100, 100, 0));
+        assert!(!apng_within_budget(1, 1, APNG_MAX_FRAMES + 1));
+        assert!(decode_apng_frames(&[]).is_none());
+        let oversized = vec![0u8; APNG_MAX_DOWNLOAD_BYTES + 1];
+        assert!(decode_apng_frames(&oversized).is_none());
+    }
+
+    #[test]
+    fn float_encoded_stats_gated_card_images_and_unicode_emoji_labels() {
+        let body = json!({
+            "stats": {
+                "voice": { "total_voice_minutes": 120.6 },
+                "messages": { "num_messages_sent": 1234.0 },
+                "guilds": {
+                    "guilds": [{
+                        "guild": { "id": "10", "name": "Club" },
+                        "num_days_interacted": 12.0
+                    }]
+                },
+                "emojis": { "num_emojis_sent": 45.4, "emojis": [] },
+                "games": {
+                    "total_games_played": 3.0,
+                    "total_days_played": 19.0,
+                    "games": [{ "game": { "id": "20", "name": "Hades" }, "num_sessions": 7.0 }]
+                },
+                "sidekick": {
+                    "user": { "id": "30", "username": "ally" },
+                    "num_messages_sent": 88.0,
+                    "num_voice_minutes": 42.2
+                },
+                "power": { "power_level": 900.0, "power_level_percentile": 75.0 }
+            },
+            "global_stats": {
+                "voice": { "peak_hour_utc": 20.0 },
+                "messages": { "num_words_sent": 50000.0 },
+                "emojis": { "num_emojis_sent": 999.0 },
+                "games": { "num_users_played_every_day": 42.0 }
+            }
+        });
+        let parsed = CheckpointStats::from_response(&body);
+        assert_eq!(parsed.voice_minutes, 121);
+        assert_eq!(parsed.messages_sent, 1234);
+        assert_eq!(parsed.guilds[0].days, 12);
+        assert_eq!(parsed.emojis_sent, 45);
+        assert_eq!(parsed.total_games_played, 3);
+        assert_eq!(parsed.total_days_played, 19);
+        assert_eq!(parsed.games[0].sessions, 7);
+        assert_eq!(parsed.sidekick.as_ref().unwrap().messages, 88);
+        assert_eq!(parsed.sidekick.as_ref().unwrap().voice_minutes, 42);
+        assert_eq!(parsed.power_level, 900);
+        assert_eq!(parsed.global.voice_peak_hour_utc, Some(20));
+        assert_eq!(parsed.global.words_sent, 50000);
+        assert_eq!(parsed.global.emojis_sent, 999);
+        assert_eq!(parsed.global.users_played_every_day, 42);
+
+        let card_stats = ParsedCardStats::from_json(&json!({
+            "total_voice_minutes": 99.6,
+            "num_messages_sent": 500.0,
+            "num_emojis_sent": 15.0,
+            "total_days_played": 8.0,
+            "top_guild_num_days_interacted": 11.0,
+            "power_level": 400.0
+        }))
+        .unwrap();
+        assert_eq!(card_stats.total_voice_minutes, 100);
+        assert_eq!(card_stats.num_messages_sent, 500);
+        assert_eq!(card_stats.num_emojis_sent, 15);
+        assert_eq!(card_stats.total_days_played, 8);
+        assert_eq!(card_stats.top_guild_days, 11);
+        assert_eq!(card_stats.power_level, 400);
+
+        // Gated-off V2026 and unknown versions must fetch zero CDN images.
+        let v2026 = json!({
+            "version": 1,
+            "card_color_palette": 1,
+            "character": { "base": 1, "face": 1, "outfit": 1, "hat": 0, "shoes": 1, "wearable": 0, "aura": 0 }
+        });
+        assert!(Root::checkpoint_card_wanted_images(&v2026, false).is_empty());
+        assert!(!Root::checkpoint_card_wanted_images(&v2026, true).is_empty());
+        assert!(Root::checkpoint_card_wanted_images(&json!({ "version": 99 }), true).is_empty());
+        assert!(Root::checkpoint_card_wanted_images(&json!({}), true).is_empty());
+
+        // V2025 cards always fetch their assets including top_emoji and top_game icons.
+        let v2025 = json!({
+            "version": 0,
+            "card_id": 2,
+            "top_emoji": { "emoji_id": "12345", "emoji_name": "party" },
+            "top_game": { "application_id": "2002", "application_image_id": "abchash" }
+        });
+        let wanted_v25 = Root::checkpoint_card_wanted_images(&v2025, false);
+        assert!(wanted_v25.iter().any(|(k, _)| k == "cp-emoji:12345"));
+        assert!(wanted_v25.iter().any(|(k, _)| k == "cp-game-icon:2002"));
+
+        // Unicode top emoji labels resolve surrogate names to `:name:`.
+        assert_eq!(top_emoji_label("🔥", false), ":fire:");
+        assert_eq!(top_emoji_label("custom_smile", true), ":custom_smile:");
     }
 
     #[cfg(feature = "capture")]
@@ -6899,6 +8003,7 @@ mod tests {
                 let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
                 root.update(cx, |root, cx| {
                     let body = realistic_checkpoint_fixture();
+                    root.open_checkpoint_2026(false, false, false, cx);
                     assert!(root.handle_checkpoint_response(KEY_GET, &body, cx));
                     assert_eq!(
                         root.checkpoint_2026.as_ref().map(|c| c.slide),
@@ -6921,6 +8026,281 @@ mod tests {
                 motion::freeze(Some(500.0));
                 cx.refresh().unwrap();
                 motion::freeze(None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn sidekick_dm_send_guards_capture_text_and_respect_eligibility() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                let drain = |q: &mut crate::net::RequestQueue| -> Vec<Request> {
+                    let mut out = Vec::new();
+                    while let Some(r) = q.try_recv() {
+                        out.push(r);
+                    }
+                    out
+                };
+
+                root.update(cx, |root, cx| {
+                    let body = realistic_checkpoint_fixture();
+                    root.open_checkpoint_2026(false, false, false, cx);
+                    assert!(root.handle_checkpoint_response(KEY_GET, &body, cx));
+                    root.goto_checkpoint_slide(CheckpointSlide::Sidekick, cx);
+                    let _ = drain(&mut queue);
+
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    let sidekick_id = cp.stats.sidekick.as_ref().unwrap().user.id.clone();
+                    // Starts empty; empty text never sends.
+                    assert!(cp.sidekick_text.is_empty());
+                    assert!(!root.can_dm_sidekick(&sidekick_id));
+                    root.send_sidekick_dm(cx);
+                    assert!(drain(&mut queue).is_empty());
+
+                    // Even with non-empty text, ineligible user never sends.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_text = "hi".to_owned();
+                    root.send_sidekick_dm(cx);
+                    assert!(drain(&mut queue).is_empty());
+
+                    // Mark sidekick as friend -> now eligible.
+                    let uid: dc_state::Id = sidekick_id.parse().unwrap();
+                    root.stores.relationships.insert(uid, 1);
+                    assert!(root.can_dm_sidekick(&sidekick_id));
+
+                    // Whitespace-only still never sends.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_text = "   \n ".to_owned();
+                    root.send_sidekick_dm(cx);
+                    assert!(drain(&mut queue).is_empty());
+
+                    // Enter key inserts newline and never sends.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_text = "hello".to_owned();
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_editing = true;
+                    let enter_ev = KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    assert!(root.checkpoint_key_down(&enter_ev, cx));
+                    assert_eq!(root.checkpoint_2026.as_ref().unwrap().sidekick_text, "hello\n");
+                    assert!(drain(&mut queue).is_empty());
+
+                    // First send captures trimmed text and opens DM channel once.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_text = "  gg this year  ".to_owned();
+                    root.send_sidekick_dm(cx);
+                    let reqs = drain(&mut queue);
+                    assert_eq!(reqs.len(), 1);
+                    assert!(matches!(
+                        &reqs[0],
+                        Request::Rest { route, .. } if route == "/users/@me/channels"
+                    ));
+                    assert!(root.checkpoint_2026.as_ref().unwrap().sidekick_dm_sending);
+
+                    // Second click while in flight is ignored; mutating text does not alter captured payload.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_text = "mutated".to_owned();
+                    root.send_sidekick_dm(cx);
+                    assert!(drain(&mut queue).is_empty());
+
+                    // Channel reply posts the captured trimmed message.
+                    assert!(root.handle_checkpoint_response(
+                        KEY_SIDEKICK_DM_CHANNEL,
+                        &json!({ "id": "999001" }),
+                        cx
+                    ));
+                    let reqs = drain(&mut queue);
+                    assert_eq!(reqs.len(), 1);
+                    assert!(matches!(
+                        &reqs[0],
+                        Request::Rest { route, body: Some(b), .. }
+                            if route == "/channels/999001/messages" && b["content"] == "gg this year"
+                    ));
+
+                    // Message send ok clears text and arms the already-sent guard.
+                    assert!(root.handle_checkpoint_response(
+                        KEY_SIDEKICK_DM_SEND,
+                        &json!({ "id": "1" }),
+                        cx
+                    ));
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert!(cp.sidekick_dm_sent);
+                    assert!(!cp.sidekick_dm_sending);
+                    assert!(cp.sidekick_text.is_empty());
+
+                    // Even if text were set again, sent guard prevents duplicate DM.
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_text = "again".to_owned();
+                    root.send_sidekick_dm(cx);
+                    assert!(drain(&mut queue).is_empty());
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn save_waits_for_response_escape_substates_and_close_cleans_up_state() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                motion::freeze(Some(1000.0));
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+
+                root.update(cx, |root, cx| {
+                    // 1. Popout closes when GET /checkpoint fails.
+                    root.status_popout = Some(Default::default());
+                    root.open_checkpoint_2026(true, false, false, cx);
+                    assert!(root.handle_checkpoint_response(
+                        KEY_GET,
+                        &json!({ "_error": "500" }),
+                        cx
+                    ));
+                    assert!(root.status_popout.is_none());
+                    assert!(root.checkpoint_2026.is_none());
+
+                    // 2. Late GET reply with no fetch pending is ignored.
+                    let body = realistic_checkpoint_fixture();
+                    assert!(root.handle_checkpoint_response(KEY_GET, &body, cx));
+                    assert!(root.checkpoint_2026.is_none());
+
+                    // 3. Normal open -> FinalizeCharacter -> save waits for response.
+                    root.open_checkpoint_2026(false, false, false, cx);
+                    assert!(root.handle_checkpoint_response(KEY_GET, &body, cx));
+                    root.goto_checkpoint_slide(CheckpointSlide::FinalizeCharacter, cx);
+                    while queue.try_recv().is_some() {}
+
+                    root.trigger_checkpoint_save(cx);
+                    assert_eq!(
+                        root.checkpoint_2026.as_ref().map(|c| c.slide),
+                        Some(CheckpointSlide::FinalizeCharacter)
+                    );
+                    assert!(root.checkpoint_2026.as_ref().unwrap().saving);
+                    let req = queue.try_recv().expect("save request");
+                    assert!(matches!(
+                        req,
+                        Request::Rest { method, route, .. }
+                            if method == reqwest::Method::POST && route == "/checkpoint/complete"
+                    ));
+
+                    // Save failure keeps user on FinalizeCharacter with saved_character == false.
+                    assert!(root.handle_checkpoint_response(
+                        KEY_COMPLETE,
+                        &json!({ "_error": "500" }),
+                        cx
+                    ));
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert_eq!(cp.slide, CheckpointSlide::FinalizeCharacter);
+                    assert!(!cp.saving);
+                    assert!(!cp.saved_character);
+
+                    // Save success advances to Summary.
+                    root.trigger_checkpoint_save(cx);
+                    let _ = queue.try_recv();
+                    assert!(root.handle_checkpoint_response(KEY_COMPLETE, &json!({}), cx));
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert_eq!(cp.slide, CheckpointSlide::Summary);
+                    assert!(cp.saved_character);
+
+                    // 4. Escape closes More dropdown and volume slider before closing Checkpoint.
+                    root.checkpoint_2026.as_mut().unwrap().more_dropdown_open = true;
+                    root.checkpoint_2026.as_mut().unwrap().volume_slider_open = true;
+                    assert!(root.close_top_overlay_modal(cx));
+                    assert!(!root.checkpoint_2026.as_ref().unwrap().more_dropdown_open);
+                    assert!(root.checkpoint_2026.as_ref().unwrap().volume_slider_open);
+                    assert!(root.close_top_overlay_modal(cx));
+                    assert!(!root.checkpoint_2026.as_ref().unwrap().volume_slider_open);
+                    assert!(root.checkpoint_2026.is_some());
+
+                    // 5. Closing Checkpoint drops APNG frames and removes cp-apng:* keys from requested.
+                    let key = apng_key("clyde-1");
+                    root.checkpoint_apng.insert(
+                        key.clone(),
+                        ApngAnim {
+                            frames: Vec::new(),
+                            total_ms: 100,
+                        },
+                    );
+                    root.requested.insert(key.clone());
+                    assert!(root.close_top_overlay_modal(cx));
+                    assert!(root.checkpoint_2026.is_none());
+                    assert!(root.checkpoint_apng.is_empty());
+                    assert!(!root.requested.contains(&key));
+                });
+                motion::freeze(None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The close and beam-out timers finish on their own with a running clock and no frame drawn, and closing drops
+    /// the decoded APNG frames and their `requested` keys.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn close_and_save_timers_finish_without_a_drawn_frame() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                motion::freeze(None);
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    let body = realistic_checkpoint_fixture();
+                    root.open_checkpoint_2026(false, false, false, cx);
+                    assert!(root.handle_checkpoint_response(KEY_GET, &body, cx));
+                    root.goto_checkpoint_slide(CheckpointSlide::FinalizeCharacter, cx);
+                    while queue.try_recv().is_some() {}
+                    root.trigger_checkpoint_save(cx);
+                    // A second click while the save is in flight sends nothing.
+                    let _ = queue.try_recv();
+                    root.trigger_checkpoint_save(cx);
+                    assert!(queue.try_recv().is_none());
+                    assert!(root.handle_checkpoint_response(KEY_COMPLETE, &json!({}), cx));
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert_eq!(cp.slide, CheckpointSlide::FinalizeCharacter);
+                    assert!(cp.beam_out_started_ms.is_some());
+                    // Save is still blocked while the beam runs.
+                    root.trigger_checkpoint_save(cx);
+                    assert!(queue.try_recv().is_none());
+                });
+                cx.executor().advance_clock(Duration::from_millis(BEAM_OUT_MS as u64 + 50));
+                cx.run_until_parked();
+                root.update(cx, |root, cx| {
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert_eq!(cp.slide, CheckpointSlide::Summary);
+                    assert!(cp.beam_out_started_ms.is_none());
+                    let key = apng_key("clyde-1");
+                    root.checkpoint_apng.insert(
+                        key.clone(),
+                        ApngAnim {
+                            frames: Vec::new(),
+                            total_ms: 100,
+                        },
+                    );
+                    root.requested.insert(key);
+                    root.close_checkpoint_2026(cx);
+                    assert!(root.checkpoint_2026.is_some(), "the 150ms fade runs first");
+                });
+                cx.executor()
+                    .advance_clock(Duration::from_millis(OVERLAY_TRANSITION_MS as u64 + 50));
+                cx.run_until_parked();
+                root.update(cx, |root, _| {
+                    assert!(root.checkpoint_2026.is_none());
+                    assert!(root.checkpoint_apng.is_empty());
+                    assert!(!root.requested.iter().any(|k| k.starts_with(APNG_PREFIX)));
+                });
             })
             .unwrap()
             .join()

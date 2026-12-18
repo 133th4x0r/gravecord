@@ -212,7 +212,7 @@ fn gem() -> Arc<Image> {
 }
 
 /// `convertSurrogateToName`: the emoji's first name.
-fn surrogate_name(surrogates: &str) -> Option<&'static str> {
+pub(super) fn surrogate_name(surrogates: &str) -> Option<&'static str> {
     dc_tokens::emoji_data::EMOJIS
         .iter()
         .find(|emoji| emoji.surrogates == surrogates)

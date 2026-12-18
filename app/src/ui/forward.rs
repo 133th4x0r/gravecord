@@ -255,6 +255,13 @@ pub(crate) fn shared_custom_theme_message_request(
     }
 }
 
+/// Module 323692 (`iC`): Checkpoint 2026 share card payload wrapped in `ForwardModal`.
+#[derive(Clone, Debug)]
+pub(crate) struct ShareCheckpoint {
+    pub card_type: super::checkpoint::CheckpointCardType,
+    pub label: String,
+}
+
 pub(crate) struct Forward {
     /// The forwarded message; none when a profile is shared.
     pub message: Option<Message>,
@@ -270,6 +277,8 @@ pub(crate) struct Forward {
     pub(super) moment: Option<ShareMoment>,
     /// Module 213453: Custom Themes Share Modal (`CustomThemesShareModalWrapper`, up to 5 destinations).
     pub(super) custom_theme: Option<SharedCustomTheme>,
+    /// Module 323692 (`iC`): Checkpoint 2026 share card forwarded via `customSendHandler`.
+    pub(super) checkpoint: Option<ShareCheckpoint>,
     pub(super) search: Entity<Editor>,
     pub(super) note: Entity<Editor>,
     _events: [Subscription; 2],
@@ -395,6 +404,7 @@ impl Root {
             storefront: None,
             moment: None,
             custom_theme: None,
+            checkpoint: None,
             search,
             note,
             _events: [search_events, note_events],
@@ -464,6 +474,7 @@ impl Root {
             storefront: None,
             moment: Some(moment),
             custom_theme: None,
+            checkpoint: None,
             search,
             note,
             _events: [search_events, note_events],
@@ -527,6 +538,7 @@ impl Root {
             storefront: None,
             moment: None,
             custom_theme: Some(theme),
+            checkpoint: None,
             search,
             note,
             _events: [search_events, note_events],
@@ -534,6 +546,20 @@ impl Root {
             selected: Vec::new(),
             scroll: gpui::ScrollHandle::new(),
         });
+        cx.notify();
+    }
+
+    /// Module 323692 (`iC`): opens `ForwardModal` with a custom send handler for a Checkpoint 2026 card.
+    pub(super) fn open_share_checkpoint(
+        &mut self,
+        share: ShareCheckpoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_forward_with(None, None, window, cx);
+        if let Some(f) = self.forward.as_mut() {
+            f.checkpoint = Some(share);
+        }
         cx.notify();
     }
 
@@ -616,6 +642,7 @@ impl Root {
             storefront: None,
             moment: None,
             custom_theme: None,
+            checkpoint: None,
             search,
             note,
             _events: [search_events, note_events],
@@ -895,6 +922,21 @@ impl Root {
                 );
                 self.show_success_toast(toast, cx);
             }
+            return;
+        }
+        if let Some(cp_share) = forward.checkpoint {
+            // Module 323692 (`iC`) / 796104 (`jA`): posts `checkpoint_card_type` + optional note
+            // to each chosen destination without closing Checkpoint.
+            for destination in &forward.selected {
+                let _ = self
+                    .requests
+                    .send(super::checkpoint::share_checkpoint_request(
+                        destination.channel(),
+                        &note,
+                        cp_share.card_type,
+                    ));
+            }
+            cx.notify();
             return;
         }
         if let Some(theme) = forward.custom_theme.as_ref() {
@@ -1721,6 +1763,8 @@ impl Root {
                     self.custom_theme_share_preview(theme)
                 } else if let Some(sf) = &forward.storefront {
                     self.storefront_share_preview(sf)
+                } else if let Some(cp_share) = &forward.checkpoint {
+                    self.checkpoint_share_preview(cp_share)
                 } else {
                     div().into_any_element()
                 }
@@ -2007,6 +2051,7 @@ impl Root {
                                     || forward.moment.is_some()
                                     || forward.custom_theme.is_some()
                                     || forward.storefront.is_some()
+                                    || forward.checkpoint.is_some()
                                 {
                                     div().child(preview)
                                 } else {
@@ -2250,6 +2295,11 @@ impl Root {
                             ),
                     ),
             );
+        let priority = if forward.checkpoint.is_some() || self.checkpoint_2026.is_some() {
+            16
+        } else {
+            3
+        };
         let pose = crate::ui::motion::modal_pose("forward");
         Some(
             deferred(
@@ -2267,10 +2317,55 @@ impl Root {
                     }))
                     .child(modal.posed(pose)),
             )
-            // Above the media viewer (priority 2): Forward stacks over it, as the official does.
-            .with_priority(3)
+            // Above the media viewer (priority 2) and above Checkpoint (priority 15) when opened from it.
+            .with_priority(priority)
             .into_any_element(),
         )
+    }
+
+    fn checkpoint_share_preview(&self, share: &ShareCheckpoint) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .size(px(36.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .bg(gpui::rgba(0x04363aff))
+                    .border_1()
+                    .border_color(gpui::rgba(0x34e2f1ff))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(super::icon("checkpoint", 18., "--white")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-strong"))
+                            .truncate()
+                            .child(super::checkpoint_data::cp_str("Og2R9d")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(color("--text-muted"))
+                            .truncate()
+                            .child(share.label.clone()),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// Module 529999 preview card for `SHARE_LINK` / `SHARE_CONTENT`:
@@ -2719,5 +2814,62 @@ mod tests {
         assert!(is_forwardable_channel_kind(ChannelKind::Other(5)));
         assert!(!is_forwardable_channel_kind(ChannelKind::Category));
         assert!(!is_forwardable_channel_kind(ChannelKind::Other(15)));
+    }
+
+    /// Module 323692 (`iC`): a Checkpoint card goes out only from the forward modal's send, one
+    /// `POST /channels/{id}/messages` with `checkpoint_card_type` per picked destination.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn checkpoint_share_sends_only_to_picked_destinations() {
+        use super::super::checkpoint::CheckpointCardType;
+        use crate::net::Request;
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::super::Root::new(requests, updates, cx));
+                let is_post = |r: &Request| {
+                    matches!(r, Request::Rest { method, route, .. }
+                        if *method == reqwest::Method::POST && route.ends_with("/messages"))
+                };
+                root.update_in(cx, |root, window, cx| {
+                    root.open_share_checkpoint(
+                        ShareCheckpoint {
+                            card_type: CheckpointCardType::Default,
+                            label: String::new(),
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(root.forward.as_ref().is_some_and(|f| f.checkpoint.is_some()));
+                    let opened: Vec<Request> = std::iter::from_fn(|| queue.try_recv()).collect();
+                    assert!(!opened.iter().any(is_post), "opening the picker sends nothing");
+
+                    // Send with nothing picked keeps the modal open and sends nothing.
+                    root.send_forward(None, cx);
+                    assert!(root.forward.is_some());
+                    assert!(queue.try_recv().is_none());
+
+                    root.forward.as_mut().unwrap().selected =
+                        vec![Destination::Channel(11), Destination::Dm(22)];
+                    root.send_forward(Some("my year".to_owned()), cx);
+                    assert!(root.forward.is_none());
+                    let sent: Vec<Request> = std::iter::from_fn(|| queue.try_recv()).collect();
+                    assert_eq!(sent.len(), 2);
+                    for (request, channel) in sent.iter().zip([11u64, 22]) {
+                        assert!(matches!(request, Request::Rest { method, route, body: Some(b), .. }
+                            if *method == reqwest::Method::POST
+                                && *route == format!("/channels/{channel}/messages")
+                                && b["checkpoint_card_type"] == CheckpointCardType::Default.wire()
+                                && b["content"] == "my year"));
+                    }
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

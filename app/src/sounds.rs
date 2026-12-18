@@ -642,6 +642,14 @@ pub(crate) fn play_external_loop(cache_name: &str, url: &str, initial_gain: f32)
     handle
 }
 
+/// Drops decoded external audio buffers whose cache name starts with `prefix` from RAM
+/// (their compressed disk cache remains untouched).
+pub(crate) fn evict_external_cache_prefix(prefix: &str) {
+    if let Ok(mut files) = external_cache().lock() {
+        files.retain(|key, _| !key.starts_with(prefix));
+    }
+}
+
 fn play_local_file(
     path: &std::path::Path,
     volume: f32,

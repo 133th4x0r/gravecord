@@ -45,6 +45,7 @@ pub(super) fn wanted(
     message: &Message,
     animate_gifs: bool,
     animate_emoji: bool,
+    checkpoint_cards_enabled: bool,
 ) -> Vec<(String, String)> {
     use dc_markdown::{Kind, parse};
 
@@ -52,7 +53,7 @@ pub(super) fn wanted(
     media.extend(super::files::wanted(message));
     media.extend(super::stickers::wanted(message));
     media.extend(super::poll::wanted(message));
-    media.extend(super::components::wanted(message));
+    media.extend(super::components::wanted(message, checkpoint_cards_enabled));
     for attachment in &message.attachments {
         let Some(url) = attachment_preview_url(attachment) else {
             continue;
@@ -150,7 +151,12 @@ pub(super) fn wanted(
     }
     if let Some(copy) = message.forwarded_copy() {
         // `forwarded_block` renders this copy with the forwarding message's cache keys.
-        media.extend(wanted(&copy, animate_gifs, animate_emoji));
+        media.extend(wanted(
+            &copy,
+            animate_gifs,
+            animate_emoji,
+            checkpoint_cards_enabled,
+        ));
     }
     media
 }
@@ -1639,7 +1645,7 @@ mod tests {
                 "attachments": [{"id": "109", "content_type": "image/png", "filename": "forward.png", "url": "https://example.test/forward.png", "proxy_url": "https://example.test/forward.png", "width": 100, "height": 100}]
             }}]
         })).unwrap();
-        let assets = wanted(&message, true, true);
+        let assets = wanted(&message, true, true, false);
         for key in [
             "text:105",
             "attachment:106",
@@ -1654,7 +1660,7 @@ mod tests {
         }
         assert!(assets.iter().any(|(_, url)| url.contains("thumb.png")));
         assert!(
-            wanted(&message, false, false)
+            wanted(&message, false, false, false)
                 .iter()
                 .any(|(key, url)| { key == "custom:104" && !url.contains("animated=true") })
         );

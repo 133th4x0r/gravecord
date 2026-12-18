@@ -1075,6 +1075,18 @@ async fn download_image(
     // never arrive. It fails after `timeout` instead (`IMAGE_PICKER_TIMEOUT` for picker tiles, `IMAGE_TIMEOUT`
     // elsewhere), and the UI asks again.
     let timeout = image_fetch_timeout(key);
+    if key.starts_with(crate::ui::checkpoint::APNG_PREFIX) {
+        let fetch = dc_http::download::Fetch {
+            max_bytes: crate::ui::checkpoint::APNG_MAX_DOWNLOAD_BYTES,
+            timeout: Some(timeout),
+            redirects: 5,
+            https_redirects: true,
+        };
+        return match dc_http::download::get(url, fetch).await {
+            Ok(file) => Ok(file.bytes),
+            Err(error) => Err((error.to_string(), 0)),
+        };
+    }
     let mut answer =
         tokio::time::timeout(timeout, client.fetch_public_hedged(url, IMAGE_HEADER_HEDGE)).await;
     // Signed Discord CDN attachment URLs (`?ex=...`) expire after hours in a long-running session: refresh via

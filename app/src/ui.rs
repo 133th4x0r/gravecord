@@ -83,7 +83,7 @@ mod channel_settings_pages;
 mod channel_status;
 mod chat_notices;
 mod chat_skeleton;
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod checkpoint_data;
 mod clips;
 mod code_copy;
@@ -5863,7 +5863,8 @@ impl Root {
                 } else if key.starts_with(gift_box_player::PREFIX) {
                     self.gift_box_art_failed(&key, cx);
                 } else if key.starts_with(checkpoint::APNG_PREFIX) {
-                    self.checkpoint_apng_failed(&key, cx);
+                    // The key stays requested: the static image shows until Checkpoint closes, with no refetch on
+                    // every slide change.
                 } else if key.starts_with(inline_video::PREFIX) {
                     self.inline_video_failed(&key);
                     cx.notify();
@@ -6611,7 +6612,7 @@ impl Root {
     }
 
     /// Closes only the topmost open overlay modal/popout on Escape instead of wiping every open modal at once.
-    fn close_top_overlay_modal(&mut self) -> bool {
+    fn close_top_overlay_modal(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(dnd) = self.keyboard_dnd.as_deref_mut() {
             dnd.cancel_drag();
             self.keyboard_dnd = None;
@@ -6765,8 +6766,20 @@ impl Root {
             self.close_guild_space();
             return true;
         }
-        if self.checkpoint_2026.is_some() {
-            self.close_checkpoint_2026();
+        if self.forward.is_some() && self.checkpoint_2026.is_some() {
+            self.close_forward(cx);
+            return true;
+        }
+        if let Some(cp) = self.checkpoint_2026.as_mut() {
+            if cp.more_dropdown_open {
+                cp.more_dropdown_open = false;
+                return true;
+            }
+            if cp.volume_slider_open {
+                cp.volume_slider_open = false;
+                return true;
+            }
+            self.close_checkpoint_2026(cx);
             return true;
         }
         if self.game_server_success_modal.is_some() {
@@ -7282,11 +7295,13 @@ impl Root {
                         .send(Request::LoadMessages { channel: thread });
                 }
             }
+            let checkpoint_cards = self.checkpoint_cards_enabled();
             for message in messages.iter().chain(&starters) {
                 media.extend(media_image::wanted(
                     message,
                     self.pref_on("animate_gifs", true) && !motion::reduced(),
                     self.pref_on("animate_emojis", true),
+                    checkpoint_cards,
                 ));
                 premium_skus.extend(components::premium_skus(message));
             }
@@ -7317,6 +7332,7 @@ impl Root {
             message,
             self.pref_on("animate_gifs", true) && !motion::reduced(),
             self.pref_on("animate_emojis", true),
+            self.checkpoint_cards_enabled(),
         );
         media.extend(message_kinds::wanted(std::slice::from_ref(message)));
         if message.kind == dm::USER_JOIN {
@@ -21118,7 +21134,7 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if keys.key == "escape" && this.close_top_overlay_modal() {
+                if keys.key == "escape" && this.close_top_overlay_modal(cx) {
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -23336,7 +23352,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.update_power_mode(cx);
                 this.sync_gravecord_memory_timer(motion::window_visible(), cx);
                 this.flush_held_updates(cx);
-                if was_occluded {
+                if was_occluded || this.checkpoint_2026.is_some() {
                     cx.notify();
                 }
             } else {

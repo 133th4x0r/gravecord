@@ -79,10 +79,10 @@ pub(super) struct Entity_ {
     pub avatar: Option<(String, String)>,
 }
 
-pub(super) fn wanted(message: &Message) -> Vec<(String, String)> {
+pub(super) fn wanted(message: &Message, checkpoint_cards_enabled: bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for component in &message.extra.components {
-        collect_wanted_in(message.id, component, false, &mut out);
+        collect_wanted_in(message.id, component, false, checkpoint_cards_enabled, &mut out);
     }
     out
 }
@@ -146,17 +146,18 @@ fn collect_wanted_in(
     message: Id,
     component: &Component,
     inside_container: bool,
+    checkpoint_cards_enabled: bool,
     out: &mut Vec<(String, String)>,
 ) {
     match component {
         Component::ActionRow { components, .. } => {
             for inner in components {
-                collect_wanted_in(message, inner, inside_container, out);
+                collect_wanted_in(message, inner, inside_container, checkpoint_cards_enabled, out);
             }
         }
         Component::Container { components, .. } => {
             for inner in components {
-                collect_wanted_in(message, inner, true, out);
+                collect_wanted_in(message, inner, true, checkpoint_cards_enabled, out);
             }
         }
         Component::Section {
@@ -165,9 +166,9 @@ fn collect_wanted_in(
             ..
         } => {
             for inner in components {
-                collect_wanted_in(message, inner, inside_container, out);
+                collect_wanted_in(message, inner, inside_container, checkpoint_cards_enabled, out);
             }
-            collect_wanted_in(message, accessory, inside_container, out);
+            collect_wanted_in(message, accessory, inside_container, checkpoint_cards_enabled, out);
         }
         Component::Button {
             emoji: Some(emoji), ..
@@ -209,7 +210,7 @@ fn collect_wanted_in(
             }
         }
         Component::CheckpointCard { data, .. } => {
-            out.extend(Root::checkpoint_card_wanted_images(data));
+            out.extend(Root::checkpoint_card_wanted_images(data, checkpoint_cards_enabled));
         }
         _ => {}
     }
@@ -2200,7 +2201,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let requested = wanted(&message);
+        let requested = wanted(&message, false);
         let thumb = requested
             .iter()
             .find(|(key, _)| key == &media_key(9001, "0,0,1", 0))
@@ -2422,7 +2423,7 @@ mod capture_tests {
                 let parsed_v2 = dc_state::Message::from_value(&v2_msg).unwrap();
                 let parsed_rich = dc_state::Message::from_value(&rich_embed_msg).unwrap();
                 for msg in [&parsed_v2, &parsed_rich] {
-                    let wanted = crate::ui::media_image::wanted(msg, false, false);
+                    let wanted = crate::ui::media_image::wanted(msg, false, false, false);
                     assert!(
                         !wanted.iter().any(|(key, _)| key.starts_with("emoji:")),
                         "bare text arrow must not request emoji assets: {wanted:?}"

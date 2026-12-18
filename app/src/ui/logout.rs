@@ -60,7 +60,8 @@ impl Root {
         self.checkpoint_fetching = false;
         self.checkpoint_pending_open = None;
         self.checkpoint_relaunch_coachmark = false;
-        self.checkpoint_apng.clear();
+        self.release_checkpoint_apng(cx);
+        crate::sounds::evict_external_cache_prefix("cp26-");
         crate::storage::remove(super::checkpoint::STORE_KEY);
         super::soundmoji::stop_playing();
         crate::sounds::stop_preview();
