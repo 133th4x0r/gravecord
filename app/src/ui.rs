@@ -1501,8 +1501,8 @@ enum Row {
     /// The start of a DM's history.
     Welcome,
     Divider(String),
-    /// The red line before the first unread message.
-    NewDivider,
+    /// The red line before the first unread message; `mid_group` when that message continues its group.
+    NewDivider { mid_group: bool },
     /// The start of a forum post: its icon and title (`container_Wp3SYH`).
     PostIntro,
     /// Follow and Copy Link under a forum post's first message (`container_HeWz1C`).
@@ -1529,7 +1529,7 @@ enum RowKey {
     SkeletonAfter(usize),
     Welcome,
     Divider(String),
-    NewDivider,
+    NewDivider { mid_group: bool },
     PostIntro,
     PostActions,
     Spacer,
@@ -3883,6 +3883,15 @@ impl Root {
                 if let Some(channel) = acked_channel {
                     self.open_channel_acked(channel, acked_before);
                 }
+                if matches!(name.as_str(), "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK")
+                    && let Some(channel) = event_channel.and_then(|id| id.parse::<Id>().ok())
+                    && self.drop_read_line(channel)
+                    && !rebuild_messages
+                {
+                    let anchor = self.scroll_anchor();
+                    self.rebuild_rows();
+                    self.restore_scroll_anchor(anchor);
+                }
                 if matches!(name.as_str(), "READY" | "USER_SETTINGS_PROTO_UPDATE") {
                     self.refresh_focus_mode(cx);
                 }
@@ -4508,6 +4517,14 @@ impl Root {
                 let hooked = self.plugins_loaded_page(channel, true, false, &page);
                 let for_open = Some(channel) == self.channel;
                 let anchor = for_open.then(|| self.scroll_anchor()).flatten();
+                // The first page of a channel just opened (`restoreScroll` runs as its list mounts).
+                let first_open = for_open
+                    && anchor.is_none()
+                    && !self
+                        .stores
+                        .windows
+                        .get(&channel)
+                        .is_some_and(|window| window.ready);
                 self.messages_retry_attempts.remove(&channel);
                 self.stores.load_messages_since(
                     channel,
@@ -4517,7 +4534,10 @@ impl Root {
                 self.message_peek_on_messages_loaded(channel);
                 self.reinsert_local_sends(channel);
                 if for_open {
-                    self.read_current_channel();
+                    self.drop_read_line(channel);
+                    if !(first_open && self.open_on_new_line(channel)) {
+                        self.read_current_channel();
+                    }
                     self.rebuild_rows();
                     self.restore_scroll_anchor(anchor);
                 }
@@ -8280,7 +8300,9 @@ impl Root {
             Row::SkeletonAfter(flat) => Some(RowKey::SkeletonAfter(*flat)),
             Row::Welcome => Some(RowKey::Welcome),
             Row::Divider(date) => Some(RowKey::Divider(date.clone())),
-            Row::NewDivider => Some(RowKey::NewDivider),
+            Row::NewDivider { mid_group } => Some(RowKey::NewDivider {
+                mid_group: *mid_group,
+            }),
             Row::PostIntro => Some(RowKey::PostIntro),
             Row::PostActions => Some(RowKey::PostActions),
             Row::Spacer => Some(RowKey::Spacer),
@@ -8322,7 +8344,11 @@ impl Root {
         let height = match row {
             Row::SkeletonBefore(flat) | Row::SkeletonAfter(flat) => self.skeleton_row_height(*flat),
             Row::Spacer | Row::PostActions => 40.,
-            Row::Divider(_) | Row::NewDivider | Row::Blocked { .. } => 28.,
+            Row::Divider(_) | Row::Blocked { .. } => 28.,
+            Row::NewDivider { mid_group: false } => 0.,
+            Row::NewDivider { mid_group: true } => {
+                unread::mid_group_divider_height(self.message_group_spacing())
+            }
             Row::Welcome | Row::PostIntro => 120.,
             Row::PluginScheduled(_) => 68.,
             Row::Message { index, head } => self
@@ -8717,6 +8743,26 @@ impl Root {
                         open
                     }
                 };
+                // Module 891522: the first unread message in a fold puts the unread divider in the fold's content
+                // (`hasUnread`), drawn above the folded row while it is closed and before the message once open,
+                // except for a forum post's first message (`isFirstMessageInForumPost`).
+                if !divided
+                    && divider.is_some_and(|acked| message.id > acked)
+                    && !(in_post && Some(message.id) == self.channel)
+                    && let Some((first, _, _)) = run
+                {
+                    divided = true;
+                    let folded_at = self
+                        .rows
+                        .iter()
+                        .rposition(|row| matches!(row, Row::Blocked { first: known, .. } if *known == first));
+                    match folded_at {
+                        Some(at) if first == message.id || !open => {
+                            self.rows.insert(at, Row::NewDivider { mid_group: true });
+                        }
+                        _ => self.rows.push(Row::NewDivider { mid_group: false }),
+                    }
+                }
                 if open {
                     self.rows.push(Row::Message { index, head: true });
                 }
@@ -8724,12 +8770,12 @@ impl Root {
             }
             run = None;
             stretch = [None; blocked::FOLDS];
-            let mut head = new_day || index == 0 || starts_group(&messages[index - 1], message);
+            let head = new_day || index == 0 || starts_group(&messages[index - 1], message);
             if !divided && divider.is_some_and(|acked| message.id > acked) {
-                // The divider starts a new group, as the official list breaks one there.
-                self.rows.push(Row::NewDivider);
+                // Module 891522 reads the previous item before it pushes the unread divider, so the divider does not
+                // break a group: inside one it is its own short row (`.divider_SY_P2T` without `beforeGroup`).
+                self.rows.push(Row::NewDivider { mid_group: !head });
                 divided = true;
-                head = true;
             }
             self.rows.push(Row::Message { index, head });
             if show_post_actions && Some(message.id) == self.channel {
@@ -8738,7 +8784,10 @@ impl Root {
         }
         // NoBlockedMessages / ClientSideBlock: a date or "new" divider left last lost the messages it separated.
         while (no_blocked || self.client_side_block_hides_messages_on(self.guild))
-            && matches!(self.rows.last(), Some(Row::Divider(_) | Row::NewDivider))
+            && matches!(
+                self.rows.last(),
+                Some(Row::Divider(_) | Row::NewDivider { .. })
+            )
         {
             self.rows.pop();
         }
@@ -8811,6 +8860,14 @@ impl Root {
         self.current_dm()
             .and_then(|dm| self.stores.dm_recipient(dm))
             .map(|user| user.id.to_string())
+    }
+
+    /// Harness only: the open channel's message request fails (`LOAD_MESSAGES_FAILURE`).
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_messages_failed(&mut self, cx: &mut Context<Self>) {
+        if let Some(channel) = self.channel {
+            self.update(crate::net::Update::MessagesFailed { channel }, cx);
+        }
     }
 
     fn current_dm(&self) -> Option<&dc_state::PrivateChannel> {
@@ -16923,12 +16980,12 @@ impl Root {
             Row::PluginScheduled(item) => self.scheduled_phantom_row(item, cx),
             // `.isUnread_4TfzT5`: where the day changes at the first unread message the date divider itself turns
             // red and carries the NEW pill.
-            Row::NewDivider
+            Row::NewDivider { .. }
                 if row_ix > 0 && matches!(self.rows.get(row_ix - 1), Some(Row::Divider(_))) =>
             {
                 div().into_any_element()
             }
-            Row::NewDivider => self.new_divider(),
+            Row::NewDivider { mid_group } => self.new_divider(*mid_group),
             Row::PostIntro => self.forum_post_intro(),
             Row::PostActions => self.forum_post_actions(cx),
             Row::Blocked { first, count, kind } => self.blocked_row(*first, *count, *kind, cx),
@@ -16950,13 +17007,14 @@ impl Root {
                 let width = theme_layout()
                     .and_then(|layout| layout.shell.divider_thickness)
                     .unwrap_or(1.);
-                let unread = matches!(self.rows.get(row_ix + 1), Some(Row::NewDivider));
-                let red = color("--background-feedback-notification");
-                // Keep the existing row height when widening the date separator.
+                let unread = matches!(self.rows.get(row_ix + 1), Some(Row::NewDivider { .. }));
+                let red = self.new_line_color();
+                // Keep the existing row height when widening the date separator. `margin-inline: 1rem .875rem` sits
+                // inside the scroller's content, which leaves out its 16px scrollbar: 16px in, 30px from the right.
                 div()
                     .pt(px(25. - width))
                     .pl(px(16.))
-                    .pr(px(if unread { 14. } else { 30. }))
+                    .pr(px(30.))
                     .child(
                         div()
                             .relative()
@@ -16968,7 +17026,9 @@ impl Root {
                             // `.divider_4TfzT5` (`560338`): `border-top: thin solid var(--border-subtle)`, in
                             // `--divider-color` with `.isUnread_4TfzT5`.
                             .bg(if unread { red } else { color("--border-subtle") })
-                            .when(unread, |line| line.child(Self::new_pill((width - 1.) * 0.5)))
+                            .when(unread, |line| {
+                                line.child(Self::new_pill((width - 1.) * 0.5, red))
+                            })
                             .child(
                                 div()
                                     .px(px(4.))

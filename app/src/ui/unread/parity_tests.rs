@@ -1,7 +1,7 @@
 //! Unread state, the NEW line and sends against the official read state store (module 218461) and message list
 //! (modules 891522, 755364), on a whole `Root`.
 use crate::net::{Request, RequestQueue, Update, request_channel};
-use crate::ui::Root;
+use crate::ui::{Root, Row};
 use crate::ui::thread_side::{SideKind, list_at_bottom};
 use dc_state::Id;
 use gpui::{Entity, VisualTestContext};
@@ -87,6 +87,7 @@ fn open_dm(root: &Entity<Root>, cx: &mut VisualTestContext) {
     cx.update(|window, _| window.activate_window());
     root.update(cx, |root, cx| {
         root.stores.load_messages(DM, &page(DM, 50));
+        root.stores.read_states.ack_local(DM, LAST, false);
         root.notification_focused = true;
         root.select_home(Some(DM));
         root.list.scroll_to_end();
@@ -207,7 +208,7 @@ fn read_dm(root: &Entity<Root>, cx: &mut VisualTestContext) {
     root.update(cx, |root, _| {
         assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
         assert!(root.is_at_bottom());
-        // The DM had no read state, so opening it drew a line above every message; start without one.
+        // Start without a NEW line, whatever opening the DM left.
         root.unread_from = None;
     });
 }
@@ -371,6 +372,231 @@ fn mark_as_read_keeps_the_line_and_a_blur_only_makes_it_stale() {
             dispatch(root, "MESSAGE_CREATE", message(LAST + 1, DM, OTHER), cx);
             assert_eq!(root.divider_after(), Some(LAST));
             assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+        });
+    });
+}
+
+#[test]
+fn the_new_line_inside_a_group_keeps_the_group_together() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            root.unread_from = Some((DM, LAST - 3));
+            root.rebuild_rows();
+            let at = root
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::NewDivider { .. }))
+                .unwrap();
+            assert!(matches!(root.rows[at], Row::NewDivider { mid_group: true }));
+            assert!(matches!(root.rows[at + 1], Row::Message { head: false, .. }));
+        });
+    });
+}
+
+#[test]
+fn the_bar_counts_from_the_current_ack_and_keeps_the_line_s_time() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            // The line from before the last read, then one new message.
+            root.unread_from = Some((DM, LAST - 10));
+            root.stores.read_states.ack_local(DM, LAST - 1, false);
+            let bar = root.new_messages_bar_content(DM).unwrap();
+            assert!(bar.label.starts_with("1 new message since"), "{}", bar.label);
+            assert_eq!(bar.first_id, LAST);
+        });
+    });
+}
+
+#[test]
+fn a_first_unread_message_in_a_blocked_fold_puts_the_line_above_the_fold() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        const BLOCKED: Id = 77;
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            root.stores.relationships.insert(BLOCKED, 2);
+            if let Some(list) = root.stores.messages.get_mut(&DM)
+                && let Some(message) = list.iter_mut().find(|message| message.id == LAST - 3)
+            {
+                message.author.id = BLOCKED;
+            }
+            root.unread_from = Some((DM, LAST - 4));
+            root.rebuild_rows();
+            let fold = root
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Blocked { first, .. } if *first == LAST - 3))
+                .unwrap();
+            assert!(matches!(root.rows[fold - 1], Row::NewDivider { .. }));
+            assert_eq!(
+                root.rows
+                    .iter()
+                    .filter(|row| matches!(row, Row::NewDivider { .. }))
+                    .count(),
+                1
+            );
+        });
+    });
+}
+
+#[test]
+fn a_delete_takes_a_read_channel_s_lingering_line_away() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            root.unread_from = Some((DM, LAST - 3));
+            dispatch(
+                root,
+                "MESSAGE_DELETE_BULK",
+                json!({"ids": [(LAST - 20).to_string()], "channel_id": DM.to_string()}),
+                cx,
+            );
+            assert_eq!(root.divider_after(), None);
+            // A single delete of a loaded row waits for its departure animation and applies when that ends.
+            root.unread_from = Some((DM, LAST - 3));
+            dispatch(
+                root,
+                "MESSAGE_DELETE",
+                json!({"id": (LAST - 21).to_string(), "channel_id": DM.to_string()}),
+                cx,
+            );
+            assert_eq!(root.divider_after(), Some(LAST - 3));
+            root.release_message_delete(LAST - 21, cx);
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+}
+
+#[test]
+fn a_page_holding_the_newest_message_takes_a_read_channel_s_line_away() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            root.unread_from = Some((DM, LAST - 3));
+            root.update(
+                Update::Messages {
+                    channel: DM,
+                    page: page(DM, 50),
+                    started_ms: 0,
+                },
+                cx,
+            );
+            assert_eq!(root.divider_after(), None);
+            root.unread_from = Some((DM, LAST - 3));
+            let spec = dc_state::message_window::FetchSpec {
+                channel: DM,
+                limit: 50,
+                jump: Some(dc_state::message_window::Jump::to_present()),
+                ..Default::default()
+            };
+            root.update(
+                Update::MessagesLoaded {
+                    spec,
+                    page: page(DM, 50),
+                },
+                cx,
+            );
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+}
+
+#[test]
+fn mark_server_read_keeps_the_line_of_an_open_channel_that_was_read() {
+    const OTHER_CHAT: Id = 33;
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "CHANNEL_CREATE",
+                &json!({"id": OTHER_CHAT.to_string(), "guild_id": GUILD.to_string(), "type": 0, "name": "other", "position": 1}),
+            );
+            root.stores.dispatch("MESSAGE_CREATE", &{
+                let mut arrived = message(LAST + 7, OTHER_CHAT, OTHER);
+                arrived["guild_id"] = json!(GUILD.to_string());
+                arrived
+            });
+            root.stores.load_messages(CHAT, &page(CHAT, 50));
+            root.stores.read_states.ack_local(CHAT, LAST, false);
+            root.notification_focused = true;
+            root.select(GUILD, Some(CHAT));
+            root.unread_from = Some((CHAT, LAST - 3));
+            assert!(root.stores.is_unread(OTHER_CHAT));
+            root.mark_server_read(cx);
+            assert_eq!(root.stores.read_states.acked(OTHER_CHAT, 0), LAST + 7);
+            assert_eq!(root.divider_after(), Some(LAST - 3));
+        });
+    });
+}
+
+#[test]
+fn the_jump_bar_stays_with_an_ellipsis_while_the_present_loads() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            let window = root.stores.windows.get_mut(&DM).unwrap();
+            window.has_more_after = true;
+            window.ready = false;
+            window.loading_more = true;
+            window.jumped_to_present = true;
+            assert!(root.jump_to_present_bar(cx).is_some());
+        });
+    });
+}
+
+#[test]
+fn mark_as_read_from_the_channel_menu_keeps_the_line() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            root.stores.read_states.ack_local(DM, LAST - 5, false);
+            root.mark_channel_read(DM);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(root.divider_after(), Some(LAST - 5));
+        });
+    });
+}
+
+#[test]
+fn opening_an_unread_channel_lands_on_the_line_and_stays_unread() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            root.select(GUILD, Some(CHAT));
+            root.stores.read_states.ack_local(DM, LAST - 10, false);
+            root.select_home(Some(DM));
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 10);
+            assert_eq!(root.divider_after(), Some(LAST - 10));
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert!(root.jump_pending());
+        });
+    });
+    // Messages that all fit the view leave it at its bottom: the channel is read once it has landed.
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            root.stores.load_messages(DM, &page(DM, 3));
+            root.stores.read_states.ack_local(DM, LAST - 2, false);
+            root.notification_focused = true;
+            root.select_home(Some(DM));
+            assert!(root.jump_pending());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(root.divider_after(), Some(LAST - 2));
         });
     });
 }

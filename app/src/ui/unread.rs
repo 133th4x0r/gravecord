@@ -321,6 +321,27 @@ impl Root {
         false
     }
 
+    /// Module 218461 `rebuildChannelState` (on `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK` and a loaded page that holds
+    /// the newest message): it starts by dropping `oldestUnreadMessageId` and sets it again only while the channel is
+    /// unread, so a read channel's lingering NEW line goes. Returns whether it went.
+    pub(super) fn drop_read_line(&mut self, channel: Id) -> bool {
+        if self.divider_after().is_none()
+            || self.channel != Some(channel)
+            || self.stores.is_unread(channel)
+            || self
+                .stores
+                .read_states
+                .states
+                .get(&channel)
+                .is_some_and(|state| state.manual)
+        {
+            return false;
+        }
+        self.unread_from = None;
+        self.unread_stale = false;
+        true
+    }
+
     /// Module 218461 `MESSAGE_ACK` (`eZ`) for the open channel from another session: a manual ack puts the NEW line
     /// after it (`rebuildChannelState`), any other one takes it away (a local `ack`). `acked_before` is the channel's
     /// ack before the event; the echo of this session's own ack leaves it as it was and changes nothing.
@@ -344,36 +365,52 @@ impl Root {
         (Some(channel) == self.channel).then_some(acked)
     }
 
-    /// `---new-messages-bar`: a 1px line in `--background-feedback-notification`, 16px in from the left and 14px
-    /// from the right, 8px into the gap above the group, with the NEW pill at its end.
-    pub(super) fn new_divider(&self) -> AnyElement {
-        let red = color("--background-feedback-notification");
+    /// `---new-messages-bar`: a 1px line in `--background-feedback-notification`, 16px in from the left and 30px
+    /// from the right (`margin-inline: 1rem .875rem` inside the scroller's content, which leaves out its 16px
+    /// scrollbar), with the NEW pill at its end. Before a group it takes no room and sits 8px into the gap above the
+    /// group (`.beforeGroup_SY_P2T`); inside a group it is a row of its own with the group spacing's margins.
+    pub(super) fn new_divider(&self, mid_group: bool) -> AnyElement {
+        let red = self.new_line_color();
         let width = super::theme_layout()
             .and_then(|layout| layout.shell.divider_thickness)
             .unwrap_or(1.);
         // Keep the centre of the 13px NEW pill at the original row position.
         let center = (width - 1.) * 0.5;
+        let (height, top) = if mid_group {
+            let spacing = self.message_group_spacing();
+            (
+                mid_group_divider_height(spacing),
+                mid_group_divider_margins(spacing).0,
+            )
+        } else {
+            (0., 8.)
+        };
         div()
             .relative()
-            .h(px(0.))
+            .h(px(height))
             .child(
                 div()
                     .absolute()
-                    .top(px(8. - center))
+                    .top(px(top - center))
                     .left(px(16.))
-                    .right(px(14.))
+                    .right(px(30.))
                     .h(px(width))
                     .when(width > 1., |line| line.rounded(px(width)))
                     .bg(red)
-                    .child(Self::new_pill(center)),
+                    .child(Self::new_pill(center, red)),
             )
             .into_any_element()
     }
 
+    /// `--divider-color` of an unread divider (`.divider_4TfzT5`): `--background-feedback-notification`, or `--red-430`
+    /// under `.low-saturation` (saturation at most 40%).
+    pub(super) fn new_line_color(&self) -> gpui::Rgba {
+        color(new_line_token(self.saturation_factor()))
+    }
+
     /// `.endCap_4TfzT5` with its `unreadPillCap`: the NEW pill at the end of a divider line, 13px tall and centred
     /// on the line.
-    pub(super) fn new_pill(center: f32) -> gpui::Div {
-        let red = color("--background-feedback-notification");
+    pub(super) fn new_pill(center: f32, red: gpui::Rgba) -> gpui::Div {
         div()
             .absolute()
             .right(px(0.))
@@ -494,6 +531,9 @@ impl Root {
                                         .path("icons/mark_as_read.svg")
                                         .size(px(16.))
                                         .ml(px(8.))
+                                        // `.barButtonIcon_j9Vvzj{position: relative; top: -1px}`.
+                                        .relative()
+                                        .top(px(-1.))
                                         .text_color(color("--white")),
                                 ),
                         ),
@@ -514,14 +554,14 @@ impl Root {
         if !manual && !self.stores.is_unread(channel) {
             return None;
         }
-        let acked = match self.divider_after() {
-            Some(acked) if !manual => acked,
-            _ => self.stores.read_states.states.get(&channel)?.acked,
-        };
+        // Module 891522: the count is `getUnreadCount`, the messages after the current ack, and the time is
+        // `getOldestUnreadTimestamp`, the message the NEW line stands before, which an ack leaves in place.
+        let acked = self.stores.read_states.states.get(&channel)?.acked;
         let list = self.stores.messages.get(&channel)?;
         let ids: Vec<Id> = list.iter().map(|message| message.id).collect();
         let summary = unread_summary(&ids, acked)?;
-        let first = list.iter().find(|message| message.id == summary.first)?;
+        let since = self.divider_after().unwrap_or(acked).min(acked);
+        let first = list.iter().find(|message| message.id > since)?;
         let local = first.local_time();
         // Module 5377 `ro`: at most a day apart and the same day of the month.
         let now = chrono::Local::now();
@@ -533,9 +573,17 @@ impl Root {
             &super::timestamps::long("LT", &local),
             (!same_day).then(|| super::timestamps::long_date(local)),
         );
+        // Module 383055 `tw`: the click jumps to the message after the current ack, loading around the ack when the
+        // window starts after it.
+        let older_unread = summary.estimated
+            && self
+                .stores
+                .windows
+                .get(&channel)
+                .is_some_and(|window| window.has_more_before);
         Some(super::motion::new_messages::Bar {
             label,
-            first_id: summary.first,
+            first_id: if older_unread { acked } else { summary.first },
         })
     }
 }
@@ -577,14 +625,17 @@ impl Root {
         }
         let state = self.stores.window(channel);
         let forced = DETACHED.with(|set| set.borrow().contains(&channel));
+        // Module 891522 `o.loadingMore && o.jumpedToPresent`: while the newest page loads the bar stays, with the
+        // pulsing ellipsis in place of its button (module 383055 `tT` without `onClick`).
+        let loading = state.has_more_after && state.loading_more && state.jumped_to_present;
         // `hasMoreAfter && ready`, or BetterBackreading's early Jump To Present while scrolled >= 5 messages up.
-        let detached = forced || (state.has_more_after && state.ready);
+        let detached = forced || (state.has_more_after && state.ready) || loading;
         let sooner = !detached && self.better_backreading_show_jump_sooner(channel);
         if !has_more_after(detached, self.list.is_scrolled_to_end() == Some(false)) && !sooner {
             return None;
         }
         // A jump from a reply keeps the message the reply was on: the bar offers it (`ks.REPLY`, module 383055).
-        let reply = state.jump_return_target_id;
+        let reply = state.jump_return_target_id.filter(|_| !loading);
         let (label, button) = match reply {
             Some(_) => (
                 dc_intl::tr("You Are Viewing a Reply."),
@@ -595,10 +646,26 @@ impl Root {
                 dc_intl::tr("Jump To Present"),
             ),
         };
+        let action = if loading {
+            div()
+                .flex_none()
+                .pr(px(12.))
+                .child(pulsing_ellipsis(
+                    "jump-to-present-spinner",
+                    color("--white"),
+                ))
+        } else {
+            div().flex_none().child(super::sticker_popout::small_button(
+                "jump-to-present",
+                button,
+                true,
+            ))
+        };
         Some(
             div()
                 .absolute()
-                .bottom(px(28.))
+                // `.jumpToPresentBar_j9Vvzj{bottom: 28px}` with `.bottomBar_j9Vvzj`'s 8px bottom margin.
+                .bottom(px(36.))
                 .left(px(0.))
                 .right(px(0.))
                 .flex()
@@ -618,15 +685,10 @@ impl Root {
                         .border_1()
                         .border_color(color("--border-normal"))
                         .bg(color("--background-surface-highest"))
-                        .shadow(vec![gpui::BoxShadow {
-                            color: gpui::hsla(0., 0., 0., 0.16),
-                            offset: gpui::point(px(0.), px(4.)),
-                            blur_radius: px(8.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        }])
+                        .shadow(vec![super::shadow_medium()])
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| match reply {
+                            _ if loading => {}
                             Some(message) => {
                                 if let Some(channel) = this.channel {
                                     this.jump_to_message_id(channel, message, true, None);
@@ -649,11 +711,7 @@ impl Root {
                                 .text_color(color("--text-default"))
                                 .child(label),
                         )
-                        .child(div().flex_none().child(super::sticker_popout::small_button(
-                            "jump-to-present",
-                            button,
-                            true,
-                        ))),
+                        .child(action),
                 )
                 .into_any_element(),
         )
@@ -797,6 +855,25 @@ impl Root {
     }
 }
 
+/// `.group-spacing-N .divider_SY_P2T`: the top and bottom margins of a divider inside a group, by group spacing.
+pub(super) fn mid_group_divider_margins(spacing: f32) -> (f32, f32) {
+    if spacing < 4. {
+        (0., -1.)
+    } else if spacing < 8. {
+        (-1., 0.)
+    } else if spacing < 16. {
+        (2., 2.)
+    } else {
+        (4., 4.)
+    }
+}
+
+/// The room a divider inside a group takes: its margins and the 1px line.
+pub(super) fn mid_group_divider_height(spacing: f32) -> f32 {
+    let (top, bottom) = mid_group_divider_margins(spacing);
+    (top + 1. + bottom).max(0.)
+}
+
 /// How far `--elevation-low` reaches under its box.
 const ELEVATION_LOW_REACH: f32 = 2.;
 
@@ -842,10 +919,26 @@ pub(super) fn pulsing_ellipsis(key: &'static str, tint: gpui::Rgba) -> gpui::Div
         .child(dot(2))
 }
 
+/// The token of an unread divider's `--divider-color` at a saturation factor (`.low-saturation` at 40% or less).
+fn new_line_token(saturation: f32) -> &'static str {
+    if saturation <= 0.4 {
+        "--red-430"
+    } else {
+        "--background-feedback-notification"
+    }
+}
+
 /// `.newMessagesBar_j9Vvzj { box-shadow: var(--elevation-low) }` (stylesheet 996969), computed in the capture
 /// channel/unread as `rgba(0,0,0,.2) 0 1px 0 0, rgba(0,0,0,.04) 0 1.5px 0 0, rgba(0,0,0,.04) 0 2px 0 0`.
 pub(super) fn elevation_low() -> Vec<gpui::BoxShadow> {
-    [(0.2, 1.), (0.04, 1.5), (0.04, ELEVATION_LOW_REACH)]
+    elevation_low_in(super::theme() == super::Theme::Light)
+}
+
+/// `--elevation-low` of a theme: its first layer is `--opacity-black-20` on dark themes and `--opacity-black-12`
+/// (31/255) under `.theme-light`.
+fn elevation_low_in(light: bool) -> Vec<gpui::BoxShadow> {
+    let first = if light { 31. / 255. } else { 0.2 };
+    [(first, 1.), (0.04, 1.5), (0.04, ELEVATION_LOW_REACH)]
         .into_iter()
         .map(|(alpha, y)| gpui::BoxShadow {
             color: gpui::Rgba {
@@ -925,8 +1018,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_light_theme_bar_has_the_lighter_first_shadow_layer() {
+        let alphas: Vec<f32> = elevation_low_in(true)
+            .iter()
+            .map(|layer| layer.color.a)
+            .collect();
+        assert_eq!(alphas, vec![31. / 255., 0.04, 0.04]);
+    }
+
+    #[test]
+    fn low_saturation_draws_the_unread_line_in_red_430() {
+        assert_eq!(new_line_token(0.4), "--red-430");
+        assert_eq!(new_line_token(1.), "--background-feedback-notification");
+    }
+
+    #[test]
+    fn a_divider_inside_a_group_takes_the_group_spacing_margins() {
+        assert_eq!(mid_group_divider_margins(16.), (4., 4.));
+        assert_eq!(mid_group_divider_height(16.), 9.);
+        assert_eq!(mid_group_divider_height(8.), 5.);
+        assert_eq!(mid_group_divider_height(4.), 0.);
+        assert_eq!(mid_group_divider_height(0.), 0.);
+    }
+
+    #[test]
     fn the_bar_has_the_low_elevation_shadow() {
-        let shadow = elevation_low();
+        let shadow = elevation_low_in(false);
         let layers: Vec<(f32, f32)> = shadow
             .iter()
             .map(|layer| (layer.color.a, f32::from(layer.offset.y)))

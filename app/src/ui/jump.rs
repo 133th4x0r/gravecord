@@ -248,6 +248,9 @@ struct Pending {
     anchored: bool,
     frames: u32,
     last_at: Option<f32>,
+    /// `scrollToNewMessages` of a channel opened with unread messages: the NEW line goes to the top padding instead
+    /// of the middle.
+    land_unread: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -379,10 +382,79 @@ impl Root {
             }
             super::plugin_hooks::message_fetch_timer::begin_fetch(channel);
             let _ = self.requests.send(Request::LoadMessages { channel });
-        } else if self.channel == Some(channel) {
+        } else if self.channel == Some(channel)
+            && (same_channel || !self.open_on_new_line(channel))
+        {
             // What the arriving page would have done: the newest messages are on screen, so they are read.
             self.read_current_channel();
         }
+    }
+
+    /// Module 891522 `restoreScroll`: a channel opened with unread messages (`hasUnreads`), other than a voice or
+    /// stage channel, scrolls its NEW line to 32px under the top (64 in a forum post, `newMessageBarBuffer`) and stays
+    /// unread until the view reaches the bottom (module 218461 `eP`, "Not at bottom"). Returns whether it does.
+    pub(super) fn open_on_new_line(&mut self, channel: Id) -> bool {
+        if self.channel != Some(channel)
+            || self.jump.pending.is_some()
+            || self.window_detached()
+            || !self.stores.is_unread(channel)
+            || self.current_channel().is_some_and(|known| {
+                matches!(
+                    known.kind,
+                    dc_state::ChannelKind::Voice | dc_state::ChannelKind::Other(13)
+                )
+            })
+            // A forum post this account never opened is read when shown (`i && !_isJoinedThread`).
+            || (self.stores.is_forum_post(channel) && !self.stores.read_states.has_opened(channel))
+        {
+            return false;
+        }
+        if !self.hold_unread_until_bottom(channel) {
+            return false;
+        }
+        self.remember_unread_start(channel);
+        let Some(first) = self.divider_after().and_then(|line| {
+            self.stores
+                .messages
+                .get(&channel)?
+                .iter()
+                .find(|message| message.id > line)
+                .map(|message| message.id)
+        }) else {
+            self.keys.pending_live_read = None;
+            return false;
+        };
+        self.clear_channel_notifications(channel);
+        self.view_new_channel(channel);
+        let sequence = self
+            .stores
+            .windows
+            .get(&channel)
+            .map_or(1, |window| window.jump_sequence_id);
+        self.jump.flash = None;
+        self.jump.pending = Some(Pending {
+            channel,
+            message: first,
+            flash: false,
+            sequence,
+            anchored: false,
+            frames: 0,
+            last_at: None,
+            land_unread: true,
+        });
+        true
+    }
+
+    /// The row the NEW line is drawn in above the message at `row`: its own row, or the date divider it merges into.
+    fn new_line_row(&self, row: usize) -> usize {
+        let mut at = row;
+        if at > 0 && matches!(self.rows.get(at - 1), Some(Row::NewDivider { .. })) {
+            at -= 1;
+            if at > 0 && matches!(self.rows.get(at - 1), Some(Row::Divider(_))) {
+                at -= 1;
+            }
+        }
+        at
     }
 
     /// Whether any jump scroll is currently waiting to land.
@@ -531,6 +603,14 @@ impl Root {
             self.sync_window_scroll_state(channel);
         }
         self.stores.messages_loaded(&spec, &page);
+        if self
+            .stores
+            .windows
+            .get(&channel)
+            .is_some_and(|window| window.has_present())
+        {
+            self.drop_read_line(channel);
+        }
         self.message_peek_on_messages_loaded(channel);
         self.reinsert_local_sends(channel);
         self.after_window_change(channel, Some(anchor));
@@ -576,6 +656,7 @@ impl Root {
                 anchored: false,
                 frames: 0,
                 last_at: None,
+                land_unread: false,
             });
         } else if self.jump.pending.is_none() {
             self.restore_scroll_anchor(anchor);
@@ -772,6 +853,11 @@ impl Root {
         let Some((row, target_id)) = resolved else {
             return;
         };
+        let row = if pending.land_unread {
+            self.new_line_row(row)
+        } else {
+            row
+        };
         pending.message = target_id;
         if !pending.anchored {
             if let Some(saved_offset) = super::plugin_hooks::better_backreading::take_opening_offset(
@@ -808,11 +894,16 @@ impl Root {
                 } else {
                     TOP_PADDING
                 };
-                let wanted = middle_offset(
-                    f32::from(viewport.size.height),
-                    f32::from(bounds.size.height),
-                    padding,
-                );
+                // `scrollToNewMessages` puts the NEW line at the padding; `jumpToMessage` centres the message.
+                let wanted = if pending.land_unread {
+                    padding
+                } else {
+                    middle_offset(
+                        f32::from(viewport.size.height),
+                        f32::from(bounds.size.height),
+                        padding,
+                    )
+                };
                 let at = f32::from(bounds.top() - viewport.top());
                 let delta = at - wanted;
                 let clamped = pending.last_at.is_some_and(|prev| (prev - at).abs() < 0.5);
@@ -836,6 +927,11 @@ impl Root {
     fn finish_jump(&mut self, pending: &Pending) {
         if let Some(w) = self.stores.windows.get_mut(&pending.channel) {
             w.clear_jump();
+        }
+        // Messages that fit the view cannot be scrolled: the list is at its bottom, which reads the channel
+        // (`finish_pending_live_read`).
+        if pending.land_unread && self.list.is_scrolled_to_end().is_none() {
+            self.list.scroll_to_end();
         }
         if pending.flash {
             self.jump.flash = Some(Flash {
