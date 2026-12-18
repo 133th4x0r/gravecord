@@ -640,6 +640,16 @@ mod tests {
         assert_eq!(links, 1);
         let (lines, _) = ephemeral_lines(Some(0), 20);
         assert!(text(&lines)[1].starts_with("An unknown error occurred"));
+        // Module 376767 `CANNOT_USE_EXTERNAL_APPS` (18): server makes user-installed app replies ephemeral.
+        let (lines, links) = ephemeral_lines(Some(18), 20);
+        assert_eq!(
+            text(&lines),
+            [
+                "Only you can see this message.",
+                "You cannot use external apps in this channel \u{2022} Dismiss"
+            ]
+        );
+        assert_eq!(links, 1);
     }
 
     #[test]

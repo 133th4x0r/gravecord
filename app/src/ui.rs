@@ -3818,6 +3818,7 @@ impl Root {
                     self.interaction_dispatched(&name, &data, cx);
                 }
                 if name == "READY" {
+                    self.invalidate_all_command_indexes();
                     self.voice_after_dispatch(&name, cx);
                     self.voice_rejoin_on_ready(cx);
                     self.inventory_connection_open();
@@ -3833,6 +3834,7 @@ impl Root {
                 if name == "GUILD_DELETE"
                     && let Some(guild) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
                 {
+                    self.invalidate_command_index(Some(guild), None, None);
                     self.soundboard.guild_delete(guild);
                     // `MemberVerificationFormStore` (60175) forgets the server's form.
                     self.onboarding_prompts.verification_forms.remove(&guild);
@@ -5375,7 +5377,7 @@ impl Root {
                     self.request_guild_profile_images(gid);
                 }
                 if key.starts_with("command-index:") {
-                    self.refresh_command_mentions();
+                    self.command_index_fetched(cx);
                 }
                 if key.starts_with(poll::VOTERS_PREFIX) {
                     self.poll_voters_fetched(&key);
