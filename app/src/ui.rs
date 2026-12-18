@@ -600,7 +600,12 @@ fn kerning() -> FontFeatures {
 
 /// The palette every color comes from. "Dark" in the Appearance page is `Darker` here, "Ash" is `Dark` and "Onyx" is
 /// `Midnight`, as the token sets are named.
+#[cfg(not(test))]
 static THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+#[cfg(test)]
+thread_local! {
+    static THEME: std::cell::Cell<u8> = const { std::cell::Cell::new(2) };
+}
 
 #[derive(PartialEq)]
 struct AvatarPrepKey {
@@ -659,7 +664,11 @@ fn changed<T: PartialEq>(last: &mut Option<T>, now: T) -> bool {
 }
 
 pub(crate) fn theme() -> Theme {
-    match THEME.load(std::sync::atomic::Ordering::Relaxed) {
+    #[cfg(not(test))]
+    let value = THEME.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let value = THEME.with(std::cell::Cell::get);
+    match value {
         0 => Theme::Dark,
         1 => Theme::Light,
         3 => Theme::Midnight,
@@ -674,7 +683,10 @@ pub(crate) fn set_theme(theme: Theme) {
         Theme::Darker => 2,
         Theme::Midnight => 3,
     };
+    #[cfg(not(test))]
     THEME.store(value, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    THEME.with(|slot| slot.set(value));
 }
 
 /// `AccessibilityStore.saturation` (0 to 1), as the bits of an f32: the theme colours are resolved with it
@@ -1361,16 +1373,41 @@ pub(crate) fn shadow_low_in(light: bool) -> gpui::BoxShadow {
     }
 }
 
-/// `--shadow-border` (`design/tokens/darker.json` vs `light.json`):
+/// `--shadow-border` (`design/tokens/darker.json` vs `light.json`; overridden in `419070` under
+/// `.high-contrast-mode` to `0 0 0 1px var(--border-strong) !important`):
 /// `0 0 0 1px rgba(255, 255, 255, 0.08)` on dark themes, `0 0 0 1px rgba(0, 0, 0, 0.08)` on light.
 pub(crate) fn shadow_border() -> gpui::BoxShadow {
+    if settings::client_theme::high_contrast_enabled() {
+        return gpui::BoxShadow {
+            color: color("--border-strong").into(),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+            inset: false,
+        };
+    }
     shadow_border_in(theme() == Theme::Light)
 }
 
 /// `--shadow-border` as a surface with its own theme class resolves it.
 pub(crate) fn shadow_border_in(light: bool) -> gpui::BoxShadow {
+    let ring = if settings::client_theme::high_contrast_enabled() {
+        let surface_theme = if light {
+            Theme::Light
+        } else if theme() == Theme::Light {
+            Theme::Darker
+        } else {
+            theme()
+        };
+        settings::client_theme::high_contrast("--border-strong", surface_theme)
+            .map(with_saturation)
+            .unwrap_or_else(|| color("--border-strong"))
+            .into()
+    } else {
+        gpui::hsla(0., 0., if light { 0. } else { 1. }, 0.08)
+    };
     gpui::BoxShadow {
-        color: gpui::hsla(0., 0., if light { 0. } else { 1. }, 0.08),
+        color: ring,
         offset: gpui::point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: px(1.),
@@ -10291,7 +10328,8 @@ impl Root {
                     .w(px(1.))
                     .h(px(20.))
                     .mr(px(8.))
-                    .bg(color("--background-mod-subtle")),
+                    // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`.
+                    .bg(color("--border-subtle")),
             )
             .child(window_controls())
     }
@@ -10526,7 +10564,8 @@ impl Root {
                         .flex_none()
                         .when(bar.is_some(), |line| line.w(px(1.)).h(px(32.)))
                         .when(bar.is_none(), |line| line.w(px(32.)).h(px(1.)))
-                        .bg(color("--background-mod-subtle"))
+                        // `.guildSeparator_3WHVfy` (`504129`): `background-color: var(--app-frame-border)`.
+                        .bg(color("--app-frame-border"))
                         .child(self.rail_entries_probe()),
                 )
                 .on_drag_move::<rail_folders::RailDrag>(cx.listener(
@@ -11088,7 +11127,17 @@ impl Root {
                                 })
                                 .text_size(px(16.))
                                 .line_height(px(20.))
-                                .font_weight(FontWeight(500.))
+                                // `f4b2f93f`: `.high-contrast-mode .modeSelected/.modeUnreadImportant/.modeConnected .name_TNyK-N`
+                                // uses `--font-weight-semibold` (600).
+                                .font_weight(FontWeight(
+                                    if settings::client_theme::high_contrast_enabled()
+                                        && (selected || unread || in_call || in_stage)
+                                    {
+                                        600.
+                                    } else {
+                                        500.
+                                    },
+                                ))
                                 .text_color(color(tint))
                                 .group_hover(name_group, |style| {
                                     style.text_color(color(if selected {
@@ -12057,7 +12106,8 @@ impl Root {
                                                 .mt(px(section_divider_h - 1.))
                                                 .mx(px(space_md))
                                                 .h(px(1.))
-                                                .bg(color("--background-mod-subtle")),
+                                                // `.sectionDivider_ysO7Gy` (`ed1ab652`): `background-color: var(--border-subtle)`.
+                                                .bg(color("--border-subtle")),
                                         )
                                     })
                                     .child(
@@ -12348,7 +12398,11 @@ impl Root {
                                open: bool,
                                is_chevron: bool| {
             if muted {
+                // `718878`: `.high-contrast-mode button.button_Y-8oZW.redGlow_Y-8oZW` adds a 1px `--opacity-red-52` border.
                 this.bg(color("--background-voice-muted"))
+                    .when(settings::client_theme::high_contrast_enabled(), |btn| {
+                        btn.border_1().border_color(color("--opacity-red-52"))
+                    })
                     .hover(|style| style.bg(color("--opacity-red-24")))
             } else if has_panel_nameplate {
                 if open {
@@ -14018,7 +14072,8 @@ impl Root {
                     .rounded(px(theme_radii().sm_or(8.)))
                     .bg(color("--input-background-default"))
                     .border_1()
-                    .border_color(color("--background-mod-subtle"))
+                    // `.searchBar_i16Ad0` (`599618`): `border: 1px solid var(--input-border-default)`.
+                    .border_color(color("--input-border-default"))
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -15466,12 +15521,23 @@ impl Root {
                             .border_color(color("--reaction-border-reacted-default"))
                     })
                     .when(look.is_none() && !mine, |this| {
+                        // `17256`: `.high-contrast-mode .reaction_MmKct8` uses `--border-subtle` (`--border-strong` on hover).
+                        let high_contrast = settings::client_theme::high_contrast_enabled();
                         this.bg(color("--reaction-background-default"))
-                            .border_color(gpui::transparent_black())
+                            .border_color(if high_contrast {
+                                color("--border-subtle").into()
+                            } else {
+                                gpui::transparent_black()
+                            })
                             .when(!leaving, |this| {
-                                this.hover(|this| {
-                                    this.bg(color("--reaction-background-hover"))
-                                        .border_color(color("--reaction-border-hover"))
+                                this.hover(move |this| {
+                                    this.bg(color("--reaction-background-hover")).border_color(
+                                        color(if high_contrast {
+                                            "--border-strong"
+                                        } else {
+                                            "--reaction-border-hover"
+                                        }),
+                                    )
                                 })
                                 // `.reaction_MmKct8:active` (17256); a reacted pill keeps its own look.
                                 .active(|this| {
@@ -15633,11 +15699,23 @@ impl Root {
                     .justify_center()
                     .cursor_pointer()
                     .border_1()
-                    .border_color(gpui::transparent_black())
+                    // `17256`: `.high-contrast-mode .reactionBtn_MmKct8.forceShow_MmKct8` uses `--border-subtle`
+                    // and `--border-strong` on hover.
+                    .border_color(if settings::client_theme::high_contrast_enabled() {
+                        color("--border-subtle").into()
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .bg(color("--reaction-background-default"))
                     .hover(|this| {
                         this.bg(color("--reaction-background-hover"))
-                            .border_color(color("--reaction-border-hover"))
+                            .border_color(color(
+                                if settings::client_theme::high_contrast_enabled() {
+                                    "--border-strong"
+                                } else {
+                                    "--reaction-border-hover"
+                                },
+                            ))
                     })
                     // `.reaction_MmKct8:active, .reactionBtn_MmKct8:active` (17256).
                     .active(|this| {
@@ -16504,7 +16582,8 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(color("--background-mod-subtle"))
+                            // `.divider_4TfzT5` (`560338`): `border-top: thin solid var(--border-subtle)`.
+                            .bg(color("--border-subtle"))
                             .child(
                                 div()
                                     .px(px(4.))
@@ -18066,7 +18145,8 @@ impl Root {
                     .min_h(px(58.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(color("--background-mod-subtle"))
+                    // `.channelTextArea_2x8-Qn:focus-within` (`962953`): `border-color: var(--border-subtle)`.
+                    .border_color(color("--border-subtle"))
                     .relative()
                     .children(ac_probe)
                     .children(ac_layer)
@@ -21972,9 +22052,10 @@ impl Render for Root {
                                                                     .flex_none()
                                                                     .w(px(separation))
                                                                     .h_full()
+                                                                    // `.container_86es0b` (`831130`): `border-inline-start: 1px solid var(--border-subtle)`.
                                                                     .when(layout.is_none(), |border| {
                                                                         border.bg(color(
-                                                                            "--background-mod-subtle",
+                                                                            "--border-subtle",
                                                                         ))
                                                                     }),
                                                             )

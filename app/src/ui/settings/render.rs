@@ -355,7 +355,15 @@ fn switch(
         .h(px(24.))
         .rounded(px(16.))
         .border_1()
-        .border_color(color("--input-border-default"))
+        .border_color(color(if super::client_theme::high_contrast_enabled() {
+            if on {
+                "--switch-border-selected-default"
+            } else {
+                "--switch-border-default"
+            }
+        } else {
+            "--input-border-default"
+        }))
         .bg(background)
         // `disabled_9AraPt`: half opacity, no clicks.
         .when(disabled, |this| this.opacity(0.5))
@@ -450,7 +458,15 @@ fn row_switch(
         .h(px(24.))
         .rounded(px(16.))
         .border_1()
-        .border_color(color("--input-border-default"))
+        .border_color(color(if super::client_theme::high_contrast_enabled() {
+            if on {
+                "--switch-border-selected-default"
+            } else {
+                "--switch-border-default"
+            }
+        } else {
+            "--input-border-default"
+        }))
         .bg(palette.map_or(background, |(track, _)| track))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -495,7 +511,15 @@ pub(in crate::ui) fn plain_switch_with(
         .h(px(24.))
         .rounded(px(16.))
         .border_1()
-        .border_color(color("--input-border-default"))
+        .border_color(color(if super::client_theme::high_contrast_enabled() {
+            if on {
+                "--switch-border-selected-default"
+            } else {
+                "--switch-border-default"
+            }
+        } else {
+            "--input-border-default"
+        }))
         .bg(background)
         .when(disabled, |this| this.opacity(0.5))
         .when(!disabled, |this| {
@@ -903,7 +927,7 @@ pub(super) fn slider(
                 .size(px(16.))
                 .rounded_full()
                 .border_1()
-                .border_color(color("--border-normal"))
+                .border_color(color(super::client_theme::slider_grabber_border_token()))
                 .bg(gpui::white()),
         )
 }

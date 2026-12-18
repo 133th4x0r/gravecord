@@ -239,13 +239,7 @@ pub(super) fn shell() -> gpui::Div {
         .backdrop_blur(px(8.))
         .occlude()
         .shadow(vec![
-            BoxShadow {
-                color: hsla(0., 0., 1., 0.08),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(1.),
-                inset: false,
-            },
+            super::shadow_border(),
             BoxShadow {
                 color: hsla(0., 0., 0., 0.14),
                 offset: point(px(0.), px(1.)),

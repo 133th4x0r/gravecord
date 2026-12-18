@@ -1285,7 +1285,12 @@ impl Root {
                 .relative()
                 .p(px(12.))
                 .rounded(px(12.))
-                .when(light, |card| {
+                .when(super::settings::client_theme::high_contrast_enabled(), |card| {
+                    // `747400`: `.high-contrast-mode .card_Bu4Al8 { border: 1px solid var(--border-strong) }`.
+                    card.border_1()
+                        .border_color(palette.token("--border-strong"))
+                })
+                .when(!super::settings::client_theme::high_contrast_enabled() && light, |card| {
                     card.border_1()
                         .border_color(palette.token("--border-muted"))
                 })

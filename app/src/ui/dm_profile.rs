@@ -2630,7 +2630,7 @@ impl Root {
                     .h(px(40.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(palette.token("--border-muted"))
+                    .border_color(palette.token("--control-secondary-border-default"))
                     .bg(palette.token("--control-secondary-background-default"))
                     .hover({
                         let hover = palette.token("--control-secondary-background-hover");

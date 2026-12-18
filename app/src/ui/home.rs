@@ -1115,9 +1115,6 @@ impl Root {
                         .inset_0()
                         .border_l_1()
                         .border_t_1()
-                        .when(self.pref_on("high_contrast_mode", false), |frame| {
-                            frame.border_r_1()
-                        })
                         .rounded_tl(px(12.))
                         .border_color(color("--app-frame-border")),
                 )
@@ -1143,12 +1140,13 @@ impl Root {
                             }))
                             .h(px(32.))
                             .rounded(px(8.))
-                            .bg(color("--background-mod-subtle"))
-                            .when(self.pref_on("high_contrast_mode", false), |button| {
+                            // Module 596339 renders `variant="secondary" size="sm"` (`384209` `.secondary_F7qvhY`):
+                            // `--control-secondary-background-default` + `--control-secondary-border-default`.
+                            .bg(color("--control-secondary-background-default"))
+                            .when(super::settings::client_theme::high_contrast_enabled(), |button| {
                                 button
                                     .border_1()
-                                    .border_color(color("--input-border-default"))
-                                    .bg(color("--input-background-default"))
+                                    .border_color(color("--control-secondary-border-default"))
                             })
                             .flex()
                             .items_center()
