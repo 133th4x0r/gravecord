@@ -696,6 +696,22 @@ impl Root {
         self.detect.app_activity_ms = now_ms();
     }
 
+    /// `IdleStore.isIdle()` as the read state store sees it (module 885576): idle since the last input, with no window
+    /// focus change or channel selection since, as both are activity to it (`O`).
+    pub(super) fn idle_for_reads(&self) -> bool {
+        self.detect
+            .idle
+            .since_ms
+            .is_some_and(|since| self.detect.app_activity_ms <= since)
+    }
+
+    /// Puts the account into `IdleStore`'s idle state since `since`, with no activity after it.
+    #[cfg(all(test, feature = "capture"))]
+    pub(super) fn go_idle_for_test(&mut self, since: u64) {
+        self.detect.idle.since_ms = Some(since);
+        self.detect.app_activity_ms = 0;
+    }
+
     /// The category's subtitle (`useSubtitle` of `REGISTERED_GAMES_ADDED_GAMES_CATEGORY`).
     pub(super) fn detect_description(
         &self,

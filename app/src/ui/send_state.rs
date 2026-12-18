@@ -646,6 +646,7 @@ impl Root {
         }
         // A thread beside the chat or a popped-out call's chat sends through the same path.
         let side = self.side_send_follows(channel);
+        self.own_message_sent(channel);
         if shown && let Some(message) = message.clone() {
             self.insert_local(message);
         }

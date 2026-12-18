@@ -108,6 +108,8 @@ pub(super) struct EscapeEffects {
     pub close_sidebar: bool,
     pub jump_to_present: bool,
     pub mark_read: bool,
+    /// `CHANNEL_LOCAL_ACK` (module 334738 `fb`): the last stage takes the NEW line away, read or not.
+    pub clear_line: bool,
     pub scroll_to_present: bool,
     pub close_voice_chat: bool,
 }
@@ -139,6 +141,7 @@ pub(super) fn escape_effects(state: EscapeState) -> EscapeEffects {
     } else {
         effects.jump_to_present = state.has_more_after;
         effects.mark_read = state.unread;
+        effects.clear_line = true;
         let acted = effects.jump_to_present || effects.mark_read;
         if acted || !state.sidebar_open {
             if !acted && state.at_bottom && state.voice_chat_open {
@@ -1062,15 +1065,11 @@ impl Root {
     }
 
     fn escape_state(&self, window: &Window) -> EscapeState {
-        let unread = self.channel.is_some_and(|channel| {
-            self.stores.is_unread(channel)
-                && !self
-                    .stores
-                    .read_states
-                    .states
-                    .get(&channel)
-                    .is_some_and(|state| state.manual)
-        });
+        // Module 92960 `hasUnread` does not look at Mark Unread's hold: Escape reads a held channel too, as an
+        // explicit ack (`isExplicitUserAction`).
+        let unread = self
+            .channel
+            .is_some_and(|channel| self.stores.is_unread(channel));
         EscapeState {
             channel_open: self.channel.is_some() && self.composer_reachable_or_voice(),
             search_results: self
@@ -1132,6 +1131,9 @@ impl Root {
         }
         if effects.mark_read {
             self.mark_current_read(cx);
+        }
+        if effects.clear_line {
+            self.clear_new_line();
         }
         if effects.jump_to_present {
             // `jumpToPresent(channelId, 30)` in module 92960 under-fills tall viewports;
@@ -1243,6 +1245,7 @@ impl Root {
             return;
         }
         if !self.notification_focused
+            || self.idle_for_reads()
             || !window.is_window_active()
             || !self.is_at_bottom()
             || !self.composer_drawn()
@@ -1591,11 +1594,12 @@ mod tests {
     }
 
     #[test]
-    fn escape_in_a_read_channel_only_scrolls() {
+    fn escape_in_a_read_channel_scrolls_and_takes_the_new_line_away() {
         let effects = escape_effects(open());
         assert_eq!(
             effects,
             EscapeEffects {
+                clear_line: true,
                 scroll_to_present: true,
                 ..EscapeEffects::default()
             }
@@ -1629,6 +1633,7 @@ mod tests {
             effects,
             EscapeEffects {
                 close_sidebar: true,
+                clear_line: true,
                 ..EscapeEffects::default()
             }
         );

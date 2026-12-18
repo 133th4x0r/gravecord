@@ -127,6 +127,12 @@ impl Root {
         let Some(channel) = self.channel else {
             return;
         };
+        // `shouldAutomaticallyAck` (module 218461 `eP`) is false while idle; the read waits for activity and the
+        // bottom (`finish_pending_live_read`).
+        if self.idle_for_reads() {
+            self.hold_unread_until_bottom(channel);
+            return;
+        }
         if self
             .keys
             .pending_live_read
@@ -155,15 +161,35 @@ impl Root {
         self.send_channel_ack(channel, latest);
     }
 
-    fn remember_unread_start(&mut self, channel: Id) {
+    /// Module 218461 `oldestUnreadMessageId`: the NEW line goes before the first unread message when there is none
+    /// yet, or when the one there went stale with the window's blur (`oldestUnreadMessageIdStale`).
+    pub(super) fn remember_unread_start(&mut self, channel: Id) {
         if self.stores.is_unread(channel)
-            && self.unread_from.is_none_or(|(open, _)| open != channel)
+            && (self.unread_stale || self.unread_from.is_none_or(|(open, _)| open != channel))
         {
             let joined = self
                 .current_guild()
                 .map_or(0, dc_state::Guild::joined_snowflake);
             self.unread_from = Some((channel, self.stores.read_states.acked(channel, joined)));
+            self.unread_stale = false;
         }
+    }
+
+    /// Leaves the open channel unread for now and lets `finish_pending_live_read` read it once the view may.
+    pub(super) fn hold_unread_until_bottom(&mut self, channel: Id) -> bool {
+        if self.has_unread_or_mentions(channel)
+            && let Some(user) = self.stores.current_user.as_ref()
+            && !self
+                .stores
+                .read_states
+                .states
+                .get(&channel)
+                .is_some_and(|state| state.manual)
+        {
+            self.keys.pending_live_read = Some((user.id, channel));
+            return true;
+        }
+        false
     }
 
     /// A loaded last page can still be scrolled up. Keep its unread marker
@@ -177,20 +203,13 @@ impl Root {
             return;
         }
         let at_bottom = self.is_at_bottom();
-        if !self.notification_focused || !at_bottom {
-            if self.has_unread_or_mentions(channel)
-                && let Some(user) = self.stores.current_user.as_ref()
-                && !self
-                    .stores
-                    .read_states
-                    .states
-                    .get(&channel)
-                    .is_some_and(|state| state.manual)
-            {
-                self.keys.pending_live_read = Some((user.id, channel));
-                if !at_bottom {
-                    self.remember_unread_start(channel);
-                }
+        let idle = self.idle_for_reads();
+        if !self.notification_focused || !at_bottom || idle {
+            // Module 218461 `MESSAGE_CREATE` not read at once: the NEW line goes before the message when there is
+            // none or the one there is stale. An unfocused flag left by a foreground sample of a window that never
+            // lost focus (`sample_message_focus`) is not a blur, and adds no line.
+            if self.hold_unread_until_bottom(channel) && (!at_bottom || idle || self.window_blurred) {
+                self.remember_unread_start(channel);
             }
             return;
         }
@@ -220,14 +239,22 @@ impl Root {
             .keys
             .pending_live_read
             .filter(|(_, open)| *open != channel);
+        // Module 439147 counts the loaded messages after the ack that ping the account, or every one in an unmuted
+        // private channel, and sends that as the mention count.
+        let mention_count =
+            dc_state::unread::mark_unread_mentions(&self.stores, channel, before, chrono::Utc::now());
         self.stores.read_states.ack_local(channel, before, true);
+        if let Some(state) = self.stores.read_states.states.get_mut(&channel) {
+            state.mention_count = mention_count;
+        }
         self.data_revision += 1;
         self.unread_from = Some((channel, before));
+        self.unread_stale = false;
         let _ = self.requests.send(Request::Ack {
             channel,
             message: before,
             manual: true,
-            mention_count: 0,
+            mention_count,
             last_viewed: 0,
         });
         let anchor = self.scroll_anchor();
@@ -248,7 +275,11 @@ impl Root {
         if let Some(state) = self.stores.read_states.states.get_mut(&channel) {
             state.manual = false;
         }
-        self.unread_from = None;
+        // Module 383055's Mark As Read acks with `CHANNEL_ACK` in the `QCW` context, which is not local: the bar
+        // goes and the NEW line stays where the unread messages started. Escape clears it (`clear_new_line`).
+        if !was_manual {
+            self.remember_unread_start(channel);
+        }
         if was_manual || self.has_unread_or_mentions(channel) {
             let latest = self.ack_target_id(channel);
             self.send_channel_ack(channel, latest);
@@ -257,6 +288,54 @@ impl Root {
         self.rebuild_rows();
         self.restore_scroll_anchor(anchor);
         cx.notify();
+    }
+
+    /// `CHANNEL_LOCAL_ACK` (module 334738 `fb`, which Escape's last stage sends whether or not anything is unread):
+    /// the open channel's NEW line goes.
+    pub(super) fn clear_new_line(&mut self) {
+        if self.divider_after().is_none() {
+            return;
+        }
+        self.unread_from = None;
+        self.unread_stale = false;
+        let anchor = self.scroll_anchor();
+        self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
+    }
+
+    /// Module 218461 `MESSAGE_CREATE` of the account's own message, the optimistic one of a send included: a local
+    /// ack, which takes `channel`'s NEW line away and ends a wait for the bottom. Returns whether the line went.
+    pub(super) fn own_message_sent(&mut self, channel: Id) -> bool {
+        if self
+            .keys
+            .pending_live_read
+            .is_some_and(|(_, open)| open == channel)
+        {
+            self.keys.pending_live_read = None;
+        }
+        if self.unread_from.is_some_and(|(open, _)| open == channel) {
+            self.unread_from = None;
+            self.unread_stale = false;
+            return true;
+        }
+        false
+    }
+
+    /// Module 218461 `MESSAGE_ACK` (`eZ`) for the open channel from another session: a manual ack puts the NEW line
+    /// after it (`rebuildChannelState`), any other one takes it away (a local `ack`). `acked_before` is the channel's
+    /// ack before the event; the echo of this session's own ack leaves it as it was and changes nothing.
+    pub(super) fn open_channel_acked(&mut self, channel: Id, acked_before: Option<Id>) {
+        if self.channel != Some(channel) {
+            return;
+        }
+        let Some(state) = self.stores.read_states.states.get(&channel).copied() else {
+            return;
+        };
+        if acked_before == Some(state.acked) {
+            return;
+        }
+        self.unread_from = state.manual.then_some((channel, state.acked));
+        self.unread_stale = false;
     }
 
     /// The ack the NEW divider follows in the open channel.

@@ -190,3 +190,187 @@ fn a_send_from_the_thread_beside_the_chat_scrolls_that_view_to_the_message() {
         });
     });
 }
+
+fn dispatch(root: &mut Root, name: &str, data: serde_json::Value, cx: &mut gpui::Context<Root>) {
+    root.update(
+        Update::Dispatch {
+            name: name.into(),
+            data,
+        },
+        cx,
+    );
+}
+
+/// The DM open, read to `LAST`, with the view at its bottom.
+fn read_dm(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    open_dm(root, cx);
+    root.update(cx, |root, _| {
+        assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+        assert!(root.is_at_bottom());
+        // The DM had no read state, so opening it drew a line above every message; start without one.
+        root.unread_from = None;
+    });
+}
+
+#[test]
+fn an_idle_account_leaves_an_arriving_message_unread_until_it_is_back() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            root.go_idle_for_test(1);
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 1, DM, OTHER), cx);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert_eq!(root.divider_after(), Some(LAST));
+            // A window focus is activity (module 885576 `O`): the read goes through.
+            root.notification_focus_changed(true, cx);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST + 1);
+            assert_eq!(root.divider_after(), Some(LAST));
+        });
+    });
+}
+
+#[test]
+fn mark_unread_sends_the_mention_count_of_the_messages_after_it() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        drain(&mut queue);
+        root.update(cx, |root, _| {
+            root.mark_unread(DM, LAST - 4);
+            assert_eq!(root.stores.read_states.states[&DM].mention_count, 5);
+        });
+        let sent = drain(&mut queue).into_iter().find_map(|request| match request {
+            Request::Ack {
+                channel: DM,
+                message,
+                manual: true,
+                mention_count,
+                ..
+            } => Some((message, mention_count)),
+            _ => None,
+        });
+        assert_eq!(sent, Some((LAST - 5, 5)));
+    });
+}
+
+#[test]
+fn escape_reads_a_channel_held_by_mark_unread_and_takes_the_line_away() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| root.mark_unread(DM, LAST - 4));
+        root.update_in(cx, |root, window, cx| {
+            assert!(root.escape_chain(window, cx));
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert!(!root.stores.read_states.states[&DM].manual);
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        // A read channel that still shows its line.
+        root.update_in(cx, |root, window, cx| {
+            root.unread_from = Some((DM, LAST - 3));
+            root.escape_chain(window, cx);
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+}
+
+#[test]
+fn an_own_message_takes_the_new_line_away() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            root.unread_from = Some((DM, LAST - 3));
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 1, DM, ME), cx);
+            assert_eq!(root.divider_after(), None);
+            // The optimistic row of a send does the same.
+            root.unread_from = Some((DM, LAST - 3));
+            root.start_local_send(DM, "hello".into(), Vec::new(), None, Vec::new());
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+}
+
+#[test]
+fn a_jump_inside_the_newest_page_keeps_the_channel_unread_until_the_bottom() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            root.stores.read_states.ack_local(DM, LAST - 40, false);
+            root.jump_to_message_id(DM, LAST - 30, true, None);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 40);
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert_eq!(root.divider_after(), Some(LAST - 40));
+        });
+    });
+}
+
+#[test]
+fn selecting_the_open_channel_again_keeps_mark_unread_and_the_line() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            root.mark_unread(DM, LAST - 4);
+            root.select_home(Some(DM));
+            assert!(root.stores.read_states.states[&DM].manual);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 5);
+            assert_eq!(root.divider_after(), Some(LAST - 5));
+        });
+    });
+}
+
+fn ack(message: Id, manual: Option<bool>) -> serde_json::Value {
+    let mut data = json!({"channel_id": DM.to_string(), "message_id": message.to_string()});
+    if let Some(manual) = manual {
+        data["manual"] = json!(manual);
+    }
+    data
+}
+
+#[test]
+fn an_ack_from_another_session_moves_or_takes_the_line() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            root.unread_from = Some((DM, LAST - 5));
+            // This session's own ack coming back changes nothing.
+            dispatch(root, "MESSAGE_ACK", ack(LAST, None), cx);
+            assert_eq!(root.divider_after(), Some(LAST - 5));
+            // Mark Unread on another device.
+            dispatch(root, "MESSAGE_ACK", ack(LAST - 2, Some(true)), cx);
+            assert_eq!(root.divider_after(), Some(LAST - 2));
+            // Read there.
+            dispatch(root, "MESSAGE_ACK", ack(LAST, Some(false)), cx);
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+}
+
+#[test]
+fn mark_as_read_keeps_the_line_and_a_blur_only_makes_it_stale() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            root.mark_unread(DM, LAST - 4);
+            root.mark_current_read(cx);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(root.divider_after(), Some(LAST - 5));
+            root.notification_focus_changed(false, cx);
+            assert_eq!(root.divider_after(), Some(LAST - 5));
+            // The next message while the window is in the background moves the stale line to it.
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 1, DM, OTHER), cx);
+            assert_eq!(root.divider_after(), Some(LAST));
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+        });
+    });
+}

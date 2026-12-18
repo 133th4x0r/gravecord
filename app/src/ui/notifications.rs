@@ -761,6 +761,9 @@ impl Root {
 
     pub(super) fn notification_focus_changed(&mut self, focused: bool, cx: &mut Context<Self>) {
         self.notification_focused = focused;
+        self.window_blurred = !focused;
+        // `WINDOW_FOCUS` is activity to `IdleStore` (module 885576 `O`), either way.
+        self.note_activity();
         if focused {
             self.resume_foreground_updates(cx);
             self.read_current_channel();
@@ -774,8 +777,9 @@ impl Root {
                 .get(&channel)
                 .is_some_and(|state| state.manual)
         {
-            self.unread_from = None;
-            self.rebuild_rows();
+            // Module 218461 `WINDOW_FOCUS` on blur of a read channel only marks its NEW line stale: it stays, and
+            // moves to the next message that is not read at once (`oldestUnreadMessageIdStale`).
+            self.unread_stale = true;
         }
         cx.notify();
     }

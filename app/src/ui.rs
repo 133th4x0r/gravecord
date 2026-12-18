@@ -2373,6 +2373,11 @@ pub struct Root {
     viewport: (f32, f32),
     /// The open channel and the ack its unread messages started after, for the NEW divider.
     unread_from: Option<(Id, Id)>,
+    /// The NEW line went stale with a blur (`oldestUnreadMessageIdStale`, module 218461): the next message not read
+    /// at once moves it.
+    unread_stale: bool,
+    /// The window lost focus (`WINDOW_FOCUS` false), as opposed to a foreground sample taken while it kept it.
+    window_blurred: bool,
     /// A jump to a message in flight, and the flash it leaves (`jump.rs`).
     jump: jump::JumpUi,
     /// The expression picker, open from the composer or for a reaction.
@@ -3163,6 +3168,8 @@ impl Root {
             interaction_ui: interaction_flow::State::default(),
             viewport: (1280., 720.),
             unread_from: None,
+            unread_stale: false,
+            window_blurred: false,
             jump: jump::JumpUi::default(),
             picker_field: None,
             picker: None,
@@ -3862,7 +3869,20 @@ impl Root {
                 {
                     page_shelf::remove(channel);
                 }
+                let acked_channel = (name == "MESSAGE_ACK")
+                    .then(|| event_channel.and_then(|id| id.parse::<Id>().ok()))
+                    .flatten();
+                let acked_before = acked_channel.and_then(|channel| {
+                    self.stores
+                        .read_states
+                        .states
+                        .get(&channel)
+                        .map(|state| state.acked)
+                });
                 self.stores.dispatch(&name, &data);
+                if let Some(channel) = acked_channel {
+                    self.open_channel_acked(channel, acked_before);
+                }
                 if matches!(name.as_str(), "READY" | "USER_SETTINGS_PROTO_UPDATE") {
                     self.refresh_focus_mode(cx);
                 }
@@ -4327,6 +4347,23 @@ impl Root {
                     if self.stores.private_channels.iter().any(|dm| dm.id == cid) {
                         self.sync_ready_dm_cache(false);
                     }
+                }
+                // Module 218461 `MESSAGE_CREATE`: the account's own message (not a self-mentionable system one) is a
+                // local ack of its channel.
+                if name == "MESSAGE_CREATE"
+                    && let Some(cid) = data["channel_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                    && data["author"]["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                        == self.stores.current_user.as_ref().map(|me| me.id)
+                    && data["type"].as_u64() != Some(46)
+                    && self.own_message_sent(cid)
+                    && !rebuild_messages
+                    && Some(cid) == self.channel
+                {
+                    let anchor = self.scroll_anchor();
+                    self.rebuild_rows();
+                    self.restore_scroll_anchor(anchor);
                 }
                 if name == "MESSAGE_CREATE"
                     && data["channel_id"].as_str()
@@ -6282,8 +6319,13 @@ impl Root {
         last_channel::remember(guild, remembered);
         self.keep_current_channel_record_guild(guild, channel);
         self.clear_navigation_overlays();
-        self.unread_from = None;
-        self.keys.pending_live_read = None;
+        // Module 218461 `CHANNEL_SELECT`: the NEW line goes with the channel that is left (`eJ`); selecting the open
+        // channel again keeps it.
+        if route_changed {
+            self.unread_from = None;
+            self.unread_stale = false;
+            self.keys.pending_live_read = None;
+        }
         self.data_revision += 1;
         if let Some(channel) = channel {
             self.remember_channel(channel);
@@ -23153,6 +23195,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         let initial_active = window.is_window_active();
         motion::set_window_visible(memory_release::window_effectively_visible(window));
         this.notification_focused = initial_active;
+        this.window_blurred = !initial_active;
         this.start_inventory_idle_timer(cx);
         this.notification_runtime.attach(window);
         this.refresh_notification_badge();

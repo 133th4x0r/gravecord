@@ -332,9 +332,9 @@ impl Root {
         self.jump.pending = None;
         self.jump.flash = None;
         self.jump.edge_recheck_frames = 0;
-        // Mark Unread holds a channel only while it stays open: coming back to it reads it again (module 218461,
-        // `eZ` takes the channel out of the held set when another one is selected).
-        if let Some(state) = self.stores.read_states.states.get_mut(&channel) {
+        // Mark Unread holds a channel only while it stays open: coming back to it reads it again (module 218461 `eQ`
+        // takes the channel out of the held set when another one is selected, never for the same one).
+        if !same_channel && let Some(state) = self.stores.read_states.states.get_mut(&channel) {
             state.manual = false;
         }
         if let Some(window) = self.stores.windows.get_mut(&channel) {
@@ -546,9 +546,17 @@ impl Root {
         }
         let anchor = anchor.unwrap_or_else(|| self.scroll_anchor());
         let window = self.stores.window(channel);
-        // Reading a channel acks its newest message: not while the window is somewhere else.
+        // Reading a channel acks its newest message: not while the window is somewhere else, and only with the view
+        // at the bottom (module 218461 `eP`, "Not at bottom"). A view held at a jump target or at the place it was
+        // keeps the channel unread until the bottom is reached (`finish_pending_live_read`).
         if !window.has_more_after {
-            self.read_current_channel();
+            let follows_end = window.jumped_to_present
+                || (!(window.jumped && window.jump_target_id.is_some()) && anchor.is_none());
+            if follows_end {
+                self.read_current_channel();
+            } else if self.hold_unread_until_bottom(channel) {
+                self.remember_unread_start(channel);
+            }
         }
         self.rebuild_rows();
         let needs_recheck = window.has_more_before || window.has_more_after;
