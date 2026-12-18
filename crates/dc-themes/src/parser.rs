@@ -289,9 +289,9 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     // Resolve background image / gradient / blur / shading.
     let background = extract_background(&resolved_vars, &extra_bg);
 
-    // Deduplicate colliding non-Latin `@font-face` subsets (e.g. Google Fonts' `latin-ext`
-    // before `latin`) so DirectWrite does not pick a subset missing ASCII glyphs.
-    let font_faces = filter_font_faces(state.font_faces);
+    // Order `@font-face` subsets so Basic Latin registers ahead of non-Latin subsets
+    // (`latin-ext`, `cyrillic`, `greek`, `vietnamese`) without dropping non-Latin scripts.
+    let font_faces = order_font_faces(state.font_faces);
 
     // Cascade universal `border-radius` declarations (`*` / `*:not(...)`).
     let universal_radius = resolve_universal_radius(&extra_universal_radius, &resolved_vars, base_theme);
@@ -1602,21 +1602,21 @@ fn derive_panel_labels(
     out
 }
 
-/// Drops non-Latin `@font-face` subsets when a Basic-Latin-covering face exists for the same
-/// `(family, weight, italic)` so DirectWrite does not shadow ASCII glyphs with `latin-ext`.
-fn filter_font_faces(faces: Vec<FontFaceSpec>) -> Vec<FontFaceSpec> {
-    let has_latin: HashSet<(String, u16, bool)> = faces
-        .iter()
-        .filter(|f| f.covers_basic_latin)
-        .map(|f| (f.family.to_ascii_lowercase(), f.weight, f.italic))
-        .collect();
+/// Orders `@font-face` subsets so Basic-Latin-covering faces precede non-Latin subsets
+/// (`latin-ext`, `cyrillic`, `greek`, `vietnamese`), upright faces precede italic, and weights
+/// closest to 400 come first. Non-Latin subsets are kept so DirectWrite can resolve both ASCII
+/// (from the primary Basic Latin face) and other scripts (from their subset faces in the same
+/// family).
+fn order_font_faces(mut faces: Vec<FontFaceSpec>) -> Vec<FontFaceSpec> {
+    faces.sort_by_key(|f| {
+        (
+            !f.covers_basic_latin,
+            f.italic,
+            f.weight.abs_diff(400),
+            f.weight,
+        )
+    });
     faces
-        .into_iter()
-        .filter(|f| {
-            f.covers_basic_latin
-                || !has_latin.contains(&(f.family.to_ascii_lowercase(), f.weight, f.italic))
-        })
-        .collect()
 }
 
 /// Returns true if a CSS `unicode-range` value intersects Basic Latin printable ASCII (`U+0020..=U+007E`).
@@ -1938,15 +1938,23 @@ fn build_font_face(decls: &[(String, String, bool)]) -> Option<FontFaceSpec> {
     })
 }
 
+enum FontFamilyChoice {
+    Custom(String),
+    BuiltIn,
+    Unspecified,
+}
+
 fn extract_ui_font(
     vars: &HashMap<String, String>,
     body_props: &HashMap<String, String>,
 ) -> Option<String> {
     for key in ["--font-primary", "--font", "--font-display", "--main-font"] {
-        if let Some(raw) = vars.get(key)
-            && let Some(fam) = first_usable_font_family(raw)
-        {
-            return Some(fam);
+        if let Some(raw) = vars.get(key) {
+            match font_family_choice(raw) {
+                FontFamilyChoice::Custom(fam) => return Some(fam),
+                FontFamilyChoice::BuiltIn => return None,
+                FontFamilyChoice::Unspecified => {}
+            }
         }
     }
     body_props.get("font-family").and_then(|raw| {
@@ -1963,22 +1971,35 @@ fn extract_ui_font(
 
 fn extract_code_font(vars: &HashMap<String, String>) -> Option<String> {
     for key in ["--font-code", "--code-font"] {
-        if let Some(raw) = vars.get(key)
-            && let Some(fam) = first_usable_font_family(raw)
-        {
-            return Some(fam);
+        if let Some(raw) = vars.get(key) {
+            match font_family_choice(raw) {
+                FontFamilyChoice::Custom(fam) => return Some(fam),
+                FontFamilyChoice::BuiltIn => return None,
+                FontFamilyChoice::Unspecified => {}
+            }
         }
     }
     None
 }
 
 fn first_usable_font_family(list: &str) -> Option<String> {
+    match font_family_choice(list) {
+        FontFamilyChoice::Custom(fam) => Some(fam),
+        FontFamilyChoice::BuiltIn | FontFamilyChoice::Unspecified => None,
+    }
+}
+
+fn font_family_choice(list: &str) -> FontFamilyChoice {
     for part in split_top_level(list, ',') {
         let fam = part.trim().trim_matches('"').trim_matches('\'').trim();
         if fam.is_empty() || fam.contains("var(") {
             continue;
         }
         let low = fam.to_ascii_lowercase();
+        // When Discord's built-in font appears before any custom family, the theme kept the default.
+        if matches!(low.as_str(), "gg sans" | "gg mono" | "gg sans mono") {
+            return FontFamilyChoice::BuiltIn;
+        }
         if matches!(
             low.as_str(),
             "sans-serif"
@@ -1991,9 +2012,6 @@ fn first_usable_font_family(list: &str) -> Option<String> {
                 | "initial"
                 | "unset"
                 | "none"
-                | "gg sans"
-                | "gg mono"
-                | "gg sans mono"
                 | "noto sans"
                 | "helvetica neue"
                 | "helvetica"
@@ -2001,9 +2019,9 @@ fn first_usable_font_family(list: &str) -> Option<String> {
         ) {
             continue;
         }
-        return Some(fam.to_owned());
+        return FontFamilyChoice::Custom(fam.to_owned());
     }
-    None
+    FontFamilyChoice::Unspecified
 }
 
 fn extract_background(vars: &HashMap<String, String>, bg_decls: &[RawDecl]) -> ThemeBackground {
@@ -3007,8 +3025,15 @@ body {
     }
 
     #[test]
-    fn font_face_drops_colliding_non_latin_subsets_and_reads_body_weight() {
+    fn font_face_orders_basic_latin_before_non_latin_subsets_and_reads_body_weight() {
         let css = r#"
+@font-face {
+    font-family: 'Test Mono';
+    font-style: normal;
+    font-weight: 400;
+    src: url('https://example.com/cyrillic.woff2') format('woff2');
+    unicode-range: U+0301, U+0400-045F;
+}
 @font-face {
     font-family: 'Test Mono';
     font-style: normal;
@@ -3031,9 +3056,57 @@ body {
         let res = compile_stylesheets(&[css], Theme::Darker);
         assert_eq!(res.ui_font.as_deref(), Some("Test Mono"));
         assert_eq!(res.ui_font_weight, Some(300));
-        assert_eq!(res.font_faces.len(), 1);
-        assert_eq!(res.font_faces[0].url, "https://example.com/latin.woff2");
+        let urls: Vec<&str> = res.font_faces.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://example.com/latin.woff2",
+                "https://example.com/cyrillic.woff2",
+                "https://example.com/latin-ext.woff2",
+            ]
+        );
         assert!(res.font_faces[0].covers_basic_latin);
+        assert!(!res.font_faces[1].covers_basic_latin);
+        assert!(!res.font_faces[2].covers_basic_latin);
+    }
+
+    #[test]
+    fn builtin_discord_font_before_fallbacks_keeps_builtin_ui_and_code_fonts() {
+        // Midnight-style empty `--code-font: ''` falls through to `'gg mono'` before fallbacks.
+        let midnight = r#"
+body {
+    --font: 'figtree';
+    --code-font: '';
+    --font-primary: var(--font), 'gg sans', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    --font-display: var(--font), 'gg sans', 'Noto Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    --font-code: var(--code-font), 'gg mono', 'Source Code Pro', Consolas, Monaco, monospace;
+}
+"#;
+        let res = compile_stylesheets(&[midnight], Theme::Darker);
+        assert_eq!(res.ui_font.as_deref(), Some("figtree"));
+        assert_eq!(res.code_font, None);
+
+        // Same rule for UI font: empty `--font: ''` hits `'gg sans'` before any fallback family.
+        let default_ui = r#"
+body {
+    --font: '';
+    --font-primary: var(--font), 'gg sans', 'Inter', sans-serif;
+    --font-display: 'Playfair Display', 'gg sans', sans-serif;
+}
+"#;
+        let res = compile_stylesheets(&[default_ui], Theme::Darker);
+        assert_eq!(res.ui_font, None);
+
+        // A custom font placed before `'gg mono'` / `'gg sans'` still overrides the built-in font.
+        let custom = r#"
+body {
+    --font-primary: 'DM Mono', 'gg sans', sans-serif;
+    --font-code: Consolas, 'gg mono', 'Source Code Pro', monospace;
+}
+"#;
+        let res = compile_stylesheets(&[custom], Theme::Darker);
+        assert_eq!(res.ui_font.as_deref(), Some("DM Mono"));
+        assert_eq!(res.code_font.as_deref(), Some("Consolas"));
     }
 
     #[test]

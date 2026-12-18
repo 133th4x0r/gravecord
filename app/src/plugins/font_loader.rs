@@ -141,12 +141,19 @@ pub fn parse_google_metadata(bytes: &[u8]) -> Result<Vec<GoogleFontEntry>, Strin
 }
 
 pub fn extract_font_urls(css: &str) -> Vec<String> {
-    // Parse via `dc_themes` first so `unicode-range` subsets (e.g. `latin-ext` before `latin`)
-    // are deduplicated in favor of Basic-Latin-covering faces and upright weights come first.
+    // Parse via `dc_themes` first so Basic Latin subsets precede non-Latin subsets
+    // (`latin-ext`, `cyrillic`, etc.) and upright weights come before italic.
     let parsed = dc_themes::compile_stylesheets(&[css], dc_tokens::Theme::Darker);
     if !parsed.font_faces.is_empty() {
         let mut faces = parsed.font_faces;
-        faces.sort_by_key(|f| (f.italic, f.weight.abs_diff(400), f.weight));
+        faces.sort_by_key(|f| {
+            (
+                !f.covers_basic_latin,
+                f.italic,
+                f.weight.abs_diff(400),
+                f.weight,
+            )
+        });
         let mut urls = Vec::new();
         for face in faces {
             let clean = face.url.trim();
@@ -369,6 +376,7 @@ mod tests {
             vec![
                 "https://fonts.gstatic.com/s/demo/latin.woff2",
                 "https://fonts.gstatic.com/s/demo/italic.woff2",
+                "https://fonts.gstatic.com/s/demo/latin-ext.woff2",
             ]
         );
     }

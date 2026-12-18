@@ -12838,6 +12838,8 @@ impl Root {
                         cx,
                     )),
             );
+        let layout = theme_layout();
+        let account_border = if layout.is_some() { 0. } else { 1. };
         let measured = self.user_panel_height;
         let root = self.weak.clone();
         let measure = gpui::canvas(
@@ -12857,13 +12859,13 @@ impl Root {
             |_, (), _, _| {},
         )
         .absolute()
-        .top(px(-1.))
-        .right(px(-1.))
-        .bottom(px(-1.))
-        .left(px(-1.));
+        .top(px(-account_border))
+        .right(px(-account_border))
+        .bottom(px(-account_border))
+        .left(px(-account_border));
         // `panels_pog62O`: one bordered box; while in voice the call panel sits above the user row.
         div()
-            .parity_with_border("user-panel", 1.)
+            .parity_with_border("user-panel", account_border)
             .id("panel-frame-account")
             .absolute()
             // The channel list runs behind this box: presses here must not reach its rows.
@@ -12878,7 +12880,7 @@ impl Root {
             .border_color(color(settings::client_theme::panels_border()))
             // A floating-panel theme: a gap from the window's edges, under the server list and the channel list (the
             // channel list only when the server list runs the full height), the theme's corners and border.
-            .when_some(theme_layout(), |panel, layout| {
+            .when_some(layout, |panel, layout| {
                 let rail_w = Self::side_rail_width();
                 let side_w = if plugin_hooks::collapsible_ui::channel_list_collapsed() {
                     0.
@@ -12911,7 +12913,7 @@ impl Root {
             .children(music_panels)
             .children(voice_panel)
             .child(row)
-            .children(theme_layout().and_then(|layout| {
+            .children(layout.and_then(|layout| {
                 theme_panel_border("panel-frame-account-frame", layout)
             }))
     }
@@ -18517,11 +18519,16 @@ impl Root {
             .filter(|channel| channel.kind == 1)
             .and_then(|channel| self.stores.dm_recipient(channel))
             .is_some_and(|user| user.bot);
+        let composer_border = if self.detached_input(theme_layout()).is_some() {
+            0.
+        } else {
+            1.
+        };
         let measured = self
             .tip_anchors
             .borrow()
             .get("composer-box")
-            .map(|bounds| f32::from(bounds.size.width) + 2.);
+            .map(|bounds| f32::from(bounds.size.width) + composer_border * 2.);
         let condensed = composer_buttons_condensed(bot_dm, measured);
         // Module 307069 (`ChannelPremiumGiftButton`) + Module 620301/990820 unified Gift options popover:
         // Gift Nitro, Gift a Shop Item, and (in a 1:1 DM) the recipient's Wishlist.
@@ -18978,11 +18985,12 @@ impl Root {
             .children(self.guide_channel_action_bar(false, cx))
             .child(self.regions.composer_probe())
             .child({
+                let composer_border = if detached.is_some() { 0. } else { 1. };
                 let composer_box = div()
-                    .parity_with_border("composer", 1.)
+                    .parity_with_border("composer", composer_border)
                     .relative()
                     .children(settings::client_theme::cover(8.))
-                    .child(self.composer_box_probe())
+                    .child(self.composer_box_probe(composer_border))
                     .children(self.autocomplete_popup(cx))
                     .children(self.slash_popup(cx))
                     .children(self.option_popup(cx))
@@ -19253,14 +19261,18 @@ fn composer_buttons_condensed(bot_dm: bool, border_box_width: Option<f32>) -> bo
 }
 
 impl Root {
-    /// The composer box's `composer-box` anchor, inside its 1px border. Like the official resize observer it redraws
+    /// The composer box's `composer-box` anchor, inside its border (`1px` normally, `0px` when a
+    /// detached theme panel paints an overlay border). Like the official resize observer it redraws
     /// once more when the measured width crosses the condensing width.
-    fn composer_box_probe(&self) -> impl IntoElement {
+    fn composer_box_probe(&self, border: f32) -> impl IntoElement {
         let anchors = self.tip_anchors.clone();
         canvas(
             move |bounds, window, _| {
                 let condensed = |bounds: &Bounds<Pixels>| {
-                    composer_buttons_condensed(false, Some(f32::from(bounds.size.width) + 2.))
+                    composer_buttons_condensed(
+                        false,
+                        Some(f32::from(bounds.size.width) + border * 2.),
+                    )
                 };
                 let before = anchors.borrow().get("composer-box").is_some_and(condensed);
                 anchors
@@ -24252,6 +24264,124 @@ mod tests {
         assert_eq!(
             all.map(Density::nameplate_preview_large_height),
             [48., 52., 58.]
+        );
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn themed_user_panel_and_detached_composer_measure_outer_box_without_border_inflation() {
+        use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*, px};
+
+        struct Host {
+            root: Entity<super::Root>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let panel = self
+                    .root
+                    .update(cx, |root, cx| root.user_panel(cx).into_any_element());
+                let composer = self
+                    .root
+                    .update(cx, |root, cx| root.composer_bar(cx).into_any_element());
+                div()
+                    .size_full()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(composer)
+                    .child(panel)
+            }
+        }
+
+        let probe_box = |id: &str| {
+            crate::parity::snapshot()
+                .into_iter()
+                .find(|(k, _)| k == id)
+                .map(|(_, bounds)| bounds)
+                .unwrap_or_else(|| panic!("{id} parity probe missing"))
+        };
+
+        let measure_case = |css: &'static str, expected_border: f32, expected_h: f32, detached: bool| {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let layout = super::theme_layout().expect("floating layout");
+                    assert_eq!(layout.border_width, expected_border);
+                    assert_eq!(layout.shell.separate_input, detached);
+
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let root = app.new(|cx| super::Root::new(requests, updates, cx));
+                    root.update(&mut app, |root, cx| {
+                        root.channel = Some(42);
+                        cx.notify();
+                    });
+
+                    crate::parity::clear();
+                    let shown = root.clone();
+                    let (_host, cx) = app.add_window_view(|_, cx| {
+                        cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                        Host { root: shown }
+                    });
+                    cx.run_until_parked();
+
+                    root.read_with(cx, |root, _| {
+                        assert_eq!(
+                            root.user_panel_height,
+                            Some(px(expected_h)),
+                            "floating user panel must measure {expected_h}px"
+                        );
+                    });
+                    let user_panel = probe_box("user-panel");
+                    assert_eq!(
+                        user_panel[3], expected_h,
+                        "user-panel parity height: {user_panel:?}"
+                    );
+                    if detached {
+                        let composer = probe_box("composer");
+                        assert_eq!(
+                            composer[3], expected_h,
+                            "detached composer parity height: {composer:?}"
+                        );
+                    }
+
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        };
+
+        // 1. Floating-panel theme with 1px border (Midnight-style): outer height is 58px, not 60px.
+        measure_case(
+            r#"
+                body { --gap: 12px; --border-thickness: 1px; }
+                .guilds_pog62O { margin-right: 12px; border: 1px solid #333; }
+            "#,
+            1.,
+            58.,
+            false,
+        );
+
+        // 2. Detached composer + 2px overlay border (system24-style): both measure 60px, not 62px.
+        measure_case(
+            r#"
+                body {
+                    --gap: 12px;
+                    --border-thickness: 2px;
+                    --custom-chatbar: separated;
+                }
+                .guilds_pog62O { margin-right: 12px; border: 2px solid #333; }
+                .channelTextArea_z_gUBg { border: 2px solid #333; }
+            "#,
+            2.,
+            60.,
+            true,
         );
     }
 }

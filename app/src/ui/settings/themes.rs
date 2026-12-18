@@ -401,6 +401,7 @@ struct ThemesUiState {
     last_hot_reload: Instant,
     fallback_fonts_requested: HashSet<String>,
     fallback_fonts_registered: HashSet<String>,
+    font_wait_timer_armed: bool,
 }
 
 impl Default for ThemesUiState {
@@ -419,6 +420,7 @@ impl Default for ThemesUiState {
             last_hot_reload: Instant::now() - Duration::from_secs(10),
             fallback_fonts_requested: HashSet::new(),
             fallback_fonts_registered: HashSet::new(),
+            font_wait_timer_armed: false,
         }
     }
 }
@@ -609,10 +611,31 @@ impl Root {
         }
 
         // 2. Register any newly downloaded `@font-face` files into GPUI's DirectWrite/text system
-        let new_fonts = themes::take_unregistered_font_bytes(base_theme);
+        let (new_fonts, next_wait) = themes::take_unregistered_font_bytes(base_theme);
         if !new_fonts.is_empty() {
             let cows: Vec<Cow<'static, [u8]>> = new_fonts.into_iter().map(Cow::Owned).collect();
             let _ = window.text_system().add_fonts(cows);
+        }
+        if let Some(delay) = next_wait {
+            let arm = UI_STATE.with(|s| {
+                let mut st = s.borrow_mut();
+                if st.font_wait_timer_armed {
+                    false
+                } else {
+                    st.font_wait_timer_armed = true;
+                    true
+                }
+            });
+            if arm {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(delay + Duration::from_millis(50))
+                        .await;
+                    UI_STATE.with(|s| s.borrow_mut().font_wait_timer_armed = false);
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
         }
 
         // 3. Fallback: if a theme sets `--font: 'Figtree'` or `--code-font: 'JetBrains Mono'` without
