@@ -1997,6 +1997,8 @@ mod tests {
         use serde_json::json;
 
         let _guard = HIGH_CONTRAST_TEST_LOCK.lock().unwrap();
+        // No stylesheet from another test may change the colours this test compares.
+        let _themes = crate::themes::test_theme_lock();
         let previous_theme = theme();
         let previous_hc = high_contrast_enabled();
 

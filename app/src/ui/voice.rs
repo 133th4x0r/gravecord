@@ -1689,6 +1689,10 @@ impl Root {
         let whos_watching = own_stream
             .as_ref()
             .and_then(|info| self.whos_watching_panel(&info.viewer_ids, cx));
+        // Not in the pinned client: CallTimer (`plugin_hooks/call_timer.rs`). Keep the official
+        // 32px connection row height (`.connection_9U6LUN` in 593586) unless the plugin adds its line.
+        let call_timer = self.call_timer_connection();
+        let has_call_timer = call_timer.is_some();
         Some(
             div()
                 .flex()
@@ -1707,7 +1711,8 @@ impl Root {
                         .border_color(color("--background-mod-subtle"))
                         .child(
                             div()
-                                .h(px(32.))
+                                .when(!has_call_timer, |d| d.h(px(32.)))
+                                .when(has_call_timer, |d| d.min_h(px(32.)))
                                 .flex()
                                 .items_center()
                                 .child(ping)
@@ -1808,7 +1813,7 @@ impl Root {
                                                 }),
                                         )
                                         // Not in the pinned client: CallTimer (`plugin_hooks/call_timer.rs`).
-                                        .children(self.call_timer_connection()),
+                                        .children(call_timer),
                                 )
                                 .child(
                                     div()
@@ -2662,6 +2667,7 @@ impl Root {
                                         "{prefix}-tag-{channel}-{member}"
                                     )))
                                     .flex_none()
+                                    .parity("voice-member-tag")
                                     .ml(px(4.))
                                     .h(px(18.))
                                     .px(px(4.))
@@ -2703,10 +2709,15 @@ impl Root {
                             )
                             .into_any_element(),
                         };
+                        // `.container_kQORUk` (10e6ac2b444f0ee4): one clipped line in which the username
+                        // (`usernameContainer`, `max-width: 100%`) never gives up width to the chiplet after it, so
+                        // a narrow row cuts the name only once the chiplet is already out of view.
                         // Stateful `.id(...)` keeps GPUI's `hover_state.group` cached during `request_layout` so
                         // `text_color` actually transitions to `--interactive-text-hover` when hovered.
                         let name_line = div()
                             .min_w(px(0.))
+                            .overflow_hidden()
+                            .parity("voice-member-name-line")
                             .flex()
                             .items_center()
                             .child(
@@ -2714,7 +2725,9 @@ impl Root {
                                     .id(gpui::SharedString::from(format!(
                                         "{prefix}-name-{channel}-{member}"
                                     )))
-                                    .min_w(px(0.))
+                                    .flex_shrink_0()
+                                    .parity("voice-member-name")
+                                    .max_w_full()
                                     .truncate()
                                     .text_size(px(14.))
                                     .line_height(px(18.))

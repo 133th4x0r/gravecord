@@ -1718,6 +1718,9 @@ impl Root {
         let aspect = self.focus_aspect(&people[index]);
         let main_width = (room * aspect).min(width);
         let main_height = (main_width / aspect).floor();
+        // Module 699707: `noBorder: er >= M || es >= U` drops the focused tile's 8px corner radius
+        // whenever it fills the call column edge-to-edge or top-to-bottom.
+        let no_border = room * aspect >= width - 0.5 || main_height >= height - 0.5;
         let big = GridLayout {
             columns: 1,
             rows: 1,
@@ -1754,7 +1757,7 @@ impl Root {
                 let tiles = order
                     .into_iter()
                     .flatten()
-                    .map(|i| self.tile(others[i], small, true, cx))
+                    .map(|i| self.tile(others[i], small, true, false, cx))
                     .collect();
                 self.call_cameras_layer(tiles, layout, cx)
             })
@@ -1772,15 +1775,27 @@ impl Root {
                 people.iter().map(|p| (&p.tile, p.speaking)),
                 Instant::now(),
             );
+            let count = strip.len();
             strip
                 .into_iter()
-                .map(|(at, tile_width)| {
+                .enumerate()
+                .map(|(slot, (at, tile_width))| {
                     let small = GridLayout {
                         tile_width,
                         tile_height: 112.,
                         ..big
                     };
-                    self.tile(&people[at], small, true, cx)
+                    let tile = self.tile(&people[at], small, true, false, cx);
+                    if slot == 0 || slot + 1 == count {
+                        div()
+                            .flex_none()
+                            .when(slot == 0, |this| this.parity("call-strip-first"))
+                            .when(slot + 1 == count, |this| this.parity("call-strip-last"))
+                            .child(tile)
+                            .into_any_element()
+                    } else {
+                        tile
+                    }
                 })
                 .collect()
         } else {
@@ -1799,12 +1814,13 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.tile(&people[index], big, false, cx)),
+                    .child(self.tile(&people[index], big, false, no_border, cx)),
             )
             .children(cameras)
             .when(!strip.is_empty(), |this| {
                 this.child(
                     div()
+                        .parity("call-strip")
                         .absolute()
                         .left(px(8.))
                         .right(px(8.))
@@ -2259,7 +2275,7 @@ impl Root {
             }
             let mut tiles: Vec<AnyElement> = people
                 .iter()
-                .map(|person| self.tile(person, layout, false, cx))
+                .map(|person| self.tile(person, layout, false, false, cx))
                 .collect();
             for inst in &channel_activities {
                 tiles.push(self.activity_grid_tile(inst, guild, channel, layout, cx));
@@ -2605,6 +2621,7 @@ impl Root {
         person: &Participant,
         layout: GridLayout,
         preview: bool,
+        no_border: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let kind = person.tile.kind;
@@ -2889,7 +2906,7 @@ impl Root {
             .flex_none()
             .w(px(layout.tile_width))
             .h(px(layout.tile_height))
-            .rounded(px(8.))
+            .when(!no_border, |this| this.rounded(px(8.)))
             .overflow_hidden()
             .bg(background)
             .when_some(theme_gradient, |this, gradient| this.bg(gradient))
@@ -3978,6 +3995,9 @@ impl Root {
             .child(
                 div()
                     .ml(px(-1.))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(px(9.))
@@ -3989,12 +4009,15 @@ impl Root {
                         Some(label) => div()
                             .id("call-header-channel-icon")
                             .aria_label(label)
+                            .flex_none()
                             .flex()
                             .child(icon(glyph, 20., "--channels-default"))
                             .into_any_element(),
-                        None => icon(glyph, 20., "--channels-default").into_any_element(),
+                        None => icon(glyph, 20., "--channels-default")
+                            .flex_none()
+                            .into_any_element(),
                     })
-                    .child(name)
+                    .child(div().min_w_0().truncate().child(name))
                     // `eA` of module 681281 / 665691 `bG`: All Participants Verified ShieldLockIcon
                     // (`QyZ4Td` tooltip, `VHXh8a` aria-label) when DAVE E2EE is active and all
                     // connected remote participants are verified (not on Stage channels).
@@ -4034,19 +4057,18 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(9.))
+                            .min_w_0()
                             .child(
                                 div()
+                                    .flex_none()
                                     .size(px(4.))
                                     .rounded_full()
                                     .bg(mid("--interactive-icon-default")),
                             )
-                            .children(
-                                crumb
-                                    .avatar
-                                    .clone()
-                                    .map(|picture| img(picture).size(px(24.)).rounded_full()),
-                            )
-                            .child(crumb.title.clone())
+                            .children(crumb.avatar.clone().map(|picture| {
+                                img(picture).flex_none().size(px(24.)).rounded_full()
+                            }))
+                            .child(div().min_w_0().truncate().child(crumb.title.clone()))
                     }))
                     // `ei` of module 681281 with nothing focused: the channel's running event (module 961314): the
                     // divider, the status line of 103355 with `liveText` "Live Event" (`body-md/semibold`, the calendar
@@ -4093,7 +4115,6 @@ impl Root {
                             }),
                     ),
             )
-            .child(div().flex_1())
             .children(
                 focus
                     .as_ref()

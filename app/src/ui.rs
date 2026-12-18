@@ -1029,6 +1029,27 @@ fn with_saturation(colour: Rgba) -> Rgba {
     }
 }
 
+/// `.panels_pog62O` (795186): `background: var(--background-gradient-highest, var(--background-base-low))`.
+/// A CSS theme changes it only through those two variables as it declares them: a legacy variable such as
+/// `--background-primary` mapped onto `--background-base-low`, or the surfaces opened for a wallpaper, never reach
+/// the official panel, so the lists that run under it stay hidden there.
+fn user_panel_card_bg() -> Rgba {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return rgba(theme().color("--background-base-low"));
+    }
+    if !crate::themes::is_active() {
+        return color("--background-base-low");
+    }
+    let declared = crate::themes::declared_color("--background-gradient-highest", theme())
+        .or_else(|| crate::themes::declared_color("--background-base-low", theme()));
+    let colour = declared
+        .or_else(|| settings::client_theme::overlay("--background-base-low"))
+        .or_else(|| plugin_hooks::client_theme::overlay("--background-base-low", theme()))
+        .or_else(|| settings::client_theme::high_contrast("--background-base-low", theme()))
+        .unwrap_or_else(|| rgba(theme().color("--background-base-low")));
+    with_saturation(colour)
+}
+
 /// Floating-panel geometry of the active CSS theme (`dc_themes::layout`). `None` on the login screen and under a
 /// colour theme, whose layers draw the window's frame themselves.
 pub(crate) fn theme_layout() -> Option<dc_themes::ThemeLayout> {
@@ -2215,6 +2236,7 @@ pub struct Root {
     shown_blocked: HashSet<Id>,
     shown_blocked_profiles: HashSet<Id>,
     hovered_dm: Option<Id>,
+    hovered_channel: Option<Id>,
     group_dm: Option<group_dm::GroupDm>,
     group_dm_flow: group_dm_create::Flow,
     add_friend: Option<friends::AddFriend>,
@@ -3040,6 +3062,7 @@ impl Root {
             shown_blocked: HashSet::new(),
             shown_blocked_profiles: HashSet::new(),
             hovered_dm: None,
+            hovered_channel: None,
             group_dm: None,
             group_dm_flow: Default::default(),
             add_friend: None,
@@ -3421,6 +3444,9 @@ impl Root {
         let Some((start_x, start_width)) = self.sidebar_resizing else {
             return;
         };
+        self.voice_hover_dismiss(cx);
+        self.dismiss_hover_popout();
+        self.tip = None;
         let cap = Self::sidebar_width_cap(self.viewport.0);
         let next = (start_width + (f32::from(event.position.x) - start_x)).clamp(264., cap);
         if (next - self.sidebar_width_combined).abs() > 0.25 {
@@ -3482,6 +3508,9 @@ impl Root {
                             );
                         }
                     } else {
+                        this.clear_transient_hovers();
+                        this.voice_hover_dismiss(cx);
+                        this.tip = None;
                         this.sidebar_resizing =
                             Some((f32::from(event.position.x), this.sidebar_resize_width()));
                     }
@@ -6284,6 +6313,7 @@ impl Root {
     pub(in crate::ui) fn clear_transient_hovers(&mut self) {
         self.hovered = None;
         self.hovered_dm = None;
+        self.hovered_channel = None;
         self.hovered_rail_dm = None;
         self.hovered_nameplate = None;
         self.hovered_group_member = None;
@@ -10907,6 +10937,7 @@ impl Root {
         let name = channel_icon::name(&facts);
         let group = SharedString::from(format!("channel-{}", channel.id));
         let voice = channel.kind == ChannelKind::Voice;
+        let stage = channel.kind == ChannelKind::Other(13);
         // The status line under the name (`linkBottom_TNyK-N`) makes the row 50 tall.
         let two_line = self.voice_row_has_line(channel);
         let actions: &[&str] = if voice || in_stage {
@@ -10919,28 +10950,10 @@ impl Root {
         } else {
             "--interactive-icon-default"
         };
-        let action_group = group.clone();
+        let hovered = self.hovered_channel == Some(channel.id);
         let name_group = group.clone();
-        let pill_group = group.clone();
         let glyph_hover_group = group.clone();
         let name_dim_group = group.clone();
-        // `channelInfo_Wx6SnQ` (module 616740 `sg`): after the mention and NEW badges, the green timer of the channel's
-        // call (`VoiceChannelStartTimeStore.getStartTime`, module 725613 through hook 475889; module 693879 `z`) for any
-        // voice channel with one, in or out of it. It takes the action icons' place until the row is hovered.
-        let timer = (voice && mentions == 0 && !self.is_new_channel(channel))
-            .then(|| self.voice_call_start(channel))
-            .flatten()
-            .map(|start| {
-                self.elapsed_timer(start, cx)
-                    .absolute()
-                    .right(px(0.))
-                    .when(self.vv.row_focus && in_call, |this| this.opacity(0.))
-                    .group_hover(group.clone(), |style| style.opacity(0.))
-            });
-        let has_channel_info = mentions > 0
-            || self.is_new_channel(channel)
-            || forum_count.is_some()
-            || timer.is_some();
         let primary_badge = unread_badges::animated_number(
             motion::key(&("channel-badge", channel.id)),
             mentions,
@@ -10957,6 +10970,102 @@ impl Root {
             )
         });
         let has_primary_badge = primary_badge.is_some();
+        // `channelInfo_Wx6SnQ` (module 616740 `sg`, stylesheet f4b2f93f): priority order is mention badge,
+        // NEW pill, forum counts, user-limit pill (`n3`/`n1`, stylesheet 93372 `.wrapper_QQRrAh`), then
+        // the green voice call timer (`VoiceChannelStartTimeStore.getStartTime`, module 725613).
+        // `channelInfo_Wx6SnQ` carries `margin-inline-start: 12px` (4px beyond `linkTop`'s 8px gap) and is
+        // hidden (`display: none`) on row hover/focus while action icons take its place.
+        let voice_start = (voice && mentions == 0 && !self.is_new_channel(channel))
+            .then(|| self.voice_call_start(channel))
+            .flatten();
+        let (voice_user_count, voice_has_video) = if voice || stage {
+            self.guild
+                .map(|guild| {
+                    let states = self.stores.voice_members(guild, channel.id);
+                    // `VideoStore.hasVideo`, and for a Stage also a speaker's stream (`qT` of module 96566).
+                    (
+                        states.len() as u64,
+                        states.iter().any(|state| {
+                            state.self_video || (stage && state.self_stream && !state.suppress)
+                        }),
+                    )
+                })
+                .unwrap_or((0, false))
+        } else {
+            (0, false)
+        };
+        // `nZ` of module 182637: `maxStageVideoChannelUsers` for a Stage, `maxVideoChannelUsers` otherwise.
+        let guild_video_limit = self.current_guild().map_or(0, |guild| {
+            if stage {
+                guild.max_stage_video_channel_users
+            } else {
+                guild.max_video_channel_users
+            }
+        });
+        let user_limit_pill = (mentions == 0 && !has_primary_badge && !self.is_new_channel(channel))
+            .then(|| {
+                voice_user_limit_pill_spec(VoiceUserLimitQuery {
+                    is_voice: voice,
+                    is_stage: stage,
+                    user_limit: channel.user_limit,
+                    user_count: voice_user_count,
+                    has_video: voice_has_video,
+                    guild_video_limit,
+                    has_start_time: voice_start.is_some(),
+                    locked: facts.locked,
+                    // The Stage row passes `isChannelSelected: !1` to `sg`.
+                    selected: selected && !stage,
+                })
+            })
+            .flatten()
+            .map(|pill| render_voice_user_limit_pill(channel.id, pill, space_xs));
+        let has_user_limit = user_limit_pill.is_some();
+        let timer = (!has_user_limit)
+            .then_some(voice_start)
+            .flatten()
+            .map(|start| {
+                div()
+                    .id(SharedString::from(format!("channel-timer-{}", channel.id)))
+                    .parity("voice-channel-timer")
+                    .flex_none()
+                    .ml(px((12. - space_xs).max(0.)))
+                    .child(self.elapsed_timer(start, cx))
+            });
+        let has_timer = timer.is_some();
+        let has_channel_info = mentions > 0
+            || self.is_new_channel(channel)
+            || forum_count.is_some()
+            || has_user_limit
+            || has_timer;
+        let permitted_actions: Vec<&str> = actions
+            .iter()
+            .copied()
+            .filter(|name| {
+                // The Favorites list shows the invite icon alone (frame menus2/favorites-view).
+                if *name == "settings_small" && self.in_favorites() {
+                    return false;
+                }
+                // The gear needs Manage Channels, the invite Create Invite (`can` in module 336541).
+                let needed = match *name {
+                    "settings_small" | "voice_action_3" => dc_state::permissions::MANAGE_CHANNELS,
+                    "invite_small" | "voice_action_2" => {
+                        dc_state::permissions::CREATE_INSTANT_INVITE
+                    }
+                    _ => 0,
+                };
+                needed == 0 || self.can_in_channel(channel, needed)
+            })
+            .collect();
+        // `f4b2f93f`: `.iconItem_Wx6SnQ { display: none }`, shown on hover/focus or on the selected channel
+        // when it has no `channelInfo` (`.selected_Wx6SnQ .iconNoChannelInfo_Wx6SnQ { display: block }`).
+        // Unhovered rows mount no action container at all (`.children_TNyK-N:empty { display: none }`) so
+        // invisible icons never reserve width and ellipsize channel names early.
+        let show_actions = !permitted_actions.is_empty()
+            && (hovered
+                || (in_call && self.vv.row_focus)
+                || in_stage
+                || (selected && !has_channel_info && !voice));
+        let show_channel_info = !hovered && !(in_call && self.vv.row_focus);
         let target = channel.id;
         let occupied_voice = voice
             && !facts.locked
@@ -11006,6 +11115,12 @@ impl Root {
         let name_extra = density.channel_name_line_extra();
         let row_h = density.channel_row_height();
         let link_w = self.sidebar_row_width() + 8. - space_xs;
+        // Module 616740 `r7.getTooltipText`: a full voice channel shows "This channel is full." (`rZfiNq`).
+        let voice_full = voice
+            && !in_call
+            && self
+                .guild
+                .is_some_and(|guild| self.voice_channel_is_full(guild, target));
         div()
             .flex_none()
             .relative()
@@ -11052,7 +11167,18 @@ impl Root {
                     cx.listener(move |this, _, _, _| this.press_channel(Some(target))),
                 )
                 .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                    let changed = if *inside {
+                        this.hovered_channel.replace(target) != Some(target)
+                    } else if this.hovered_channel == Some(target) {
+                        this.hovered_channel = None;
+                        true
+                    } else {
+                        false
+                    };
                     this.hover_channel(Some(target), *inside, cx);
+                    if changed {
+                        cx.notify();
+                    }
                 }))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
@@ -11138,6 +11264,7 @@ impl Root {
                             // keep the row's hover state, so the text is laid out in the hovered colour.
                             div()
                                 .id(("channel-name", channel.id))
+                                .when(has_timer, |this| this.parity("voice-channel-name"))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
@@ -11171,13 +11298,13 @@ impl Root {
                         // Not in the pinned client: TypingIndicator (`plugin_hooks/typing_indicator.rs`).
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         .children(self.channel_badges_for_channel(channel, cx))
-                        // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
-                        // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
-                        .children(primary_badge.map(|badge| {
+                        // `channelInfo_Wx6SnQ` (module 616740 `sg`, stylesheet f4b2f93f): rendered in-flow with
+                        // `margin-inline-start: 12px` so the channel name ellipsizes cleanly before the badge,
+                        // forum count, NEW pill or voice timer; hidden when hovered/focused so action icons show.
+                        .children(primary_badge.filter(|_| show_channel_info).map(|badge| {
                             div()
-                                .absolute()
-                                .right(px(0.))
-                                .group_hover(pill_group.clone(), |style| style.opacity(0.))
+                                .flex_none()
+                                .ml(px((12. - space_xs).max(0.)))
                                 .child(badge)
                         }))
                         // Module 616740 `sg` after the NEW badge: a forum's "N New" posts (`GkAbqY`) in `text-brand`,
@@ -11185,164 +11312,134 @@ impl Root {
                         .children(
                             forum_count
                                 .filter(|_| {
-                                    !has_primary_badge
+                                    show_channel_info
+                                        && !has_primary_badge
                                         && mentions == 0
                                         && !self.is_new_channel(channel)
                                 })
                                 .map(|(text, tint)| {
                                     div()
-                                        .absolute()
-                                        .right(px(0.))
+                                        .flex_none()
+                                        .ml(px((12. - space_xs).max(0.)))
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color(tint))
-                                        .group_hover(pill_group.clone(), |style| style.opacity(0.))
                                         .child(text)
                                 }),
                         )
-                        .when(mentions == 0 && self.is_new_channel(channel), |row| {
+                        .when(
+                            show_channel_info && mentions == 0 && self.is_new_channel(channel),
+                            |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .ml(px((12. - space_xs).max(0.)))
+                                        .h(px(16.))
+                                        .px(px(8.))
+                                        .rounded(px(8.))
+                                        .bg(color("--brand-500"))
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--white"))
+                                        .child(dc_intl::tr("NEW")),
+                                )
+                            },
+                        )
+                        .children(user_limit_pill.filter(|_| show_channel_info))
+                        .children(timer.filter(|_| show_channel_info))
+                        .when(show_actions, |row| {
                             row.child(
                                 div()
-                                    .absolute()
-                                    .right(px(0.))
-                                    .h(px(16.))
-                                    .px(px(8.))
-                                    .rounded(px(8.))
-                                    .bg(color("--brand-500"))
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
-                                    .group_hover(pill_group, |style| style.opacity(0.))
-                                    .child(dc_intl::tr("NEW")),
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .children(permitted_actions.into_iter().map(|name| {
+                                        // "Create Invite" opens the invite dialog for this channel; the gear opens its
+                                        // settings.
+                                        let invite =
+                                            matches!(name, "invite_small" | "voice_action_2");
+                                        let open_chat = name == "voice_action_1";
+                                        // A voice row's third icon is the same gear (`voice_action_3`).
+                                        let gear =
+                                            matches!(name, "settings_small" | "voice_action_3");
+                                        let button = div()
+                                            .id(SharedString::from(format!(
+                                                "channel-action-{target}-{name}"
+                                            )))
+                                            .when(gear, |this| {
+                                                this.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.open_channel_settings(
+                                                            target, window, cx,
+                                                        );
+                                                    },
+                                                ))
+                                            })
+                                            .when(open_chat, |this| {
+                                                this.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        if let Some(guild) = this.guild {
+                                                            this.vv.chat_open.insert(target);
+                                                            this.select(guild, Some(target));
+                                                            if this.composer_reachable() {
+                                                                this.focus_composer(window, cx);
+                                                            }
+                                                            if !this
+                                                                .stores
+                                                                .messages
+                                                                .contains_key(&target)
+                                                            {
+                                                                let _ = this.requests.send(
+                                                                    Request::LoadMessages {
+                                                                        channel: target,
+                                                                    },
+                                                                );
+                                                            }
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ))
+                                            })
+                                            .when(invite, |this| {
+                                                this.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        if let Some(guild) = this.guild {
+                                                            this.select(guild, Some(target));
+                                                        }
+                                                        this.open_invite(cx);
+                                                    },
+                                                ))
+                                            })
+                                            .child(icon(name, 16., action_tint));
+                                        // Module 616740 wraps each action in its tooltip: Open Chat, Invite to
+                                        // Voice / Invite to Channel, Edit Channel.
+                                        let tip = match name {
+                                            "voice_action_1" => Some("ZXxLQg"),
+                                            "voice_action_2" => Some("EE+P0H"),
+                                            "invite_small" => Some("0jeAXt"),
+                                            "settings_small" | "voice_action_3" => Some("3gUsJb"),
+                                            _ => None,
+                                        };
+                                        match tip {
+                                            Some(key) => self
+                                                .with_tip(
+                                                    format!("channel-action-{target}-{name}"),
+                                                    Tip::text(dc_intl::t(key), Side::Top),
+                                                    button,
+                                                    cx,
+                                                )
+                                                .into_any_element(),
+                                            None => button.into_any_element(),
+                                        }
+                                    })),
                             )
                         })
-                        .children(timer)
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(4.))
-                                .when(
-                                    !selected || has_channel_info || in_call || voice || in_stage,
-                                    |this| {
-                                        if (in_call && self.vv.row_focus) || in_stage {
-                                            this
-                                        } else {
-                                            this.opacity(0.).group_hover(action_group, |style| {
-                                                style.opacity(1.)
-                                            })
-                                        }
-                                    },
-                                )
-                                .children(
-                                    actions
-                                        .iter()
-                                        .filter(|name| {
-                                            // The Favorites list shows the invite icon alone (frame menus2/favorites-view).
-                                            if **name == "settings_small" && self.in_favorites() {
-                                                return false;
-                                            }
-                                            // The gear needs Manage Channels, the invite Create Invite (`can` in module 336541).
-                                            let needed = match **name {
-                                                "settings_small" | "voice_action_3" => {
-                                                    dc_state::permissions::MANAGE_CHANNELS
-                                                }
-                                                "invite_small" | "voice_action_2" => {
-                                                    dc_state::permissions::CREATE_INSTANT_INVITE
-                                                }
-                                                _ => 0,
-                                            };
-                                            needed == 0 || self.can_in_channel(channel, needed)
-                                        })
-                                        .map(|name| {
-                                            // "Create Invite" opens the invite dialog for this channel; the gear opens its
-                                            // settings.
-                                            let invite =
-                                                matches!(*name, "invite_small" | "voice_action_2");
-                                            let open_chat = *name == "voice_action_1";
-                                            // A voice row's third icon is the same gear (`voice_action_3`).
-                                            let gear = matches!(
-                                                *name,
-                                                "settings_small" | "voice_action_3"
-                                            );
-                                            let button = div()
-                                                .id(SharedString::from(format!(
-                                                    "channel-action-{target}-{name}"
-                                                )))
-                                                .when(gear, |this| {
-                                                    this.cursor_pointer().on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            cx.stop_propagation();
-                                                            this.open_channel_settings(
-                                                                target, window, cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                })
-                                                .when(open_chat, |this| {
-                                                    this.cursor_pointer().on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            cx.stop_propagation();
-                                                            if let Some(guild) = this.guild {
-                                                                this.vv.chat_open.insert(target);
-                                                                this.select(guild, Some(target));
-                                                                if this.composer_reachable() {
-                                                                    this.focus_composer(window, cx);
-                                                                }
-                                                                if !this
-                                                                    .stores
-                                                                    .messages
-                                                                    .contains_key(&target)
-                                                                {
-                                                                    let _ = this.requests.send(
-                                                                        Request::LoadMessages {
-                                                                            channel: target,
-                                                                        },
-                                                                    );
-                                                                }
-                                                                cx.notify();
-                                                            }
-                                                        },
-                                                    ))
-                                                })
-                                                .when(invite, |this| {
-                                                    this.cursor_pointer().on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            if let Some(guild) = this.guild {
-                                                                this.select(guild, Some(target));
-                                                            }
-                                                            this.open_invite(cx);
-                                                        },
-                                                    ))
-                                                })
-                                                .child(icon(name, 16., action_tint));
-                                            // Module 616740 wraps each action in its tooltip: Open Chat, Invite to
-                                            // Voice / Invite to Channel, Edit Channel.
-                                            let tip = match *name {
-                                                "voice_action_1" => Some("ZXxLQg"),
-                                                "voice_action_2" => Some("EE+P0H"),
-                                                "invite_small" => Some("0jeAXt"),
-                                                "settings_small" | "voice_action_3" => {
-                                                    Some("3gUsJb")
-                                                }
-                                                _ => None,
-                                            };
-                                            match tip {
-                                                Some(key) => self
-                                                    .with_tip(
-                                                        format!("channel-action-{target}-{name}"),
-                                                        Tip::text(dc_intl::t(key), Side::Top),
-                                                        button,
-                                                        cx,
-                                                    )
-                                                    .into_any_element(),
-                                                None => button.into_any_element(),
-                                            }
-                                        }),
-                                ),
-                        )
                         .children(self.fast_delete_channel_button(
                             target,
                             self.can_in_channel(channel, dc_state::permissions::MANAGE_CHANNELS),
@@ -11353,12 +11450,172 @@ impl Root {
                     two_line
                         .then(|| self.voice_status_line(channel, cx))
                         .flatten(),
-                ),
+                )
+                .map(|link| {
+                    if voice_full {
+                        self.with_tip(
+                            format!("channel-full-{target}"),
+                            Tip::text(dc_intl::t("rZfiNq"), Side::Top),
+                            link,
+                            cx,
+                        )
+                        .into_any_element()
+                    } else {
+                        link.into_any_element()
+                    }
+                }),
             )
             // The voice channels tip (`tutorial_tips`).
             .children(self.tutorial_channel_tip(channel, cx))
             .into_any_element()
     }
+}
+
+/// Inputs for [`voice_user_limit_pill_spec`] (module 616740 `sg` + `n3` + `r5` + `sp`, module 182637 `nZ`).
+#[derive(Clone, Copy, Debug)]
+struct VoiceUserLimitQuery {
+    is_voice: bool,
+    is_stage: bool,
+    user_limit: u64,
+    user_count: u64,
+    has_video: bool,
+    guild_video_limit: u64,
+    has_start_time: bool,
+    locked: bool,
+    selected: bool,
+}
+
+/// Official voice/stage channel user-limit pill (`n1`/`n3`/`sg` of module 616740, stylesheet 93372 `.wrapper_QQRrAh`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VoiceUserLimitPill {
+    users: u64,
+    total: u64,
+    video_limit: bool,
+}
+
+/// Module 616740 (`sg` + `n3` + `r5` + `sp`) and 182637 (`nZ`): decides whether a voice or stage row shows the
+/// `users / total` pill inside `channelInfo_Wx6SnQ`, and whether the guild's video-user cap overrides `user_limit`.
+fn voice_user_limit_pill_spec(query: VoiceUserLimitQuery) -> Option<VoiceUserLimitPill> {
+    // `1e4`: the default Stage limit, which reads as no limit (`considerMaxStageVoiceUserLimit`).
+    const MAX_STAGE_VOICE_USER_LIMIT: u64 = 10_000;
+    // `enableConnectedUserLimit`: always for a voice row; for a Stage row when it shows video or has a limit below
+    // the default.
+    let enabled = query.is_voice
+        || (query.is_stage
+            && (query.has_video
+                || (query.user_limit > 0 && query.user_limit < MAX_STAGE_VOICE_USER_LIMIT)));
+    if !enabled || query.locked || query.selected {
+        return None;
+    }
+    // The visibility check counts video only while the channel has no call start time.
+    let show_video = query.has_video && !query.has_start_time;
+    let mut show_limit = query.user_limit;
+    if show_video && query.guild_video_limit > 0 {
+        show_limit = if show_limit > 0 {
+            show_limit.min(query.guild_video_limit)
+        } else {
+            query.guild_video_limit
+        };
+    }
+    if show_limit == 0 || show_limit == MAX_STAGE_VOICE_USER_LIMIT {
+        return None;
+    }
+    // `n3`: the shown total counts video whether or not a start time exists.
+    let mut total = (query.user_limit > 0).then_some(query.user_limit);
+    let mut video_limit = false;
+    if query.has_video && query.guild_video_limit > 0 {
+        video_limit = total.is_none_or(|t| query.guild_video_limit < t);
+        total = Some(total.map_or(query.guild_video_limit, |t| t.min(query.guild_video_limit)));
+    }
+    let total = total.filter(|&t| t > 0)?;
+    Some(VoiceUserLimitPill {
+        users: query.user_count,
+        total,
+        video_limit,
+    })
+}
+
+fn render_voice_user_limit_pill(
+    channel_id: Id,
+    pill: VoiceUserLimitPill,
+    space_xs: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let users_label = format!("{:02}", pill.users);
+    let total_label = format!("{:02}", pill.total);
+    let users_box = div()
+        .h_full()
+        .when(pill.video_limit && pill.users >= 100, |d| d.w(px(56.)))
+        .when(pill.video_limit && pill.users < 100, |d| d.w(px(48.)))
+        .when(!pill.video_limit && pill.users < 100, |d| d.w(px(28.)))
+        .flex_none()
+        .px(px(4.))
+        .bg(color("--background-base-low"))
+        .flex()
+        .items_center()
+        .font_features(voice_message::tnum())
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight(500.))
+        .text_color(color("--text-subtle"))
+        .when(pill.video_limit, |d| {
+            d.child(icon("voice_member_camera", 16., "--text-subtle").flex_none().mr(px(4.)))
+        })
+        .child(users_label);
+
+    // `.total_QQRrAh:after` (stylesheet 93372): 6x20 right triangle painted in `--background-mod-strong`
+    // immediately left of the total section to produce the slanted split between `users` and `total`.
+    let slant = gpui::canvas(
+        |_, _, _| {},
+        |bounds, _, window, _| {
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(gpui::point(bounds.right(), bounds.top()));
+            path.line_to(gpui::point(bounds.right(), bounds.bottom()));
+            path.line_to(gpui::point(bounds.left(), bounds.bottom()));
+            path.close();
+            if let Ok(built) = path.build() {
+                window.paint_path(built, color("--background-mod-strong"));
+            }
+        },
+    )
+    .absolute()
+    .left(px(-6.))
+    .top_0()
+    .w(px(6.))
+    .h(px(20.));
+
+    let total_box = div()
+        .relative()
+        .h_full()
+        .when(pill.total < 100, |d| d.w(px(20.)))
+        .flex_none()
+        .pl(px(2.))
+        .pr(px(4.))
+        .bg(color("--background-mod-strong"))
+        .flex()
+        .items_center()
+        .font_features(voice_message::tnum())
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight(500.))
+        .text_color(color("--text-subtle"))
+        .child(slant)
+        .child(total_label);
+
+    div()
+        .id(SharedString::from(format!("channel-user-limit-{channel_id}")))
+        .parity_with_border("voice-channel-user-limit", 1.)
+        .flex_none()
+        .ml(px((12. - space_xs).max(0.)))
+        .h(px(20.))
+        .rounded(px(theme_radii().md_or(12.)))
+        .bg(color("--background-base-low"))
+        .border_1()
+        .border_color(color("--border-normal"))
+        .overflow_hidden()
+        .flex()
+        .items_stretch()
+        .child(users_box)
+        .child(total_box)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11476,17 +11733,21 @@ impl Root {
                     .group(group.clone())
                     .h(px(channel_row_h - 2.))
                     .w(px(plain_link_w))
-                    .pl(px(space_xs))
+                    .px(px(space_xs))
+                    .overflow_hidden()
                     .rounded(px(theme_radii().sm_or(8.)))
                     .flex()
                     .items_center()
                     .gap(px(space_xs))
                     .hover(|style| style.bg(color("--interactive-background-hover")))
                     .active(|style| style.bg(color("--interactive-background-active")))
-                    .child(icon(icon_name, 20., "--channels-default"))
+                    .child(icon(icon_name, 20., "--channels-default").flex_none())
                     .child(
                         div()
                             .id(SharedString::from(format!("{group}-name")))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(16.))
                             .line_height(px(density.channel_name_line_height()))
                             .font_weight(FontWeight(500.))
@@ -12952,7 +13213,7 @@ impl Root {
             // Not in the pinned client: BetterFolders' column widens it (`plugin_hooks/better_folders.rs`).
             .w(px(self.user_panel_width()))
             .rounded(px(theme_radii().sm_or(8.)))
-            .bg(color("--background-base-low"))
+            .bg(user_panel_card_bg())
             .border_1()
             .border_color(color(settings::client_theme::panels_border()))
             // A floating-panel theme: a gap from the window's edges, under the server list and the channel list (the
@@ -22773,6 +23034,18 @@ impl Render for Root {
             // Module 638421: the error page in place of the app when the locale's catalog failed to load.
             .children(locale_error)
             .children(self.splash_layer(window, cx))
+            .when(self.sidebar_resizing.is_some(), |root| {
+                // `.dragging_pog62O` (795186): lock `ew-resize` and suppress pointer/hover hit-testing
+                // across the window while the sidebar edge is dragged.
+                root.child(
+                    div()
+                        .id("sidebar-resize-shield")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor(gpui::CursorStyle::ResizeLeftRight),
+                )
+            })
             // Redraws the main view alone when notified (`regions::wake_main`); draws nothing.
             .child(self.regions.place_pulse())
             // Last: ends the frame's record of where the web views' boxes were painted (`web_frames.rs`).
@@ -24500,5 +24773,690 @@ mod tests {
             60.,
             true,
         );
+    }
+
+    #[test]
+    fn user_panel_card_follows_only_the_panel_variables_a_theme_declares() {
+        let base = super::rgba(super::theme().color("--background-base-low"));
+        {
+            // A legacy variable reaches `--background-base-low` through the alias bridge, not the official panel.
+            let _legacy = crate::themes::TestQuickCssGuard::install(
+                ":root { --background-primary: rgba(10, 12, 16, 0.2); }",
+            );
+            assert!(super::color("--background-base-low").a < 0.5);
+            assert_eq!(super::user_panel_card_bg(), base);
+        }
+        {
+            // A wallpaper opens the surfaces it does not name; the panel keeps its own fill.
+            let _wallpaper = crate::themes::TestQuickCssGuard::install(
+                "body { background: linear-gradient(135deg, #2b3a67 0%, #1b2845 100%); }",
+            );
+            assert_eq!(super::user_panel_card_bg(), base);
+        }
+        {
+            let _declared = crate::themes::TestQuickCssGuard::install(
+                ":root { --background-base-low: rgba(10, 12, 16, 0.2); }",
+            );
+            assert!(super::user_panel_card_bg().a < 0.5);
+        }
+        {
+            let _gradient = crate::themes::TestQuickCssGuard::install(
+                ":root { --background-base-low: #182230; --background-gradient-highest: #301822; }",
+            );
+            assert_eq!(super::user_panel_card_bg(), super::rgba(0x301822ff));
+        }
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn minimum_sidebar_keeps_message_requests_search_and_voice_timer_inside_bounds() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+
+                let mut private_channels = Vec::new();
+                for i in 0..74u64 {
+                    private_channels.push(json!({
+                        "id": (10_000 + i).to_string(),
+                        "type": 1,
+                        "is_message_request": true,
+                        "recipients": [{
+                            "id": (20_000 + i).to_string(),
+                            "username": format!("req_{i}")
+                        }]
+                    }));
+                }
+                let start_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    .saturating_sub(3665);
+
+                let snapshot = |root: &gpui::Entity<super::Root>, cx: &mut gpui::VisualTestContext| {
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    crate::parity::snapshot()
+                        .into_iter()
+                        .collect::<std::collections::HashMap<String, [f32; 4]>>()
+                };
+
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {
+                                "id": "1",
+                                "username": "jibby",
+                                "global_name": "JibbyTest"
+                            },
+                            "private_channels": private_channels,
+                            "guilds": [{
+                                "id": "500",
+                                "name": "Narrow Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "501", "type": 0, "name": "general-chat-long-name", "position": 0},
+                                    {"id": "502", "type": 2, "name": "Cetti's Channel Long Voice Name", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "500", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [
+                                    {"user": {"id": "1", "username": "jibby"}, "roles": []}
+                                ],
+                                "voice_states": [
+                                    {"guild_id": "500", "channel_id": "502", "user_id": "1", "session_id": "s1"}
+                                ]
+                            }]
+                        }),
+                    );
+                    root.stores.dispatch(
+                        "VOICE_CHANNEL_START_TIME_UPDATE",
+                        &json!({
+                            "id": "502",
+                            "guild_id": "500",
+                            "voice_start_time": start_sec
+                        }),
+                    );
+                    root.ready = true;
+                    root.sidebar_width_combined = 264.;
+                    root.select_home(None);
+                    cx.notify();
+                });
+
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(940.), px(500.)));
+                let home_bounds = snapshot(&root, cx);
+
+                let sidebar = home_bounds["sidebar"];
+                let sidebar_right = sidebar[0] + sidebar[2];
+                let mr_label = home_bounds["message-requests-label"];
+                let mr_badge = home_bounds["message-requests-badge"];
+                assert!(
+                    mr_label[0] + mr_label[2] <= mr_badge[0] + 0.5,
+                    "message-requests label {mr_label:?} overlaps badge {mr_badge:?}"
+                );
+                assert!(
+                    mr_badge[0] >= sidebar[0] && mr_badge[0] + mr_badge[2] <= sidebar_right + 0.5,
+                    "message-requests badge {mr_badge:?} overflows sidebar {sidebar:?}"
+                );
+
+                let find_btn = home_bounds["find-button"];
+                let find_lbl = home_bounds["find-button-label"];
+                assert!(
+                    find_lbl[0] >= find_btn[0] + 11.5
+                        && find_lbl[0] + find_lbl[2] <= find_btn[0] + find_btn[2] - 11.5,
+                    "find-button label {find_lbl:?} lacks horizontal padding inside {find_btn:?}"
+                );
+                assert!(
+                    find_btn[0] + find_btn[2] <= sidebar_right + 0.5,
+                    "find-button {find_btn:?} overflows sidebar {sidebar:?}"
+                );
+
+                // Switch to the guild with a long connected voice channel + elapsed timer.
+                root.update(cx, |root, cx| {
+                    root.select(500, Some(501));
+                    cx.notify();
+                });
+                let guild_bounds = snapshot(&root, cx);
+
+                let g_sidebar = guild_bounds["sidebar"];
+                let g_sidebar_right = g_sidebar[0] + g_sidebar[2];
+                let vc_name = guild_bounds["voice-channel-name"];
+                let vc_timer = guild_bounds["voice-channel-timer"];
+                assert!(
+                    vc_name[0] + vc_name[2] + 8. <= vc_timer[0] + 0.5,
+                    "voice channel name {vc_name:?} abuts timer {vc_timer:?}"
+                );
+                assert!(
+                    vc_timer[0] + vc_timer[2] <= g_sidebar_right + 0.5,
+                    "voice channel timer {vc_timer:?} overflows sidebar {g_sidebar:?}"
+                );
+
+                // Sidebar resize drag suppresses voice member hover popout.
+                root.update(cx, |root, cx| {
+                    root.sidebar_resizing = Some((264., 264.));
+                    root.voice_row_hover(
+                        super::voice_user_popout::VoiceUserTarget {
+                            guild: 500,
+                            channel: 502,
+                            user: 1,
+                        },
+                        true,
+                        cx,
+                    );
+                    assert!(root.voice_popout_user().is_none());
+                    root.sidebar_resizing = None;
+                });
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn focused_call_strip_fits_inside_call_area_across_window_and_sidebar_sizes() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+
+                let mut members = Vec::new();
+                let mut voice_states = Vec::new();
+                for i in 1..=14u64 {
+                    members.push(json!({
+                        "user": {
+                            "id": i.to_string(),
+                            "username": format!("caller_{i}"),
+                            "global_name": format!("Caller {i}")
+                        },
+                        "roles": []
+                    }));
+                    voice_states.push(json!({
+                        "guild_id": "700",
+                        "channel_id": "701",
+                        "user_id": i.to_string(),
+                        "session_id": format!("sess-{i}"),
+                        "self_stream": i <= 3
+                    }));
+                }
+
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "caller_1", "global_name": "Caller 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Call Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "701", "type": 2, "name": "General", "position": 0}
+                                ],
+                                "roles": [
+                                    {"id": "700", "name": "@everyone", "position": 0, "permissions": "3145728"}
+                                ],
+                                "members": members,
+                                "voice_states": voice_states
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(700, Some(701));
+                    root.request_join_voice(700, 701, cx);
+                    root.vv.focus.click(1, super::video_tiles::TileKind::Stream);
+                    cx.notify();
+                });
+
+                let win = cx.window_handle();
+                for &(win_w, win_h) in &[
+                    (940., 500.),
+                    (1280., 720.),
+                    (1920., 1080.),
+                    (2560., 1440.),
+                ] {
+                    cx.simulate_window_resize(win, size(px(win_w), px(win_h)));
+                    for &sidebar_w in &[264., 432., 264.] {
+                        root.update(cx, |root, cx| {
+                            root.sidebar_width_combined = sidebar_w;
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        crate::parity::clear();
+                        root.update(cx, |_, cx| cx.notify());
+                        cx.run_until_parked();
+                        let bounds: std::collections::HashMap<String, [f32; 4]> =
+                            crate::parity::snapshot().into_iter().collect();
+
+                        let call = bounds["voice-view"];
+                        let strip = bounds["call-strip"];
+                        let first = bounds["call-strip-first"];
+                        let last = bounds["call-strip-last"];
+                        assert!(
+                            strip[0] >= call[0] + 7.5
+                                && strip[0] + strip[2] <= call[0] + call[2] - 7.5,
+                            "win {win_w}x{win_h} sidebar {sidebar_w}: strip {strip:?} outside call {call:?}"
+                        );
+                        assert!(
+                            first[0] >= call[0] + 7.5 && first[2] >= 123.5,
+                            "win {win_w}x{win_h} sidebar {sidebar_w}: first tile {first:?} outside call {call:?}"
+                        );
+                        assert!(
+                            last[0] + last[2] <= call[0] + call[2] - 7.5 && last[2] >= 123.5,
+                            "win {win_w}x{win_h} sidebar {sidebar_w}: last tile {last:?} outside call {call:?}"
+                        );
+                    }
+                }
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn voice_user_limit_pill_follows_official_visibility_and_priority_rules() {
+        let base = super::VoiceUserLimitQuery {
+            is_voice: true,
+            is_stage: false,
+            user_limit: 10,
+            user_count: 0,
+            has_video: false,
+            guild_video_limit: 25,
+            has_start_time: false,
+            locked: false,
+            selected: false,
+        };
+        // Shown even when nobody is connected (00 / 10).
+        assert_eq!(
+            super::voice_user_limit_pill_spec(base),
+            Some(super::VoiceUserLimitPill {
+                users: 0,
+                total: 10,
+                video_limit: false,
+            })
+        );
+        // Shown with connected users even when a voice start time exists.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_count: 6,
+                has_start_time: true,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 6,
+                total: 10,
+                video_limit: false,
+            })
+        );
+        // Hidden when locked, selected, or unlimited without video.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                locked: true,
+                ..base
+            }),
+            None
+        );
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                selected: true,
+                ..base
+            }),
+            None
+        );
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_limit: 0,
+                ..base
+            }),
+            None
+        );
+        // Video limit overrides channel limit when smaller (and shows on unlimited channels when no start time).
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_limit: 50,
+                user_count: 4,
+                has_video: true,
+                guild_video_limit: 25,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 4,
+                total: 25,
+                video_limit: true,
+            })
+        );
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_limit: 0,
+                user_count: 4,
+                has_video: true,
+                guild_video_limit: 25,
+                has_start_time: true,
+                ..base
+            }),
+            None
+        );
+        // Stage channels ignore the default 10,000 cap.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                is_voice: false,
+                is_stage: true,
+                user_limit: 10_000,
+                ..base
+            }),
+            None
+        );
+        // A Stage below the default limit shows it; with video its seat cap applies even without a limit.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                is_voice: false,
+                is_stage: true,
+                user_limit: 20,
+                user_count: 3,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 3,
+                total: 20,
+                video_limit: false,
+            })
+        );
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                is_voice: false,
+                is_stage: true,
+                user_limit: 0,
+                user_count: 120,
+                has_video: true,
+                guild_video_limit: 300,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 120,
+                total: 300,
+                video_limit: true,
+            })
+        );
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn voice_channel_user_limit_pill_replaces_timer_and_fits_minimum_sidebar() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+
+                let mut members = Vec::new();
+                let mut voice_states = Vec::new();
+                for i in 1..=6u64 {
+                    members.push(json!({
+                        "user": {
+                            "id": i.to_string(),
+                            "username": format!("user_{i}"),
+                            "global_name": format!("User {i}")
+                        },
+                        "roles": []
+                    }));
+                    voice_states.push(json!({
+                        "guild_id": "800",
+                        "channel_id": "802",
+                        "user_id": i.to_string(),
+                        "session_id": format!("sess-{i}")
+                    }));
+                }
+                let start_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    .saturating_sub(3600);
+
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Limit Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 2, "name": "Squad Voice Long Channel", "position": 1, "user_limit": 10},
+                                    {"id": "803", "type": 2, "name": "Empty", "position": 2, "user_limit": 5}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": members,
+                                "voice_states": voice_states
+                            }]
+                        }),
+                    );
+                    root.stores.dispatch(
+                        "VOICE_CHANNEL_START_TIME_UPDATE",
+                        &json!({
+                            "id": "802",
+                            "guild_id": "800",
+                            "voice_start_time": start_sec
+                        }),
+                    );
+                    root.ready = true;
+                    root.sidebar_width_combined = 264.;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(940.), px(500.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+
+                let sidebar = bounds["sidebar"];
+                let pill = bounds["voice-channel-user-limit"];
+                assert!(
+                    !bounds.contains_key("voice-channel-timer"),
+                    "user-limit pill must take priority over elapsed timer in channelInfo"
+                );
+                assert!(
+                    // `.users` 28 + `.total` 20 + the 1px border on each side.
+                    (pill[3] - 20.).abs() <= 0.5 && (pill[2] - 50.).abs() <= 0.5,
+                    "unexpected user-limit pill dimensions: {pill:?}"
+                );
+                assert!(
+                    pill[0] >= sidebar[0] && pill[0] + pill[2] <= sidebar[0] + sidebar[2] + 0.5,
+                    "user-limit pill {pill:?} overflows minimum sidebar {sidebar:?}"
+                );
+
+                let empty_pill = bounds["voice-channel-user-limit"];
+                // Hovering hides channelInfo (pill) so action icons can take its place, on that row alone.
+                root.update(cx, |root, cx| {
+                    root.hovered_channel = Some(802);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let hovered_bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                assert_eq!(
+                    hovered_bounds.get("voice-channel-user-limit"),
+                    Some(&empty_pill),
+                    "only the hovered row's user-limit pill hides"
+                );
+                root.update(cx, |root, cx| {
+                    root.hovered_channel = Some(803);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let other_hovered: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                assert!(
+                    other_hovered
+                        .get("voice-channel-user-limit")
+                        .is_some_and(|pill| pill[1] < empty_pill[1]),
+                    "hovering the empty channel keeps the first channel's pill: {other_hovered:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn voice_member_name_keeps_its_width_and_the_server_tag_is_clipped_after_it() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let tagged = json!({
+                    "id": "7",
+                    "username": "member_7",
+                    "global_name": "Member One",
+                    "primary_guild": {
+                        "identity_enabled": true,
+                        "identity_guild_id": "800",
+                        "tag": "WIDE"
+                    }
+                });
+
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "users": [tagged.clone()],
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Tag Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 2, "name": "Voice", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": tagged, "roles": []}],
+                                "voice_states": [{
+                                    "guild_id": "800",
+                                    "channel_id": "802",
+                                    "user_id": "7",
+                                    "session_id": "sess-7"
+                                }]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+
+                root.update(cx, |root, _| {
+                    assert_eq!(
+                        root.voice_user_identity(Some(800), 7).tag.map(|tag| tag.tag.clone()),
+                        Some("WIDE".to_owned())
+                    );
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                let measure = |root: &gpui::Entity<super::Root>,
+                               cx: &mut gpui::VisualTestContext,
+                               sidebar: f32| {
+                    root.update(cx, |root, cx| {
+                        root.sidebar_width_combined = sidebar;
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    let bounds: std::collections::HashMap<String, [f32; 4]> =
+                        crate::parity::snapshot().into_iter().collect();
+                    match (
+                        bounds.get("voice-member-name-line"),
+                        bounds.get("voice-member-name"),
+                        bounds.get("voice-member-tag"),
+                    ) {
+                        (Some(line), Some(name), Some(tag)) => (*line, *name, *tag),
+                        _ => panic!("voice member name and tag must render: {:?}", bounds.keys()),
+                    }
+                };
+
+                let (_, wide_name, wide_tag) = measure(&root, cx, 440.);
+                let (line, name, tag) = measure(&root, cx, 264.);
+                assert!(
+                    wide_tag[0] >= wide_name[0] + wide_name[2],
+                    "the tag follows the name: {wide_name:?} {wide_tag:?}"
+                );
+                // The name and tag laid out side by side, gap included, as on the wide sidebar.
+                let name_and_tag = wide_tag[0] + wide_tag[2] - wide_name[0];
+                assert!(
+                    wide_name[2] < line[2] && name_and_tag > line[2],
+                    "the minimum sidebar must fit the name but not the name and tag: {line:?} {wide_name:?} {wide_tag:?}"
+                );
+                assert!(
+                    (name[2] - wide_name[2]).abs() <= 0.5,
+                    "the name keeps its width {wide_name:?} and the tag is the part cut off: {name:?} {tag:?}"
+                );
+                assert!(
+                    tag[0] >= name[0] + name[2] - 0.5 && tag[0] + tag[2] > line[0] + line[2],
+                    "the tag stays after the name and runs past the clipped line: {line:?} {name:?} {tag:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

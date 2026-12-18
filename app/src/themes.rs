@@ -933,6 +933,20 @@ pub fn color_override(name: &str, base_theme: Theme) -> Option<Rgba> {
     None
 }
 
+/// The colour the active CSS theme declares for `name` itself: neither a legacy variable mapped onto it nor the
+/// opened surface of a wallpaper theme, so it reads as the official stylesheet's `var(name)` would.
+pub fn declared_color(name: &str, base_theme: Theme) -> Option<Rgba> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    let resolved = ensure_compiled_locked(&mut rt, base_theme);
+    if !resolved.vars.contains_key(name) {
+        return None;
+    }
+    resolved.tokens.get(name).map(|&packed| rgba(packed))
+}
+
 /// Active UI font override from CSS themes (`--font-primary`, `--font`, `body { font-family }`).
 pub fn active_ui_font(base_theme: Theme) -> Option<String> {
     if !ACTIVE.load(Ordering::Relaxed) {
@@ -1833,6 +1847,28 @@ pub fn apply_store_catalog_response(bytes: Option<&[u8]>, err: Option<&str>) {
     }
 }
 
+/// Capture-only: installs or clears an in-memory QuickCSS stylesheet for the current capture run
+/// without reading or writing user storage.
+#[cfg(feature = "capture")]
+pub(crate) fn script_quick_css(css: Option<String>) {
+    let mut rt = lock_rt();
+    rt.loaded_from_storage = true;
+    rt.local_themes.clear();
+    rt.failed_urls.clear();
+    rt.in_flight.clear();
+    rt.font_wait_started.clear();
+    rt.config = match css {
+        Some(css) => ThemesConfig {
+            enabled: true,
+            quick_css_enabled: true,
+            quick_css: css,
+            ..Default::default()
+        },
+        None => ThemesConfig::default(),
+    };
+    bump_generation_locked(&mut rt);
+}
+
 #[cfg(test)]
 pub(crate) struct TestQuickCssGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -1844,15 +1880,21 @@ pub(crate) struct TestQuickCssGuard {
     prev_font_wait: HashMap<String, Instant>,
 }
 
+/// Held by every test that installs a stylesheet, and by window tests that read colours while one may be installed.
+#[cfg(test)]
+pub(crate) fn test_theme_lock() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    TEST_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 impl TestQuickCssGuard {
     /// Installs an in-memory QuickCSS stylesheet for the guard's lifetime without reading or writing storage.
     pub(crate) fn install(css: &str) -> Self {
-        static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let lock = TEST_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lock = test_theme_lock();
         let mut rt = lock_rt();
         let prev_config = rt.config.clone();
         let prev_loaded = rt.loaded_from_storage;
