@@ -5,8 +5,9 @@
 //! on a single relaxed `AtomicBool` load (zero per-frame overhead, zero extra RAM).
 
 use dc_themes::{
-    FontFaceSpec, GradientSpec, ResolvedTheme, ThemeBackground, ThemeDiagnostics, ThemeLayout,
-    ThemeMeta, compile_stylesheets, extract_imports, parse_meta,
+    FontFaceSpec, GradientSpec, PanelLabel, PanelLabelSlot, ResolvedTheme, ThemeBackground,
+    ThemeDiagnostics, ThemeLayout, ThemeMeta, ThemeRadii, compile_stylesheets, extract_imports,
+    parse_meta,
 };
 use dc_tokens::Theme;
 use gpui::{RenderImage, Rgba, rgba};
@@ -938,6 +939,16 @@ pub fn active_ui_font(base_theme: Theme) -> Option<String> {
     resolved.ui_font.clone()
 }
 
+/// Active base UI font weight override from CSS themes (`body { font-weight }`).
+pub fn active_ui_font_weight(base_theme: Theme) -> Option<u16> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    let resolved = ensure_compiled_locked(&mut rt, base_theme);
+    resolved.ui_font_weight
+}
+
 /// Active code/monospace font override from CSS themes (`--font-code`, `--code-font`).
 pub fn active_code_font(base_theme: Theme) -> Option<String> {
     if !ACTIVE.load(Ordering::Relaxed) {
@@ -946,6 +957,49 @@ pub fn active_code_font(base_theme: Theme) -> Option<String> {
     let mut rt = lock_rt();
     let resolved = ensure_compiled_locked(&mut rt, base_theme);
     resolved.code_font.clone()
+}
+
+/// Whether the active theme defines `@font-face` rules for `family`.
+pub fn has_font_faces_for(base_theme: Theme, family: &str) -> bool {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut rt = lock_rt();
+    let resolved = ensure_compiled_locked(&mut rt, base_theme);
+    resolved
+        .font_faces
+        .iter()
+        .any(|f| f.family.eq_ignore_ascii_case(family))
+}
+
+/// Active corner radius overrides (`--radius-*`, universal `border-radius`, avatar/rail masks).
+pub fn active_radii(base_theme: Theme) -> ThemeRadii {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return ThemeRadii::default();
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).radii
+}
+
+/// Active border label for a main-window panel slot (`::before`/`::after { content }`), if any.
+pub fn active_panel_label(base_theme: Theme, slot: PanelLabelSlot) -> Option<PanelLabel> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    let resolved = ensure_compiled_locked(&mut rt, base_theme);
+    resolved.panel_labels.get(slot).cloned()
+}
+
+/// Whether the active theme defines any panel border labels.
+pub fn has_panel_labels(base_theme: Theme) -> bool {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut rt = lock_rt();
+    !ensure_compiled_locked(&mut rt, base_theme)
+        .panel_labels
+        .is_empty()
 }
 
 /// Active wallpaper/gradient backdrop specification for `theme_backdrop`.
@@ -1033,6 +1087,8 @@ pub fn take_pending_fetches(base_theme: Theme) -> Vec<PendingFetch> {
 }
 
 /// Returns any cached `@font-face` files that haven't been registered into GPUI's `text_system` yet.
+/// Waits until all non-failed faces of a family are cached, then emits upright faces before italic so
+/// DirectWrite does not bind normal text to an italic or wrong-weight face while downloads complete.
 pub fn take_unregistered_font_bytes(base_theme: Theme) -> Vec<Vec<u8>> {
     if !ACTIVE.load(Ordering::Relaxed) {
         return Vec::new();
@@ -1040,20 +1096,43 @@ pub fn take_unregistered_font_bytes(base_theme: Theme) -> Vec<Vec<u8>> {
     let mut rt = lock_rt();
     let resolved = ensure_compiled_locked(&mut rt, base_theme);
     let faces: Vec<FontFaceSpec> = resolved.font_faces.clone();
-    let mut out = Vec::new();
+    let mut by_family: HashMap<String, Vec<FontFaceSpec>> = HashMap::new();
     for face in faces {
-        let Some(path) = cached_font_path(&face.url) else {
-            continue;
-        };
-        if !path.is_file() || rt.registered_font_paths.contains(&path) {
+        by_family
+            .entry(face.family.to_ascii_lowercase())
+            .or_default()
+            .push(face);
+    }
+    let mut out = Vec::new();
+    for (_, mut family_faces) in by_family {
+        // Hold off registering a family until every non-failed face in it is cached on disk.
+        let waiting = family_faces.iter().any(|face| {
+            is_safe_https_url(&face.url)
+                && !rt.failed_urls.contains_key(&face.url)
+                && cached_font_path(&face.url).is_some_and(|p| !p.is_file())
+        });
+        if waiting {
             continue;
         }
-        if let Ok(bytes) = std::fs::read(&path)
-            && !bytes.is_empty()
-        {
-            rt.registered_font_paths.insert(path);
-            out.push(bytes);
+        // Register upright weights (closest to 400 first) ahead of italic faces.
+        family_faces.sort_by_key(|f| (f.italic, f.weight.abs_diff(400), f.weight));
+        for face in family_faces {
+            let Some(path) = cached_font_path(&face.url) else {
+                continue;
+            };
+            if !path.is_file() || rt.registered_font_paths.contains(&path) {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path)
+                && !bytes.is_empty()
+            {
+                rt.registered_font_paths.insert(path);
+                out.push(bytes);
+            }
         }
+    }
+    if !out.is_empty() {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
     }
     out
 }

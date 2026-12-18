@@ -318,7 +318,7 @@ pub(super) fn small_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(super::theme_radii().sm_or(8.)))
         .border_1()
         .border_color(color(border))
         .bg(color(background))

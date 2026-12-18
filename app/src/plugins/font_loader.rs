@@ -141,6 +141,29 @@ pub fn parse_google_metadata(bytes: &[u8]) -> Result<Vec<GoogleFontEntry>, Strin
 }
 
 pub fn extract_font_urls(css: &str) -> Vec<String> {
+    // Parse via `dc_themes` first so `unicode-range` subsets (e.g. `latin-ext` before `latin`)
+    // are deduplicated in favor of Basic-Latin-covering faces and upright weights come first.
+    let parsed = dc_themes::compile_stylesheets(&[css], dc_tokens::Theme::Darker);
+    if !parsed.font_faces.is_empty() {
+        let mut faces = parsed.font_faces;
+        faces.sort_by_key(|f| (f.italic, f.weight.abs_diff(400), f.weight));
+        let mut urls = Vec::new();
+        for face in faces {
+            let clean = face.url.trim();
+            if (clean.starts_with("https://") || clean.starts_with("http://"))
+                && (clean.ends_with(".woff2")
+                    || clean.ends_with(".ttf")
+                    || clean.ends_with(".otf")
+                    || clean.ends_with(".woff"))
+                && !urls.iter().any(|u| u == clean)
+            {
+                urls.push(clean.to_owned());
+            }
+        }
+        if !urls.is_empty() {
+            return urls;
+        }
+    }
     let mut urls = Vec::new();
     let mut rest = css;
     while let Some((_, after)) = rest.split_once("url(") {
@@ -312,6 +335,40 @@ mod tests {
             vec![
                 "https://fonts.gstatic.com/s/inter/v18/a.woff2",
                 "https://fonts.gstatic.com/s/inter/v18/b.woff2",
+            ]
+        );
+    }
+
+    #[test]
+    fn extracts_latin_subset_over_latin_ext_and_orders_upright_first() {
+        let css = r#"
+@font-face {
+  font-family: 'Demo Mono';
+  font-style: italic;
+  font-weight: 400;
+  src: url(https://fonts.gstatic.com/s/demo/italic.woff2) format('woff2');
+  unicode-range: U+0000-00FF;
+}
+@font-face {
+  font-family: 'Demo Mono';
+  font-style: normal;
+  font-weight: 400;
+  src: url(https://fonts.gstatic.com/s/demo/latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA;
+}
+@font-face {
+  font-family: 'Demo Mono';
+  font-style: normal;
+  font-weight: 400;
+  src: url(https://fonts.gstatic.com/s/demo/latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF;
+}
+"#;
+        assert_eq!(
+            extract_font_urls(css),
+            vec![
+                "https://fonts.gstatic.com/s/demo/latin.woff2",
+                "https://fonts.gstatic.com/s/demo/italic.woff2",
             ]
         );
     }

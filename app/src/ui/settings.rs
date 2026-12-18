@@ -71,7 +71,7 @@ pub(super) use voice::{
 };
 
 use super::motion::Transitions as _;
-use super::{Root, SANS, avatar_source, color, kerning, motion, scrollbar};
+use super::{Root, avatar_source, color, kerning, motion, scrollbar};
 use crate::net::Request;
 use crate::parity::Parity;
 use dc_proto::pin;
@@ -3283,7 +3283,8 @@ impl Root {
             .bg(client_theme::solid("--background-base-lower"))
             .overflow_hidden()
             .flex()
-            .font_family(SANS)
+            .font_family(super::ui_font())
+            .when_some(super::ui_font_weight(), |this, weight| this.font_weight(weight))
             .font_features(kerning())
             .child(
                 div()

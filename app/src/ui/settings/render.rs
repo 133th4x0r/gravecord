@@ -4,7 +4,7 @@
 
 use super::model::{ButtonKind, Choice, Node, RadioOption, Runs};
 use super::voice;
-use super::{Root, SANS, button, category_header, color, divider, info_notice, kerning, mask_icon};
+use super::{Root, button, category_header, color, divider, info_notice, kerning, mask_icon};
 use crate::parity::Parity;
 use crate::ui::motion;
 use gpui::{
@@ -35,7 +35,7 @@ pub(super) fn measure_text(window: &mut Window, text: &str, size: f32, weight: f
 fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    type MeasureKey = (String, u32, u32, u32, u32);
+    type MeasureKey = (String, u32, u32, u32, u32, u64);
     thread_local! {
         static CACHE: RefCell<HashMap<MeasureKey, Pixels>> = RefCell::new(HashMap::new());
     }
@@ -52,6 +52,7 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
     let zoom_bits = window.ui_zoom().to_bits();
     let size_bits = size.to_bits();
     let weight_bits = weight.to_bits();
+    let theme_gen = crate::themes::generation();
     let hit = CACHE.with(|cache| {
         cache
             .borrow()
@@ -61,13 +62,14 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
                 weight_bits,
                 scale_bits,
                 zoom_bits,
+                theme_gen,
             ))
             .copied()
     });
     if let Some(width) = hit {
         return width;
     }
-    let mut run_font: Font = font(SANS);
+    let mut run_font: Font = font(crate::ui::ui_font());
     run_font.weight = FontWeight(weight);
     run_font.features = kerning();
     let run = TextRun {
@@ -94,6 +96,7 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
                 weight_bits,
                 scale_bits,
                 zoom_bits,
+                theme_gen,
             ),
             width,
         );

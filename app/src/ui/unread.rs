@@ -392,7 +392,7 @@ impl Root {
                                 .h(px(26.))
                                 .px(px(8.))
                                 .py(px(4.))
-                                .rounded(px(8.))
+                                .rounded(px(super::theme_radii().sm_or(8.)))
                                 .cursor_pointer()
                                 .hover(|style| {
                                     style.bg(color("--control-secondary-background-hover"))
@@ -526,7 +526,7 @@ impl Root {
                         .flex()
                         .items_center()
                         .gap(px(12.))
-                        .rounded(px(16.))
+                        .rounded(px(super::theme_radii().lg_or(16.)))
                         .border_1()
                         .border_color(color("--border-normal"))
                         .bg(color("--background-surface-highest"))

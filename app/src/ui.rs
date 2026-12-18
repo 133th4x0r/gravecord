@@ -545,6 +545,40 @@ const SANS: &str = "gg sans";
 /// The CSS family is `gg mono`; the font file calls itself `gg sans mono`.
 const MONO: &str = "gg sans mono";
 
+pub(crate) fn ui_font() -> SharedString {
+    if !THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(family) = crate::themes::active_ui_font(theme())
+            .or_else(plugin_hooks::font_loader::active_ui_font)
+    {
+        return family.into();
+    }
+    SharedString::new_static(SANS)
+}
+
+pub(crate) fn ui_code_font() -> SharedString {
+    if !THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(family) = crate::themes::active_code_font(theme())
+            .or_else(plugin_hooks::font_loader::active_code_font)
+    {
+        return family.into();
+    }
+    SharedString::new_static(MONO)
+}
+
+pub(crate) fn ui_font_weight() -> Option<FontWeight> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    crate::themes::active_ui_font_weight(theme()).map(|w| FontWeight(f32::from(w)))
+}
+
+pub(crate) fn theme_radii() -> dc_themes::ThemeRadii {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return dc_themes::ThemeRadii::default();
+    }
+    crate::themes::active_radii(theme())
+}
+
 /// `.chat_z_gUBg.hasSidebar_z_gUBg` under a colour theme: the column's top and right borders with the 12px corner,
 /// laid over its rows. The column has no surface of its own there (each row lays its layer on the window's gradient),
 /// so borders drawn on the column itself would lie on the bare gradient.
@@ -995,6 +1029,13 @@ fn horizontal_rail() -> Option<dc_themes::layout::HorizontalServerList> {
     crate::themes::horizontal_server_list(theme())
 }
 
+/// Effective server rail column width: the theme's `--custom-guild-list-width` when set, else the UI density's.
+pub(in crate::ui) fn themed_rail_width() -> f32 {
+    theme_layout()
+        .and_then(|layout| layout.shell.rail_width)
+        .unwrap_or_else(|| current_density().rail_width())
+}
+
 /// Space occupied by a horizontal rail in the row above or below the sidebar.
 fn rail_inset(bottom: bool) -> f32 {
     if plugin_hooks::collapsible_ui::guild_bar_collapsed()
@@ -1002,7 +1043,7 @@ fn rail_inset(bottom: bool) -> f32 {
     {
         return 0.;
     }
-    current_density().rail_width() + theme_layout().map_or(0., |layout| layout.gap)
+    themed_rail_width() + theme_layout().map_or(0., |layout| layout.gap)
 }
 
 /// CSS themes can give mentions and replies their own two-stop fade.
@@ -1048,14 +1089,80 @@ fn message_marker(token: &str, replying: bool) -> gpui::Div {
 fn message_edge(tint: gpui::Rgba, thickness: Option<f32>) -> gpui::Div {
     let edge = div().absolute().bg(tint);
     if let Some(width) = thickness {
+        let r = theme_radii().xs_or(width);
         edge.left(px(4.))
             .top(px(8.))
             .bottom(px(8.))
             .w(px(width))
-            .rounded(px(width))
+            .rounded(px(r))
     } else {
         edge.left_0().top_0().bottom_0().w(px(2.))
     }
+}
+
+fn has_theme_panel_labels() -> bool {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return false;
+    }
+    crate::themes::has_panel_labels(theme())
+}
+
+fn panel_label_slot(id: &'static str) -> Option<dc_themes::PanelLabelSlot> {
+    Some(match id {
+        "panel-frame-rail" => dc_themes::PanelLabelSlot::Guilds,
+        "panel-frame-channels" => dc_themes::PanelLabelSlot::SidebarList,
+        "panel-frame-header" => dc_themes::PanelLabelSlot::ChatHeader,
+        "panel-frame-messages" => dc_themes::PanelLabelSlot::Messages,
+        "panel-frame-members" => dc_themes::PanelLabelSlot::Members,
+        "panel-frame-account-frame" => dc_themes::PanelLabelSlot::Panels,
+        "panel-frame-input-frame" => dc_themes::PanelLabelSlot::Composer,
+        _ => return None,
+    })
+}
+
+/// Small label painted onto a floating panel's border from CSS `::before`/`::after { content }`.
+fn theme_panel_label(
+    slot: dc_themes::PanelLabelSlot,
+    hover_group: &'static str,
+    border_offset: f32,
+) -> Option<AnyElement> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    let label = crate::themes::active_panel_label(theme(), slot)?;
+    let bg = label
+        .background
+        .map(rgba)
+        .unwrap_or_else(|| color("--background-base-low"));
+    let fg = label
+        .color
+        .map(rgba)
+        .unwrap_or_else(|| color("--text-muted"));
+    // Stateful id ensures GPUI retains `hover_state.group` across prepaint so text re-shapes with `hover_color`.
+    let mut el = div()
+        .id(SharedString::from(format!("{hover_group}-label")))
+        .absolute()
+        .top(px(label.top + border_offset))
+        .when_some(label.left, |d, x| d.left(px(x + border_offset)))
+        .when_some(label.right, |d, x| d.right(px(x + border_offset)))
+        .px(px(label.padding_x))
+        .bg(bg)
+        .text_size(px(label.font_size))
+        .line_height(px(label.font_size + 4.))
+        .when_some(label.font_weight, |d, w| {
+            d.font_weight(FontWeight(f32::from(w)))
+        })
+        .text_color(fg)
+        .whitespace_nowrap()
+        .child(label.text);
+    if let Some(hover) = label.hover_color {
+        el = el.group_hover(hover_group, move |style| style.text_color(rgba(hover)));
+    }
+    Some(el.into_any_element())
 }
 
 /// One panel of a floating-panel theme around `content`: the theme's fill and corner radius, its border drawn over
@@ -1111,7 +1218,12 @@ pub(crate) fn theme_panel_fill(layout: dc_themes::ThemeLayout) -> Rgba {
 
 /// The border of a floating-panel theme's panel, laid over the panel's edge as its last child.
 fn theme_panel_border(id: &'static str, layout: dc_themes::ThemeLayout) -> Option<AnyElement> {
-    (layout.border_width > 0.).then(|| {
+    let label =
+        panel_label_slot(id).and_then(|slot| theme_panel_label(slot, id, layout.border_width));
+    if layout.border_width <= 0. && label.is_none() {
+        return None;
+    }
+    let border_el = (layout.border_width > 0.).then(|| {
         let edge = div()
             .id(id)
             .absolute()
@@ -1125,7 +1237,20 @@ fn theme_panel_border(id: &'static str, layout: dc_themes::ThemeLayout) -> Optio
                     .unwrap_or_else(|| color("--border-subtle")),
             );
         theme_interactions::border(edge, layout.shell).into_any_element()
-    })
+    });
+    if label.is_none() {
+        return border_el;
+    }
+    Some(
+        div()
+            .id(SharedString::from(format!("{id}-overlay")))
+            .group(id)
+            .absolute()
+            .inset_0()
+            .children(border_el)
+            .children(label)
+            .into_any_element(),
+    )
 }
 
 /// Selection highlight, measured on the official client. The bundle sets no `::selection`.
@@ -3107,7 +3232,7 @@ impl Root {
         if plugin_hooks::collapsible_ui::guild_bar_collapsed() || horizontal_rail().is_some() {
             0.
         } else {
-            current_density().rail_width() + Self::better_folders_width()
+            themed_rail_width() + Self::better_folders_width()
         }
     }
 
@@ -7631,7 +7756,7 @@ impl Root {
                         .w(px(row_w))
                         .pl(px(density.space_xs() + slide.offset))
                         .pr(px(if has_nameplate { 32. } else { 8. }))
-                        .rounded(px(8.))
+                        .rounded(px(theme_radii().sm_or(8.)))
                         .flex()
                         .items_center()
                         .when(dimmed, |this| {
@@ -9486,7 +9611,11 @@ impl Root {
                 div()
                     .size(px(16.))
                     .flex_none()
-                    .children(avatar.map(|image| img(image).size(px(16.)).rounded_full()))
+                    .children(avatar.map(|image| {
+                        img(image)
+                            .size(px(16.))
+                            .rounded(px(theme_radii().avatar_or(8.)))
+                    }))
             })
             .when(!poll_result, |row| {
                 row.child(
@@ -10190,6 +10319,7 @@ impl Root {
         // An animated icon plays while the pointer is over its rail item (`live_guild_icon`).
         let hover_key = format!("rail-guild:{id}");
         let live = self.live_guild_icon(guild, self.avatar_hovered(&hover_key), cx);
+        let rail_icon_radius = theme_radii().rail_icon_or(12.);
         let tile = div()
             .id(SharedString::from(format!("guild-{id}")))
             .on_hover({
@@ -10218,7 +10348,7 @@ impl Root {
                 }),
             )
             .size(px(40.))
-            .rounded(px(12.))
+            .rounded(px(rail_icon_radius))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -10240,7 +10370,7 @@ impl Root {
         let tile = self.group_stop(tile, "rail", keyboard::Nav::List, &row_key, selected, cx);
         let tile = match (live, image) {
             (Some(live), _) => tile.child(live),
-            (None, Some(image)) => tile.child(img(image).size(px(40.)).rounded(px(12.))),
+            (None, Some(image)) => tile.child(img(image).size(px(40.)).rounded(px(rail_icon_radius))),
             (None, None) => {
                 let acronym = guild.acronym();
                 // `A` of module 67811 (the guild bar's acronym tile): font size by length, `A[length - 1]`,
@@ -10294,13 +10424,17 @@ impl Root {
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_rail_scroll_spring();
         let density = self.ui_density();
-        let rail_w = density.rail_width();
+        let layout = theme_layout();
+        let rail_w = layout
+            .and_then(|l| l.shell.rail_width)
+            .unwrap_or_else(|| density.rail_width());
+        let rail_icon_radius = theme_radii().rail_icon_or(12.);
         let tool = |name: &str, size: f32| {
             div()
                 .id(SharedString::from(format!("rail-tool-{name}")))
                 .flex_none()
                 .size(px(40.))
-                .rounded(px(12.))
+                .rounded(px(rail_icon_radius))
                 .bg(color("--background-mod-subtle"))
                 // `circleIconButton_g8YUxD`: brand coloured on hover, over .15s ease-out.
                 .hover(|style| style.bg(color("--background-brand")))
@@ -10354,6 +10488,8 @@ impl Root {
                 row,
             )
         } else {
+            let pad_top = layout.and_then(|l| l.shell.rail_padding_top);
+            let pad_bottom = layout.and_then(|l| l.shell.rail_padding_bottom);
             (
                 None,
                 scroller
@@ -10361,6 +10497,8 @@ impl Root {
                     .flex_1()
                     .min_h(px(0.))
                     .w(px(rail_w))
+                    .when_some(pad_top, |this, pt| this.pt(px(pt)))
+                    .when_some(pad_bottom, |this, pb| this.pb(px(pb)))
                     .flex_col(),
             )
         };
@@ -10505,9 +10643,11 @@ impl Root {
         Density::from_pref(self.pref_index("appearance_ui_density", 1))
     }
 
-    /// `--custom-guild-list-width` (stylesheet 419070): 64 / 72 / 80.
+    /// `--custom-guild-list-width` (stylesheet 419070): 64 / 72 / 80, or the theme's override.
     pub(in crate::ui) fn rail_width(&self) -> f32 {
-        self.ui_density().rail_width()
+        theme_layout()
+            .and_then(|layout| layout.shell.rail_width)
+            .unwrap_or_else(|| self.ui_density().rail_width())
     }
 
     /// "UI Density" (`uiDensity`, the `.density-*` classes of the root): the member list is 256px wide at Compact, 264px
@@ -10906,7 +11046,7 @@ impl Root {
                 .w(px(link_w))
                 .pl(px(space_xs + slide.offset))
                 .pr(px(space_xs))
-                .rounded(px(8.))
+                .rounded(px(theme_radii().sm_or(8.)))
                 .when(two_line, |this| this.pt(px(4.)))
                 .flex()
                 .flex_col()
@@ -11268,7 +11408,7 @@ impl Root {
                     .h(px(channel_row_h - 2.))
                     .w(px(plain_link_w))
                     .pl(px(space_xs))
-                    .rounded(px(8.))
+                    .rounded(px(theme_radii().sm_or(8.)))
                     .flex()
                     .items_center()
                     .gap(px(space_xs))
@@ -11778,7 +11918,7 @@ impl Root {
                                     .min_w(px(0.))
                                     .h(px(32.))
                                     .px(px(space_xs))
-                                    .rounded(px(8.))
+                                    .rounded(px(theme_radii().sm_or(8.)))
                                     .hover(move |style| style.bg(header_hover))
                                     .cursor_pointer()
                                     .on_click(
@@ -11824,7 +11964,7 @@ impl Root {
                                     .id("guild-header-invite")
                                     .flex_none()
                                     .size(px(32.))
-                                    .rounded(px(8.))
+                                    .rounded(px(theme_radii().sm_or(8.)))
                                     // `.inviteButton_XH4OpX:hover` (fdfe0d4e5e8803).
                                     .hover(move |style| style.bg(header_hover))
                                     .cursor_pointer()
@@ -12178,7 +12318,7 @@ impl Root {
         let settings_button = div()
             .id("settings-button")
             .size(px(32.))
-            .rounded(px(8.))
+            .rounded(px(theme_radii().sm_or(8.)))
             .flex()
             .items_center()
             .justify_center()
@@ -12384,7 +12524,7 @@ impl Root {
                     .right(px(166. + extra))
                     .top(px(6.))
                     .h(px(42.))
-                    .rounded(px(4.))
+                    .rounded(px(theme_radii().xs_or(4.)))
                     .hover(move |style| style.bg(account_hover_bg))
                     .transition(
                         motion::Props::BACKGROUND,
@@ -12732,7 +12872,7 @@ impl Root {
             .bottom(px(panels_spacing + rail_inset(true)))
             // Not in the pinned client: BetterFolders' column widens it (`plugin_hooks/better_folders.rs`).
             .w(px(self.user_panel_width()))
-            .rounded(px(8.))
+            .rounded(px(theme_radii().sm_or(8.)))
             .bg(color("--background-base-low"))
             .border_1()
             .border_color(color(settings::client_theme::panels_border()))
@@ -12752,15 +12892,13 @@ impl Root {
                 } else {
                     (layout.gap, (rail_w + side_w).max(180.))
                 };
-                theme_interactions::border(panel, layout.shell)
+                panel
                     .left(px(left))
                     .bottom(px(layout.gap + rail_inset(true)))
                     .w(px(width))
                     .rounded(px(layout.radius))
-                    .border(px(layout.border_width))
-                    .when_some(layout.border_color, |panel, border| {
-                        panel.border_color(rgba(border))
-                    })
+                    .border_0()
+                    .p(px(layout.border_width))
             })
             .flex()
             .flex_col()
@@ -12773,6 +12911,9 @@ impl Root {
             .children(music_panels)
             .children(voice_panel)
             .child(row)
+            .children(theme_layout().and_then(|layout| {
+                theme_panel_border("panel-frame-account-frame", layout)
+            }))
     }
 
     /// Modules 96787 / 885902 / 278296: `• Discoverable` header indicator with rich bottom tooltip.
@@ -13872,7 +14013,7 @@ impl Root {
                     }))
                     .min_w(px(64.))
                     .h(px(self.ui_density().search_bar_height()))
-                    .rounded(px(8.))
+                    .rounded(px(theme_radii().sm_or(8.)))
                     .bg(color("--input-background-default"))
                     .border_1()
                     .border_color(color("--background-mod-subtle"))
@@ -14173,13 +14314,23 @@ impl Root {
         } else {
             None
         };
-        let mut run_font: Font = font(if style.code { MONO } else { SANS });
+        let mut run_font: Font = font(if style.code {
+            ui_code_font()
+        } else {
+            ui_font()
+        });
         run_font.features = kerning();
         run_font.fallbacks = Some(crate::intl::font_fallbacks());
         run_font.weight = match (style.bold, mention, url_hl.is_some_and(|(_, bold)| bold)) {
             (true, _, _) | (_, _, true) => FontWeight(700.),
             (false, true, false) => FontWeight(500.),
-            (false, false, false) => FontWeight(weight),
+            (false, false, false) => {
+                if (weight - 400.).abs() < f32::EPSILON {
+                    ui_font_weight().unwrap_or(FontWeight(weight))
+                } else {
+                    FontWeight(weight)
+                }
+            }
         };
         // `k` of module 605275: the unknown channel's name is set in `italics`.
         run_font.style = if style.italic || channel_pill.is_some_and(|(_, italic)| italic) {
@@ -15283,7 +15434,7 @@ impl Root {
                     .relative()
                     .h(px(30.))
                     .px(px(6.))
-                    .rounded(px(8.))
+                    .rounded(px(theme_radii().sm_or(8.)))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -16934,7 +17085,12 @@ impl Root {
                                                                     avatar.map(|image| {
                                                                         img(image)
                                                                             .size(px(size))
-                                                                            .rounded_full()
+                                                                            .rounded(px(
+                                                                                theme_radii()
+                                                                                    .avatar_or(
+                                                                                        size / 2.,
+                                                                                    ),
+                                                                            ))
                                                                             .into_any_element()
                                                                     })
                                                                 }),
@@ -17013,7 +17169,9 @@ impl Root {
                                                         avatar.map(|image| {
                                                             img(image)
                                                                 .size(px(40.))
-                                                                .rounded_full()
+                                                                .rounded(px(
+                                                                    theme_radii().avatar_or(20.),
+                                                                ))
                                                                 .into_any_element()
                                                         })
                                                     }),
@@ -17752,7 +17910,7 @@ impl Root {
             .right(px(hover_bar::PAD_RIGHT))
             .h(px(34.))
             .p(px(2.))
-            .rounded(px(8.))
+            .rounded(px(theme_radii().sm_or(8.)))
             .bg(color("--background-surface-high"))
             .when_some(
                 theme_interactions::Popup::Toolbar.surface(),
@@ -18255,7 +18413,7 @@ impl Root {
             .justify_center()
             .cursor_pointer()
             // `.emojiButton_2x8-Qn`: 8px corners, `--interactive-background-selected` on hover, `transition-duration:.2s`.
-            .rounded(px(8.))
+            .rounded(px(theme_radii().sm_or(8.)))
             .hover(|style| style.bg(color("--interactive-background-selected")))
             .rule(motion::Rule::ComposerButton)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -18292,7 +18450,7 @@ impl Root {
                 .cursor_pointer()
                 // `.button_hfM7yP:not(.noHover_hfM7yP):hover`: 8px corners, `--interactive-background-selected` and the
                 // hovered text colour over `.2s`; `.buttonWrapper_hfM7yP:hover` and `:active` the active text colour.
-                .rounded(px(8.))
+                .rounded(px(theme_radii().sm_or(8.)))
                 .text_color(color("--interactive-text-default"))
                 .hover(|style| {
                     style
@@ -18837,7 +18995,7 @@ impl Root {
                             .children(self.character_counter(cx))
                     })
                     .min_h(px(inner_height + 2.))
-                    .rounded(px(8.))
+                    .rounded(px(theme_radii().sm_or(8.)))
                     .when(settings::client_theme::active().is_none(), |composer| {
                         composer.bg(color("--chat-background-default"))
                     })
@@ -18850,19 +19008,11 @@ impl Root {
                         "--border-muted"
                     }))
                     .when_some(detached, |input, layout| {
-                        theme_interactions::border(input, layout.shell)
+                        input
                             .bg(theme_panel_fill(layout))
                             .rounded(px(layout.radius))
-                            .border(px(layout.border_width))
-                            .border_color(
-                                layout
-                                    .border_color
-                                    .map(rgba)
-                                    .unwrap_or_else(|| color("--border-subtle")),
-                            )
-                            .when(layout.shell.border_hover.is_none(), |input| {
-                                input.hover(|style| style.border_color(color("--border-hover")))
-                            })
+                            .border_0()
+                            .p(px(layout.border_width))
                     })
                     .flex()
                     .flex_col()
@@ -19043,7 +19193,10 @@ impl Root {
                                     .children(send_button),
                             )
                             .into_any_element(),
-                    });
+                    })
+                    .children(detached.and_then(|layout| {
+                        theme_panel_border("panel-frame-input-frame", layout)
+                    }));
                 plugin_hooks::dragify::attach_drop_handlers(composer_box, cx)
                     .id("panel-frame-input")
             })
@@ -21175,11 +21328,8 @@ impl Render for Root {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(
-                crate::themes::active_ui_font(theme())
-                    .or_else(plugin_hooks::font_loader::active_ui_font)
-                    .unwrap_or_else(|| SANS.to_owned()),
-            )
+            .font_family(ui_font())
+            .when_some(ui_font_weight(), |root, weight| root.font_weight(weight))
             // The locale's `--font-primary` after gg sans (`crate::intl`).
             .map(|mut root| {
                 root.text_style().font_fallbacks = Some(crate::intl::font_fallbacks());
@@ -21479,12 +21629,13 @@ impl Render for Root {
                             } else {
                                 self.user_panel_height.map_or(0., f32::from) + layout.gap
                             };
+                            let has_labels = has_theme_panel_labels();
                             let column = |id: &'static str, content: AnyElement, bottom: f32| {
                                 theme_panel(id, layout, content)
                                     .flex_none()
                                     .flex()
                                     .flex_col()
-                                    .overflow_hidden()
+                                    .when(!has_labels, |p| p.overflow_hidden())
                                     .mr(px(layout.gap))
                                     .mb(px(bottom))
                                     .into_any_element()
@@ -21494,7 +21645,7 @@ impl Render for Root {
                                     theme_panel("panel-frame-rail", layout, rail)
                                         .flex_none()
                                         .w_full()
-                                        .overflow_hidden()
+                                        .when(!has_labels, |p| p.overflow_hidden())
                                         .when(bar.bottom, |p| p.mt(px(layout.gap)))
                                         .when(!bar.bottom, |p| p.mb(px(layout.gap)))
                                         .into_any_element()
@@ -21620,7 +21771,9 @@ impl Render for Root {
                                                     .bg(color("--background-base-lower")),
                                             )
                                         })
-                                        .overflow_hidden()
+                                        .when(layout.is_none() || !has_theme_panel_labels(), |chat| {
+                                            chat.overflow_hidden()
+                                        })
                                         .child(match self.dm_call_area(window, cx) {
                                             // The header moves into the call area while a call shows (module 540462
                                             // `useExternalHeader`).
@@ -21663,6 +21816,7 @@ impl Render for Root {
                                                         // A floating-panel theme's chat is a panel.
                                                         .when_some(layout, |chat, layout| {
                                                             chat.relative()
+                                                                .group("panel-frame-messages")
                                                                 .rounded(px(layout.radius))
                                                                 .bg(theme_panel_fill(layout))
                                                         })
@@ -21745,12 +21899,18 @@ impl Render for Root {
                                                             .flex_1()
                                                             .min_w(px(0.))
                                                             .h_full()
-                                                            .child(messages.children(layout.and_then(|layout| theme_panel_border("panel-frame-messages", layout))))
+                                                            .child(
+                                                                messages.children(layout.and_then(|layout| {
+                                                                    theme_panel_border("panel-frame-messages", layout)
+                                                                })),
+                                                            )
                                                             .child(composer)
                                                     } else {
                                                         messages
                                                             .child(composer)
-                                                            .children(layout.and_then(|layout| theme_panel_border("panel-frame-messages", layout)))
+                                                            .children(layout.and_then(|layout| {
+                                                                theme_panel_border("panel-frame-messages", layout)
+                                                            }))
                                                     };
                                                     this.child(messages)
                                                 })
@@ -21812,7 +21972,7 @@ impl Render for Root {
                                                                     .flex_none()
                                                                     .flex()
                                                                     .flex_col()
-                                                                    .overflow_hidden()
+                                                                    .when(!has_theme_panel_labels(), |p| p.overflow_hidden())
                                                                     .into_any_element(),
                                                                 None => members,
                                                             })
@@ -22665,6 +22825,7 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
 
 /// The status of a 20px avatar (`svg-mask-avatar-status-round-20`): a 6px dot at (14, 14) in a 10px hole.
 fn status_dot_small(status: &str, ring: &str) -> impl IntoElement {
+    let square = theme_radii().square_status;
     let tint = match status {
         "dnd" => "--red-new-46",
         "idle" => "--yellow-new-30",
@@ -22676,7 +22837,7 @@ fn status_dot_small(status: &str, ring: &str) -> impl IntoElement {
         .left(px(12.))
         .top(px(12.))
         .size(px(10.))
-        .rounded_full()
+        .rounded(px(if square { 0. } else { 5. }))
         .bg(color(ring))
         .flex()
         .items_center()
@@ -22684,12 +22845,12 @@ fn status_dot_small(status: &str, ring: &str) -> impl IntoElement {
         .child(
             div()
                 .size(px(6.))
-                .rounded_full()
+                .rounded(px(if square { 0. } else { 3. }))
                 .bg(color(tint))
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(status == "dnd", |this| {
+                .when(status == "dnd" && !square, |this| {
                     this.child(div().w(px(4.)).h(px(1.)).rounded(px(0.5)).bg(color(ring)))
                 }),
         )
@@ -22747,23 +22908,28 @@ pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> An
 /// A status dot of `dot` px in a ring-colored hole reaching `out` px past the avatar corner; the dnd bar,
 /// offline hole and idle bite scale with the dot (masks `svg-mask-status-*`).
 fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoElement {
+    let square = theme_radii().square_status;
     let hole = dot + if dot >= 12. { 4. } else { 6. };
     div()
         .absolute()
         .right(px(-out))
         .bottom(px(-out))
         .size(px(hole))
-        .rounded_full()
+        .rounded(px(if square { 0. } else { hole / 2. }))
         .bg(color(ring))
         .flex()
         .items_center()
         .justify_center()
-        .children(settings::client_theme::token_cover(ring, hole / 2.))
+        .children(settings::client_theme::token_cover(
+            ring,
+            if square { 0. } else { hole / 2. },
+        ))
         .child(status_dot_inner(status, ring, dot))
 }
 
 /// The dot itself, `dot` px: the dnd bar, offline hole and idle bite cut in the ring colour.
 fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
+    let square = theme_radii().square_status;
     let tint = match status {
         "dnd" => "--red-new-46",
         "idle" => "--yellow-new-30",
@@ -22772,16 +22938,28 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
         "streaming" => "--platform-twitch",
         _ => "--green-new-38",
     };
+    let themed_token = match status {
+        "dnd" => "--icon-status-dnd",
+        "idle" => "--icon-status-idle",
+        "invisible" | "offline" => "--icon-status-offline",
+        "streaming" => "--streaming",
+        _ => "--icon-status-online",
+    };
+    let dot_color = if square {
+        crate::themes::color_override(themed_token, theme()).unwrap_or_else(|| color(tint))
+    } else {
+        color(tint)
+    };
     // Not in the pinned client: ColorSighted keeps the colour without the shapes cut in it (`plugin_hooks.rs`).
-    let status = if plugin_hooks::color_sighted() {
+    let status = if plugin_hooks::color_sighted() || square {
         "online"
     } else {
         status
     };
     div()
         .size(px(dot))
-        .rounded_full()
-        .bg(color(tint))
+        .rounded(px(if square { 0. } else { dot / 2. }))
+        .bg(dot_color)
         .flex()
         .items_center()
         .justify_center()

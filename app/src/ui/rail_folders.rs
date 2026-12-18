@@ -21,14 +21,18 @@ use std::sync::Arc;
 pub(super) const AVATAR: f32 = 40.;
 pub(super) const FOLDER: f32 = 48.;
 
-/// `--custom-guild-list-padding` (`var(--space-md)`): 12 / 16 / 20.
+/// `--custom-guild-list-padding` (`var(--space-md)`): 12 / 16 / 20, or derived from the theme's rail width.
 fn rail_padding() -> f32 {
-    super::current_density().rail_padding()
+    if super::theme_layout().and_then(|l| l.shell.rail_width).is_some() {
+        ((rail_width() - AVATAR) / 2.).max(0.)
+    } else {
+        super::current_density().rail_padding()
+    }
 }
 
-/// `--custom-guild-list-width` (`AVATAR + 2 * rail_padding`): 64 / 72 / 80.
+/// `--custom-guild-list-width` (`AVATAR + 2 * rail_padding`): 64 / 72 / 80, or the theme's override.
 fn rail_width() -> f32 {
-    super::current_density().rail_width()
+    super::themed_rail_width()
 }
 
 /// Keep culling, hit tests and drop targets in list order. A reversed row
@@ -247,9 +251,10 @@ struct Ghost {
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let size = if self.drag.folder { FOLDER } else { AVATAR };
+        let radius = super::theme_radii().rail_icon_or(12.);
         let tile = div()
             .size(px(size))
-            .rounded(px(12.))
+            .rounded(px(radius))
             .overflow_hidden()
             .opacity(0.7)
             .flex()
@@ -257,7 +262,7 @@ impl Render for Ghost {
             .justify_center()
             .bg(color("--background-mod-subtle"));
         match &self.drag.image {
-            Some(image) => tile.child(img(image.clone()).size(px(size)).rounded(px(12.))),
+            Some(image) => tile.child(img(image.clone()).size(px(size)).rounded(px(radius))),
             None => tile
                 .text_size(px(18.))
                 .font_weight(FontWeight(500.))

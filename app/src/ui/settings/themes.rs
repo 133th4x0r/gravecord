@@ -624,6 +624,9 @@ impl Root {
             let Some(family) = maybe_family else {
                 continue;
             };
+            if themes::has_font_faces_for(base_theme, &family) {
+                continue;
+            }
             let already_reg = UI_STATE.with(|s| s.borrow().fallback_fonts_registered.contains(&family));
             if already_reg {
                 continue;
@@ -1374,7 +1377,7 @@ impl Root {
                     " (e.g. {})",
                     diag.unsupported_samples
                         .iter()
-                        .take(3)
+                        .take(8)
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(", ")

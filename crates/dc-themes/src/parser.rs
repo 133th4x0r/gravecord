@@ -5,13 +5,18 @@
 use crate::aliases::expand_aliases;
 use crate::color::{eval_numeric, parse_color, split_top_level};
 use crate::layout::{
-    PANEL_PROPS, Panel, ThemeLayout, derive_layout, discord_length_default, expand_box_shorthand,
-    panel_of_class,
+    LABEL_PROPS, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot, PanelLabels, ThemeLayout,
+    ThemeRadii, derive_layout, derive_radii, discord_length_default, eval_length,
+    expand_box_shorthand, panel_of_class, parse_css_content, parse_font_weight,
 };
 use cssparser::{Parser, ParserInput, Token};
 use dc_tokens::Theme;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+fn default_true() -> bool {
+    true
+}
 
 /// A single parsed `@font-face` entry (e.g. from Google Fonts CSS or inline `@font-face`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +25,9 @@ pub struct FontFaceSpec {
     pub url: String,
     pub weight: u16,
     pub italic: bool,
+    /// True when no `unicode-range` is declared or when it covers Basic Latin (`U+0020..=U+007E`).
+    #[serde(default = "default_true")]
+    pub covers_basic_latin: bool,
 }
 
 /// A parsed `linear-gradient(...)` stop `(packed_0xRRGGBBAA, position_0_to_1)`.
@@ -105,6 +113,8 @@ pub struct ResolvedTheme {
     pub vars: HashMap<String, String>,
     /// Optional UI font family (`--font-primary` / `--font` / `body { font-family }`).
     pub ui_font: Option<String>,
+    /// Optional base UI font weight (`body { font-weight }`, e.g. `300`).
+    pub ui_font_weight: Option<u16>,
     /// Optional monospace font family (`--font-code` / `--code-font`).
     pub code_font: Option<String>,
     /// Parsed `@font-face` declarations discovered in the stylesheet(s).
@@ -113,6 +123,10 @@ pub struct ResolvedTheme {
     pub background: ThemeBackground,
     /// Floating-panel geometry, when the theme spaces the main window's panels apart.
     pub layout: Option<ThemeLayout>,
+    /// Overridden corner radii from `--radius-*` variables, universal `border-radius`, and avatar/rail masks.
+    pub radii: ThemeRadii,
+    /// Small border labels extracted from `::before` / `::after { content: "..." }` on known panels.
+    pub panel_labels: PanelLabels,
     /// A theme can style the direct messages tile independently of the window.
     pub home_fill: Option<HomeFill>,
     /// Diagnostic counts & warnings for the user.
@@ -126,6 +140,7 @@ enum VariableScope {
     Root,
     Body,
     App,
+    Universal,
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +153,13 @@ struct RawDecl {
     order: usize,
 }
 
+/// A `border-radius` declared under a universal selector (`*` or `*:not(...)`).
+#[derive(Clone, Debug)]
+struct UniversalRadiusDecl {
+    decl: RawDecl,
+    excludes_avatars: bool,
+}
+
 /// A box property declared on one of the main window's panels (`layout::Panel`).
 #[derive(Clone, Debug)]
 struct PanelDecl {
@@ -145,13 +167,23 @@ struct PanelDecl {
     decl: RawDecl,
 }
 
+/// A property declared on a panel's `::before` / `::after` pseudo-element.
+#[derive(Clone, Debug)]
+struct LabelDecl {
+    slot: PanelLabelSlot,
+    hover: bool,
+    decl: RawDecl,
+}
+
 #[derive(Clone, Debug)]
 struct ContainerBlock {
-    cond: ContainerCond,
+    conds: Vec<ContainerCond>,
     decls: Vec<RawDecl>,
     bg_decls: Vec<RawDecl>,
     font_decls: Vec<RawDecl>,
     panel_decls: Vec<PanelDecl>,
+    label_decls: Vec<LabelDecl>,
+    universal_radius_decls: Vec<UniversalRadiusDecl>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,11 +201,13 @@ struct CollectState {
     bg_decls: Vec<RawDecl>,
     font_decls: Vec<RawDecl>,
     panel_decls: Vec<PanelDecl>,
-    containers: Vec<ContainerBlock>,
+    label_decls: Vec<LabelDecl>,
+    universal_radius_decls: Vec<UniversalRadiusDecl>,
     total_rules: usize,
     matched_rules: usize,
     unsupported_rules: usize,
     unsupported_samples: Vec<String>,
+    containers: Vec<ContainerBlock>,
     order_seq: usize,
 }
 
@@ -201,14 +235,18 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let mut extra_bg = state.bg_decls.clone();
     let mut extra_font = state.font_decls.clone();
     let mut extra_panel = state.panel_decls.clone();
+    let mut extra_labels = state.label_decls.clone();
+    let mut extra_universal_radius = state.universal_radius_decls.clone();
     let mut activated_any = false;
     for block in &state.containers {
-        if eval_container_cond(&block.cond, &resolved_vars) {
+        if eval_container_conds(&block.conds, &resolved_vars) {
             activated_any = true;
             extra_vars.extend(block.decls.iter().cloned());
             extra_bg.extend(block.bg_decls.iter().cloned());
             extra_font.extend(block.font_decls.iter().cloned());
             extra_panel.extend(block.panel_decls.iter().cloned());
+            extra_labels.extend(block.label_decls.iter().cloned());
+            extra_universal_radius.extend(block.universal_radius_decls.iter().cloned());
         }
     }
     if activated_any {
@@ -236,30 +274,55 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     // Resolve UI & code fonts (custom vars take precedence, then `body { font-family }`).
     let font_props = apply_decl_cascade(&extra_font);
     let ui_font = extract_ui_font(&resolved_vars, &font_props);
+    let ui_font_weight = font_props.get("font-weight").and_then(|v| {
+        let expanded = expand_var_expr(
+            v,
+            &resolved_vars,
+            &mut HashMap::new(),
+            &mut HashSet::new(),
+            base_theme,
+        );
+        parse_font_weight(&expanded)
+    });
     let code_font = extract_code_font(&resolved_vars);
 
     // Resolve background image / gradient / blur / shading.
     let background = extract_background(&resolved_vars, &extra_bg);
 
+    // Deduplicate colliding non-Latin `@font-face` subsets (e.g. Google Fonts' `latin-ext`
+    // before `latin`) so DirectWrite does not pick a subset missing ASCII glyphs.
+    let font_faces = filter_font_faces(state.font_faces);
+
+    // Cascade universal `border-radius` declarations (`*` / `*:not(...)`).
+    let universal_radius = resolve_universal_radius(&extra_universal_radius, &resolved_vars, base_theme);
+    let universal_radius_important = universal_radius.and_then(|(v, imp, _)| imp.then_some(v));
+
     // Floating-panel geometry from the rules aimed at the main window's panels.
+    let resolved_panel_props = panel_props(&extra_panel, &resolved_vars, base_theme);
     let layout = derive_layout(
-        &panel_props(&extra_panel, &resolved_vars, base_theme),
+        &resolved_panel_props,
         crate::layout::ThemeShell::from_vars(&resolved_vars),
+        universal_radius_important,
     );
+    let radii = derive_radii(&resolved_vars, &resolved_panel_props, universal_radius);
+    let panel_labels = derive_panel_labels(&extra_labels, &resolved_vars, base_theme);
 
     let custom_vars_count = resolved_vars.len();
     let resolved_tokens = tokens.len();
-    let font_faces_count = state.font_faces.len();
+    let font_faces_count = font_faces.len();
 
     ResolvedTheme {
         home_fill: layout.and_then(|_| home_fill(&resolved_vars)),
         tokens,
         vars: resolved_vars,
         ui_font,
+        ui_font_weight,
         code_font,
-        font_faces: state.font_faces,
+        font_faces,
         background,
         layout,
+        radii,
+        panel_labels,
         diagnostics: ThemeDiagnostics {
             total_rules: state.total_rules,
             matched_rules: state.matched_rules,
@@ -402,6 +465,11 @@ fn parse_rule_list(
                 } else {
                     Vec::new()
                 };
+                let label_targets = if scope.is_none() && panels.is_empty() {
+                    match_panel_label_selectors(&selector, base_theme)
+                } else {
+                    Vec::new()
+                };
                 let _ = parser.parse_nested_block(|nested| {
                     if let Some(scope) = scope {
                         state.matched_rules += 1;
@@ -439,7 +507,9 @@ fn parse_rule_list(
                                 } else {
                                     state.bg_decls.push(d);
                                 }
-                            } else if scope.allow_font && name == "font-family" {
+                            } else if scope.allow_font
+                                && matches!(name.as_str(), "font-family" | "font-weight")
+                            {
                                 let d = RawDecl {
                                     scope: VariableScope::Root,
                                     name,
@@ -453,11 +523,29 @@ fn parse_rule_list(
                                 } else {
                                     state.font_decls.push(d);
                                 }
+                            } else if scope.allow_universal_radius && name == "border-radius" {
+                                let d = UniversalRadiusDecl {
+                                    decl: RawDecl {
+                                        scope: VariableScope::Universal,
+                                        name,
+                                        value,
+                                        important,
+                                        specificity: scope.specificity,
+                                        order,
+                                    },
+                                    excludes_avatars: scope.excludes_avatars,
+                                };
+                                if let Some(ref mut cb) = active_container {
+                                    cb.universal_radius_decls.push(d);
+                                } else {
+                                    state.universal_radius_decls.push(d);
+                                }
                             }
                         }
                     } else if !panels.is_empty() {
                         state.matched_rules += 1;
-                        for (name, value, important) in parse_declaration_block(nested) {
+                        let (decls, nested_rules) = parse_declaration_block_with_nested(nested);
+                        for (name, value, important) in decls {
                             if !PANEL_PROPS.contains(&name.as_str()) {
                                 continue;
                             }
@@ -503,6 +591,26 @@ fn parse_rule_list(
                                 }
                             }
                         }
+                        for (nested_sel, nested_decls) in nested_rules {
+                            if let Some(hover) = match_nested_label_pseudo(&nested_sel) {
+                                push_label_decls(
+                                    &panels
+                                        .iter()
+                                        .filter_map(|&(panel, spec)| {
+                                            PanelLabelSlot::from_panel(panel)
+                                                .map(|slot| (slot, hover, spec + if hover { 10 } else { 0 }))
+                                        })
+                                        .collect::<Vec<_>>(),
+                                    nested_decls,
+                                    state,
+                                    &mut active_container,
+                                );
+                            }
+                        }
+                    } else if !label_targets.is_empty() {
+                        state.matched_rules += 1;
+                        let decls = parse_declaration_block(nested);
+                        push_label_decls(&label_targets, decls, state, &mut active_container);
                     } else {
                         state.unsupported_rules += 1;
                         if state.unsupported_samples.len() < 12 && !selector.is_empty() {
@@ -614,13 +722,15 @@ fn parse_at_rule(
             });
         }
         "container" if has_block && !imports_only => {
-            if let Some(cond) = parse_container_style_cond(&prelude) {
+            if let Some(conds) = parse_container_style_conds(&prelude) {
                 let mut block = ContainerBlock {
-                    cond,
+                    conds,
                     decls: Vec::new(),
                     bg_decls: Vec::new(),
                     font_decls: Vec::new(),
                     panel_decls: Vec::new(),
+                    label_decls: Vec::new(),
+                    universal_radius_decls: Vec::new(),
                 };
                 let _ = parser.parse_nested_block(|nested| {
                     parse_rule_list(nested, base_theme, state, false, Some(&mut block));
@@ -666,11 +776,29 @@ fn skip_block(parser: &mut Parser<'_, '_>) {
     }
 }
 
+type ParsedDecl = (String, String, bool);
+type NestedRule = (String, Vec<ParsedDecl>);
+
+fn parse_declaration_block(parser: &mut Parser<'_, '_>) -> Vec<ParsedDecl> {
+    parse_declaration_block_inner(parser, false).0
+}
+
+fn parse_declaration_block_with_nested(
+    parser: &mut Parser<'_, '_>,
+) -> (Vec<ParsedDecl>, Vec<NestedRule>) {
+    parse_declaration_block_inner(parser, true)
+}
+
 /// Parses `prop: value [!important];` declarations inside a `{ ... }` block.
-/// Also handles nested blocks (CSS Nesting inside `:root` or `.theme-dark { ... }`) gracefully.
-fn parse_declaration_block(parser: &mut Parser<'_, '_>) -> Vec<(String, String, bool)> {
+/// When `capture_nested` is true, nested `&... { ... }` rules are also collected.
+fn parse_declaration_block_inner(
+    parser: &mut Parser<'_, '_>,
+    capture_nested: bool,
+) -> (Vec<ParsedDecl>, Vec<NestedRule>) {
     let mut out = Vec::new();
+    let mut nested_out = Vec::new();
     while !parser.is_exhausted() {
+        let start = parser.position();
         let Ok(tok) = parser.next().cloned() else {
             break;
         };
@@ -732,6 +860,36 @@ fn parse_declaration_block(parser: &mut Parser<'_, '_>) -> Vec<(String, String, 
                     out.push((norm_name, clean_val.to_owned(), important));
                 }
             }
+            Token::Delim('&') if capture_nested => {
+                let mut sel_end = parser.position();
+                let mut hit_block = false;
+                while !parser.is_exhausted() {
+                    let pos_before = parser.position();
+                    match parser.next().cloned() {
+                        Ok(Token::CurlyBracketBlock) => {
+                            sel_end = pos_before;
+                            hit_block = true;
+                            break;
+                        }
+                        Ok(Token::Semicolon) => break,
+                        Ok(other) => {
+                            skip_nested_if_needed(parser, &other);
+                            sel_end = parser.position();
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if hit_block {
+                    let sel = parser.slice(start..sel_end).trim().to_owned();
+                    let _ = parser.parse_nested_block(|nested| {
+                        let decls = parse_declaration_block(nested);
+                        if !decls.is_empty() {
+                            nested_out.push((sel, decls));
+                        }
+                        Ok::<_, cssparser::ParseError<'_, ()>>(())
+                    });
+                }
+            }
             Token::CurlyBracketBlock => {
                 let _ = parser.parse_nested_block(|nested| {
                     skip_block(nested);
@@ -744,7 +902,7 @@ fn parse_declaration_block(parser: &mut Parser<'_, '_>) -> Vec<(String, String, 
             }
         }
     }
-    out
+    (out, nested_out)
 }
 
 fn skip_until_semi_or_block(parser: &mut Parser<'_, '_>) {
@@ -779,6 +937,67 @@ struct ScopeMatch {
     specificity: u16,
     allow_bg: bool,
     allow_font: bool,
+    allow_universal_radius: bool,
+    excludes_avatars: bool,
+}
+
+fn push_label_decls(
+    targets: &[(PanelLabelSlot, bool, u16)],
+    decls: Vec<(String, String, bool)>,
+    state: &mut CollectState,
+    active_container: &mut Option<&mut ContainerBlock>,
+) {
+    for (name, value, important) in decls {
+        if !LABEL_PROPS.contains(&name.as_str()) {
+            continue;
+        }
+        for (longhand, side) in expand_box_shorthand(&name, &value) {
+            let prop_name = if longhand == "background" {
+                "background-color".to_owned()
+            } else {
+                longhand
+            };
+            for &(slot, hover, specificity) in targets {
+                state.order_seq += 1;
+                let d = LabelDecl {
+                    slot,
+                    hover,
+                    decl: RawDecl {
+                        scope: VariableScope::Root,
+                        name: prop_name.clone(),
+                        value: side.clone(),
+                        important,
+                        specificity,
+                        order: state.order_seq,
+                    },
+                };
+                if let Some(cb) = active_container.as_deref_mut() {
+                    cb.label_decls.push(d);
+                } else {
+                    state.label_decls.push(d);
+                }
+            }
+        }
+    }
+}
+
+fn match_nested_label_pseudo(selector_list: &str) -> Option<bool> {
+    let cleaned = strip_css_comments(selector_list);
+    for raw in split_top_level(&cleaned, ',') {
+        let compact: String = raw
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        match compact.as_str() {
+            "&::after" | "&:after" | "&::before" | "&:before" => return Some(false),
+            "&:hover::after" | "&:hover:after" | "&:hover::before" | "&:hover:before" => {
+                return Some(true);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn strip_css_comments(s: &str) -> String {
@@ -804,14 +1023,25 @@ fn match_selector_scope(selector_list: &str, base_theme: Theme) -> Option<ScopeM
     for raw_sel in split_top_level(&cleaned, ',') {
         if let Some(m) = match_single_selector(raw_sel.trim(), base_theme) {
             best = Some(match best {
-                Some(prev) => ScopeMatch {
-                    target: prev.target.max(m.target),
-                    specificity: (prev.target, prev.specificity)
-                        .max((m.target, m.specificity))
-                        .1,
-                    allow_bg: prev.allow_bg || m.allow_bg,
-                    allow_font: prev.allow_font || m.allow_font,
-                },
+                Some(prev) => {
+                    let excludes_avatars = match (prev.allow_universal_radius, m.allow_universal_radius) {
+                        (true, true) => prev.excludes_avatars && m.excludes_avatars,
+                        (true, false) => prev.excludes_avatars,
+                        (false, true) => m.excludes_avatars,
+                        (false, false) => false,
+                    };
+                    ScopeMatch {
+                        target: prev.target.max(m.target),
+                        specificity: (prev.target, prev.specificity)
+                            .max((m.target, m.specificity))
+                            .1,
+                        allow_bg: prev.allow_bg || m.allow_bg,
+                        allow_font: prev.allow_font || m.allow_font,
+                        allow_universal_radius: prev.allow_universal_radius
+                            || m.allow_universal_radius,
+                        excludes_avatars,
+                    }
+                }
                 None => m,
             });
         }
@@ -844,9 +1074,84 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
             ".vc-switch-slider",
             "rect[fill='white']" | "rect[fill=\"white\"]",
         ] => (Panel::PluginThumbOn, 3),
+        [.., ".svg_hqZPsU", "mask"] => (Panel::GuildIconMask, 2),
+        [.., ".wrapper_XpIUHy", "svg", "foreignObject"] => (Panel::Avatar, 3),
+        [.., ".svg_XpIUHy", "foreignObject"] => (Panel::Avatar, 2),
+        [.., ".svg_XpIUHy", "rect" | "circle" | "g"] => (Panel::AvatarStatusHide, 2),
+        [.., ".chat_z_gUBg", ".subtitleContainer_z_gUBg"] => (Panel::ChatHeader, 2),
+        [.., ".content_z_gUBg", ".membersWrap_86es0b"] => (Panel::Members, 2),
         _ => return None,
     };
     Some(hover)
+}
+
+/// Recognizes `::before` / `::after` (and `:hover::after` etc.) on known main-window panels for border labels.
+fn match_panel_label_selectors(
+    selector_list: &str,
+    base_theme: Theme,
+) -> Vec<(PanelLabelSlot, bool, u16)> {
+    let cleaned = strip_css_comments(selector_list);
+    let mut out: Vec<(PanelLabelSlot, bool, u16)> = Vec::new();
+    for raw_sel in split_top_level(&cleaned, ',') {
+        let segments: Vec<&str> = raw_sel
+            .split(|c: char| c.is_ascii_whitespace() || c == '>')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let Some((&last, rest)) = segments.split_last() else {
+            continue;
+        };
+        let lower = last.to_ascii_lowercase();
+        let (base_len, hover) = if let Some(prefix) = lower.strip_suffix(":hover::after")
+            .or_else(|| lower.strip_suffix(":hover:after"))
+            .or_else(|| lower.strip_suffix(":hover::before"))
+            .or_else(|| lower.strip_suffix(":hover:before"))
+        {
+            (prefix.len(), true)
+        } else if let Some(prefix) = lower.strip_suffix("::after")
+            .or_else(|| lower.strip_suffix(":after"))
+            .or_else(|| lower.strip_suffix("::before"))
+            .or_else(|| lower.strip_suffix(":before"))
+        {
+            (prefix.len(), false)
+        } else {
+            continue;
+        };
+        let class_token = &last[..base_len];
+        let Some(panel) = class_token.strip_prefix('.').and_then(panel_of_class) else {
+            continue;
+        };
+        let Some(slot) = PanelLabelSlot::from_panel(panel) else {
+            continue;
+        };
+        // Allow direct parent wrappers Discord puts around these panels (`.chat_z_gUBg > .subtitleContainer_z_gUBg`,
+        // `.content_z_gUBg > .membersWrap_86es0b`) plus root scopes, rejecting unrelated sub-containers (e.g. DM VC).
+        let (scopes, mut specificity) = match (panel, rest) {
+            (Panel::ChatHeader, [prefix @ .., ".chat_z_gUBg"]) => (prefix, 20u16),
+            (Panel::Members, [prefix @ .., ".content_z_gUBg"]) => (prefix, 20u16),
+            (_, prefix) => (prefix, 10u16),
+        };
+        if hover {
+            specificity = specificity.saturating_add(10);
+        }
+        let mut scoped = true;
+        for seg in scopes {
+            match match_single_selector(seg, base_theme) {
+                Some(m) => specificity = specificity.saturating_add(m.specificity),
+                None => {
+                    scoped = false;
+                    break;
+                }
+            }
+        }
+        if !scoped {
+            continue;
+        }
+        match out.iter_mut().find(|(s, h, _)| *s == slot && *h == hover) {
+            Some(entry) => entry.2 = entry.2.max(specificity),
+            None => out.push((slot, hover, specificity)),
+        }
+    }
+    out
 }
 
 /// The main-window panels a selector list styles (`layout::Panel`), each with its specificity: a selector counts when
@@ -919,6 +1224,8 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
     let mut specificity: u16 = 0;
     let mut allow_bg = false;
     let mut allow_font = false;
+    let mut allow_universal_radius = false;
+    let mut excludes_avatars = false;
     let mut saw_root_or_theme = false;
 
     for seg in segments {
@@ -928,15 +1235,26 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
         }
         // Split compound selector like `body.theme-dark:not(.custom-user-profile-theme)` into pieces
         let mut cursor = s.as_str();
+        let mut seg_has_universal = false;
+        let mut seg_is_pseudo = false;
         while !cursor.is_empty() {
             if let Some(rest) = cursor.strip_prefix(":not(") {
-                let close = rest.find(')').unwrap_or(rest.len());
+                let close = find_matching_paren(&cursor[4..])
+                    .map(|c| c - 1)
+                    .unwrap_or(rest.len());
                 let arg = rest[..close].trim();
                 if arg == ".theme-light" && is_light {
                     return None;
                 }
                 if arg == ".theme-dark" && is_dark_family {
                     return None;
+                }
+                if arg.contains(".wrapper_xpiuhy")
+                    || arg.contains(".avatar_2i8bfm")
+                    || arg.contains(".container_pfdcf-")
+                    || arg.contains(".replyavatar_2i8bfm")
+                {
+                    excludes_avatars = true;
                 }
                 // `.theme-dark:not(.custom-user-profile-theme)` matches the main app!
                 cursor = rest.get(close + 1..).unwrap_or("");
@@ -965,11 +1283,13 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
             }
             if let Some(rest) = cursor.strip_prefix('*') {
                 saw_root_or_theme = true;
+                scope = scope.max(VariableScope::Universal);
+                seg_has_universal = true;
                 cursor = rest;
                 continue;
             }
             if let Some(rest) = cursor.strip_prefix("#app-mount") {
-                scope = VariableScope::App;
+                scope = scope.max(VariableScope::App);
                 saw_root_or_theme = true;
                 allow_bg = true;
                 specificity = specificity.saturating_add(100);
@@ -1063,11 +1383,27 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
                 }
                 continue;
             }
+            if let Some(rest) = cursor
+                .strip_prefix("::before")
+                .or_else(|| cursor.strip_prefix("::after"))
+                .or_else(|| cursor.strip_prefix(":before"))
+                .or_else(|| cursor.strip_prefix(":after"))
+            {
+                if seg_has_universal {
+                    seg_is_pseudo = true;
+                    cursor = rest;
+                    continue;
+                }
+                return None;
+            }
             if cursor.starts_with(':') {
-                // Unknown pseudo-class like `:hover` or `::before` -> not a root token scope
+                // Unknown pseudo-class like `:hover` -> not a root token scope
                 return None;
             }
             return None;
+        }
+        if seg_has_universal && !seg_is_pseudo {
+            allow_universal_radius = true;
         }
     }
 
@@ -1076,6 +1412,8 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
         specificity,
         allow_bg,
         allow_font,
+        allow_universal_radius,
+        excludes_avatars,
     })
 }
 
@@ -1095,31 +1433,231 @@ fn media_matches(prelude: &str, base_theme: Theme) -> bool {
     true
 }
 
-/// Parses `@container style(--colors: on)` or `@container not style(--colors: off)`.
-fn parse_container_style_cond(prelude: &str) -> Option<ContainerCond> {
+/// Parses `@container style(--colors: on)`, `@container not style(--colors: off)`,
+/// and compound `@container body style(--a: off) and style(--b: on)`.
+fn parse_container_style_conds(prelude: &str) -> Option<Vec<ContainerCond>> {
     let trimmed = prelude.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let idx = lower.find("style(")?;
-    let negated = lower[..idx].contains("not");
-    let after = &trimmed[idx + "style(".len()..];
-    let close = after.find(')')?;
-    let inside = after[..close].trim();
-    let (var_part, val_part) = inside.split_once(':')?;
-    let var_name = var_part.trim();
-    if !var_name.starts_with("--") {
-        return None;
+    let mut conds = Vec::new();
+    let mut rest = trimmed;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(idx) = lower.find("style(") else {
+            break;
+        };
+        let prefix = lower[..idx].trim();
+        let negated = prefix
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|tok| tok == "not");
+        let after = &rest[idx + "style(".len()..];
+        let close = find_matching_paren(&rest[idx + "style".len()..])? - 1;
+        let inside = after[..close].trim();
+        let (var_part, val_part) = inside.split_once(':')?;
+        let var_name = var_part.trim();
+        if !var_name.starts_with("--") {
+            return None;
+        }
+        conds.push(ContainerCond {
+            negated,
+            var_name: var_name.to_owned(),
+            expected: val_part.trim().to_owned(),
+        });
+        rest = after.get(close + 1..).unwrap_or("");
     }
-    Some(ContainerCond {
-        negated,
-        var_name: var_name.to_owned(),
-        expected: val_part.trim().to_owned(),
+    (!conds.is_empty()).then_some(conds)
+}
+
+fn eval_container_conds(conds: &[ContainerCond], vars: &HashMap<String, String>) -> bool {
+    conds.iter().all(|cond| {
+        let actual = vars.get(&cond.var_name).map(|s| s.trim()).unwrap_or("");
+        let matched = actual.eq_ignore_ascii_case(cond.expected.trim());
+        if cond.negated { !matched } else { matched }
     })
 }
 
-fn eval_container_cond(cond: &ContainerCond, vars: &HashMap<String, String>) -> bool {
-    let actual = vars.get(&cond.var_name).map(|s| s.trim()).unwrap_or("");
-    let matched = actual.eq_ignore_ascii_case(cond.expected.trim());
-    if cond.negated { !matched } else { matched }
+fn resolve_universal_radius(
+    decls: &[UniversalRadiusDecl],
+    vars: &HashMap<String, String>,
+    base_theme: Theme,
+) -> Option<(f32, bool, bool)> {
+    let mut best: Option<&UniversalRadiusDecl> = None;
+    for item in decls {
+        let wins = best.is_none_or(|prev| {
+            (item.decl.important, item.decl.specificity, item.decl.order)
+                >= (prev.decl.important, prev.decl.specificity, prev.decl.order)
+        });
+        if wins {
+            best = Some(item);
+        }
+    }
+    let item = best?;
+    let expanded = expand_var_expr(
+        &item.decl.value,
+        vars,
+        &mut HashMap::new(),
+        &mut HashSet::new(),
+        base_theme,
+    );
+    let first = split_top_level(expanded.trim(), ' ').first().copied()?;
+    let value = eval_length(first)?;
+    Some((value.max(0.), item.decl.important, item.excludes_avatars))
+}
+
+fn derive_panel_labels(
+    decls: &[LabelDecl],
+    vars: &HashMap<String, String>,
+    base_theme: Theme,
+) -> PanelLabels {
+    if decls.is_empty() {
+        return PanelLabels::default();
+    }
+    let mut best: HashMap<(PanelLabelSlot, bool, &str), &RawDecl> = HashMap::new();
+    for item in decls {
+        let key = (item.slot, item.hover, item.decl.name.as_str());
+        let wins = best.get(&key).is_none_or(|prev| {
+            (item.decl.important, item.decl.specificity, item.decl.order)
+                >= (prev.important, prev.specificity, prev.order)
+        });
+        if wins {
+            best.insert(key, &item.decl);
+        }
+    }
+    let expanded: HashMap<(PanelLabelSlot, bool, String), String> = best
+        .into_iter()
+        .map(|((slot, hover, name), decl)| {
+            let value = expand_var_expr(
+                &decl.value,
+                vars,
+                &mut HashMap::new(),
+                &mut HashSet::new(),
+                base_theme,
+            );
+            ((slot, hover, name.to_owned()), value)
+        })
+        .collect();
+
+    let mut out = PanelLabels::default();
+    for slot in [
+        PanelLabelSlot::Guilds,
+        PanelLabelSlot::SidebarList,
+        PanelLabelSlot::Panels,
+        PanelLabelSlot::ChatHeader,
+        PanelLabelSlot::Messages,
+        PanelLabelSlot::Composer,
+        PanelLabelSlot::Members,
+    ] {
+        let get = |hover: bool, prop: &str| {
+            expanded
+                .get(&(slot, hover, prop.to_owned()))
+                .map(String::as_str)
+        };
+        if get(false, "display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none")) {
+            continue;
+        }
+        let Some(text) = get(false, "content").and_then(parse_css_content) else {
+            continue;
+        };
+        let color = get(false, "color").and_then(parse_color);
+        let hover_color = get(true, "color").and_then(parse_color);
+        let background = get(false, "background-color").and_then(parse_color);
+        let font_size = get(false, "font-size")
+            .and_then(eval_length)
+            .unwrap_or(14.)
+            .clamp(9., 24.);
+        let font_weight = get(false, "font-weight").and_then(parse_font_weight);
+        let top = get(false, "top")
+            .and_then(eval_length)
+            .unwrap_or(-10.)
+            .clamp(-24., 24.);
+        let left = get(false, "left")
+            .and_then(eval_length)
+            .map(|n| n.clamp(-24., 200.));
+        let right = get(false, "right")
+            .and_then(eval_length)
+            .map(|n| n.clamp(-24., 200.));
+        let padding_x = get(false, "padding-left")
+            .or_else(|| get(false, "padding-right"))
+            .and_then(eval_length)
+            .unwrap_or(4.)
+            .clamp(0., 16.);
+        out.set(
+            slot,
+            PanelLabel {
+                text,
+                color,
+                hover_color,
+                background,
+                font_size,
+                font_weight,
+                top,
+                left: if left.is_none() && right.is_none() {
+                    Some(8.)
+                } else {
+                    left
+                },
+                right,
+                padding_x,
+            },
+        );
+    }
+    out
+}
+
+/// Drops non-Latin `@font-face` subsets when a Basic-Latin-covering face exists for the same
+/// `(family, weight, italic)` so DirectWrite does not shadow ASCII glyphs with `latin-ext`.
+fn filter_font_faces(faces: Vec<FontFaceSpec>) -> Vec<FontFaceSpec> {
+    let has_latin: HashSet<(String, u16, bool)> = faces
+        .iter()
+        .filter(|f| f.covers_basic_latin)
+        .map(|f| (f.family.to_ascii_lowercase(), f.weight, f.italic))
+        .collect();
+    faces
+        .into_iter()
+        .filter(|f| {
+            f.covers_basic_latin
+                || !has_latin.contains(&(f.family.to_ascii_lowercase(), f.weight, f.italic))
+        })
+        .collect()
+}
+
+/// Returns true if a CSS `unicode-range` value intersects Basic Latin printable ASCII (`U+0020..=U+007E`).
+pub(crate) fn unicode_range_covers_basic_latin(value: &str) -> bool {
+    for part in value.split(',') {
+        let token = part.trim();
+        let Some(rest) = token
+            .strip_prefix("U+")
+            .or_else(|| token.strip_prefix("u+"))
+        else {
+            continue;
+        };
+        let (start, end) = if let Some((a, b)) = rest.split_once('-') {
+            let Ok(lo) = u32::from_str_radix(a.trim(), 16) else {
+                continue;
+            };
+            let Ok(hi) = u32::from_str_radix(b.trim(), 16) else {
+                continue;
+            };
+            (lo, hi)
+        } else if rest.contains('?') {
+            let lo_str: String = rest.chars().map(|c| if c == '?' { '0' } else { c }).collect();
+            let hi_str: String = rest.chars().map(|c| if c == '?' { 'F' } else { c }).collect();
+            let (Ok(lo), Ok(hi)) = (
+                u32::from_str_radix(&lo_str, 16),
+                u32::from_str_radix(&hi_str, 16),
+            ) else {
+                continue;
+            };
+            (lo, hi)
+        } else {
+            let Ok(cp) = u32::from_str_radix(rest.trim(), 16) else {
+                continue;
+            };
+            (cp, cp)
+        };
+        if start <= 0x007E && end >= 0x0020 {
+            return true;
+        }
+    }
+    false
 }
 
 fn apply_decl_cascade(decls: &[RawDecl]) -> HashMap<String, String> {
@@ -1349,6 +1887,7 @@ fn build_font_face(decls: &[(String, String, bool)]) -> Option<FontFaceSpec> {
     let mut url = None;
     let mut weight = 400u16;
     let mut italic = false;
+    let mut covers_basic_latin = true;
 
     for (name, val, _) in decls {
         match name.as_str() {
@@ -1376,15 +1915,15 @@ fn build_font_face(decls: &[(String, String, bool)]) -> Option<FontFaceSpec> {
                 url = chosen;
             }
             "font-weight" => {
-                let first = val.split_whitespace().next().unwrap_or("");
-                if first.eq_ignore_ascii_case("bold") {
-                    weight = 700;
-                } else if let Ok(w) = first.parse::<u16>() {
+                if let Some(w) = parse_font_weight(val) {
                     weight = w;
                 }
             }
             "font-style" => {
                 italic = val.to_ascii_lowercase().contains("italic");
+            }
+            "unicode-range" => {
+                covers_basic_latin = unicode_range_covers_basic_latin(val);
             }
             _ => {}
         }
@@ -1395,6 +1934,7 @@ fn build_font_face(decls: &[(String, String, bool)]) -> Option<FontFaceSpec> {
         url: url?,
         weight,
         italic,
+        covers_basic_latin,
     })
 }
 
@@ -2395,6 +2935,190 @@ body { --background-image: on; --background-image-url: url('https://example.com/
             !compile_stylesheets(&[&off], Theme::Darker)
                 .background
                 .is_active()
+        );
+    }
+
+    #[test]
+    fn universal_selectors_set_window_vars_with_css_precedence() {
+        let css = r#"
+:root { --radius-lg: 16px; --radius-sm: 8px; --radius-xs: 4px; }
+html { --radius-xs: 2px !important; }
+body { --radius-sm: 10px; }
+*::before, *::after { --custom-pseudo: 7px; }
+*:not(.wrapper_XpIUHy) {
+    --radius-lg: 0px !important;
+    --radius-sm: 0px;
+}
+* { --radius-lg: 12px; }
+"#;
+        let res = compile_stylesheets(&[css], Theme::Darker);
+        // `!important` on `*:not(...)` beats later non-important `*`.
+        assert_eq!(res.vars.get("--radius-lg").map(String::as_str), Some("0px"));
+        // Universal selector beats `body` and `:root`.
+        assert_eq!(res.vars.get("--radius-sm").map(String::as_str), Some("0px"));
+        // `html` `!important` beats `:root` non-important on root scope.
+        assert_eq!(res.vars.get("--radius-xs").map(String::as_str), Some("2px"));
+        // `*::before, *::after` custom properties are preserved.
+        assert_eq!(res.vars.get("--custom-pseudo").map(String::as_str), Some("7px"));
+    }
+
+    #[test]
+    fn compound_container_style_and_unrounding_respects_round_pfp_toggle() {
+        let base = r#"
+body {
+    --gap: 12px;
+    --unrounding: on;
+    --round-pfp: off;
+}
+.guilds_pog62O { margin-right: var(--gap); border-radius: var(--radius-lg); }
+@container body style(--unrounding: on) {
+    *::before, *::after, *:not(.wrapper_XpIUHy):not(.avatar_2i8Bfm) {
+        border-radius: 0 !important;
+        --radius-xs: 0px !important;
+        --radius-sm: 0px !important;
+        --radius-md: 0px !important;
+        --radius-lg: 0px !important;
+        --radius-round: 0px !important;
+    }
+    .svg_hqZPsU > mask { display: none; }
+}
+@container body style(--round-pfp: off) and style(--unrounding: on) {
+    .wrapper_XpIUHy > svg > foreignObject { mask: none !important; }
+    .avatar_2i8Bfm { border-radius: 0 !important; }
+    .svg_XpIUHy > rect { display: none; }
+}
+"#;
+        let square = compile_stylesheets(&[base], Theme::Darker);
+        assert_eq!(square.layout.unwrap().radius, 0.);
+        assert_eq!(square.radii.xs, Some(0.));
+        assert_eq!(square.radii.sm, Some(0.));
+        assert_eq!(square.radii.md, Some(0.));
+        assert_eq!(square.radii.lg, Some(0.));
+        assert_eq!(square.radii.avatar, Some(0.));
+        assert_eq!(square.radii.rail_icon, Some(0.));
+        assert!(square.radii.square_status);
+
+        // Switching `--round-pfp: on` keeps panels/rail square but leaves avatars & status round.
+        let round_pfp = compile_stylesheets(&[base, "body { --round-pfp: on; }"], Theme::Darker);
+        assert_eq!(round_pfp.layout.unwrap().radius, 0.);
+        assert_eq!(round_pfp.radii.rail_icon, Some(0.));
+        assert_eq!(round_pfp.radii.avatar, None);
+        assert!(!round_pfp.radii.square_status);
+    }
+
+    #[test]
+    fn font_face_drops_colliding_non_latin_subsets_and_reads_body_weight() {
+        let css = r#"
+@font-face {
+    font-family: 'Test Mono';
+    font-style: normal;
+    font-weight: 400;
+    src: url('https://example.com/latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+20AC;
+}
+@font-face {
+    font-family: 'Test Mono';
+    font-style: normal;
+    font-weight: 400;
+    src: url('https://example.com/latin.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131;
+}
+body {
+    --font: 'Test Mono';
+    font-weight: 300;
+}
+"#;
+        let res = compile_stylesheets(&[css], Theme::Darker);
+        assert_eq!(res.ui_font.as_deref(), Some("Test Mono"));
+        assert_eq!(res.ui_font_weight, Some(300));
+        assert_eq!(res.font_faces.len(), 1);
+        assert_eq!(res.font_faces[0].url, "https://example.com/latin.woff2");
+        assert!(res.font_faces[0].covers_basic_latin);
+    }
+
+    #[test]
+    fn rail_width_scroller_padding_and_panel_labels_are_extracted() {
+        let css = r#"
+:root { --custom-guild-list-padding: 12px; }
+body {
+    --gap: 12px;
+    --border-thickness: 2px;
+    --custom-guild-list-width: calc(var(--guildbar-avatar-size) + var(--custom-guild-list-padding) * 2 + var(--border-thickness) * 2);
+    --panel-labels: on;
+    --label-color: #999999;
+    --label-hover-color: #cc88ff;
+    --label-font-weight: 500;
+    --background-base-low: #141414;
+}
+.guilds_pog62O { margin-right: var(--gap); }
+.scroller_5dqHTG {
+    padding-top: var(--custom-guild-list-padding) !important;
+    padding-bottom: var(--custom-guild-list-padding);
+}
+@container body style(--panel-labels: on) {
+    .guilds_pog62O,
+    .sidebarList_pog62O,
+    .subtitleContainer_z_gUBg,
+    .messagesWrapper_8AE1Qq,
+    .channelTextArea_z_gUBg,
+    .container_86es0b,
+    .panels_pog62O {
+        &::after {
+            display: block;
+            color: var(--label-color);
+            font-weight: var(--label-font-weight);
+            top: -10px;
+            left: 8px;
+            background-color: var(--background-base-low);
+            padding: 0 4px;
+            font-size: 16px;
+        }
+        &:hover::after {
+            color: var(--label-hover-color);
+        }
+    }
+    .guilds_pog62O::after { content: 'nav'; }
+    .sidebarList_pog62O::after { content: 'channels'; }
+    .subtitleContainer_z_gUBg::after { content: 'channel'; }
+    .messagesWrapper_8AE1Qq::after { content: 'chat'; }
+    .channelTextArea_z_gUBg::after { content: 'input'; }
+    .container_86es0b::after { content: 'members'; }
+    .panels_pog62O::after { content: 'user'; }
+    .topControls_rTsZa_ .subtitleContainer_z_gUBg::after { display: none; }
+}
+"#;
+        let res = compile_stylesheets(&[css], Theme::Darker);
+        let shell = res.layout.expect("layout").shell;
+        assert_eq!(shell.rail_width, Some(68.));
+        assert_eq!(shell.rail_padding_top, Some(12.));
+        assert_eq!(shell.rail_padding_bottom, Some(12.));
+
+        let nav = res.panel_labels.guilds.as_ref().expect("nav label");
+        assert_eq!(nav.text, "nav");
+        assert_eq!(nav.color, Some(0x9999_99ff));
+        assert_eq!(nav.hover_color, Some(0xcc88_ffff));
+        assert_eq!(nav.background, Some(0x1414_14ff));
+        assert_eq!(nav.font_size, 16.);
+        assert_eq!(nav.font_weight, Some(500));
+        assert_eq!(nav.top, -10.);
+        assert_eq!(nav.left, Some(8.));
+        assert_eq!(nav.padding_x, 4.);
+
+        assert_eq!(
+            res.panel_labels.chat_header.as_ref().map(|l| l.text.as_str()),
+            Some("channel")
+        );
+        assert_eq!(
+            res.panel_labels.composer.as_ref().map(|l| l.text.as_str()),
+            Some("input")
+        );
+        assert_eq!(
+            res.panel_labels.members.as_ref().map(|l| l.text.as_str()),
+            Some("members")
+        );
+        assert_eq!(
+            res.panel_labels.panels.as_ref().map(|l| l.text.as_str()),
+            Some("user")
         );
     }
 }

@@ -359,6 +359,7 @@ impl Root {
                     None,
                 ),
             };
+        let rail_icon_radius = super::theme_radii().rail_icon_or(12.);
         let glyph: AnyElement = match self.rail_app_icon() {
             Some(picture) => {
                 let source = RailIconSource(picture);
@@ -366,7 +367,7 @@ impl Root {
                     window.use_asset::<RailIcon>(&source, cx).flatten().map(Ok)
                 })
                 .size(px(40.))
-                .rounded(px(12.))
+                .rounded(px(rail_icon_radius))
                 .flex_none()
                 .into_any_element()
             }
@@ -417,7 +418,7 @@ impl Root {
                         cx,
                     )
                     .size(px(40.))
-                    .rounded(px(12.))
+                    .rounded(px(rail_icon_radius))
                     .relative()
                     .bg(background)
                     .children(tile_image.map(|image| {
