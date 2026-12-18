@@ -595,10 +595,16 @@ impl Root {
                 self.unsupported()
             }
             Component::CheckpointCard { data, .. } => {
-                if self.checkpoint_cards_enabled() || data["version"].as_u64() == Some(1) {
-                    self.render_checkpoint_card_component(data, cx)
-                } else {
+                // Module 713235 (`tm`): V2025 (`version == 0`) always renders; V2026 (`version == 1`) is strictly
+                // gated by `2026-09-build-a-bear-cards` (`142617.Hd`); any other version falls back to unsupported.
+                let version = data["version"].as_u64();
+                if !super::checkpoint::card_version_allowed(version, self.checkpoint_cards_enabled())
+                {
                     self.unsupported()
+                } else if version == Some(0) {
+                    self.render_checkpoint_card_v2025(data, cx)
+                } else {
+                    self.render_checkpoint_card_component(data, cx)
                 }
             }
             Component::Section {

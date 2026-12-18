@@ -2031,8 +2031,14 @@ pub struct Root {
     conjure_workspace: Option<conjure_workspace::ConjureWorkspaceState>,
     /// Server-driven Nitro Announcement Modal Variant 1 (module 962263).
     premium_announcement_modal: Option<premium_announcement_modal::PremiumAnnouncementModalState>,
-    /// Checkpoint 2026 full-screen interactive overlay (module 925433 / 103254).
+    /// Checkpoint 2026 full-screen interactive overlay (module 925433 / 323692).
     checkpoint_2026: Option<checkpoint::CheckpointState>,
+    /// True while `GET /checkpoint` is in flight before opening Checkpoint 2026 (`323692.n2`).
+    checkpoint_fetching: bool,
+    /// Pending entrypoint awaiting `GET /checkpoint` before opening the overlay.
+    checkpoint_pending_open: Option<checkpoint::PendingOpen>,
+    /// Decoded Checkpoint 2026 APNG loops keyed by `checkpoint::APNG_PREFIX`.
+    checkpoint_apng: std::collections::HashMap<String, checkpoint::ApngAnim>,
     /// Avatar relaunch coachmark (`BUILD_A_BEAR_RELAUNCH_COACHMARK = 913`) shown after closing Checkpoint.
     checkpoint_relaunch_coachmark: bool,
     /// Game Server Created / Updated celebratory success modal (module 978084).
@@ -2931,6 +2937,9 @@ impl Root {
             conjure_workspace: None,
             premium_announcement_modal: None,
             checkpoint_2026: None,
+            checkpoint_fetching: false,
+            checkpoint_pending_open: None,
+            checkpoint_apng: std::collections::HashMap::new(),
             checkpoint_relaunch_coachmark: false,
             game_server_success_modal: None,
             stream_privacy_code_modal: None,
@@ -5853,6 +5862,8 @@ impl Root {
                     self.sticker_art_failed(&key);
                 } else if key.starts_with(gift_box_player::PREFIX) {
                     self.gift_box_art_failed(&key, cx);
+                } else if key.starts_with(checkpoint::APNG_PREFIX) {
+                    self.checkpoint_apng_failed(&key, cx);
                 } else if key.starts_with(inline_video::PREFIX) {
                     self.inline_video_failed(&key);
                     cx.notify();
@@ -5878,6 +5889,9 @@ impl Root {
             }
             Update::Image { key, bytes } if key.starts_with(gift_box_player::PREFIX) => {
                 self.gift_box_art_fetched(&key, bytes, cx);
+            }
+            Update::Image { key, bytes } if key.starts_with(checkpoint::APNG_PREFIX) => {
+                self.checkpoint_apng_fetched(&key, bytes, cx);
             }
             Update::Image { key, bytes } if key.starts_with(inline_video::PREFIX) => {
                 self.inline_video_fetched(&key, bytes);
@@ -21647,6 +21661,10 @@ impl Render for Root {
                         cx.stop_propagation();
                         return;
                     }
+                }
+                if this.checkpoint_key_down(event, cx) {
+                    cx.stop_propagation();
+                    return;
                 }
                 // `NAVIGATE_BACK`/`NAVIGATE_FORWARD`: global combos, so they work from the composer too.
                 let alt_only = keys.modifiers.alt

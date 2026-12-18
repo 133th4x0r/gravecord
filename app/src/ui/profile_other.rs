@@ -781,6 +781,14 @@ impl Root {
                 cx,
             ))
             .children(self.profile_voice_card(id, &palette, false, cx))
+            // Module 395377 (`ex` CheckpointUserProfilePopoutCard): own profile popout entry when `2026-09-build-a-bear` is active.
+            .when(
+                self.stores
+                    .current_user
+                    .as_ref()
+                    .is_some_and(|me| me.id == id),
+                |this| this.children(self.checkpoint_user_profile_popout_card(&palette, cx)),
+            )
             .when(bot, |this| {
                 this.children(self.profile_commands_section(id, &palette, cx))
                     .children(self.bot_roles_section(id, &palette, cx))

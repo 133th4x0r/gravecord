@@ -56,6 +56,12 @@ impl Root {
         {
             handle.stop();
         }
+        self.checkpoint_2026 = None;
+        self.checkpoint_fetching = false;
+        self.checkpoint_pending_open = None;
+        self.checkpoint_relaunch_coachmark = false;
+        self.checkpoint_apng.clear();
+        crate::storage::remove(super::checkpoint::STORE_KEY);
         super::soundmoji::stop_playing();
         crate::sounds::stop_preview();
         cx.notify();
