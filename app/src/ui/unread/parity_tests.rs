@@ -128,6 +128,19 @@ fn scroll_up(root: &Entity<Root>, cx: &mut VisualTestContext, row: usize) {
     run_frames(cx);
 }
 
+/// Scrolls the chat up so the row of the open channel's message `id` starts the view: the leading skeleton rows
+/// vary in number, so a row index alone may land among them.
+fn scroll_up_to_message(root: &Entity<Root>, cx: &mut VisualTestContext, id: Id) {
+    let row = root.update(cx, |root, _| {
+        let messages = &root.stores.messages[&root.channel.unwrap()];
+        root.rows
+            .iter()
+            .position(|row| matches!(row, Row::Message { index, .. } if messages[*index].id == id))
+            .unwrap()
+    });
+    scroll_up(root, cx, row);
+}
+
 /// Runs rendered frames and any `request_animation_frame` callbacks they schedule (bounded so unrelated
 /// animations cannot spin).
 fn run_frames(cx: &mut VisualTestContext) {
@@ -779,10 +792,10 @@ fn a_reconnect_reload_keeps_a_scrolled_up_view_where_it_is_and_unread() {
     with_window(|cx| {
         let (root, mut queue, cx) = root(cx);
         read_dm(&root, cx);
-        scroll_up(&root, cx, 30);
+        scroll_up_to_message(&root, cx, LAST - 45);
         root.update(cx, |root, cx| {
             let place = root.scroll_anchor().map(|(message, _)| message);
-            assert!(place.is_some());
+            assert_eq!(place, Some(LAST - 45));
             crate::ui::last_channel::start_recording();
             dispatch(root, "READY", ready(), cx);
             assert_eq!(root.scroll_anchor().map(|(message, _)| message), place);
