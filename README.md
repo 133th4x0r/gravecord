@@ -24,3 +24,11 @@ git -C vendor/zed apply ../../patches/gpui.patch
 
 Debug build: `cargo build -p gravecord`  
 Release build: `cargo build --release -p gravecord`
+
+`patches/gpui.patch` changes when you merge from upstream. After a merge, reset `vendor/zed` to the pinned commit and re-apply the patch:
+```
+git -C vendor/zed reset --hard b5cd310b3b54dfc659fcc06453e6358843dfe216
+git -C vendor/zed clean -fd
+git -C vendor/zed apply ../../patches/gpui.patch
+```
+The `reset --hard` and `clean -fd` delete all local changes in `vendor/zed`, so `vendor/zed` should not hold your own edits.
