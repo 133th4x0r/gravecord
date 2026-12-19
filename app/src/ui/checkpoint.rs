@@ -10775,6 +10775,7 @@ mod tests {
         assert!(missing.is_empty(), "no text for {missing:?}");
     }
 
+    #[cfg(feature = "capture")]
     #[test]
     fn wordmark_fetch_attempts_at_most_once_after_failure() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10859,7 +10860,7 @@ mod tests {
         let (ox, oy) = ((fw * k - viewport.0) / 2.0, (fh * k - viewport.1) / 2.0);
         let step = bg_gradient_position(k, 0.0, viewport.0, viewport.1)
             - bg_gradient_position(0.0, 0.0, viewport.0, viewport.1);
-        for (row, line) in reference.as_mut().chunks_exact_mut(128 * 4).enumerate() {
+        for (row, line) in reference.as_mut().as_chunks_mut::<{ 128 * 4 }>().0.iter_mut().enumerate() {
             let vy = (row as f32 + 0.5) * k - oy;
             let mut pos = bg_gradient_position(0.5 * k - ox, vy, viewport.0, viewport.1);
             for px in line.as_chunks_mut::<4>().0 {
@@ -10903,12 +10904,14 @@ mod tests {
     }
 
     /// The backdrop key the open Checkpoint draws now.
+    #[cfg(feature = "capture")]
     fn current_backdrop_key(root: &Root) -> String {
         let cp = root.checkpoint_2026.as_ref().expect("Checkpoint is open");
         bg_video_key(bg_video_gradient_start(cp), cp.bg_video_viewport)
     }
 
     /// Whether `key` waits for the next frame's request or was already requested by a draw.
+    #[cfg(feature = "capture")]
     fn asked_for(root: &Root, key: &String) -> bool {
         root.avatar_wants.borrow().iter().any(|(k, _)| k == key) || root.requested.contains(key)
     }
