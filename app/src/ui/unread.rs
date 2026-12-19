@@ -133,12 +133,14 @@ impl Root {
             self.hold_unread_until_bottom(channel);
             return;
         }
-        if self
-            .keys
-            .pending_live_read
-            .is_some_and(|(_, open)| open == channel)
-            && !self.is_at_bottom()
+        if self.jump_pending_for(channel)
+            || (self
+                .keys
+                .pending_live_read
+                .is_some_and(|(_, open)| open == channel)
+                && !self.is_at_bottom())
         {
+            self.hold_unread_until_bottom(channel);
             return;
         }
         self.keys.pending_live_read = None;

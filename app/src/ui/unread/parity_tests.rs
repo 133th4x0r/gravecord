@@ -82,6 +82,19 @@ fn drain(queue: &mut RequestQueue) -> Vec<Request> {
     std::iter::from_fn(|| queue.try_recv()).collect()
 }
 
+/// Runs rendered frames and any `request_animation_frame` callbacks they schedule (bounded so unrelated
+/// animations cannot spin).
+fn run_frames(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    for _ in 0..8 {
+        let ran = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        if ran == 0 {
+            break;
+        }
+    }
+}
+
 /// The open DM with a page loaded and the view at its bottom.
 fn open_dm(root: &Entity<Root>, cx: &mut VisualTestContext) {
     cx.update(|window, _| window.activate_window());
@@ -301,14 +314,45 @@ fn an_own_message_takes_the_new_line_away() {
 #[test]
 fn a_jump_inside_the_newest_page_keeps_the_channel_unread_until_the_bottom() {
     with_window(|cx| {
-        let (root, _queue, cx) = root(cx);
+        let (root, mut queue, cx) = root(cx);
         read_dm(&root, cx);
-        root.update(cx, |root, _| {
+        drain(&mut queue);
+        root.update(cx, |root, cx| {
             root.stores.read_states.ack_local(DM, LAST - 40, false);
-            root.jump_to_message_id(DM, LAST - 30, true, None);
+            root.jump_to_message_id(DM, LAST - 35, true, None);
             assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 40);
             assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
             assert_eq!(root.divider_after(), Some(LAST - 40));
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            assert!(!root.jump_pending());
+            assert!(!root.is_at_bottom());
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 40);
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert_eq!(root.divider_after(), Some(LAST - 40));
+            assert_eq!(
+                drain(&mut queue)
+                    .into_iter()
+                    .filter(|r| matches!(r, Request::Ack { channel: DM, .. }))
+                    .count(),
+                0
+            );
+            root.list.scroll_to_end();
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(root.is_at_bottom());
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(
+                drain(&mut queue)
+                    .into_iter()
+                    .filter(|r| matches!(r, Request::Ack { channel: DM, message: LAST, .. }))
+                    .count(),
+                1
+            );
         });
     });
 }
@@ -569,34 +613,74 @@ fn mark_as_read_from_the_channel_menu_keeps_the_line() {
 #[test]
 fn opening_an_unread_channel_lands_on_the_line_and_stays_unread() {
     with_window(|cx| {
-        let (root, _queue, cx) = root(cx);
+        let (root, mut queue, cx) = root(cx);
         read_dm(&root, cx);
-        root.update(cx, |root, _| {
+        root.update(cx, |root, cx| {
             root.select(GUILD, Some(CHAT));
-            root.stores.read_states.ack_local(DM, LAST - 10, false);
+            root.stores.read_states.ack_local(DM, LAST - 40, false);
+            drain(&mut queue);
             root.select_home(Some(DM));
-            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 10);
-            assert_eq!(root.divider_after(), Some(LAST - 10));
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 40);
+            assert_eq!(root.divider_after(), Some(LAST - 40));
             assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
             assert!(root.jump_pending());
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            assert!(!root.jump_pending());
+            assert!(!root.is_at_bottom());
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 40);
+            assert_eq!(root.divider_after(), Some(LAST - 40));
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert_eq!(
+                drain(&mut queue)
+                    .into_iter()
+                    .filter(|r| matches!(r, Request::Ack { channel: DM, .. }))
+                    .count(),
+                0
+            );
+            root.list.scroll_to_end();
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(root.is_at_bottom());
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(
+                drain(&mut queue)
+                    .into_iter()
+                    .filter(|r| matches!(r, Request::Ack { channel: DM, message: LAST, .. }))
+                    .count(),
+                1
+            );
         });
     });
     // Messages that all fit the view leave it at its bottom: the channel is read once it has landed.
     with_window(|cx| {
-        let (root, _queue, cx) = root(cx);
+        let (root, mut queue, cx) = root(cx);
         cx.update(|window, _| window.activate_window());
         root.update(cx, |root, cx| {
             root.stores.load_messages(DM, &page(DM, 3));
             root.stores.read_states.ack_local(DM, LAST - 2, false);
             root.notification_focused = true;
+            drain(&mut queue);
             root.select_home(Some(DM));
             assert!(root.jump_pending());
             cx.notify();
         });
-        cx.run_until_parked();
+        run_frames(cx);
         root.update(cx, |root, _| {
+            assert!(!root.jump_pending());
             assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
             assert_eq!(root.divider_after(), Some(LAST - 2));
+            assert_eq!(
+                drain(&mut queue)
+                    .into_iter()
+                    .filter(|r| matches!(r, Request::Ack { channel: DM, message: LAST, .. }))
+                    .count(),
+                1
+            );
         });
     });
 }

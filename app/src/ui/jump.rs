@@ -766,8 +766,13 @@ impl Root {
     }
 
     /// Whether the open channel list is following the bottom rather than detached or scrolled up.
+    /// A pending jump or unread landing is never at the bottom (official module 730276 publishes no
+    /// dimensions while jumping).
     pub(super) fn is_at_bottom(&self) -> bool {
         !self.window_detached()
+            && !self
+                .channel
+                .is_some_and(|channel| self.jump_pending_for(channel))
             && (self.list.logical_scroll_top().item_ix >= self.list.item_count()
                 || self.list.is_scrolled_to_end() == Some(true))
     }
@@ -868,7 +873,7 @@ impl Root {
                     item_ix: row,
                     offset_in_item: px(saved_offset),
                 });
-                self.finish_jump(&pending);
+                self.finish_jump(&pending, window);
                 return;
             }
             self.list.scroll_to(ListOffset {
@@ -914,17 +919,17 @@ impl Root {
                     window.request_animation_frame();
                     return;
                 }
-                self.finish_jump(&pending);
+                self.finish_jump(&pending, window);
             }
             None if pending.frames < MAX_FRAMES => {
                 self.jump.pending = Some(pending);
                 window.request_animation_frame();
             }
-            None => self.finish_jump(&pending),
+            None => self.finish_jump(&pending, window),
         }
     }
 
-    fn finish_jump(&mut self, pending: &Pending) {
+    fn finish_jump(&mut self, pending: &Pending, window: &mut Window) {
         if let Some(w) = self.stores.windows.get_mut(&pending.channel) {
             w.clear_jump();
         }
@@ -932,6 +937,16 @@ impl Root {
         // (`finish_pending_live_read`).
         if pending.land_unread && self.list.is_scrolled_to_end().is_none() {
             self.list.scroll_to_end();
+        }
+        // `sync_focus` ran before `pump_window` on this frame while the jump was still pending; schedule one
+        // follow-up frame when the landed view is already at its bottom so `finish_pending_live_read` can run.
+        if self
+            .keys
+            .pending_live_read
+            .is_some_and(|(_, open)| open == pending.channel)
+            && self.is_at_bottom()
+        {
+            window.request_animation_frame();
         }
         if pending.flash {
             self.jump.flash = Some(Flash {
