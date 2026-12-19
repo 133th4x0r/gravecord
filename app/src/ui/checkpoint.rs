@@ -2035,6 +2035,47 @@ fn squad_transition_ms(prev: CheckpointSlide, next: CheckpointSlide, reduced: bo
     }
 }
 
+/// `1437.js` `VI`: the replaced layer fades out over 125 ms.
+const SQUAD_LAYER_LEAVE_MS: f64 = 125.;
+
+/// `1437.js` enter timing as (delay, duration) ms: `Mj` for the sidekick details, `aw` for the squad layers.
+fn squad_layer_enter(layer: SquadLayer) -> (f64, f64) {
+    if layer == SquadLayer::Sidekick {
+        (700., 175.)
+    } else {
+        (175., 175.)
+    }
+}
+
+/// When the squad screens next change after a route change at `enter_ms`: 60 Hz while a layer fades, one wake-up at
+/// the end of a wait (the transition hold, when the avatars switch, and the enter delay), `None` once settled.
+fn squad_next_frame_ms(
+    prev: CheckpointSlide,
+    slide: CheckpointSlide,
+    enter_ms: f64,
+    now_ms: f64,
+    reduced: bool,
+) -> Option<f64> {
+    let (Some(layer), Some(before)) = (squad_layer(slide), squad_layer(prev)) else {
+        return None;
+    };
+    if layer == before || reduced {
+        return None;
+    }
+    let elapsed = now_ms - enter_ms;
+    let hold = squad_transition_ms(prev, slide, reduced);
+    let (delay, duration) = squad_layer_enter(layer);
+    if elapsed < SQUAD_LAYER_LEAVE_MS || (hold + delay..hold + delay + duration).contains(&elapsed) {
+        Some(now_ms + 16.)
+    } else if elapsed < hold {
+        Some(enter_ms + hold)
+    } else if elapsed < hold + delay {
+        Some(enter_ms + hold + delay)
+    } else {
+        None
+    }
+}
+
 /// `ed` opacities `elapsed_ms` after a route change, as (the current layer, the layer it replaced), with the
 /// `1437.js` timings: the squad layers enter with `aw` (175 ms delay, 175 ms), the sidekick details with `Mj`
 /// (700 ms delay, 175 ms), both once the transition is over; the replaced layer leaves with `VI` (125 ms). A layer
@@ -2051,14 +2092,10 @@ fn squad_layer_opacity(
     if layer == before || reduced {
         return (1., 0.);
     }
-    let (delay, duration) = if layer == SquadLayer::Sidekick {
-        (700., 175.)
-    } else {
-        (175., 175.)
-    };
+    let (delay, duration) = squad_layer_enter(layer);
     let hold = squad_transition_ms(prev, slide, reduced);
     let enter = ((elapsed_ms - hold - delay) / duration).clamp(0., 1.);
-    let leave = (elapsed_ms / 125.).clamp(0., 1.);
+    let leave = (elapsed_ms / SQUAD_LAYER_LEAVE_MS).clamp(0., 1.);
     (
         Ease::EaseInOut.apply(enter) as f32,
         1. - Ease::EaseInOut.apply(leave) as f32,
@@ -7848,6 +7885,12 @@ impl Root {
     ) -> AnyElement {
         let elapsed = now_ms - cp.slide_enter_ms;
         let (shown, leaving) = squad_layer_opacity(cp.route_before, cp.slide, elapsed, reduced);
+        if let Some(next_ms) =
+            squad_next_frame_ms(cp.route_before, cp.slide, cp.slide_enter_ms, now_ms, reduced)
+            && motion::window_visible()
+        {
+            motion::keep_animating_here_from(next_ms);
+        }
         let body_of = |layer: SquadLayer, root: &Self, cx: &mut Context<Self>| match layer {
             SquadLayer::Transition => root.render_slide_squad_transition(),
             SquadLayer::Squad => root.render_slide_squad(),
@@ -11175,6 +11218,25 @@ mod tests {
         assert_eq!(squad_shows_pair(S::Squad, S::Sidekick, 0., true), Some(true));
         assert_eq!(squad_shows_pair(S::Sidekick, S::SidekickLeave, 0., false), Some(true));
         assert_eq!(squad_shows_pair(S::Squad, S::SquadTransition, 0., false), None);
+    }
+
+    /// The squad screens ask for frames while a layer fades and wake once at the end of each wait (the hold, when
+    /// the avatars switch, and the enter delay), so the change shows without a backdrop drawing frames.
+    #[test]
+    fn squad_screens_schedule_frames_through_the_hold_and_fades() {
+        use CheckpointSlide as S;
+        let next = |prev, slide, now| squad_next_frame_ms(prev, slide, 1000., now, false);
+        assert_eq!(next(S::Squad, S::Sidekick, 1000.), Some(1016.), "the squad header fades out");
+        assert_eq!(next(S::Squad, S::Sidekick, 1125.), Some(2100.), "the pair stands at the end of the hold");
+        assert_eq!(next(S::Squad, S::Sidekick, 2100.), Some(2800.), "the details wait for their delay");
+        assert_eq!(next(S::Squad, S::Sidekick, 2800.), Some(2816.));
+        assert_eq!(next(S::Squad, S::Sidekick, 2975.), None);
+        assert_eq!(next(S::SquadTransition, S::Squad, 1125.), Some(1175.));
+        assert_eq!(next(S::SquadTransition, S::Squad, 1175.), Some(1191.));
+        assert_eq!(next(S::SquadTransition, S::Squad, 1350.), None);
+        assert_eq!(next(S::Sidekick, S::SidekickLeave, 1000.), None);
+        assert_eq!(next(S::GameTimeAura, S::SquadTransition, 1000.), None);
+        assert_eq!(squad_next_frame_ms(S::Squad, S::Sidekick, 1000., 1000., true), None);
     }
 
     /// The scene binds the sidekick, `users[1]` and `users[0]` with uppercase tags on the squad, the sidekick and the
