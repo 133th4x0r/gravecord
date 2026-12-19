@@ -2236,7 +2236,6 @@ pub struct Root {
     shown_blocked: HashSet<Id>,
     shown_blocked_profiles: HashSet<Id>,
     hovered_dm: Option<Id>,
-    hovered_channel: Option<Id>,
     group_dm: Option<group_dm::GroupDm>,
     group_dm_flow: group_dm_create::Flow,
     add_friend: Option<friends::AddFriend>,
@@ -3062,7 +3061,6 @@ impl Root {
             shown_blocked: HashSet::new(),
             shown_blocked_profiles: HashSet::new(),
             hovered_dm: None,
-            hovered_channel: None,
             group_dm: None,
             group_dm_flow: Default::default(),
             add_friend: None,
@@ -6313,7 +6311,6 @@ impl Root {
     pub(in crate::ui) fn clear_transient_hovers(&mut self) {
         self.hovered = None;
         self.hovered_dm = None;
-        self.hovered_channel = None;
         self.hovered_rail_dm = None;
         self.hovered_nameplate = None;
         self.hovered_group_member = None;
@@ -10950,7 +10947,6 @@ impl Root {
         } else {
             "--interactive-icon-default"
         };
-        let hovered = self.hovered_channel == Some(channel.id);
         let name_group = group.clone();
         let glyph_hover_group = group.clone();
         let name_dim_group = group.clone();
@@ -11018,7 +11014,7 @@ impl Root {
                 })
             })
             .flatten()
-            .map(|pill| render_voice_user_limit_pill(channel.id, pill, space_xs));
+            .map(|pill| render_voice_user_limit_pill(channel.id, pill));
         let has_user_limit = user_limit_pill.is_some();
         let timer = (!has_user_limit)
             .then_some(voice_start)
@@ -11028,7 +11024,6 @@ impl Root {
                     .id(SharedString::from(format!("channel-timer-{}", channel.id)))
                     .parity("voice-channel-timer")
                     .flex_none()
-                    .ml(px((12. - space_xs).max(0.)))
                     .child(self.elapsed_timer(start, cx))
             });
         let has_timer = timer.is_some();
@@ -11058,14 +11053,51 @@ impl Root {
             .collect();
         // `f4b2f93f`: `.iconItem_Wx6SnQ { display: none }`, shown on hover/focus or on the selected channel
         // when it has no `channelInfo` (`.selected_Wx6SnQ .iconNoChannelInfo_Wx6SnQ { display: block }`).
-        // Unhovered rows mount no action container at all (`.children_TNyK-N:empty { display: none }`) so
-        // invisible icons never reserve width and ellipsize channel names early.
-        let show_actions = !permitted_actions.is_empty()
-            && (hovered
-                || (in_call && self.vv.row_focus)
-                || in_stage
-                || (selected && !has_channel_info && !voice));
-        let show_channel_info = !hovered && !(in_call && self.vv.row_focus);
+        // Outside those cases the icons and `channelInfo` swap on the row's group hover, which stays set while a
+        // button is held, so a press on an icon that drifts a pixel still lands on the icon.
+        let force_actions = (in_call && self.vv.row_focus)
+            || in_stage
+            || (selected && !has_channel_info && !voice);
+        let show_channel_info = !(in_call && self.vv.row_focus);
+        let info_hover_group = group.clone();
+        let actions_hover_group = group.clone();
+        let is_new = self.is_new_channel(channel);
+        let mut channel_info: Vec<AnyElement> = Vec::new();
+        channel_info.extend(primary_badge.map(IntoElement::into_any_element));
+        // Module 616740 `sg` after the NEW badge: a forum's "N New" posts (`GkAbqY`) in `text-brand`, else its unread
+        // posts in `text-muted`; `body-xs/semibold`, uppercase (`newPostCount_NegOwU`).
+        channel_info.extend(
+            forum_count
+                .filter(|_| !has_primary_badge && mentions == 0 && !is_new)
+                .map(|(text, tint)| {
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color(tint))
+                        .child(text)
+                        .into_any_element()
+                }),
+        );
+        if mentions == 0 && is_new {
+            channel_info.push(
+                div()
+                    .flex_none()
+                    .h(px(16.))
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .bg(color("--brand-500"))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(color("--white"))
+                    .child(dc_intl::tr("NEW"))
+                    .into_any_element(),
+            );
+        }
+        channel_info.extend(user_limit_pill.map(IntoElement::into_any_element));
+        channel_info.extend(timer.map(IntoElement::into_any_element));
         let target = channel.id;
         let occupied_voice = voice
             && !facts.locked
@@ -11167,18 +11199,10 @@ impl Root {
                     cx.listener(move |this, _, _, _| this.press_channel(Some(target))),
                 )
                 .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                    let changed = if *inside {
-                        this.hovered_channel.replace(target) != Some(target)
-                    } else if this.hovered_channel == Some(target) {
-                        this.hovered_channel = None;
-                        true
-                    } else {
-                        false
-                    };
                     this.hover_channel(Some(target), *inside, cx);
-                    if changed {
-                        cx.notify();
-                    }
+                    // Lays the row out again with the hover state its icons and `channelInfo` last painted, which a
+                    // row that moved under a still pointer has not had yet.
+                    cx.notify();
                 }))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
@@ -11265,6 +11289,7 @@ impl Root {
                             div()
                                 .id(("channel-name", channel.id))
                                 .when(has_timer, |this| this.parity("voice-channel-name"))
+                                .when(has_user_limit, |this| this.parity("voice-channel-limited-name"))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
@@ -11298,64 +11323,42 @@ impl Root {
                         // Not in the pinned client: TypingIndicator (`plugin_hooks/typing_indicator.rs`).
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         .children(self.channel_badges_for_channel(channel, cx))
-                        // `channelInfo_Wx6SnQ` (module 616740 `sg`, stylesheet f4b2f93f): rendered in-flow with
-                        // `margin-inline-start: 12px` so the channel name ellipsizes cleanly before the badge,
-                        // forum count, NEW pill or voice timer; hidden when hovered/focused so action icons show.
-                        .children(primary_badge.filter(|_| show_channel_info).map(|badge| {
-                            div()
-                                .flex_none()
-                                .ml(px((12. - space_xs).max(0.)))
-                                .child(badge)
-                        }))
-                        // Module 616740 `sg` after the NEW badge: a forum's "N New" posts (`GkAbqY`) in `text-brand`,
-                        // else its unread posts in `text-muted`; `body-xs/semibold`, uppercase (`newPostCount_NegOwU`).
-                        .children(
-                            forum_count
-                                .filter(|_| {
-                                    show_channel_info
-                                        && !has_primary_badge
-                                        && mentions == 0
-                                        && !self.is_new_channel(channel)
-                                })
-                                .map(|(text, tint)| {
-                                    div()
-                                        .flex_none()
-                                        .ml(px((12. - space_xs).max(0.)))
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color(tint))
-                                        .child(text)
-                                }),
-                        )
-                        .when(
-                            show_channel_info && mentions == 0 && self.is_new_channel(channel),
-                            |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .ml(px((12. - space_xs).max(0.)))
-                                        .h(px(16.))
-                                        .px(px(8.))
-                                        .rounded(px(8.))
-                                        .bg(color("--brand-500"))
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
-                                        .child(dc_intl::tr("NEW")),
-                                )
-                            },
-                        )
-                        .children(user_limit_pill.filter(|_| show_channel_info))
-                        .children(timer.filter(|_| show_channel_info))
-                        .when(show_actions, |row| {
+                        // `channelInfo_Wx6SnQ` (module 616740 `sg`, stylesheet f4b2f93f): rendered in-flow so the channel
+                        // name ellipsizes before the badge, forum count, NEW pill, user-limit pill or voice timer.
+                        .when(show_channel_info && !channel_info.is_empty(), |row| {
                             row.child(
                                 div()
+                                    .id(("channel-info", target))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .ml(px((12. - space_xs).max(0.)))
+                                    // `.iconVisibility_Wx6SnQ:hover .channelInfo_Wx6SnQ { display: none }`, collapsed
+                                    // in place so the element keeps its layout pass.
+                                    .group_hover(info_hover_group, |style| {
+                                        style.w(px(0.)).ml(px(0.)).overflow_hidden().invisible()
+                                    })
+                                    .children(channel_info),
+                            )
+                        })
+                        .when(!permitted_actions.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .id(("channel-actions", target))
+                                    .parity("channel-actions")
                                     .flex_none()
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
+                                    // Hidden icons keep their layout pass but take no width and no pointer.
+                                    .when(!force_actions, |this| {
+                                        this.w(px(0.))
+                                            .overflow_hidden()
+                                            .invisible()
+                                            .group_hover(actions_hover_group, |style| {
+                                                style.w_auto().visible()
+                                            })
+                                    })
                                     .children(permitted_actions.into_iter().map(|name| {
                                         // "Create Invite" opens the invite dialog for this channel; the gear opens its
                                         // settings.
@@ -11538,7 +11541,6 @@ fn voice_user_limit_pill_spec(query: VoiceUserLimitQuery) -> Option<VoiceUserLim
 fn render_voice_user_limit_pill(
     channel_id: Id,
     pill: VoiceUserLimitPill,
-    space_xs: f32,
 ) -> gpui::Stateful<gpui::Div> {
     let users_label = format!("{:02}", pill.users);
     let total_label = format!("{:02}", pill.total);
@@ -11605,7 +11607,6 @@ fn render_voice_user_limit_pill(
         .id(SharedString::from(format!("channel-user-limit-{channel_id}")))
         .parity_with_border("voice-channel-user-limit", 1.)
         .flex_none()
-        .ml(px((12. - space_xs).max(0.)))
         .h(px(20.))
         .rounded(px(theme_radii().md_or(12.)))
         .bg(color("--background-base-low"))
@@ -25277,21 +25278,36 @@ mod tests {
                 });
 
                 let win = cx.window_handle();
-                cx.simulate_window_resize(win, size(px(940.), px(500.)));
+                // Tall enough for both rows and the six members listed under the first.
+                cx.simulate_window_resize(win, size(px(940.), px(1080.)));
                 root.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
-                crate::parity::clear();
-                root.update(cx, |_, cx| cx.notify());
-                cx.run_until_parked();
-                let bounds: std::collections::HashMap<String, [f32; 4]> =
-                    crate::parity::snapshot().into_iter().collect();
+                // The last frame's user-limit pills in row order (802, then 803), each with its clip mask.
+                let pills = |root: &gpui::Entity<super::Root>, cx: &mut gpui::VisualTestContext| {
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    let probes = crate::parity::probes();
+                    let bounds: std::collections::HashMap<String, [f32; 4]> =
+                        crate::parity::snapshot().into_iter().collect();
+                    let pills: Vec<([f32; 4], [f32; 4])> = probes
+                        .into_iter()
+                        .filter(|(id, ..)| id == "voice-channel-user-limit")
+                        .map(|(_, rect, mask)| (rect, mask))
+                        .collect();
+                    assert!(pills.len() >= 2, "both limited rows draw a pill: {pills:?}");
+                    (pills[pills.len() - 2], pills[pills.len() - 1], bounds)
+                };
+                let shown = |(_, mask): ([f32; 4], [f32; 4])| mask[2] > 0.5 && mask[3] > 0.5;
 
+                let (squad, empty, bounds) = pills(&root, cx);
                 let sidebar = bounds["sidebar"];
-                let pill = bounds["voice-channel-user-limit"];
+                let (pill, _) = squad;
                 assert!(
                     !bounds.contains_key("voice-channel-timer"),
                     "user-limit pill must take priority over elapsed timer in channelInfo"
                 );
+                assert!(shown(squad) && shown(empty), "unhovered rows show their pills");
                 assert!(
                     // `.users` 28 + `.total` 20 + the 1px border on each side.
                     (pill[3] - 20.).abs() <= 0.5 && (pill[2] - 50.).abs() <= 0.5,
@@ -25299,41 +25315,146 @@ mod tests {
                 );
                 assert!(
                     pill[0] >= sidebar[0] && pill[0] + pill[2] <= sidebar[0] + sidebar[2] + 0.5,
-                    "user-limit pill {pill:?} overflows minimum sidebar {sidebar:?}"
+                    "the 06 | 10 pill {pill:?} overflows the minimum sidebar {sidebar:?}"
+                );
+                // The long name ellipsizes before `channelInfo`: the row's `--space-xs` gap plus its 12px margin.
+                let name = bounds["voice-channel-limited-name"];
+                assert!(
+                    pill[0] - (name[0] + name[2]) >= 12. - 0.5,
+                    "the channel name {name:?} runs into the pill {pill:?}"
                 );
 
-                let empty_pill = bounds["voice-channel-user-limit"];
-                // Hovering hides channelInfo (pill) so action icons can take its place, on that row alone.
+                // Hovering hides `channelInfo` so the action icons take its place, on that row alone.
+                let row = |root: &gpui::Entity<super::Root>, cx: &mut gpui::VisualTestContext, id: u64| {
+                    root.update(cx, |root, _| {
+                        root.tip_anchors
+                            .borrow()
+                            .get(format!("capture-channel-{id}").as_str())
+                            .copied()
+                            .expect("channel row anchor")
+                    })
+                };
+                let squad_row = row(&root, cx, 802);
+                cx.simulate_mouse_move(squad_row.center(), None, gpui::Modifiers::none());
+                cx.run_until_parked();
+                let (squad, empty, _) = pills(&root, cx);
+                assert!(!shown(squad), "the hovered row hides its pill: {squad:?}");
+                assert!(shown(empty), "the other row keeps its pill: {empty:?}");
+
+                let empty_row = row(&root, cx, 803);
+                cx.simulate_mouse_move(empty_row.center(), None, gpui::Modifiers::none());
+                cx.run_until_parked();
+                let (squad, empty, _) = pills(&root, cx);
+                assert!(shown(squad), "the first row's pill returns: {squad:?}");
+                assert!(!shown(empty), "the newly hovered row hides its pill: {empty:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A press on a channel row's action icon that drifts a pixel before release still runs the icon's action, never
+    /// the row's (`.iconVisibility_Wx6SnQ:hover` holds while the button is down).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn channel_action_icon_press_survives_a_one_pixel_move() {
+        use gpui::{Modifiers, MouseButton, TestAppContext, VisualContext, point, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
                 root.update(cx, |root, cx| {
-                    root.hovered_channel = Some(802);
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Press Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 0, "name": "second", "position": 1},
+                                    {"id": "803", "type": 2, "name": "Lounge", "position": 2}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "user_1"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
                     cx.notify();
                 });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
+
+                let anchor = |root: &gpui::Entity<super::Root>,
+                              cx: &mut gpui::VisualTestContext,
+                              key: String| {
+                    root.update(cx, |root, _| root.tip_anchors.borrow().get(key.as_str()).copied())
+                        .unwrap_or_else(|| panic!("no anchor {key}"))
+                };
+                // Hover the row, press its icon, drift one pixel with the button held, release there.
+                let press = |root: &gpui::Entity<super::Root>,
+                             cx: &mut gpui::VisualTestContext,
+                             channel: u64,
+                             action: &str| {
+                    let row = anchor(root, cx, format!("capture-channel-{channel}"));
+                    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                    cx.run_until_parked();
+                    // One more frame so the icons' anchors are laid out where the hover put them.
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    let icon = anchor(root, cx, format!("channel-action-{channel}-{action}"));
+                    let at = icon.center();
+                    let drift = point(at.x + px(1.), at.y);
+                    cx.simulate_mouse_move(at, None, Modifiers::none());
+                    cx.run_until_parked();
+                    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+                    cx.run_until_parked();
+                    cx.simulate_mouse_move(drift, MouseButton::Left, Modifiers::none());
+                    cx.run_until_parked();
+                    cx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::none());
+                    cx.run_until_parked();
+                };
+
+                press(&root, cx, 802, "settings_small");
+                root.update(cx, |root, _| {
+                    assert!(root.channel_settings.is_some(), "the gear opens Edit Channel");
+                    assert_eq!(root.channel, Some(801), "the row underneath must not switch channel");
+                    root.channel_settings = None;
+                });
+
+                press(&root, cx, 803, "voice_action_1");
+                root.update(cx, |root, _| {
+                    assert!(root.vv.chat_open.contains(&803), "Open Chat opens the voice channel's chat");
+                    assert!(!root.vv.row_focus, "the voice row's own click (join) must not run");
+                });
+                // The pointer still rests on the voice row after Open Chat selected it: its icons stay.
                 crate::parity::clear();
                 root.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
-                let hovered_bounds: std::collections::HashMap<String, [f32; 4]> =
-                    crate::parity::snapshot().into_iter().collect();
-                assert_eq!(
-                    hovered_bounds.get("voice-channel-user-limit"),
-                    Some(&empty_pill),
-                    "only the hovered row's user-limit pill hides"
-                );
-                root.update(cx, |root, cx| {
-                    root.hovered_channel = Some(803);
-                    cx.notify();
-                });
-                cx.run_until_parked();
-                crate::parity::clear();
-                root.update(cx, |_, cx| cx.notify());
-                cx.run_until_parked();
-                let other_hovered: std::collections::HashMap<String, [f32; 4]> =
-                    crate::parity::snapshot().into_iter().collect();
+                let actions: Vec<[f32; 4]> = crate::parity::probes()
+                    .into_iter()
+                    .filter(|(id, ..)| id == "channel-actions")
+                    .map(|(_, rect, _)| rect)
+                    .collect();
                 assert!(
-                    other_hovered
-                        .get("voice-channel-user-limit")
-                        .is_some_and(|pill| pill[1] < empty_pill[1]),
-                    "hovering the empty channel keeps the first channel's pill: {other_hovered:?}"
+                    actions.last().is_some_and(|rect| rect[2] > 0.5),
+                    "the hovered voice row keeps its icons after selecting it: {actions:?}"
                 );
 
                 app.update(|cx| cx.quit());
