@@ -159,6 +159,12 @@ pub(super) struct SideView {
     pub(super) rows: Vec<Row>,
     /// What the rows were last built from.
     built_from: Option<Built>,
+    /// What each row draws, by id, as last built (`row_ids`): the rows hold indices into the messages they were built
+    /// from, which a delete shifts, so the place of a view scrolled up is found again by id.
+    row_ids: Vec<Id>,
+    /// The ack of a thread opened with unread messages: the first build that holds a message after it lands there
+    /// (module 891522 `restoreScroll` with `hasUnreads`), and nothing is read before.
+    land_after: Option<Id>,
     pub(super) composer: Entity<Editor>,
     /// The composer's hint while the account may send here (`IYKTTc` stands in when it may not).
     placeholder: String,
@@ -183,6 +189,8 @@ impl SideView {
             list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
             rows: Vec::new(),
             built_from: None,
+            row_ids: Vec::new(),
+            land_after: None,
             composer,
             placeholder,
             width,
@@ -293,6 +301,49 @@ pub(super) fn dragged_width(start_width: f32, start_x: f32, x: f32, page_width: 
 /// scrolled one is at its end (the side view's `isAtBottom`, as `Root::is_at_bottom` for the chat).
 pub(super) fn list_at_bottom(list: &ListState) -> bool {
     list.logical_scroll_top().item_ix >= list.item_count() || list.is_scrolled_to_end() == Some(true)
+}
+
+/// What each of `rows` draws, by id: its message, the first message of a fold, or 0.
+fn row_ids(rows: &[Row], messages: &[dc_state::Message]) -> Vec<Id> {
+    rows.iter()
+        .map(|row| match row {
+            Row::Message { index, .. } => messages.get(*index).map_or(0, |message| message.id),
+            Row::Blocked { first, .. } => *first,
+            _ => 0,
+        })
+        .collect()
+}
+
+/// Where a list scrolled up is: the first row at or below its top that draws a message (by `ids`), and how far into
+/// that row the view starts. `None` at the bottom.
+fn place(list: &ListState, ids: &[Id]) -> Option<(Id, f32)> {
+    if list_at_bottom(list) {
+        return None;
+    }
+    let top = list.logical_scroll_top();
+    let (at, id) = ids
+        .iter()
+        .enumerate()
+        .skip(top.item_ix)
+        .find(|(_, id)| **id != 0)?;
+    let offset = if at == top.item_ix {
+        f32::from(top.offset_in_item)
+    } else {
+        0.
+    };
+    Some((*id, offset))
+}
+
+/// The scroll that puts `place` back at the top of rows drawing `ids`; the nearest newer message stands in for one
+/// that went.
+fn place_offset(ids: &[Id], (message, offset): (Id, f32)) -> Option<gpui::ListOffset> {
+    let drawn: Vec<Id> = ids.iter().copied().filter(|id| *id != 0).collect();
+    let target = super::jump::resolve_anchor_message(&drawn, message)?;
+    let row = ids.iter().position(|id| *id == target)?;
+    Some(gpui::ListOffset {
+        item_ix: row,
+        offset_in_item: px(if target == message { offset } else { 0. }),
+    })
 }
 
 impl Root {
@@ -444,7 +495,14 @@ impl Root {
             &[("channel", format!("\u{201c}{name}\u{201d}").into())],
         );
         let width = self.thread_side.as_ref().map_or(WIDTH, |side| side.width);
-        let view = self.new_side_view(SideKind::Thread, thread, placeholder, width, cx);
+        let mut view = self.new_side_view(SideKind::Thread, thread, placeholder, width, cx);
+        view.land_after = self.stores.is_unread(thread).then(|| {
+            let joined = self
+                .stores
+                .guild_of_channel(thread)
+                .map_or(0, dc_state::Guild::joined_snowflake);
+            self.stores.read_states.acked(thread, joined)
+        });
         self.thread_side = Some(view);
         cx.notify();
     }
@@ -657,11 +715,13 @@ impl Root {
         // the latest one. Check this view's rows and scroll position, not
         // those of the main window, before acknowledging the newest message.
         let latest = self.ack_target_id(channel);
-        if self
-            .stores
-            .windows
-            .get(&channel)
-            .is_some_and(|page| page.has_more_after)
+        // A view still to land on its unread messages is not at its bottom ("Not at bottom").
+        if view.land_after.is_some()
+            || self
+                .stores
+                .windows
+                .get(&channel)
+                .is_some_and(|page| page.has_more_after)
             || view
                 .built_from
                 .is_none_or(|page| page.rows == 0 || page.last < latest)
@@ -688,7 +748,10 @@ impl Root {
     /// Module 218461 `eP` reads the thread open beside the chat as it reads the chat: the window focused and in
     /// front with nothing over it, and the thread's list at its bottom.
     pub(super) fn read_side_thread(&mut self, active: bool, cx: &mut Context<Self>) {
-        if self.thread_side.is_none()
+        let Some(channel) = self.thread_side.as_ref().map(|side| side.channel) else {
+            return;
+        };
+        if !self.has_unread_or_mentions(channel)
             || !self.notification_focused
             || !active
             || self.layer_count() != 0
@@ -843,7 +906,15 @@ impl Root {
         }) {
             return;
         }
+        // Where a view scrolled up is, found by id before the rows change under it.
+        let kept = place(&side.list, &side.row_ids);
         self.with_side_rows(kind, |this| this.rebuild_rows_only());
+        let ids = self.side_view(kind).map_or_else(Vec::new, |side| {
+            row_ids(
+                &side.rows,
+                self.stores.messages.get(&channel).map_or(&[][..], Vec::as_slice),
+            )
+        });
         if let Some(side) = self.side_view_mut(kind) {
             let now = Built {
                 first,
@@ -854,9 +925,29 @@ impl Root {
             match list_change(before, now, old_last_now) {
                 ListChange::Keep => {}
                 ListChange::Append { from, count } => side.list.splice(from..from + 1, count),
-                ListChange::Reset(rows) => side.list.reset(rows),
+                ListChange::Reset(rows) => {
+                    side.list.reset(rows);
+                    // A view scrolled up keeps its place (the chat's `restore_scroll_anchor`).
+                    if let Some(at) = kept.and_then(|kept| place_offset(&ids, kept)) {
+                        side.list.scroll_to(at);
+                    }
+                }
+            }
+            // The first rows that draw messages land on the first one after the ack, or stay at the bottom when
+            // none is after it.
+            if let Some(line) = side.land_after
+                && ids.iter().any(|id| *id != 0)
+            {
+                side.land_after = None;
+                if let Some(row) = ids.iter().position(|id| *id > line) {
+                    side.list.scroll_to(gpui::ListOffset {
+                        item_ix: row,
+                        offset_in_item: px(0.),
+                    });
+                }
             }
             side.built_from = Some(now);
+            side.row_ids = ids;
         }
     }
 

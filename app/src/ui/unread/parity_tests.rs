@@ -212,11 +212,12 @@ fn a_failed_page_with_messages_loaded_shows_the_error_bar_and_its_retry() {
     });
 }
 
-/// The DM open in the chat and `THREAD` beside it with `count` messages, its view built.
+/// The DM open in the chat and `THREAD` beside it with `count` messages, read, its view built.
 fn open_thread_side(root: &Entity<Root>, cx: &mut VisualTestContext, count: Id) {
     open_dm(root, cx);
     root.update(cx, |root, cx| {
         root.stores.load_messages(THREAD, &page(THREAD, count));
+        root.stores.read_states.ack_local(THREAD, LAST, false);
         root.open_thread_side(THREAD, cx);
         root.refresh_side_view(SideKind::Thread);
     });
@@ -1171,6 +1172,112 @@ fn a_thread_beside_the_chat_is_read_at_its_bottom_unless_idle_and_by_escape() {
             assert!(root.escape_chain(window, cx));
             assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST);
             assert!(root.side_view(SideKind::Thread).is_some());
+        });
+    });
+}
+
+/// The message drawn by the first message row at or below the top of the thread beside the chat.
+fn side_top_message(root: &Root) -> Option<Id> {
+    let side = root.side_view(SideKind::Thread)?;
+    let messages = root.stores.messages.get(&side.channel)?;
+    side.rows
+        .iter()
+        .skip(side.list.logical_scroll_top().item_ix)
+        .find_map(|row| match row {
+            Row::Message { index, .. } => messages.get(*index).map(|message| message.id),
+            _ => None,
+        })
+}
+
+/// The DM open in the chat, then `THREAD` opened beside it acked at `acked`, and its newest 100 messages arriving.
+fn open_unread_thread_side(
+    root: &Entity<Root>,
+    queue: &mut RequestQueue,
+    cx: &mut VisualTestContext,
+    acked: Id,
+) {
+    open_dm(root, cx);
+    root.update(cx, |root, cx| {
+        root.stores.read_states.ack_local(THREAD, acked, false);
+        root.stores.read_states.latest.insert(THREAD, LAST);
+        root.open_thread_side(THREAD, cx);
+        drain(queue);
+        root.update(
+            Update::Messages {
+                channel: THREAD,
+                page: page(THREAD, 100),
+                started_ms: 0,
+            },
+            cx,
+        );
+        cx.notify();
+    });
+    run_frames(cx);
+}
+
+#[test]
+fn a_thread_taller_than_the_panel_opens_on_its_first_unread_message_and_waits_for_the_bottom() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_unread_thread_side(&root, &mut queue, cx, LAST - 45);
+        // Module 891522 `restoreScroll` with `hasUnreads`: the list lands on its unread messages, and module 218461
+        // `eP` reads nothing until it is at its bottom ("Not at bottom").
+        root.update(cx, |root, _| {
+            assert!(!list_at_bottom(&root.side_view(SideKind::Thread).unwrap().list));
+            assert_eq!(side_top_message(root), Some(LAST - 44));
+            assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST - 45);
+            assert_eq!(acks(&mut queue, THREAD), Vec::<Id>::new());
+        });
+        root.update(cx, |root, cx| {
+            root.side_view(SideKind::Thread).unwrap().list.scroll_to_end();
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST);
+            assert_eq!(acks(&mut queue, THREAD), vec![LAST]);
+        });
+    });
+}
+
+#[test]
+fn a_delete_above_a_scrolled_up_thread_keeps_its_place_and_reads_nothing() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_unread_thread_side(&root, &mut queue, cx, LAST - 45);
+        root.update(cx, |root, cx| {
+            let side = root.side_view(SideKind::Thread).unwrap();
+            let messages = &root.stores.messages[&THREAD];
+            let row = side
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Message { index, .. } if messages[*index].id == LAST - 70))
+                .unwrap();
+            side.list.scroll_to(gpui::ListOffset {
+                item_ix: row,
+                offset_in_item: gpui::px(0.),
+            });
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            assert_eq!(side_top_message(root), Some(LAST - 70));
+            drain(&mut queue);
+            dispatch(
+                root,
+                "MESSAGE_DELETE",
+                json!({"id": (LAST - 80).to_string(), "channel_id": THREAD.to_string()}),
+                cx,
+            );
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(!root.stores.messages[&THREAD].iter().any(|message| message.id == LAST - 80));
+            assert!(!list_at_bottom(&root.side_view(SideKind::Thread).unwrap().list));
+            assert_eq!(side_top_message(root), Some(LAST - 70));
+            assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST - 45);
+            assert_eq!(acks(&mut queue, THREAD), Vec::<Id>::new());
         });
     });
 }
