@@ -1945,16 +1945,6 @@ impl Root {
             .collect()
     }
 
-    /// Members in a voice channel, under its row: 24px avatar and name. A green ring marks who speaks.
-    pub(super) fn voice_members(
-        &self,
-        guild: Id,
-        channel: Id,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        self.voice_members_filtered(guild, channel, false, false, cx)
-    }
-
     /// The voice user list of module 588224, under the sidebar row or (`popout`) in the call header's Participants
     /// popout (module 195007), where the scroller's own padding replaces the row's indent.
     pub(super) fn voice_members_in(
@@ -2240,6 +2230,52 @@ impl Root {
         is_stage: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let members = self.sorted_voice_members(guild, channel, is_stage);
+        self.voice_member_elements(guild, channel, members, popout, is_stage, cx)
+    }
+
+    /// The sidebar's voice user rows of a voice channel (module 588224), each `VOICE_MEMBER_ROW_H` high. With `near`,
+    /// the span of the channel list to build measured from the first row's top, the rows outside it are left out: an
+    /// empty box of their height stands for those before it and another for those after, as the list does for its far
+    /// channels (`sidebar_window`). Returns the rows and the height of all of them.
+    pub(super) fn voice_member_rows(
+        &self,
+        guild: Id,
+        channel: Id,
+        near: Option<(f32, f32)>,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, f32) {
+        let mut members = self.sorted_voice_members(guild, channel, false);
+        let total = members.len();
+        let (first, last) = near.map_or((0, total), |(from, to)| {
+            voice_member_rows_in(from, to, total)
+        });
+        members.truncate(last);
+        let shown = members.split_off(first);
+        let gap = |rows: usize| {
+            (rows > 0).then(|| {
+                div()
+                    .flex_none()
+                    .h(px(VOICE_MEMBER_ROW_H * rows as f32))
+                    .into_any_element()
+            })
+        };
+        let mut rows = Vec::with_capacity(shown.len() + 2);
+        rows.extend(gap(first));
+        rows.extend(self.voice_member_elements(guild, channel, shown, false, false, cx));
+        rows.extend(gap(total - last));
+        (rows, VOICE_MEMBER_ROW_H * total as f32)
+    }
+
+    fn voice_member_elements(
+        &self,
+        guild: Id,
+        channel: Id,
+        members: Vec<&dc_state::VoiceState>,
+        popout: bool,
+        is_stage: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         const MEMBER_FLAG_IS_GUEST: u64 = 1 << 4;
         const ACTIVITY_FLAG_EMBEDDED: u64 = 1 << 8;
         let prefix = if popout {
@@ -2250,7 +2286,6 @@ impl Root {
         let scope = (guild != 0).then_some(guild);
         let me = self.stores.current_user.as_ref().map(|u| u.id);
         let channel_activities = self.activities.in_channel(channel);
-        let members = self.sorted_voice_members(guild, channel, is_stage);
         members
             .into_iter()
             .map(|state| {
@@ -2607,7 +2642,7 @@ impl Root {
                         .inset_0()
                     })
                     .flex_none()
-                    .h(px(32.))
+                    .h(px(VOICE_MEMBER_ROW_H))
                     .pl(px(if popout { 0. } else { space_xs }))
                     .pr(px(if popout { 0. } else { space_xs }))
                     .flex()
@@ -2786,6 +2821,17 @@ impl Root {
             })
             .collect()
     }
+}
+
+/// The height of a voice user row (`.content_YUoOxm`).
+pub(super) const VOICE_MEMBER_ROW_H: f32 = 32.;
+
+/// The rows of a list of `total` rows `VOICE_MEMBER_ROW_H` high that meet the span `from..to` (measured from the first
+/// row's top): the first of them and the one after the last.
+pub(super) fn voice_member_rows_in(from: f32, to: f32, total: usize) -> (usize, usize) {
+    let first = (from / VOICE_MEMBER_ROW_H).floor().clamp(0., total as f32) as usize;
+    let last = (to / VOICE_MEMBER_ROW_H).floor() + 1.;
+    (first, last.clamp(first as f32, total as f32) as usize)
 }
 
 fn stage_listening_label(audience: usize) -> String {
@@ -3006,4 +3052,142 @@ fn should_show_speaking_ring(
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod member_rows_tests {
+    use super::voice_member_rows_in;
+
+    #[test]
+    fn the_rows_built_are_those_that_meet_the_span() {
+        // Rows 0 to 3 meet the first 100px (row 3 covers 96 to 128).
+        assert_eq!(voice_member_rows_in(-100., 100., 300), (0, 4));
+        assert_eq!(voice_member_rows_in(320., 640., 300), (10, 21));
+        // A span past the last row or before the first builds none of them.
+        assert_eq!(voice_member_rows_in(10_000., 20_000., 300), (300, 300));
+        assert_eq!(voice_member_rows_in(-5_000., -4_000., 300), (0, 0));
+        assert_eq!(voice_member_rows_in(0., 50_000., 300), (0, 300));
+        assert_eq!(voice_member_rows_in(0., 100., 0), (0, 0));
+    }
+}
+
+/// The channel list of a server with a crowded voice channel.
+#[cfg(all(test, feature = "capture"))]
+mod crowded_sidebar_tests {
+    use crate::net::request_channel;
+    use crate::ui::Root;
+    use dc_state::{Id, permissions};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use serde_json::json;
+
+    const ME: Id = 1;
+    const GUILD: Id = 100;
+    const TEXT: Id = 10;
+    const VOICE: Id = 20;
+    const PEOPLE: u64 = 300;
+    const FIRST: Id = 1000;
+
+    fn window_test(test: fn(&mut TestAppContext)) {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let mut app = TestAppContext::single();
+                test(&mut app);
+                app.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn crowded(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        let everyone = (permissions::VIEW_CHANNEL | permissions::CONNECT).to_string();
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": ME.to_string(), "username": "me"},
+                    "guilds": [{
+                        "id": GUILD.to_string(),
+                        "properties": {"name": "crowd", "owner_id": "2"},
+                        "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": everyone}],
+                        "channels": [
+                            {"id": TEXT.to_string(), "type": 0, "name": "general", "position": 0},
+                            {"id": VOICE.to_string(), "type": 2, "name": "General", "position": 1},
+                        ],
+                    }],
+                    "private_channels": [],
+                }),
+            );
+            for person in 0..PEOPLE {
+                let id = (FIRST + person).to_string();
+                root.stores.dispatch(
+                    "VOICE_STATE_UPDATE",
+                    &json!({
+                        "guild_id": GUILD.to_string(), "channel_id": VOICE.to_string(), "user_id": id,
+                        "session_id": format!("s{person}"), "self_mute": person % 3 == 0,
+                        "member": {"user": {"id": id, "username": format!("p{person:03}")}, "roles": []},
+                    }),
+                );
+            }
+            root.guild = Some(GUILD);
+            root.channel = Some(TEXT);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (root, cx)
+    }
+
+    /// The voice user rows the last frame built.
+    fn built(root: &Entity<Root>, cx: &mut VisualTestContext) -> Vec<Id> {
+        root.update(cx, |root, cx| {
+            root.tip_anchors.borrow_mut().clear();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            let mut ids: Vec<Id> = root
+                .tip_anchors
+                .borrow()
+                .keys()
+                .filter_map(|key| key.strip_prefix("voice-member-")?.parse().ok())
+                .collect();
+            ids.sort_unstable();
+            ids
+        })
+    }
+
+    /// A 300-person channel builds the rows near the view, not all of them, and the boxes standing for the rest keep
+    /// the list as high as its bookkeeping says.
+    #[test]
+    fn only_the_voice_users_near_the_view_are_built() {
+        window_test(|cx| {
+            let (root, cx) = crowded(cx);
+            // The first frames of a server build every row, until one of them was measured.
+            for _ in 0..3 {
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            let rows = built(&root, cx);
+            assert!(rows.contains(&FIRST), "the first person is in view: {rows:?}");
+            assert!(
+                !rows.contains(&(FIRST + PEOPLE - 1)),
+                "the last of {PEOPLE} people is far below the view"
+            );
+            assert!(
+                !rows.is_empty() && rows.len() < 150,
+                "{} of {PEOPLE} rows built",
+                rows.len()
+            );
+            assert!(
+                !root.read_with(cx, |root, _| root.sidebar_window.get().is_off()),
+                "the list's height follows its bookkeeping"
+            );
+        });
+    }
 }
