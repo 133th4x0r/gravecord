@@ -2044,10 +2044,11 @@ pub struct Root {
     checkpoint_share_batch: Option<checkpoint::ShareBatch>,
     /// Decoded Checkpoint 2026 APNG loops keyed by `checkpoint::APNG_PREFIX`.
     checkpoint_apng: std::collections::HashMap<String, checkpoint::ApngAnim>,
-    /// Last time a visible memory-pressure release re-requested Checkpoint loops/backdrop.
-    checkpoint_pressure_restore_at: Option<std::time::Instant>,
-    /// True while a throttled Checkpoint asset restore timer is already armed.
-    checkpoint_pressure_restore_armed: bool,
+    /// Bumped by every visible memory-pressure release while Checkpoint is open: only the restore timer of the
+    /// latest release asks for Checkpoint's loops and backdrop again.
+    checkpoint_pressure_restore_gen: u64,
+    /// A `Critical` release since the last restore: the restore waits until the pressure is over.
+    checkpoint_pressure_critical: bool,
     /// Avatar relaunch coachmark (`BUILD_A_BEAR_RELAUNCH_COACHMARK = 913`) shown after closing Checkpoint.
     checkpoint_relaunch_coachmark: bool,
     /// Game Server Created / Updated celebratory success modal (module 978084).
@@ -2951,8 +2952,8 @@ impl Root {
             checkpoint_sidekick_pending: None,
             checkpoint_share_batch: None,
             checkpoint_apng: std::collections::HashMap::new(),
-            checkpoint_pressure_restore_at: None,
-            checkpoint_pressure_restore_armed: false,
+            checkpoint_pressure_restore_gen: 0,
+            checkpoint_pressure_critical: false,
             checkpoint_relaunch_coachmark: false,
             game_server_success_modal: None,
             stream_privacy_code_modal: None,
