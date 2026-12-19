@@ -441,7 +441,9 @@ impl Root {
         send.preparing = false;
         self.send_ui.queue.push_back(id);
         self.send_pump();
+        let anchor = self.scroll_anchor();
         self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
         cx.notify();
     }
 
@@ -451,8 +453,10 @@ impl Root {
             return;
         };
         self.send_ui.ended(id);
+        let anchor = self.scroll_anchor();
         self.drop_local(channel, id);
         self.rebuild_rows();
+        self.restore_scroll_anchor(anchor);
         cx.notify();
     }
 
@@ -633,6 +637,9 @@ impl Root {
         // A list cut off from the newest message stays where it is, as in the pinned client: the message is posted
         // and shows once the list is back at the present.
         let attached = self.channel == Some(channel) && !self.window_detached();
+        // Any other send leaves the open list where it is: a cut-off list gets no row, and a send to another
+        // channel does not change this one.
+        let anchor = if attached { None } else { self.scroll_anchor() };
         if attached && let Some(w) = self.stores.windows.get_mut(&channel) {
             w.at_bottom = true;
             w.anchor_message_id = None;
@@ -673,6 +680,8 @@ impl Root {
         self.rebuild_rows();
         if attached {
             self.list.scroll_to_end();
+        } else {
+            self.restore_scroll_anchor(anchor);
         }
         Some(id)
     }

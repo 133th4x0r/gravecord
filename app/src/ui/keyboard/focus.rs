@@ -2808,6 +2808,33 @@ mod root_tests {
     }
 
     #[test]
+    fn a_send_to_another_channel_keeps_the_open_list_in_place_and_unread() {
+        with_window(|cx| {
+            let (root, mut queue, cx) = root(cx);
+            scrolled_live_dm(&root, cx);
+            let before = root.update(cx, |root, _| root.scroll_anchor().map(|(message, _)| message));
+            assert!(before.is_some());
+            root.update(cx, |root, cx| {
+                root.start_local_send(CHAT, "elsewhere".into(), Vec::new(), None, Vec::new());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.update(cx, |root, _| {
+                assert!(!root.is_at_bottom());
+                assert_eq!(root.scroll_anchor().map(|(message, _)| message), before);
+                assert_eq!(root.stores.read_states.acked(DM, 0), ARRIVAL - 1);
+                assert!(root.has_unread_or_mentions(DM));
+            });
+            while let Some(request) = queue.try_recv() {
+                assert!(
+                    !matches!(request, Request::Ack { channel: DM, .. }),
+                    "a send elsewhere read the open conversation"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn returning_to_the_bottom_preserves_manual_unread_or_a_background_window() {
         with_window(|cx| {
             let (root, _queue, cx) = root(cx);
