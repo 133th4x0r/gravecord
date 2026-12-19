@@ -23360,6 +23360,8 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.sync_gravecord_memory_timer(motion::window_visible(), cx);
                 this.flush_held_updates(cx);
                 if was_occluded || this.checkpoint_2026.is_some() {
+                    // Checkpoint's loops are released while hidden; asking again replays them from the disk cache.
+                    this.request_checkpoint_assets(cx);
                     cx.notify();
                 }
             } else {

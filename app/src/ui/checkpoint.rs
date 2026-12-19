@@ -60,10 +60,7 @@ pub(crate) const STORE_KEY: &str = "Checkpoint2026Store";
 pub(crate) const APNG_PREFIX: &str = "cp-apng:";
 /// Hard download-size cap for Checkpoint APNG fetches (8 MiB).
 pub(crate) const APNG_MAX_DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
-/// Hard decoded-pixel RAM budget per APNG animation (`width * height * 4 * frames <= 48 MiB`).
-/// Loops exceeding this budget return `None` and fall back to the shipped static PNG.
-pub(crate) const APNG_MAX_DECODED_BYTES: u64 = 48 * 1024 * 1024;
-/// Maximum number of frames decoded for one APNG loop before falling back to static art.
+/// Most frames one APNG loop may declare before it falls back to static art.
 pub(crate) const APNG_MAX_FRAMES: usize = 300;
 
 pub(crate) const KEY_GET: &str = "checkpoint:get";
@@ -113,40 +110,108 @@ fn icon(name: &str, sz: f32, tint: gpui::Rgba) -> gpui::Svg {
         .text_color(tint)
 }
 
-/// Decoded APNG frame sequence driven by `motion::now()`.
-#[derive(Clone)]
+/// Frames kept waiting between the decode worker of a streamed loop and the UI (the shown frame is one more).
+const APNG_STREAM_RING: usize = 1;
+/// A loop whose frames fit in this many bytes at their stored size is decoded once and kept whole; a larger one
+/// is streamed from its compressed bytes.
+const APNG_KEEP_ALL_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest canvas one decoded frame may have (`width * height * 4`).
+const APNG_MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
+
+/// An APNG loop playing on the motion clock from the moment its first frame is ready. Small loops hold every
+/// frame; large ones hold only the shown frame plus at most [`APNG_STREAM_RING`] decoded ahead by a worker that
+/// owns the compressed bytes and restarts its decoder at the loop point.
 pub(crate) struct ApngAnim {
-    pub frames: Vec<(Arc<RenderImage>, u32)>,
-    pub total_ms: u32,
+    delays: Vec<u32>,
+    total_ms: u32,
+    frames: ApngFrames,
+    started_ms: std::cell::Cell<Option<f64>>,
+    /// Frames replaced on screen, waiting for `drop_image`.
+    retired: std::cell::RefCell<Vec<Arc<RenderImage>>>,
+}
+
+enum ApngFrames {
+    All(Vec<Arc<RenderImage>>),
+    Stream {
+        rx: std::sync::mpsc::Receiver<(usize, Arc<RenderImage>)>,
+        shown: std::cell::RefCell<Option<(usize, Arc<RenderImage>)>>,
+    },
 }
 
 impl ApngAnim {
-    pub(crate) fn frame_at(&self, now_ms: f64) -> Option<Arc<RenderImage>> {
-        if self.frames.is_empty() {
-            return None;
+    fn frame_index_at(&self, elapsed_ms: f64) -> usize {
+        if self.delays.len() <= 1 || self.total_ms == 0 {
+            return 0;
         }
-        if self.frames.len() == 1 || self.total_ms == 0 || motion::reduced() {
-            return Some(self.frames[0].0.clone());
-        }
-        let t = (now_ms.max(0.0) as u64 % u64::from(self.total_ms)) as u32;
+        let t = (elapsed_ms.max(0.0) as u64 % u64::from(self.total_ms)) as u32;
         let mut acc = 0u32;
-        for (img, dur) in &self.frames {
+        for (index, dur) in self.delays.iter().enumerate() {
             acc = acc.saturating_add(*dur);
             if t < acc {
-                return Some(img.clone());
+                return index;
             }
         }
-        Some(self.frames[0].0.clone())
+        0
+    }
+
+    fn elapsed(&self, now_ms: f64) -> f64 {
+        self.started_ms.get().map_or(0.0, |start| now_ms - start)
+    }
+
+    pub(crate) fn frame_at(&self, now_ms: f64) -> Option<Arc<RenderImage>> {
+        match &self.frames {
+            ApngFrames::All(frames) => {
+                if self.started_ms.get().is_none() {
+                    self.started_ms.set(Some(now_ms));
+                }
+                let index = if motion::reduced() {
+                    0
+                } else {
+                    self.frame_index_at(self.elapsed(now_ms))
+                };
+                frames.get(index).or_else(|| frames.first()).cloned()
+            }
+            ApngFrames::Stream { rx, shown } => {
+                let mut shown = shown.borrow_mut();
+                let count = self.delays.len().max(1);
+                loop {
+                    if let Some((index, image)) = shown.as_ref() {
+                        let want = self.frame_index_at(self.elapsed(now_ms));
+                        // Frames arrive in play order: pull until the wanted one, and hold a frame that is ahead
+                        // of the clock (more than half a loop "behind" means it is ahead).
+                        let behind = (want + count - index) % count;
+                        if behind == 0 || behind > count / 2 || motion::reduced() {
+                            return Some(image.clone());
+                        }
+                    }
+                    match rx.try_recv() {
+                        Ok(next) => {
+                            if self.started_ms.get().is_none() {
+                                self.started_ms.set(Some(now_ms));
+                            }
+                            if let Some((_, old)) = shown.replace(next) {
+                                self.retired.borrow_mut().push(old);
+                            }
+                        }
+                        Err(_) => return shown.as_ref().map(|(_, image)| image.clone()),
+                    }
+                }
+            }
+        }
     }
 
     /// Milliseconds until the next frame boundary, or `None` if static.
     pub(crate) fn next_frame_in_ms(&self, now_ms: f64) -> Option<f64> {
-        if self.frames.len() <= 1 || self.total_ms == 0 || motion::reduced() {
+        if self.delays.len() <= 1 || self.total_ms == 0 || motion::reduced() {
             return None;
         }
-        let t = (now_ms.max(0.0) as u64 % u64::from(self.total_ms)) as u32;
+        if self.started_ms.get().is_none() {
+            // A streamed loop whose first frame is still being decoded.
+            return Some(16.0);
+        }
+        let t = (self.elapsed(now_ms).max(0.0) as u64 % u64::from(self.total_ms)) as u32;
         let mut acc = 0u32;
-        for (_, dur) in &self.frames {
+        for dur in &self.delays {
             acc = acc.saturating_add(*dur);
             if t < acc {
                 return Some(f64::from((acc - t).max(16)));
@@ -154,38 +219,40 @@ impl ApngAnim {
         }
         Some(16.0)
     }
-}
 
-/// Reads the declared `num_frames` from an APNG's `acTL` chunk without decoding pixel data.
-fn apng_declared_frames(bytes: &[u8]) -> Option<u32> {
-    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
-        return None;
+    /// Frames this loop no longer shows, for `drop_image`.
+    pub(crate) fn take_retired(&self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut *self.retired.borrow_mut())
     }
-    let mut pos = 8usize;
-    while pos.checked_add(12).is_some_and(|end| end <= bytes.len()) {
-        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().ok()?) as usize;
-        let kind = &bytes[pos + 4..pos + 8];
-        let data_start = pos + 8;
-        let data_end = data_start.checked_add(len)?;
-        if data_end.checked_add(4)? > bytes.len() {
-            break;
+
+    /// Every frame this loop holds, for `drop_image` when it is released; a stream worker ends once its
+    /// receiver is gone.
+    pub(crate) fn into_images(self) -> Vec<Arc<RenderImage>> {
+        let mut images = self.retired.into_inner();
+        match self.frames {
+            ApngFrames::All(frames) => images.extend(frames),
+            ApngFrames::Stream { shown, .. } => images.extend(shown.into_inner().map(|(_, image)| image)),
         }
-        if kind == b"acTL" && len >= 8 {
-            return Some(u32::from_be_bytes(
-                bytes[data_start..data_start + 4].try_into().ok()?,
-            ));
-        }
-        if kind == b"IDAT" || kind == b"IEND" {
-            break;
-        }
-        pos = data_end + 4;
+        images
     }
-    None
+
+    /// Decoded bytes held on the UI side right now (the stream's waiting frames are not counted).
+    #[cfg(test)]
+    fn held_bytes(&self) -> u64 {
+        let size = |image: &Arc<RenderImage>| {
+            let s = image.size(0);
+            u64::from(s.width.0.max(0) as u32) * u64::from(s.height.0.max(0) as u32) * 4
+        };
+        match &self.frames {
+            ApngFrames::All(frames) => frames.iter().map(size).sum(),
+            ApngFrames::Stream { shown, .. } => shown.borrow().as_ref().map_or(0, |(_, i)| size(i)),
+        }
+    }
 }
 
 thread_local! {
-    /// APNG keys whose decode was refused (over budget or unreadable) in this session: they stay on the static
-    /// image and are not downloaded again.
+    /// APNG keys whose decode was refused (unreadable, too large a canvas or too many frames) in this session:
+    /// they stay on the static image and are not downloaded again.
     static APNG_STATIC_ONLY: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
 }
@@ -200,75 +267,329 @@ fn apng_is_static_only(key: &str) -> bool {
     APNG_STATIC_ONLY.with(|keys| keys.borrow().contains(key))
 }
 
-/// Checks whether an APNG canvas and frame count fit within the decoded RAM and frame caps.
-pub(crate) fn apng_within_budget(width: u32, height: u32, frames: usize) -> bool {
-    if width == 0 || height == 0 || frames == 0 || frames > APNG_MAX_FRAMES {
-        return false;
-    }
-    let Some(bytes) = u64::from(width)
-        .checked_mul(u64::from(height))
-        .and_then(|px| px.checked_mul(4))
-        .and_then(|frame_bytes| frame_bytes.checked_mul(frames as u64))
-    else {
-        return false;
-    };
-    bytes <= APNG_MAX_DECODED_BYTES
+/// The card wordmark's mask art (`34494.css` `.full_53vI71` / `.short_53vI71`: `mask-image:url("/assets/<hash>.svg")`),
+/// fetched from the web app the first time a V2026 card is drawn and kept as outlines.
+const WORDMARK_FULL: &str = "0bf5537ed55246e9";
+const WORDMARK_SHORT: &str = "f93f1b48604a8834";
+
+/// One wordmark outline: its viewBox size and its closed subpaths in viewBox units.
+#[derive(Debug, PartialEq)]
+struct WordmarkShape {
+    view: (f32, f32),
+    subpaths: Vec<Vec<(f32, f32)>>,
 }
 
-/// Decodes raw PNG/APNG bytes off the UI thread into BGRA `RenderImage` frames, respecting
-/// download and decoded-memory budgets (`APNG_MAX_DOWNLOAD_BYTES`, `APNG_MAX_DECODED_BYTES`).
-fn decode_apng_frames(bytes: &[u8]) -> Option<ApngAnim> {
+fn wordmark_shapes() -> &'static std::sync::Mutex<std::collections::HashMap<&'static str, Arc<WordmarkShape>>> {
+    static SHAPES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, Arc<WordmarkShape>>>,
+    > = std::sync::OnceLock::new();
+    SHAPES.get_or_init(Default::default)
+}
+
+static WORDMARKS_FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The outline of an SVG's paths (moves and lines; a curve contributes its end point).
+fn parse_wordmark(svg: &[u8]) -> Option<WordmarkShape> {
+    use resvg::usvg;
+    use usvg::tiny_skia_path::PathSegment;
+    fn collect(group: &usvg::Group, out: &mut Vec<Vec<(f32, f32)>>) {
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(inner) => collect(inner, out),
+                usvg::Node::Path(path) => {
+                    let Some(data) = path.data().clone().transform(path.abs_transform()) else {
+                        continue;
+                    };
+                    let mut current: Vec<(f32, f32)> = Vec::new();
+                    for segment in data.segments() {
+                        match segment {
+                            PathSegment::MoveTo(p) => {
+                                if current.len() > 2 {
+                                    out.push(std::mem::take(&mut current));
+                                }
+                                current = vec![(p.x, p.y)];
+                            }
+                            PathSegment::LineTo(p)
+                            | PathSegment::QuadTo(_, p)
+                            | PathSegment::CubicTo(_, _, p) => current.push((p.x, p.y)),
+                            PathSegment::Close => {
+                                if current.len() > 2 {
+                                    out.push(std::mem::take(&mut current));
+                                }
+                            }
+                        }
+                    }
+                    if current.len() > 2 {
+                        out.push(current);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let tree = usvg::Tree::from_data(svg, &usvg::Options::default()).ok()?;
+    let size = tree.size();
+    let mut subpaths = Vec::new();
+    collect(tree.root(), &mut subpaths);
+    (!subpaths.is_empty()).then(|| WordmarkShape {
+        view: (size.width(), size.height()),
+        subpaths,
+    })
+}
+
+/// Fetches both wordmark masks once per run, off the UI thread (no account involved), and redraws when they land.
+fn ensure_wordmarks_loaded(cx: &mut gpui::App) {
+    use std::sync::atomic::Ordering;
+    if crate::storage::is_capture_run() || std::env::var_os("GRAVECORD_INERT").is_some() {
+        return;
+    }
+    if WORDMARKS_FETCHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let loaded = cx
+            .background_executor()
+            .spawn(async move {
+                let client = dc_http::Client::new(
+                    dc_proto::secrets::Token::new(""),
+                    dc_proto::identity::Identity::new(),
+                )
+                .ok()?;
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()?;
+                let mut shapes = Vec::new();
+                for hash in [WORDMARK_FULL, WORDMARK_SHORT] {
+                    let url = format!("{}/assets/{hash}.svg", dc_proto::pin::WEBAPP_ORIGIN);
+                    let bytes = rt.block_on(client.fetch_public(&url)).ok()?;
+                    shapes.push((hash, Arc::new(parse_wordmark(&bytes)?)));
+                }
+                Some(shapes)
+            })
+            .await;
+        match loaded {
+            Some(shapes) => {
+                if let Ok(mut known) = wordmark_shapes().lock() {
+                    known.extend(shapes);
+                }
+                cx.update(|cx| cx.refresh_windows());
+            }
+            None => WORDMARKS_FETCHING.store(false, Ordering::Release),
+        }
+    })
+    .detach();
+}
+
+/// The wordmark mask painted in `color`, stretched over its box (`mask-size:100% 100%`); nothing until it has loaded.
+fn wordmark_element(full: bool, color: gpui::Rgba) -> Option<AnyElement> {
+    let hash = if full { WORDMARK_FULL } else { WORDMARK_SHORT };
+    let shape = wordmark_shapes().lock().ok()?.get(hash).cloned()?;
+    Some(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let sx = f32::from(bounds.size.width) / shape.view.0.max(1.0);
+                let sy = f32::from(bounds.size.height) / shape.view.1.max(1.0);
+                let ox = f32::from(bounds.origin.x);
+                let oy = f32::from(bounds.origin.y);
+                let mut pb = PathBuilder::fill();
+                for subpath in &shape.subpaths {
+                    for (i, (x, y)) in subpath.iter().enumerate() {
+                        let pt = point(px(ox + x * sx), px(oy + y * sy));
+                        if i == 0 {
+                            pb.move_to(pt);
+                        } else {
+                            pb.line_to(pt);
+                        }
+                    }
+                    pb.close();
+                }
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .size_full()
+        .into_any_element(),
+    )
+}
+
+/// The id of one rendered chat card: its message and its component.
+fn checkpoint_card_id(message_id: dc_state::Id, component_id: &str) -> String {
+    format!("cp26-chat-card-{message_id}-{component_id}")
+}
+
+/// Releases decoded frames from the GPU atlas once the current frame is done with them.
+fn drop_checkpoint_images(images: Vec<Arc<RenderImage>>, cx: &mut Context<Root>) {
+    if images.is_empty() {
+        return;
+    }
+    cx.defer(move |cx| {
+        for image in images {
+            cx.drop_image(image, None);
+        }
+    });
+}
+
+/// The size a loop is stored at. The Clyde logo is painted in a 46px slot (`.logo_W1eFn-{height:46px;width:46px}`),
+/// so it keeps 92px frames (2x) instead of its 256px canvas; the other loops are painted at or above their canvas.
+fn apng_target_size(key: &str) -> Option<(u32, u32)> {
+    key.strip_prefix(APNG_PREFIX)
+        .is_some_and(|name| name.starts_with("clyde-"))
+        .then_some((92, 92))
+}
+
+/// Per-frame delays (ms) of an APNG read from its `fcTL` chunks without decoding pixels, in play order.
+fn apng_frame_delays(bytes: &[u8]) -> Option<Vec<u32>> {
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut delays = Vec::new();
+    let mut pos = 8usize;
+    while pos.checked_add(12).is_some_and(|end| end <= bytes.len()) {
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().ok()?) as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(len)?;
+        if data_end.checked_add(4)? > bytes.len() {
+            break;
+        }
+        if kind == b"fcTL" && len >= 26 {
+            let num = u32::from(u16::from_be_bytes([bytes[data_start + 20], bytes[data_start + 21]]));
+            let den = u32::from(u16::from_be_bytes([bytes[data_start + 22], bytes[data_start + 23]]));
+            // A zero denominator means hundredths of a second (APNG spec).
+            let ms = num * 1000 / if den == 0 { 100 } else { den };
+            delays.push(if ms == 0 { 33 } else { ms.max(16) });
+            if delays.len() > APNG_MAX_FRAMES {
+                return None;
+            }
+        }
+        if kind == b"IEND" {
+            break;
+        }
+        pos = data_end + 4;
+    }
+    Some(delays)
+}
+
+/// One decoded RGBA frame as a BGRA `RenderImage`, scaled down to `target` (smoothed, as a browser scales an
+/// `<img>`) when it is larger.
+fn apng_render_image(mut rgba: image::RgbaImage, target: Option<(u32, u32)>) -> Arc<RenderImage> {
+    if let Some((tw, th)) = target
+        && tw > 0
+        && th > 0
+        && (rgba.width() > tw || rgba.height() > th)
+    {
+        rgba = image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::Triangle);
+    }
+    for px_chunk in rgba.as_chunks_mut::<4>().0 {
+        px_chunk.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
+}
+
+/// The size a loop's frames are stored at: `target` when smaller than the canvas, else the canvas.
+fn apng_stored_size(canvas: (u32, u32), target: Option<(u32, u32)>) -> (u32, u32) {
+    match target {
+        Some((tw, th)) if tw > 0 && th > 0 && (canvas.0 > tw || canvas.1 > th) => (tw, th),
+        _ => canvas,
+    }
+}
+
+/// Decodes raw PNG/APNG bytes (off the UI thread) into a loop. A loop whose frames fit
+/// [`APNG_KEEP_ALL_BYTES`] at their stored size keeps them all; a larger one becomes a stream whose worker
+/// thread decodes frame by frame into a bounded channel, so at most [`APNG_STREAM_RING`] frames wait at once.
+fn decode_apng_frames(bytes: &[u8], target: Option<(u32, u32)>) -> Option<ApngAnim> {
     if bytes.is_empty() || bytes.len() > APNG_MAX_DOWNLOAD_BYTES {
         return None;
     }
     use image::ImageDecoder as _;
     let decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).ok()?;
     let (w, h) = decoder.dimensions();
-    if !apng_within_budget(w, h, 1) {
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) * 4 > APNG_MAX_FRAME_BYTES {
         return None;
     }
-    let mut frames = Vec::new();
-    let mut total_ms = 0u32;
-    if decoder.is_apng().unwrap_or(false) {
-        if let Some(declared) = apng_declared_frames(bytes)
-            && !apng_within_budget(w, h, declared as usize)
-        {
+    let anim = |delays: Vec<u32>, frames: ApngFrames| {
+        let total_ms = delays.iter().fold(0u32, |acc, d| acc.saturating_add(*d));
+        ApngAnim {
+            delays,
+            total_ms,
+            frames,
+            started_ms: std::cell::Cell::new(None),
+            retired: std::cell::RefCell::new(Vec::new()),
+        }
+    };
+    if !decoder.is_apng().unwrap_or(false) {
+        let dyn_img = image::load_from_memory(bytes).ok()?;
+        let frame = apng_render_image(dyn_img.to_rgba8(), target);
+        return Some(anim(vec![100], ApngFrames::All(vec![frame])));
+    }
+    let delays = apng_frame_delays(bytes).filter(|d| !d.is_empty())?;
+    let (sw, sh) = apng_stored_size((w, h), target);
+    let whole = u64::from(sw) * u64::from(sh) * 4 * delays.len() as u64;
+    if whole <= APNG_KEEP_ALL_BYTES {
+        let mut frames = Vec::with_capacity(delays.len());
+        for decoded in decoder.apng().ok()?.into_frames() {
+            let Ok(frame) = decoded else { return None };
+            if frames.len() == delays.len() {
+                break;
+            }
+            frames.push(apng_render_image(frame.into_buffer(), target));
+        }
+        if frames.len() != delays.len() {
             return None;
         }
-        let apng = decoder.apng().ok()?;
-        for decoded in apng.into_frames() {
-            if !apng_within_budget(w, h, frames.len() + 1) {
-                return None;
-            }
-            let Ok(frame) = decoded else { continue };
-            let (num, den) = frame.delay().numer_denom_ms();
-            let delay_ms = if den == 0 || num == 0 {
-                33
-            } else {
-                (num / den).max(16)
-            };
-            let mut rgba_buf = frame.into_buffer();
-            if rgba_buf.width() == 0 || rgba_buf.height() == 0 {
-                continue;
-            }
-            for px_chunk in rgba_buf.as_chunks_mut::<4>().0 {
-                px_chunk.swap(0, 2);
-            }
-            let render_img = Arc::new(RenderImage::new(vec![image::Frame::new(rgba_buf)]));
-            frames.push((render_img, delay_ms));
-            total_ms = total_ms.saturating_add(delay_ms);
-        }
-    } else {
-        let dyn_img = image::load_from_memory(bytes).ok()?;
-        let mut rgba_buf = dyn_img.to_rgba8();
-        for px_chunk in rgba_buf.as_chunks_mut::<4>().0 {
-            px_chunk.swap(0, 2);
-        }
-        let render_img = Arc::new(RenderImage::new(vec![image::Frame::new(rgba_buf)]));
-        frames.push((render_img, 100));
-        total_ms = 100;
+        return Some(anim(delays, ApngFrames::All(frames)));
     }
-    (!frames.is_empty()).then_some(ApngAnim { frames, total_ms })
+    let (tx, rx) = std::sync::mpsc::sync_channel(APNG_STREAM_RING);
+    let source: Arc<[u8]> = Arc::from(bytes);
+    let frame_count = delays.len();
+    std::thread::Builder::new()
+        .name("gravecord-apng-stream".into())
+        .spawn(move || apng_stream_worker(&source, target, frame_count, &tx))
+        .ok()?;
+    Some(anim(
+        delays,
+        ApngFrames::Stream {
+            rx,
+            shown: std::cell::RefCell::new(None),
+        },
+    ))
+}
+
+/// Decodes `source` frame by frame into `tx` for as long as the receiver lives, starting over at the loop point
+/// (the decoder only goes forward). Ends on a decode error or when the receiver is dropped.
+fn apng_stream_worker(
+    source: &[u8],
+    target: Option<(u32, u32)>,
+    frame_count: usize,
+    tx: &std::sync::mpsc::SyncSender<(usize, Arc<RenderImage>)>,
+) {
+    loop {
+        let Ok(decoder) = image::codecs::png::PngDecoder::new(Cursor::new(source)) else {
+            return;
+        };
+        let Ok(apng) = decoder.apng() else {
+            return;
+        };
+        let mut sent = 0usize;
+        for (index, decoded) in apng.into_frames().enumerate().take(frame_count) {
+            let Ok(frame) = decoded else {
+                return;
+            };
+            if tx
+                .send((index, apng_render_image(frame.into_buffer(), target)))
+                .is_err()
+            {
+                return;
+            }
+            sent += 1;
+        }
+        if sent == 0 {
+            return;
+        }
+    }
 }
 
 /// Persisted Checkpoint 2026 audio preferences (`Checkpoint2026Store`).
@@ -1202,6 +1523,12 @@ impl CheckpointState {
         list.get(idx + 1).copied()
     }
 
+    /// Back, ArrowLeft and the progress dots do nothing while a save is in flight or the character beams out
+    /// (`323692.js` `a6`: `disabled:s||a||i` with `s=isSaving`, `i=isCharacterExiting`; `nZ` likewise).
+    pub(crate) fn nav_locked(&self) -> bool {
+        self.saving || self.beam_out_started_ms.is_some()
+    }
+
     pub(crate) fn prev_slide(&self) -> Option<CheckpointSlide> {
         let list = self.slides();
         let idx = list.iter().position(|&s| s == self.slide)?;
@@ -1781,9 +2108,14 @@ fn static_key(name: &str) -> String {
 }
 
 /// Official `289873` `SPINNING_CIRCLE_SIMPLE` 16x16 spinner driven by `motion::now()`.
+/// The turning spinner (`SPINNING_CIRCLE_SIMPLE`). It asks the view drawing it for its next frame, so it turns
+/// wherever it is shown for as long as it is shown.
 fn checkpoint_spinner(stroke_color: gpui::Rgba) -> AnyElement {
     let reduced = motion::reduced();
     let now_ms = motion::now();
+    if !reduced && motion::window_visible() && motion::window_active() && !motion::is_frozen() {
+        motion::keep_animating_here_from(now_ms + 33.0);
+    }
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -2205,45 +2537,32 @@ impl Root {
     /// Releases all decoded Checkpoint APNG frames, drops their GPU textures, and clears their
     /// `requested` entries so reopening Checkpoint can fetch them again.
     pub(crate) fn release_checkpoint_apng(&mut self, cx: &mut Context<Self>) {
-        let anims: Vec<_> = self.checkpoint_apng.drain().collect();
+        let images: Vec<_> = self
+            .checkpoint_apng
+            .drain()
+            .flat_map(|(_, anim)| anim.into_images())
+            .collect();
         self.requested.retain(|k| !k.starts_with(APNG_PREFIX));
-        if !anims.is_empty() {
-            cx.defer(move |cx| {
-                for (_, anim) in anims {
-                    for (img, _) in anim.frames {
-                        cx.drop_image(img, None);
-                    }
-                }
-            });
-        }
+        drop_checkpoint_images(images, cx);
     }
 
     /// Evicts decoded Checkpoint APNG animations that are not painted on the current slide.
     fn evict_unused_checkpoint_apng(&mut self, cx: &mut Context<Self>) {
         let keep = self.active_checkpoint_apng_keys();
+        let removed_keys: Vec<String> = self
+            .checkpoint_apng
+            .keys()
+            .filter(|k| !keep.iter().any(|wanted| wanted == *k))
+            .cloned()
+            .collect();
         let mut retired = Vec::new();
-        let mut removed_keys = Vec::new();
-        self.checkpoint_apng.retain(|k, anim| {
-            if keep.iter().any(|wanted| wanted == k) {
-                true
-            } else {
-                removed_keys.push(k.clone());
-                for (img, _) in anim.frames.drain(..) {
-                    retired.push(img);
-                }
-                false
-            }
-        });
         for k in removed_keys {
+            if let Some(anim) = self.checkpoint_apng.remove(&k) {
+                retired.extend(anim.into_images());
+            }
             self.requested.remove(&k);
         }
-        if !retired.is_empty() {
-            cx.defer(move |cx| {
-                for img in retired {
-                    cx.drop_image(img, None);
-                }
-            });
-        }
+        drop_checkpoint_images(retired, cx);
     }
 
     /// Receives raw bytes for a Checkpoint 2026 APNG asset and decodes it off the UI thread.
@@ -2253,30 +2572,39 @@ impl Root {
         bytes: Vec<u8>,
         cx: &mut Context<Self>,
     ) {
-        if self.checkpoint_2026.is_none() || bytes.len() > APNG_MAX_DOWNLOAD_BYTES {
-            self.requested.remove(key);
+        // Nothing to decode when the overlay is closed, the slide that wanted it was left, or the loop is already
+        // playing (a second download after a quick close and reopen).
+        let active = self.active_checkpoint_apng_keys().iter().any(|k| k == key);
+        if self.checkpoint_2026.is_none()
+            || !active
+            || self.checkpoint_apng.contains_key(key)
+            || bytes.len() > APNG_MAX_DOWNLOAD_BYTES
+        {
+            if !self.checkpoint_apng.contains_key(key) {
+                self.requested.remove(key);
+            }
             return;
         }
         let key_owned = key.to_owned();
+        let target = apng_target_size(key);
         cx.spawn(async move |this, cx| {
             let decoded = cx
                 .background_executor()
-                .spawn(async move { decode_apng_frames(&bytes) })
+                .spawn(async move { decode_apng_frames(&bytes, target) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 let needed = root.checkpoint_2026.is_some()
                     && root
                         .active_checkpoint_apng_keys()
                         .iter()
-                        .any(|k| k == &key_owned);
+                        .any(|k| k == &key_owned)
+                    && !root.checkpoint_apng.contains_key(&key_owned);
                 if !needed {
-                    root.requested.remove(&key_owned);
+                    if !root.checkpoint_apng.contains_key(&key_owned) {
+                        root.requested.remove(&key_owned);
+                    }
                     if let Some(anim) = decoded {
-                        cx.defer(move |cx| {
-                            for (img, _) in anim.frames {
-                                cx.drop_image(img, None);
-                            }
-                        });
+                        drop_checkpoint_images(anim.into_images(), cx);
                     }
                     return;
                 }
@@ -2354,7 +2682,7 @@ impl Root {
     }
 
     /// Requests all official CDN images, APNGs, Lab backdrops, character layers, and stat icons.
-    fn request_checkpoint_assets(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn request_checkpoint_assets(&mut self, cx: &mut Context<Self>) {
         let Some(cp) = self.checkpoint_2026.as_ref() else {
             return;
         };
@@ -2841,10 +3169,23 @@ impl Root {
         }
     }
 
+    /// A press on the overlay outside the sidekick box ends typing there.
+    fn leave_sidekick_box(&mut self, cx: &mut Context<Self>) {
+        if let Some(cp) = self.checkpoint_2026.as_mut()
+            && cp.sidekick_editing
+        {
+            cp.sidekick_editing = false;
+            cx.notify();
+        }
+    }
+
     fn checkpoint_go_back(&mut self, cx: &mut Context<Self>) {
         let Some(cp) = self.checkpoint_2026.as_ref() else {
             return;
         };
+        if cp.nav_locked() {
+            return;
+        }
         if let Some(prev) = cp.prev_slide() {
             self.play_checkpoint_sfx("cp26-back", AUDIO_SFX_BACK);
             self.goto_checkpoint_slide(prev, cx);
@@ -2888,7 +3229,7 @@ impl Root {
         let Some(cp) = self.checkpoint_2026.as_ref() else {
             return;
         };
-        if (stage as usize) > cp.highest_stage_reached {
+        if (stage as usize) > cp.highest_stage_reached || cp.nav_locked() {
             return;
         }
         if let Some(target) = cp
@@ -3957,26 +4298,15 @@ impl Root {
         } else {
             0.0
         };
+        // The primary colour shows only through the mask art (`834109.js` draws an empty div; no text).
+        ensure_wordmarks_loaded(cx);
         let wordmark = div()
             .absolute()
             .top_0()
             .right(px(wm_right))
             .w(px(wm_w))
             .h(px(wm_h))
-            .bg(rgba(palette.primary))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .font_family(super::nitro::NITRO_FONT)
-                    .text_size(px(if large { 22. } else { 11. }))
-                    .line_height(px(if large { 24. } else { 12. }))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(black)
-                    .child("2026"),
-            );
+            .children(wordmark_element(has_char, rgba(palette.primary)));
 
         let cta_el = cta_click.map(|cb| {
             let fetching = self.checkpoint_fetching
@@ -4088,8 +4418,12 @@ impl Root {
     }
 
     /// Renders a shared V2026 `CHECKPOINT_CARD` (component type 20, `version == 1`) in chat (`878358`).
+    /// The card's busy state is its own (`878358.js` `K` keeps `useState` per card), so the id names the
+    /// message and the component.
     pub(crate) fn render_checkpoint_card_component(
         &self,
+        message_id: dc_state::Id,
+        component_id: &str,
         data_val: &Value,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -4102,11 +4436,7 @@ impl Root {
             .or_else(|| traits.as_ref().map(CheckpointTraits::palette_id))
             .unwrap_or(1);
         let palette = palette_for_id(pal_id);
-        let id = format!(
-            "cp26-chat-card-{}-{}",
-            pal_id,
-            stats.as_ref().map(|s| s.num_messages_sent).unwrap_or(0)
-        );
+        let id = checkpoint_card_id(message_id, component_id);
         let cta: Option<CardCta> = if self.checkpoint_main_enabled() {
             let card_id = SharedString::from(id.clone());
             Some(Box::new(move |this, cx| {
@@ -4542,6 +4872,14 @@ impl Root {
             },
         };
 
+        // Streamed loop frames replaced on screen during the last draw leave the GPU atlas.
+        let retired: Vec<_> = self
+            .checkpoint_apng
+            .values()
+            .flat_map(ApngAnim::take_retired)
+            .collect();
+        drop_checkpoint_images(retired, cx);
+
         // Schedule the next local animation frame only while the window is visible & active
         // and something on the current slide is genuinely animating (no 33ms background loop).
         if motion::window_visible() && motion::window_active() && !motion::is_frozen() {
@@ -4744,7 +5082,7 @@ impl Root {
                 .map(|stage| {
                     let is_active = stage == active_stage;
                     let is_hovered = cp.hovered_stage == Some(stage);
-                    let unlocked = (stage as usize) <= cp.highest_stage_reached;
+                    let unlocked = (stage as usize) <= cp.highest_stage_reached && !cp.nav_locked();
                     let show_icon = is_active || (is_hovered && unlocked);
                     let dot_color = if is_active || unlocked {
                         rgba(primary)
@@ -4842,8 +5180,11 @@ impl Root {
         } else {
             BTN_SHADOW_DEFAULT
         };
-        let show_bottom_nav = cp.slide != CheckpointSlide::Home;
+        // The nav hides while the character beams out (`ie`: `visible:!e.isCharacterExiting`).
+        let show_bottom_nav =
+            cp.slide != CheckpointSlide::Home && cp.beam_out_started_ms.is_none();
         let has_prev = cp.prev_slide().is_some();
+        let back_locked = cp.nav_locked();
         let bottom_left = show_bottom_nav.then(|| {
             div()
                 .absolute()
@@ -4856,7 +5197,16 @@ impl Root {
                     d.child(
                         outline_button("cp26-back-btn", primary)
                             .size(px(48.))
-                            .child(icon("arrow_large_left", 20., rgba(primary)))
+                            .when(back_locked, |d| d.cursor_default())
+                            .child(icon(
+                                "arrow_large_left",
+                                20.,
+                                if back_locked {
+                                    color("--text-subtle")
+                                } else {
+                                    rgba(primary)
+                                },
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.checkpoint_go_back(cx);
                                 cx.stop_propagation();
@@ -5015,7 +5365,15 @@ impl Root {
             .inset_0()
             .bg(rgba(0x000000ff))
             .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // A press anywhere outside the sidekick box leaves it, so the arrows navigate again (`aX` skips keys
+            // only while the textarea is the event target).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.leave_sidekick_box(cx);
+                    cx.stop_propagation();
+                }),
+            )
             .child(div().absolute().inset_0().bg(root_bg).opacity(0.92))
             .child(
                 div()
@@ -5729,7 +6087,8 @@ impl Root {
                     cp.cube_pitch_offset += (dy as f64) * 0.012;
                     cp.cube_drag_origin =
                         Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                    cx.notify();
+                    // The overlay is part of the main view: redraw it without waking every region under it.
+                    super::regions::wake_main(cx);
                 }
             }))
             .on_mouse_up(
@@ -6350,6 +6709,7 @@ impl Root {
                         .child(
                             div()
                                 .id("cp26-sidekick-input")
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .flex_1()
                                 .min_w(px(0.))
                                 .when(!disabled_input, |el| el.cursor_text())
@@ -7680,13 +8040,16 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "capture")]
     use gpui::{Entity, Render, Window};
 
     /// Draws Root's profile popout layer on its own, as the popout stack does.
+    #[cfg(feature = "capture")]
     struct ProfileHost {
         root: Entity<Root>,
     }
 
+    #[cfg(feature = "capture")]
     impl Render for ProfileHost {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let layer = self
@@ -7698,6 +8061,7 @@ mod tests {
 
     /// The Checkpoint card is laid out in the own profile popout (`395377.js`: `I&&(0,s.jsx)(ex,...)` with
     /// `I=i.id===l.id`) and not in someone else's.
+    #[cfg(feature = "capture")]
     #[test]
     fn own_profile_popout_lays_out_the_checkpoint_card() {
         std::thread::Builder::new()
@@ -7978,32 +8342,100 @@ mod tests {
     }
 
     #[test]
-    fn apng_budget_bounds_download_size_and_decoded_memory() {
-        // Clyde logo (256x256 x 151 ~= 39.6 MB) and globe (256x190 x 121 ~= 23.5 MB) fit.
-        assert!(apng_within_budget(256, 256, 151));
-        assert!(apng_within_budget(256, 190, 121));
-        // Heavy full-canvas slide loops exceed the 48 MiB budget and fall back to static PNGs.
-        assert!(!apng_within_budget(1440, 1108, 81));
-        assert!(!apng_within_budget(720, 1108, 245));
-        assert!(!apng_within_budget(720, 1108, 288));
-        assert!(!apng_within_budget(0, 100, 1));
-        assert!(!apng_within_budget(100, 100, 0));
-        assert!(!apng_within_budget(1, 1, APNG_MAX_FRAMES + 1));
-        assert!(decode_apng_frames(&[]).is_none());
+    fn apng_loops_keep_small_ones_whole_and_stream_large_ones() {
+        assert!(decode_apng_frames(&[], None).is_none());
 
-        // A real two-frame APNG decodes to two frames with their delays.
+        // A real two-frame APNG decodes to two frames with their fcTL delays.
         let small = test_apng(2, 2, 2, 2);
-        let anim = decode_apng_frames(&small).expect("a small APNG decodes");
-        assert_eq!(anim.frames.len(), 2);
+        assert_eq!(apng_frame_delays(&small), Some(vec![33, 33]));
+        let anim = decode_apng_frames(&small, None).expect("a small APNG decodes");
+        assert!(matches!(&anim.frames, ApngFrames::All(frames) if frames.len() == 2));
         assert_eq!(anim.total_ms, 66);
-        // acTL declaring more frames than the cap is refused before any frame is decoded.
-        assert!(decode_apng_frames(&test_apng(2, 2, APNG_MAX_FRAMES as u32 + 1, 1)).is_none());
-        // 1024x1024 RGBA x 13 frames = 52 MiB decoded, over the 48 MiB budget.
-        assert!(decode_apng_frames(&test_apng(1024, 1024, 13, 1)).is_none());
+        assert_eq!(anim.frame_index_at(0.0), 0);
+        assert_eq!(anim.frame_index_at(40.0), 1);
+        assert_eq!(anim.frame_index_at(70.0), 0);
+        // acTL/fcTL declaring more frames than the cap is refused before any frame is decoded.
+        let many = test_apng(1, 1, APNG_MAX_FRAMES as u32 + 1, APNG_MAX_FRAMES as u32 + 1);
+        assert!(decode_apng_frames(&many, None).is_none());
         // Only the download cap can refuse a valid image padded past it.
         let mut padded = small.clone();
         padded.resize(APNG_MAX_DOWNLOAD_BYTES + 1, 0);
-        assert!(decode_apng_frames(&padded).is_none());
+        assert!(decode_apng_frames(&padded, None).is_none());
+
+        // The Clyde logo is stored at its 92px slot size (2x of 46), not its 256px canvas.
+        assert_eq!(apng_target_size(&apng_key("clyde-3")), Some((92, 92)));
+        assert_eq!(apng_target_size(&apng_key("voice-bg")), None);
+        let logo = decode_apng_frames(&test_apng(256, 256, 3, 3), Some((92, 92))).unwrap();
+        let ApngFrames::All(frames) = &logo.frames else {
+            panic!("a 92px logo loop is kept whole");
+        };
+        assert_eq!(frames.len(), 3);
+        assert!(frames.iter().all(|f| f.size(0) == gpui::size(gpui::DevicePixels(92), gpui::DevicePixels(92))));
+
+        // Past APNG_KEEP_ALL_BYTES (256*256*4*40 = 10 MiB) the loop streams and holds one frame on screen.
+        let big = test_apng(256, 256, 40, 40);
+        let anim = decode_apng_frames(&big, None).unwrap();
+        assert!(matches!(anim.frames, ApngFrames::Stream { .. }));
+        let mut first = None;
+        for _ in 0..500 {
+            first = anim.frame_at(1000.0);
+            if first.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(first.is_some(), "the worker delivers the first frame");
+        assert_eq!(anim.held_bytes(), 256 * 256 * 4);
+        // The clock starts at the first frame; 99 ms later frame 3 is wanted and the frames before it retire.
+        for _ in 0..500 {
+            let _ = anim.frame_at(1099.0);
+            let ApngFrames::Stream { shown, .. } = &anim.frames else {
+                unreachable!()
+            };
+            if shown.borrow().as_ref().is_some_and(|(i, _)| *i == 3) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(anim.take_retired().len(), 3);
+        assert_eq!(anim.into_images().len(), 1);
+    }
+
+    /// The worker decodes in play order, starts over at the loop point, waits while its channel is full, and
+    /// ends when the receiver is dropped.
+    #[test]
+    fn apng_stream_worker_loops_and_stops_with_its_receiver() {
+        let bytes: Arc<[u8]> = Arc::from(test_apng(8, 8, 3, 3));
+        let (tx, rx) = std::sync::mpsc::sync_channel(APNG_STREAM_RING);
+        let source = bytes.clone();
+        let worker = std::thread::spawn(move || apng_stream_worker(&source, None, 3, &tx));
+        let order: Vec<usize> = (0..7)
+            .map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap().0)
+            .collect();
+        assert_eq!(order, [0, 1, 2, 0, 1, 2, 0]);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!worker.is_finished(), "a full channel holds the worker");
+        drop(rx);
+        for _ in 0..500 {
+            if worker.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.is_finished(), "dropping the receiver ends the worker");
+    }
+
+    #[test]
+    fn wordmark_outline_parses_and_card_ids_are_per_component() {
+        let svg = br#"<svg width="4" height="8" viewBox="0 0 4 8" xmlns="http://www.w3.org/2000/svg"><path d="M0,0L4,0L4,8L0,8ZM1,1L1,2L2,2L2,1Z" fill="black"/></svg>"#;
+        let shape = parse_wordmark(svg).unwrap();
+        assert_eq!(shape.view, (4.0, 8.0));
+        assert_eq!(shape.subpaths.len(), 2);
+        assert_eq!(shape.subpaths[0], vec![(0.0, 0.0), (4.0, 0.0), (4.0, 8.0), (0.0, 8.0)]);
+        assert!(parse_wordmark(b"not svg").is_none());
+        // Two cards of one palette and message count in different messages or components are told apart.
+        assert_ne!(checkpoint_card_id(1, "c1"), checkpoint_card_id(2, "c1"));
+        assert_ne!(checkpoint_card_id(1, "c1"), checkpoint_card_id(1, "c2"));
     }
 
     /// An RGBA APNG of `written` frames (each 33 ms) whose acTL declares `declared` frames.
@@ -8026,14 +8458,15 @@ mod tests {
     }
 
     /// One real 1x1 frame, so release paths run `drop_image` on something.
+    #[cfg(feature = "capture")]
     fn one_frame_anim() -> ApngAnim {
         let buffer = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]));
         ApngAnim {
-            frames: vec![(
-                Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])),
-                100,
-            )],
+            delays: vec![100],
             total_ms: 100,
+            frames: ApngFrames::All(vec![Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))]),
+            started_ms: std::cell::Cell::new(None),
+            retired: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -8491,6 +8924,96 @@ mod tests {
                     assert!(root.checkpoint_2026.is_none());
                     assert!(root.checkpoint_apng.is_empty());
                     assert!(!root.requested.contains(&key));
+                });
+                motion::freeze(None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A late or duplicate APNG download is not decoded; hiding the window releases the loops; navigation waits
+    /// for a save and the beam; a press outside the sidekick box ends typing there.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn apng_guards_memory_release_nav_lock_and_sidekick_click_away() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                motion::freeze(Some(1000.0));
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                let logo = root.update(cx, |root, cx| {
+                    let body = realistic_checkpoint_fixture();
+                    root.open_checkpoint_2026(false, false, false, cx);
+                    assert!(root.handle_checkpoint_response(KEY_GET, &body, cx));
+                    while queue.try_recv().is_some() {}
+                    let logo = root
+                        .active_checkpoint_apng_keys()
+                        .into_iter()
+                        .find(|k| k.contains("clyde-"))
+                        .unwrap();
+                    // A loop that is already playing is not decoded again.
+                    root.checkpoint_apng.insert(logo.clone(), one_frame_anim());
+                    root.checkpoint_apng_fetched(&logo, test_apng(4, 4, 2, 2), cx);
+                    // A loop for a slide that is no longer shown is not decoded and may be asked for again.
+                    let globe = apng_key("voice-bg");
+                    root.requested.insert(globe.clone());
+                    root.checkpoint_apng_fetched(&globe, test_apng(4, 4, 2, 2), cx);
+                    assert!(!root.requested.contains(&globe));
+                    logo
+                });
+                cx.run_until_parked();
+                root.update(cx, |root, cx| {
+                    assert!(matches!(
+                        &root.checkpoint_apng[&logo].frames,
+                        ApngFrames::All(frames) if frames.len() == 1
+                    ));
+                    assert!(!root.checkpoint_apng.contains_key(&apng_key("voice-bg")));
+
+                    // Hidden: the kept loops go with the other animation loops.
+                    root.release_memory(super::super::memory_release::Reason::Hidden, cx);
+                    assert!(root.checkpoint_apng.is_empty());
+                    assert!(!root.requested.iter().any(|k| k.starts_with(APNG_PREFIX)));
+
+                    // Back, ArrowLeft and the dots wait for the save and the beam.
+                    root.goto_checkpoint_slide(CheckpointSlide::FinalizeCharacter, cx);
+                    root.checkpoint_2026.as_mut().unwrap().saving = true;
+                    root.checkpoint_go_back(cx);
+                    root.checkpoint_jump_to_stage(CheckpointStage::Voice, cx);
+                    assert_eq!(
+                        root.checkpoint_2026.as_ref().unwrap().slide,
+                        CheckpointSlide::FinalizeCharacter
+                    );
+                    let cp = root.checkpoint_2026.as_mut().unwrap();
+                    cp.saving = false;
+                    cp.beam_out_started_ms = Some(1000.0);
+                    root.checkpoint_go_back(cx);
+                    assert_eq!(
+                        root.checkpoint_2026.as_ref().unwrap().slide,
+                        CheckpointSlide::FinalizeCharacter
+                    );
+                    root.checkpoint_2026.as_mut().unwrap().beam_out_started_ms = None;
+                    root.checkpoint_go_back(cx);
+                    assert_ne!(
+                        root.checkpoint_2026.as_ref().unwrap().slide,
+                        CheckpointSlide::FinalizeCharacter
+                    );
+
+                    // Typing in the sidekick box ends on a press elsewhere, so the arrows work again.
+                    root.goto_checkpoint_slide(CheckpointSlide::Sidekick, cx);
+                    root.checkpoint_2026.as_mut().unwrap().sidekick_editing = true;
+                    root.leave_sidekick_box(cx);
+                    assert!(!root.checkpoint_2026.as_ref().unwrap().sidekick_editing);
+                    let right = KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("right").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    assert!(root.checkpoint_key_down(&right, cx));
+                    assert_ne!(root.checkpoint_2026.as_ref().unwrap().slide, CheckpointSlide::Sidekick);
                 });
                 motion::freeze(None);
             })

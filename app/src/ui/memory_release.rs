@@ -854,7 +854,10 @@ impl Root {
                     }
                 }
                 (Stage::KeptAnimationLoops, NotDrawn) => self.release_not_drawn_kept_loops(cx),
-                (Stage::KeptAnimationLoops, All) => self.release_kept_loops(cx),
+                (Stage::KeptAnimationLoops, All) => {
+                    self.release_kept_loops(cx);
+                    self.release_checkpoint_apng(cx);
+                }
                 (Stage::AnimationFiles, _) => {
                     super::lottie_icon::release_unused(cx);
                     if releases_prepared_lottie(reason) {

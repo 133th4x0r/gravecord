@@ -595,7 +595,7 @@ impl Root {
                 // These belong to a modal; in a message the official renderer shows its placeholder.
                 self.unsupported()
             }
-            Component::CheckpointCard { data, .. } => {
+            Component::CheckpointCard { id, data } => {
                 // Module 713235 (`tm`): V2025 (`version == 0`) always renders; V2026 (`version == 1`) is strictly
                 // gated by `2026-09-build-a-bear-cards` (`142617.Hd`); any other version falls back to unsupported.
                 let version = data["version"].as_u64();
@@ -605,7 +605,7 @@ impl Root {
                 } else if version == Some(0) {
                     self.render_checkpoint_card_v2025(data, cx)
                 } else {
-                    self.render_checkpoint_card_component(data, cx)
+                    self.render_checkpoint_card_component(message.id, id, data, cx)
                 }
             }
             Component::Section {
