@@ -7327,11 +7327,23 @@ impl Root {
         user: Id,
         member_list: bool,
     ) -> Option<Rgba> {
-        let guild = self.guild_by_id(guild_id);
-        let role_color = guild.and_then(|guild| {
+        let role_color = self.guild_by_id(guild_id).and_then(|guild| {
             let member = self.stores.members.get(guild.id, user)?;
             guild.role_color(&member.roles)
         });
+        self.author_color_with_role_color(guild_id, user, role_color, member_list)
+    }
+
+    /// The colour part of `guild_author_color_opt_in` from the role colour already resolved: a member list row
+    /// resolves it from the roles its row carries, which outlive the trimmed member store.
+    fn author_color_with_role_color(
+        &self,
+        guild_id: Option<Id>,
+        user: Id,
+        role_color: Option<u32>,
+        member_list: bool,
+    ) -> Option<Rgba> {
+        let guild = self.guild_by_id(guild_id);
         if let Some(irc) = self.irc_color_for(user, role_color, member_list) {
             return Some(gpui::rgb(irc));
         }
@@ -7355,8 +7367,17 @@ impl Root {
         })
     }
 
-    fn guild_author_color_opt(&self, user: Id, member_list: bool) -> Option<Rgba> {
-        self.guild_author_color_opt_in(self.guild, user, member_list)
+    /// The colour role of a member list row's roles (`GuildMemberStore`'s color role, 696451).
+    fn guild_role_color(&self, guild_id: Option<Id>, roles: &[Id]) -> Option<u32> {
+        self.guild_by_id(guild_id)?.role_color(roles)
+    }
+
+    fn guild_role_gradient(
+        &self,
+        guild_id: Option<Id>,
+        roles: &[Id],
+    ) -> Option<dc_state::RoleColors> {
+        self.guild_by_id(guild_id)?.role_gradient(roles)
     }
 
     /// A message author's name with their display name style (315934): in a server the font alone; in a DM or group
@@ -7482,6 +7503,24 @@ impl Root {
     /// The role dot of "Next to names": the gradient dot when the colour role has a gradient, else the solid one.
     fn role_dot_of(&self, user: Id, solid: u32) -> gpui::Div {
         match self.role_gradient_by_id(user) {
+            Some(colors) => role_dot::dot_gradient(&colors),
+            None => role_dot::dot(solid),
+        }
+    }
+
+    /// The gradient pair of a member list row's colour role, when names show role colours in the name ("Role
+    /// Colors" default) and the server has the enhanced styles (modules 967144, 463930).
+    fn role_gradient_of_roles(&self, guild_id: Option<Id>, roles: &[Id]) -> Option<dc_state::RoleColors> {
+        if !self.role_names_colored() {
+            return None;
+        }
+        self.guild_role_gradient(guild_id, roles)
+    }
+
+    /// The role dot of "Next to names" for a member list row: the gradient dot when the colour role has a
+    /// gradient, else the solid one.
+    fn role_dot_for_roles(&self, guild_id: Option<Id>, roles: &[Id], solid: u32) -> gpui::Div {
+        match self.guild_role_gradient(guild_id, roles) {
             Some(colors) => role_dot::dot_gradient(&colors),
             None => role_dot::dot(solid),
         }
@@ -7730,6 +7769,7 @@ impl Root {
                 MemberRow::Member {
                     user,
                     nick,
+                    roles: listed_roles,
                     status,
                     premium_since,
                     ..
@@ -7787,7 +7827,17 @@ impl Root {
                     let slide = theme_interactions::slide(theme_interactions::Row::Member, member_user);
                     let member_row_group =
                         SharedString::from(format!("member-row-grp-{member_user}"));
-                    let custom_member_color = self.guild_author_color_opt(user.id, true);
+                    // The row carries the roles the list grouped it under. The member store trims members of
+                    // guilds off screen to `StoreBudget::max_members` while their list rows stay cached
+                    // (`retain_kept_or_sent`), so a row without its member entry keeps its colour from its own roles.
+                    let stored_roles = self
+                        .guild
+                        .and_then(|guild| self.stores.members.get(guild, user.id))
+                        .map(|member| member.roles.as_slice());
+                    let row_roles = member_list_row_roles(listed_roles, stored_roles);
+                    let role_color = self.guild_role_color(self.guild, row_roles);
+                    let custom_member_color =
+                        self.author_color_with_role_color(self.guild, user.id, role_color, true);
                     let dimmed = member_avatars::member_row_dimmed(status, member_selected);
                     let item = plugin_hooks::dragify::wrap_user_drag(
                         div().id(SharedString::from(format!("member-item-{member_user}"))),
@@ -7855,7 +7905,7 @@ impl Root {
                                         // clear of it (`.roleDot` 790340).
                                         .children(
                                             self.role_dots_shown()
-                                                .then(|| self.role_color_of(user.id))
+                                                .then_some(role_color)
                                                 .flatten()
                                                 .map(|rgb| {
                                                     div()
@@ -7872,7 +7922,11 @@ impl Root {
                                                         .child(self.role_dot_copy(
                                                             format!("member-{}", user.id),
                                                             rgb,
-                                                            self.role_dot_of(user.id, rgb),
+                                                            self.role_dot_for_roles(
+                                                                self.guild,
+                                                                row_roles,
+                                                                rgb,
+                                                            ),
                                                             cx,
                                                         ))
                                                 }),
@@ -7911,13 +7965,13 @@ impl Root {
                                                 .child({
                                                     let allow_styles = !plugin_hooks::declutter::hides_display_name_styles();
                                                     match self
-                                                        .role_gradient_of(user)
+                                                        .role_gradient_of_roles(self.guild, row_roles)
                                                         .filter(|_| {
                                                             allow_styles
                                                                 && self
                                                                     .irc_color_for(
                                                                         user.id,
-                                                                        self.role_color_of(user.id),
+                                                                        role_color,
                                                                         true,
                                                                     )
                                                                     .is_none()
@@ -19540,6 +19594,17 @@ fn block_gaps(blocks: &[Block]) -> Vec<f32> {
         .collect()
 }
 
+/// The roles a member list row's name takes: the row's own when the list sent any, else those the member store
+/// knows. A cached row can outlive its member entry (the memory trim evicts members of guilds not on screen while
+/// `retain_kept_or_sent` keeps their list rows), and an item without a `roles` key says nothing about roles.
+fn member_list_row_roles<'a>(row_roles: &'a [Id], stored_roles: Option<&'a [Id]>) -> &'a [Id] {
+    if row_roles.is_empty() {
+        stored_roles.unwrap_or(&[])
+    } else {
+        row_roles
+    }
+}
+
 /// `gq(color, alpha)` of module 317097: the role colour at an opacity.
 fn role_tint(color: u32, alpha: f32) -> Hsla {
     let mut tint = Hsla::from(gpui::rgb(color));
@@ -23694,6 +23759,17 @@ fn resolve_inline_emoji(
 mod tests {
     use super::{block_gaps, relative_time};
     use dc_markdown::parse;
+
+    #[test]
+    fn a_member_list_row_keeps_its_role_colour_without_a_stored_member() {
+        use super::member_list_row_roles;
+        // The row carries the roles the list grouped it under, even when the member store was trimmed.
+        assert_eq!(member_list_row_roles(&[5, 7], None), &[5, 7]);
+        // A list item without roles falls back to the member store's.
+        assert_eq!(member_list_row_roles(&[], Some(&[5])), &[5]);
+        // No roles anywhere means no colour.
+        assert!(member_list_row_roles(&[], None).is_empty());
+    }
 
     #[test]
     fn reaction_pills_sit_four_px_under_the_content_and_the_row_stays_38px() {
