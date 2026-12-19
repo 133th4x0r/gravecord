@@ -1030,9 +1030,10 @@ fn with_saturation(colour: Rgba) -> Rgba {
 }
 
 /// `.panels_pog62O` (795186): `background: var(--background-gradient-highest, var(--background-base-low))`.
-/// A CSS theme changes it only through those two variables as it declares them: a legacy variable such as
-/// `--background-primary` mapped onto `--background-base-low`, or the surfaces opened for a wallpaper, never reach
-/// the official panel, so the lists that run under it stay hidden there.
+/// A colour the CSS theme declares for either variable is used as is, translucent or not. A legacy variable such as
+/// `--background-primary` mapped onto `--background-base-low`, or the surface opened for a wallpaper, keeps its hue
+/// but is laid over the stock panel colour, so the lists that run under the panel stay hidden as in the official
+/// client.
 fn user_panel_card_bg() -> Rgba {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
         return rgba(theme().color("--background-base-low"));
@@ -1040,13 +1041,23 @@ fn user_panel_card_bg() -> Rgba {
     if !crate::themes::is_active() {
         return color("--background-base-low");
     }
+    let stock = rgba(theme().color("--background-base-low"));
     let declared = crate::themes::declared_color("--background-gradient-highest", theme())
         .or_else(|| crate::themes::declared_color("--background-base-low", theme()));
+    let bridged = || {
+        crate::themes::color_override("--background-base-low", theme()).map(|colour| Rgba {
+            r: colour.r * colour.a + stock.r * (1. - colour.a),
+            g: colour.g * colour.a + stock.g * (1. - colour.a),
+            b: colour.b * colour.a + stock.b * (1. - colour.a),
+            a: 1.,
+        })
+    };
     let colour = declared
+        .or_else(bridged)
         .or_else(|| settings::client_theme::overlay("--background-base-low"))
         .or_else(|| plugin_hooks::client_theme::overlay("--background-base-low", theme()))
         .or_else(|| settings::client_theme::high_contrast("--background-base-low", theme()))
-        .unwrap_or_else(|| rgba(theme().color("--background-base-low")));
+        .unwrap_or(stock);
     with_saturation(colour)
 }
 
@@ -24780,19 +24791,41 @@ mod tests {
     fn user_panel_card_follows_only_the_panel_variables_a_theme_declares() {
         let base = super::rgba(super::theme().color("--background-base-low"));
         {
-            // A legacy variable reaches `--background-base-low` through the alias bridge, not the official panel.
+            // An opaque legacy colour reaches the panel through the alias bridge as it reaches the sidebar.
+            let _legacy = crate::themes::TestQuickCssGuard::install(
+                ":root { --background-primary: #fdf6e3; --background-secondary: #eee8d5; }",
+            );
+            assert_eq!(super::user_panel_card_bg(), super::rgba(0xfdf6e3ff));
+        }
+        {
+            // A translucent legacy colour keeps its tint but is laid over the stock panel, so nothing shows through.
             let _legacy = crate::themes::TestQuickCssGuard::install(
                 ":root { --background-primary: rgba(10, 12, 16, 0.2); }",
             );
             assert!(super::color("--background-base-low").a < 0.5);
-            assert_eq!(super::user_panel_card_bg(), base);
+            let panel = super::user_panel_card_bg();
+            let mix = |theme: f32, stock: f32| theme * 0.2 + stock * 0.8;
+            assert_eq!(panel.a, 1.);
+            assert!(
+                (panel.r - mix(10. / 255., base.r)).abs() < 0.01
+                    && (panel.g - mix(12. / 255., base.g)).abs() < 0.01
+                    && (panel.b - mix(16. / 255., base.b)).abs() < 0.01,
+                "{panel:?} is not the legacy tint over {base:?}"
+            );
         }
         {
             // A wallpaper opens the surfaces it does not name; the panel keeps its own fill.
             let _wallpaper = crate::themes::TestQuickCssGuard::install(
                 "body { background: linear-gradient(135deg, #2b3a67 0%, #1b2845 100%); }",
             );
-            assert_eq!(super::user_panel_card_bg(), base);
+            let panel = super::user_panel_card_bg();
+            assert!(
+                panel.a == 1.
+                    && (panel.r - base.r).abs() < 1e-4
+                    && (panel.g - base.g).abs() < 1e-4
+                    && (panel.b - base.b).abs() < 1e-4,
+                "{panel:?} is not the stock panel {base:?}"
+            );
         }
         {
             let _declared = crate::themes::TestQuickCssGuard::install(
@@ -24806,6 +24839,76 @@ mod tests {
             );
             assert_eq!(super::user_panel_card_bg(), super::rgba(0x301822ff));
         }
+    }
+
+    /// The `direct-messages` indicator is 36px tall on the 32px Find button (module 596339 places it as the button's
+    /// tutorial, `.indicator_hqoWiU` in its own layer): the strip above the button still takes its click.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn find_button_does_not_cut_the_direct_messages_indicator() {
+        use gpui::{Modifiers, MouseButton, TestAppContext, VisualContext, point, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.tutorial_tips.connection_open(
+                        &json!({"indicators_suppressed": false, "indicators_confirmed": []}),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let button = bounds["find-button"];
+                let indicator = root.update(cx, |root, _| {
+                    root.tip_anchors.borrow().get("tutorial-direct-messages").copied()
+                });
+                let indicator = indicator.expect("the direct-messages indicator is drawn");
+                assert!(
+                    f32::from(indicator.origin.y) < button[1],
+                    "the indicator {indicator:?} rises above the button {button:?}"
+                );
+                let above = point(indicator.center().x, px(button[1] - 1.));
+                cx.simulate_mouse_move(above, None, Modifiers::none());
+                cx.run_until_parked();
+                cx.simulate_mouse_down(above, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_up(above, MouseButton::Left, Modifiers::none());
+                cx.run_until_parked();
+                root.update(cx, |root, _| {
+                    assert_eq!(
+                        root.tutorial_tips.open,
+                        Some("direct-messages"),
+                        "a click on the indicator above the button opens its popout"
+                    );
+                });
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[cfg(feature = "capture")]

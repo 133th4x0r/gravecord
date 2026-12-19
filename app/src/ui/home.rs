@@ -1197,9 +1197,9 @@ impl Root {
                                 this.open_quick_switcher(window, cx);
                             }))
                             .h(px(32.))
-                            // `.searchBarComponent_u88IQl` (599618): 12px inline padding, one line ellipsized.
+                            // `.searchBarComponent_u88IQl` (599618): 12px inline padding, one line ellipsized by the
+                            // label itself, so the tutorial indicator over the button's edges is not cut.
                             .px(px(12.))
-                            .overflow_hidden()
                             .rounded(px(super::theme_radii().sm_or(8.)))
                             // Module 596339 renders `variant="secondary" size="sm"` (`384209` `.secondary_F7qvhY`):
                             // `--control-secondary-background-default` + `--control-secondary-border-default`.
