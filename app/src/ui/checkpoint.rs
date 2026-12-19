@@ -2935,6 +2935,15 @@ fn checkpoint_emoji_key(e: &CheckpointEmoji) -> String {
     }
 }
 
+/// Where an emoji's picture is kept: a custom emoji's under its own key, a Unicode emoji's under its web asset's.
+fn checkpoint_emoji_picture_key(e: &CheckpointEmoji) -> Option<String> {
+    if e.id.is_some() {
+        Some(checkpoint_emoji_key(e))
+    } else {
+        unicode_emoji_asset(&e.name).map(|(key, _)| key)
+    }
+}
+
 fn checkpoint_emoji_url(e: &CheckpointEmoji) -> Option<String> {
     e.id.as_ref().map(|id| {
         let ext = if e.animated { "webp" } else { "png" };
@@ -8025,7 +8034,7 @@ impl Root {
             .map(|e| e.name.clone())
             .unwrap_or_default();
         // The cube's face texture for the active emoji, made once its picture is here.
-        let face_key = active.map(checkpoint_emoji_key);
+        let face_key = active.and_then(checkpoint_emoji_picture_key);
         let face_texture = self
             .checkpoint_cube_face
             .as_ref()
@@ -12444,6 +12453,51 @@ mod tests {
                     assert!(!root.checkpoint_key_down(&right, cx));
                     assert_eq!(root.checkpoint_2026.as_ref().unwrap().slide, CheckpointSlide::Sidekick);
                 });
+                motion::freeze(None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A Unicode emoji's picture is kept under its web asset's key: the cube makes its face texture from that
+    /// picture, paints its faces with it, and lets both go when the emoji slide is left.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn emoji_cube_takes_its_faces_from_the_unicode_emoji_picture() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                motion::freeze(Some(0.));
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><rect width="36" height="36" fill="#f4900c"/></svg>"##;
+                let (key, _) = unicode_emoji_asset("🔥").expect("the flame has a web asset");
+                root.update(cx, |root, cx| {
+                    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.to_vec());
+                    root.images.insert(key.clone(), Arc::new(picture));
+                    root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx);
+                    root.goto_checkpoint_slide(CheckpointSlide::EmojiStats, cx);
+                });
+                motion::freeze(Some(10_000.));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                root.update(cx, |root, _| {
+                    let (made_for, face) = root.checkpoint_cube_face.as_ref().expect("the face texture is asked for");
+                    assert_eq!(*made_for, key);
+                    let face = face.as_ref().expect("the face texture is made");
+                    let centre = ((face.height() / 2 * face.width() + face.width() / 2) * 4) as usize;
+                    assert_eq!(face.data()[centre..centre + 4], [0xf4, 0x90, 0x0c, 0xff]);
+                });
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                assert!(CUBE_FRAME.with_borrow(Option::is_some), "the faces are painted with the texture");
+                root.update(cx, |root, cx| root.goto_checkpoint_slide(CheckpointSlide::EmojiShoes, cx));
+                cx.run_until_parked();
+                root.update(cx, |root, _| assert!(root.checkpoint_cube_face.is_none()));
+                assert!(CUBE_FRAME.with_borrow(Option::is_none));
                 motion::freeze(None);
             })
             .unwrap()
