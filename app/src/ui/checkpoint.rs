@@ -3794,7 +3794,8 @@ impl Root {
         }
     }
 
-    /// The one music loop for the whole session, at the stored volume and muted with the mute button.
+    /// The one music loop for the whole session, at the stored volume and muted with the mute button. It starts
+    /// only once something would be heard and while the window is shown; a loop already playing follows the gain.
     fn sync_checkpoint_bgm(&mut self) {
         let Some(cp) = self.checkpoint_2026.as_mut() else {
             return;
@@ -3806,7 +3807,9 @@ impl Root {
         }
         match cp.bgm_handle.as_ref() {
             Some(handle) => handle.set_live_gain(gain),
-            None if cp.closing_at_ms.is_some() => {}
+            None if cp.closing_at_ms.is_some()
+                || gain <= 0.0
+                || !super::memory_release::window_shown() => {}
             None => {
                 cp.bgm_handle = Some(crate::sounds::play_external_loop(
                     &checkpoint_sound_name(AUDIO_MUSIC_LOOP),
@@ -3817,10 +3820,24 @@ impl Root {
         }
     }
 
-    /// Plays one sound at the stored volume; nothing while muted or at volume 0 (official `ee`).
+    /// The main window was hidden (minimised or to the tray) or shown again. Hidden, the music and every stinger
+    /// stop and their decoded audio is let go; shown, the music starts again.
+    pub(crate) fn checkpoint_window_shown(&mut self, shown: bool) {
+        if shown {
+            self.sync_checkpoint_bgm();
+            return;
+        }
+        if let Some(cp) = self.checkpoint_2026.as_mut() {
+            cp.stop_audio();
+            crate::sounds::evict_external_cache_prefix("cp26-");
+        }
+    }
+
+    /// Plays one sound at the stored volume; nothing while muted or at volume 0 (official `ee`), nor while the
+    /// window is hidden.
     fn play_checkpoint_sfx(&self, url: &str) -> Option<dc_voice::sound::Handle> {
         let gain = self.checkpoint_2026.as_ref()?.effective_gain();
-        if gain <= 0.0 {
+        if gain <= 0.0 || !super::memory_release::window_shown() {
             return None;
         }
         let handle = crate::sounds::play_external_cached(&checkpoint_sound_name(url), url, 1.0);
@@ -10521,6 +10538,98 @@ mod tests {
                     motion::set_window_visible(true);
                 });
                 motion::freeze(None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// Muted or at volume 0 the music loop does not start; it starts once something would be heard, and a loop
+    /// already playing follows the gain down to 0.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn music_loop_starts_only_at_an_audible_gain() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx);
+                    let music = |root: &Root| root.checkpoint_2026.as_ref().unwrap().bgm_handle.clone();
+                    let cp = root.checkpoint_2026.as_mut().unwrap();
+                    cp.stop_audio();
+                    cp.muted = true;
+                    root.sync_checkpoint_bgm();
+                    assert!(music(root).is_none(), "muted: no loop");
+
+                    root.checkpoint_2026.as_mut().unwrap().muted = false;
+                    root.set_checkpoint_volume(0.0, cx);
+                    assert!(music(root).is_none(), "volume 0: no loop");
+
+                    root.set_checkpoint_volume(0.4, cx);
+                    let playing = music(root).expect("starts once it can be heard");
+                    assert_eq!(playing.live_gain(), 0.4);
+
+                    root.set_checkpoint_volume(0.0, cx);
+                    assert!(music(root).is_some_and(|handle| !handle.is_stopped()));
+                    assert_eq!(playing.live_gain(), 0.0);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// Hiding the window (minimised or to the tray) stops the music and the stingers, delayed ones included, and
+    /// showing it again starts the music.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn hiding_the_window_stops_checkpoint_audio_until_shown() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                cx.update(|window, _| super::super::memory_release::watch_window(&root, window));
+                let (music, stinger) = root.update(cx, |root, cx| {
+                    root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx);
+                    let cp = root.checkpoint_2026.as_mut().unwrap();
+                    cp.muted = false;
+                    cp.volume = 1.0;
+                    root.sync_checkpoint_bgm();
+                    // Introduction plays one stinger now and two after 2500 and 2800 ms.
+                    root.goto_checkpoint_slide(CheckpointSlide::Introduction, cx);
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    (cp.bgm_handle.clone().expect("music"), cp.stingers.first().cloned().expect("stinger"))
+                });
+
+                cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+                cx.run_until_parked();
+                assert!(music.is_stopped() && stinger.is_stopped());
+                root.update(cx, |root, _| {
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert!(cp.bgm_handle.is_none());
+                    assert!(cp.stingers.is_empty());
+                    root.sync_checkpoint_bgm();
+                    assert!(root.checkpoint_2026.as_ref().unwrap().bgm_handle.is_none(), "nothing starts while hidden");
+                });
+                cx.executor().advance_clock(Duration::from_millis(3000));
+                cx.run_until_parked();
+                root.update(cx, |root, _| {
+                    assert!(root.checkpoint_2026.as_ref().unwrap().stingers.is_empty(), "delayed stingers stay silent");
+                });
+
+                cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+                cx.run_until_parked();
+                root.update(cx, |root, _| {
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert!(cp.bgm_handle.as_ref().is_some_and(|handle| !handle.is_stopped()), "music again");
+                });
             })
             .unwrap()
             .join()

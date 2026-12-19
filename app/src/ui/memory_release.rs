@@ -321,6 +321,12 @@ fn should_continue_occlusion_poll(
     poll_gen == current_gen && shown && unfocused
 }
 
+/// Whether the main window is shown: neither minimised nor hidden to the tray (covered by other windows counts as
+/// shown).
+pub(crate) fn window_shown() -> bool {
+    SHOWN.get()
+}
+
 /// Whether the main window is shown and not completely occluded behind another process's opaque window.
 pub(crate) fn effective_shown() -> bool {
     effective_shown_for(SHOWN.get(), OCCLUDED.get())
@@ -753,6 +759,7 @@ pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
             root.update(cx, |root, cx| {
                 root.update_power_mode(cx);
                 root.sync_gravecord_memory_timer(super::motion::window_visible(), cx);
+                root.checkpoint_window_shown(visible);
                 if should_notify_on_visibility(was_shown, visibility) || became_unoccluded {
                     cx.notify();
                 }
