@@ -298,8 +298,8 @@ mod registry {
             // The official capture reads the top border.
             let width = |quad: &gpui::Quad| unscale(quad.border_widths.top);
             // The element's fill and its border can be painted as separate quads.
-            let fill = quads.iter().filter(at_bounds).filter(|q| !q.background.is_transparent()).last();
-            let frame = quads.iter().filter(at_bounds).filter(|q| width(q) > 0.).last();
+            let fill = quads.iter().filter(at_bounds).rfind(|q| !q.background.is_transparent());
+            let frame = quads.iter().filter(at_bounds).rfind(|q| width(q) > 0.);
             // What shows behind the element: the fills of the quads that cover all of it, in paint order.
             let mut effective = gpui::Rgba { r: 0., g: 0., b: 0., a: 0. };
             for quad in &quads {

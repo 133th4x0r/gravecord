@@ -803,47 +803,61 @@ fn resolve_import_url(raw: &str, parent_url: Option<&str>) -> Option<String> {
     None
 }
 
+/// The stylesheets an import walk has reached and the bytes it has taken in, its own sheets included.
+#[derive(Default)]
+struct ImportWalk {
+    visited: HashSet<String>,
+    bytes: usize,
+}
+
 fn collect_with_imports(
     css: String,
     source_url: Option<&str>,
     depth: usize,
-    visited: &mut HashSet<String>,
+    walk: &mut ImportWalk,
     out_sources: &mut Vec<String>,
     pending: &mut Vec<PendingFetch>,
     failed: &HashMap<String, String>,
 ) {
-    if depth < MAX_IMPORT_DEPTH && visited.len() < MAX_IMPORTS_TOTAL {
+    walk.bytes = walk.bytes.saturating_add(css.len());
+    if depth < MAX_IMPORT_DEPTH && walk.visited.len() < MAX_IMPORTS_TOTAL {
         for raw_imp in extract_imports(&css) {
-            if visited.len() >= MAX_IMPORTS_TOTAL {
+            if walk.visited.len() >= MAX_IMPORTS_TOTAL {
                 break;
             }
             let Some(abs_url) = resolve_import_url(&raw_imp, source_url) else {
                 continue;
             };
-            if !visited.insert(abs_url.clone()) {
+            if !walk.visited.insert(abs_url.clone()) {
                 continue;
             }
-            let collected: usize = out_sources.iter().map(String::len).sum();
-            if let Some(path) = cached_css_path(&abs_url)
-                && path
-                    .metadata()
-                    .is_ok_and(|m| collected + m.len() as usize <= MAX_IMPORTED_CSS_BYTES)
-                && let Ok(imported_css) = std::fs::read_to_string(&path)
-            {
+            let Some(path) = cached_css_path(&abs_url) else {
+                continue;
+            };
+            if !path.is_file() {
+                if !failed.contains_key(&abs_url) {
+                    pending.push(PendingFetch {
+                        kind: FetchKind::Css,
+                        url: abs_url,
+                    });
+                }
+                continue;
+            }
+            // A cached sheet past the budget is left out, and not fetched again.
+            let fits = path.metadata().is_ok_and(|m| {
+                usize::try_from(m.len())
+                    .is_ok_and(|len| walk.bytes.saturating_add(len) <= MAX_IMPORTED_CSS_BYTES)
+            });
+            if fits && let Ok(imported_css) = std::fs::read_to_string(&path) {
                 collect_with_imports(
                     imported_css,
                     Some(&abs_url),
                     depth + 1,
-                    visited,
+                    walk,
                     out_sources,
                     pending,
                     failed,
                 );
-            } else if !failed.contains_key(&abs_url) {
-                pending.push(PendingFetch {
-                    kind: FetchKind::Css,
-                    url: abs_url,
-                });
             }
         }
     }
@@ -861,7 +875,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
     }
 
     let mut sources: Vec<String> = Vec::new();
-    let mut visited: HashSet<String> = HashSet::new();
+    let mut walk = ImportWalk::default();
     let mut pending: Vec<PendingFetch> = Vec::new();
 
     if rt.config.enabled {
@@ -874,7 +888,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
                         css,
                         None,
                         0,
-                        &mut visited,
+                        &mut walk,
                         &mut sources,
                         &mut pending,
                         &rt.failed_urls,
@@ -885,7 +899,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
 
         // 2. Online Theme Links (Vencord-style remote URLs)
         for url in &rt.config.online_urls {
-            if !is_safe_https_url(url) || !visited.insert(url.clone()) {
+            if !is_safe_https_url(url) || !walk.visited.insert(url.clone()) {
                 continue;
             }
             if let Some(path) = cached_css_path(url)
@@ -895,7 +909,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
                     css,
                     Some(url),
                     0,
-                    &mut visited,
+                    &mut walk,
                     &mut sources,
                     &mut pending,
                     &rt.failed_urls,
@@ -914,7 +928,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
                 rt.config.quick_css.clone(),
                 None,
                 0,
-                &mut visited,
+                &mut walk,
                 &mut sources,
                 &mut pending,
                 &rt.failed_urls,
@@ -2439,6 +2453,57 @@ body {{ background-image: url("{png_url}"); }}"#
         lock_rt().registered_font_paths.remove(&font_path);
         let _ = std::fs::remove_file(&font_path);
         let _ = std::fs::remove_file(&png_path);
+    }
+
+    #[test]
+    fn imports_past_thirty_two_load_and_a_sheet_past_the_budget_is_left_out_without_a_refetch() {
+        let url = |i: usize| format!("https://example.org/import-walk-{i}.css");
+        let mut written = Vec::new();
+        let mut css = String::new();
+        for i in 0..40 {
+            let path = cached_css_path(&url(i)).unwrap();
+            write_atomic(&path, format!(":root {{ --import-walk-{i}: #0000{i:02x}; }}").as_bytes())
+                .unwrap();
+            written.push(path);
+            css.push_str(&format!("@import url(\"{}\");\n", url(i)));
+        }
+        let huge_url = "https://example.org/import-walk-huge.css";
+        let huge = cached_css_path(huge_url).unwrap();
+        let mut body = ":root { --import-walk-huge: #123456; }\n/*".to_owned();
+        body.push_str(&"x".repeat(MAX_IMPORTED_CSS_BYTES));
+        body.push_str("*/");
+        write_atomic(&huge, body.as_bytes()).unwrap();
+        written.push(huge);
+        css.push_str(&format!("@import url(\"{huge_url}\");\n"));
+        {
+            let _guard = TestQuickCssGuard::install(&css);
+            let vars = ensure_compiled_locked(&mut lock_rt(), Theme::Darker).vars.clone();
+            assert!(vars.contains_key("--import-walk-0"));
+            assert!(vars.contains_key("--import-walk-39"));
+            assert!(!vars.contains_key("--import-walk-huge"));
+            assert!(take_pending_fetches(Theme::Darker).is_empty());
+        }
+        for path in written {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn a_fetched_sheet_larger_than_two_mebibytes_is_kept() {
+        let url = "https://example.org/large-emoji-sheet.css";
+        let path = cached_css_path(url).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let mut sheet = ":root { --large-sheet: #123456; }\n/*".to_owned();
+        sheet.push_str(&"x".repeat(3 * 1024 * 1024));
+        sheet.push_str("*/");
+        {
+            let _guard = TestQuickCssGuard::install(&format!("@import url(\"{url}\");"));
+            assert!(handle_fetched_bytes(&format!("theme:css:{url}"), Some(sheet.as_bytes()), None));
+            assert!(!lock_rt().failed_urls.contains_key(url));
+            let vars = ensure_compiled_locked(&mut lock_rt(), Theme::Darker).vars.clone();
+            assert_eq!(vars.get("--large-sheet").map(String::as_str), Some("#123456"));
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

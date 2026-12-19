@@ -1562,6 +1562,19 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
         }
     }
 
+    // What `:where()` holds adds no specificity.
+    let lower = sel.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(open) = lower[from..].find(":where(").map(|i| from + i + ":where".len()) {
+        let Some(close) = find_matching_paren(&sel[open..]).map(|i| i + open) else {
+            break;
+        };
+        if let Some(inner) = match_single_selector(&sel[open + 1..close], base_theme) {
+            specificity = specificity.saturating_sub(inner.specificity);
+        }
+        from = close;
+    }
+
     saw_root_or_theme.then_some(ScopeMatch {
         target: scope,
         specificity,
@@ -2466,6 +2479,13 @@ body {
         assert_eq!(dark.get("--text-link"), None);
         let onyx = compile_stylesheets(&[css], Theme::Midnight).tokens;
         assert_eq!(onyx.get("--text-muted"), Some(&0x654321ff));
+        // `:where()` weighs nothing, so the earlier `:root` keeps its value; `:is()` weighs what it holds.
+        let weights = ":root { --text-muted: #111111; --text-link: #111111; }
+            :where(.theme-dark) { --text-muted: #222222; }
+            :is(.theme-dark) { --text-link: #222222; }";
+        let dark = compile_stylesheets(&[weights], Theme::Darker).tokens;
+        assert_eq!(dark.get("--text-muted"), Some(&0x111111ff));
+        assert_eq!(dark.get("--text-link"), Some(&0x222222ff));
         let light = compile_stylesheets(&[css], Theme::Light).tokens;
         assert_eq!(light.get("--background-base-low"), Some(&0x123456ff));
     }
