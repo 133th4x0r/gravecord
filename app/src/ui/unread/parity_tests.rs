@@ -1481,6 +1481,59 @@ fn a_scroll_after_a_failed_page_asks_for_it_again() {
 }
 
 #[test]
+fn a_rebuild_after_a_failed_page_keeps_the_top_placeholder_and_a_scroll_asks_again() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_unread_dm(&root, &mut queue, cx, LAST - 10);
+        scroll_up(&root, cx, 0);
+        root.update(cx, |root, cx| {
+            assert_eq!(root.divider_after(), Some(LAST - 10));
+            assert!(older_page_asked(&mut queue, DM));
+            root.update(Update::MessagesFailed { channel: DM }, cx);
+            // Any rebuild while the page is failed: a message arriving.
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 1, DM, OTHER), cx);
+            assert!(root.stores.window(DM).error);
+            // Module 891522: `Z = g.hasMoreBefore && null == q`, whatever the error.
+            assert!(matches!(root.rows.first(), Some(Row::SkeletonBefore(_))));
+            cx.notify();
+        });
+        run_frames(cx);
+        // Module 891522's scroll loading has no error test: the view in the placeholder, off the place the page
+        // failed at, asks again.
+        scroll_up(&root, cx, 1);
+        root.update(cx, |root, _| {
+            assert!(older_page_asked(&mut queue, DM));
+            assert_eq!(root.divider_after(), Some(LAST - 10));
+        });
+    });
+}
+
+#[test]
+fn a_voice_chat_opened_after_its_call_view_shows_the_new_line() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            open_voice(root, LAST - 5, 0);
+            // Module 218461 sets the line as the page loads (`rebuildChannelState`); the closed chat only holds the
+            // ack ("Fullscreen video").
+            assert_eq!(root.divider_after(), Some(LAST - 5));
+            drain(&mut queue);
+            root.vv.chat_open.insert(VOICE);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(root.voice_chat_docked());
+            assert_eq!(root.stores.read_states.acked(VOICE, 0), LAST);
+            assert_eq!(acks(&mut queue, VOICE), vec![LAST]);
+            assert_eq!(root.divider_after(), Some(LAST - 5));
+            assert!(root.rows.iter().any(|row| matches!(row, Row::NewDivider { .. })));
+        });
+    });
+}
+
+#[test]
 fn the_bar_count_is_an_estimate_while_the_window_lacks_the_newest_message() {
     with_window(|cx| {
         let (root, _queue, cx) = root(cx);

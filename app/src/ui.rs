@@ -8594,11 +8594,13 @@ impl Root {
             .channel
             .filter(|_| has_messages)
             .and_then(|channel| self.stores.windows.get(&channel))
-            .filter(|window| window.has_fetched && !window.error)
+            .filter(|window| window.has_fetched)
             .map_or((false, false), |window| {
+                // Module 891522 `Z = g.hasMoreBefore && null == q`: the top placeholder stays while a page failed,
+                // so scrolling into it asks for the page again.
                 (
                     window.has_more_before && history_cutoff.is_none(),
-                    window.has_more_after,
+                    window.has_more_after && !window.error,
                 )
             });
         let skeleton_lines = if (has_more_before || has_more_after)

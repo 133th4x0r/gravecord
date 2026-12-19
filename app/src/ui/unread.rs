@@ -137,9 +137,12 @@ impl Root {
             }
             return;
         }
-        // "Fullscreen video": a call view whose chat is closed does not read that chat.
+        // "Fullscreen video": a call view whose chat is closed does not read that chat. The line is set all the same
+        // (module 218461 `rebuildChannelState`).
         if self.chat_hidden_by_call() {
-            self.hold_unread_until_bottom(channel);
+            if self.hold_unread_until_bottom(channel) {
+                self.remember_unread_start(channel);
+            }
             return;
         }
         if !self.read_wherever_shown(channel)
