@@ -2973,22 +2973,21 @@ impl Root {
     /// overlay's foreground permission while unlocked so Windows grants `SetForegroundWindow`.
     pub(super) fn overlay_focus_main_window(&self, cx: &mut Context<Self>) {
         let main_id = super::memory_release::main_window_id();
-        let overlay_id = self.overlay.window.map(|handle| handle.window_id());
-        let handle = cx.windows().into_iter().find(|window| {
-            if main_id != 0 {
-                window.window_id().as_u64() == main_id
-            } else {
-                Some(window.window_id()) != overlay_id
-            }
-        });
-        let Some(handle) = handle else {
+        let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .find(|window| window.window_id().as_u64() == main_id)
+        else {
             return;
         };
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| {
-                crate::notifications::restore_window(window);
-                #[cfg(test)]
-                window.activate_window();
+                // A capture run's windows sit on the hidden desktop: activate them there instead of raising them.
+                if crate::storage::is_capture_run() {
+                    window.activate_window();
+                } else {
+                    crate::notifications::restore_window(window);
+                }
             });
         });
     }
