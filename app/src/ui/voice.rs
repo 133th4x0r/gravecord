@@ -3236,4 +3236,34 @@ mod crowded_voice_tests {
             assert_eq!(waiting, 0, "{waiting} of {PEOPLE} still wait");
         });
     }
+
+    /// A camera that reached its error and went off loses the error, whether its tile is drawn or not, so turning
+    /// it on again starts a fresh wait.
+    #[test]
+    fn a_camera_turned_off_below_the_view_drops_its_error() {
+        window_test(|cx| {
+            let (root, cx) = crowded(cx);
+            let start = std::time::Instant::now();
+            let late = start + std::time::Duration::from_secs(25);
+            root.update(cx, |root, cx| {
+                let mut ready = root.video_ready.borrow_mut();
+                for id in FIRST..FIRST + PEOPLE {
+                    ready.observe(id, true, start);
+                    assert!(ready.observe(id, true, late).0);
+                }
+                drop(ready);
+                root.open_call(GUILD, VOICE);
+                root.channel = Some(VOICE);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let failed = root.update(cx, |root, _| {
+                let mut ready = root.video_ready.borrow_mut();
+                (FIRST..FIRST + PEOPLE)
+                    .filter(|id| ready.observe(*id, true, late).0)
+                    .count()
+            });
+            assert_eq!(failed, 0, "{failed} of {PEOPLE} cameras that are off still show the error");
+        });
+    }
 }

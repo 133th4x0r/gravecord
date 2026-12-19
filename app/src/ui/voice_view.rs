@@ -2288,10 +2288,17 @@ impl Root {
                 .take(shown)
                 .map(|person| self.tile(person, layout, false, false, cx))
                 .collect();
-            // As in a list that unmounts them, the camera tiles not drawn stop waiting for a picture.
+            // As in a list that unmounts them, the camera tiles not drawn stop waiting for a picture. A camera that went
+            // off also drops an error it reached, drawn or not (module 803301 on RTC_CONNECTION_VIDEO).
+            let now = std::time::Instant::now();
             for person in people.iter().skip(shown) {
                 if person.tile.kind == TileKind::User {
-                    self.video_ready.borrow_mut().unseen(person.user.id);
+                    let mut ready = self.video_ready.borrow_mut();
+                    if video_tiles::shows_video(&person.tile) {
+                        ready.unseen(person.user.id);
+                    } else {
+                        ready.observe(person.user.id, false, now);
+                    }
                 }
             }
             for inst in channel_activities
