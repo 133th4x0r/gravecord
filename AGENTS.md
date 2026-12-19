@@ -48,12 +48,14 @@ relative to the working directory, so running it from elsewhere gives a client w
 ## Checks before sending a change
 
 ```bash
-cargo fmt
 cargo clippy -- -D warnings
 cargo test
 ```
 
-All three must pass. Clippy warnings are errors.
+Both must pass. Clippy warnings are errors.
+
+**Never run `cargo fmt`.** In this workspace it reformats about 350 unrelated files. Format only the lines you
+change, by hand, and do not run a formatting command.
 
 ## Conventions
 
