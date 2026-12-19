@@ -24937,6 +24937,61 @@ mod tests {
             .unwrap();
     }
 
+    /// New Group DM leaves the Friends toolbar at 940px and below
+    /// (`599618.15990d6ab5cceadf.css`: `@media (max-width:940px) { .inviteToolbar_zrUwGA { display: none } }`).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn friends_toolbar_drops_new_group_dm_at_940px() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                let mut shown_at = |width: f32| {
+                    cx.simulate_window_resize(win, size(px(width), px(720.)));
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    root.update(cx, |root, cx| {
+                        root.tip_anchors.borrow_mut().clear();
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    root.update(cx, |root, _| {
+                        assert_eq!(root.viewport.0, width, "the window is {width}px wide");
+                        root.tip_anchors.borrow().contains_key("new-group-dm")
+                    })
+                };
+                assert!(shown_at(1280.), "New Group DM is in the toolbar at 1280px");
+                assert!(shown_at(941.), "New Group DM is in the toolbar at 941px");
+                assert!(!shown_at(940.), "New Group DM leaves the toolbar at 940px");
+                assert!(!shown_at(800.), "New Group DM stays out of the toolbar at 800px");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// The Family Center row's close button ends 24px inside the row: the link's `--space-16` end padding plus the
     /// button's own `--space-xs` (`.closeButton_zln_tS`, module 375341 `pt`).
     #[cfg(feature = "capture")]

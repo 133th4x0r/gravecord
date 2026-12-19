@@ -5638,7 +5638,7 @@ mod tests {
                     root.stores.guilds[0].channels[0] = forum.clone();
                 });
                 let shown = root.clone();
-                let (_host, cx) = app.add_window_view(|_, cx| {
+                let (host, cx) = app.add_window_view(|_, cx| {
                     cx.observe(&shown, |_, _, cx| cx.notify()).detach();
                     ForumListHost {
                         root: shown,
@@ -5693,6 +5693,39 @@ mod tests {
                 assert!(
                     (all_btn[3] - 32.).abs() <= 0.5 && all_btn[0] + all_btn[2] <= 565.5,
                     "All button {all_btn:?} wrapped or overflowed 565px forum column"
+                );
+
+                // A first tag wider than the whole tag list is cut to the list with an ellipsis and leaves the
+                // All button where it was.
+                forum.available_tags = vec![dc_state::ForumTag {
+                    id: 703,
+                    name: "A Forum Tag Name Far Too Long For The Toolbar Tag List".to_owned(),
+                    moderated: false,
+                    emoji_name: None,
+                    emoji_id: None,
+                }];
+                root.update(cx, |root, _| {
+                    root.stores.guilds[0].channels[0] = forum.clone();
+                });
+                host.update(cx, |host, cx| {
+                    host.channel = forum.clone();
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let wide_tag = bounds["forum-tag-first"];
+                let wide_all = bounds["forum-all-tags"];
+                assert!(
+                    wide_tag[2] > 40. && wide_tag[0] + wide_tag[2] + 7.5 <= wide_all[0] + 0.5,
+                    "the over-wide first tag {wide_tag:?} stops before the All button {wide_all:?}"
+                );
+                assert!(
+                    (wide_all[3] - 32.).abs() <= 0.5 && wide_all[0] + wide_all[2] <= 565.5,
+                    "All button {wide_all:?} wrapped or overflowed the forum column next to an over-wide tag"
                 );
             });
         }
