@@ -3918,6 +3918,37 @@ mod scroll_tests {
 mod gravecord_gpui_tests {
     use super::*;
 
+    #[test]
+    fn the_new_badge_draws_the_colour_a_theme_derives_from_the_blurple_ramp() {
+        struct Badge;
+        impl Render for Badge {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().p(px(10.)).child(new_badge())
+            }
+        }
+        // Dark Matter recolours the ramp; `--badge-primary-background` reads `--blurple-50` (module 952007).
+        let _guard = crate::themes::TestQuickCssGuard::install(
+            ":root { --accentcolor: 37, 172, 232; --blurple-50: rgba(var(--accentcolor), 0.5); }",
+        );
+        let mut app = gpui::TestAppContext::single();
+        let (_view, cx) = app.add_window_view(|_, _| Badge);
+        cx.run_until_parked();
+        let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        app.update(|cx| cx.quit());
+        app.run_until_parked();
+        let fill = quads
+            .iter()
+            .filter(|quad| (quad.bounds.size.height.as_f32() - 16. * scale).abs() < 1.)
+            .find_map(|quad| quad.background.as_solid())
+            .map(gpui::Rgba::from)
+            .expect("the badge is painted");
+        let near = |channel: f32, byte: f32| (channel - byte / 255.).abs() < 0.01;
+        assert!(
+            near(fill.r, 37.) && near(fill.g, 172.) && near(fill.b, 232.) && (fill.a - 0.5).abs() < 0.01,
+            "{fill:?}"
+        );
+    }
+
     #[gpui::test]
     fn gravecord_memory_refresh_stops_when_page_closes_or_hides(cx: &mut gpui::TestAppContext) {
         let (requests, _queue) = crate::net::request_channel();

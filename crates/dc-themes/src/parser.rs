@@ -273,6 +273,13 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         }
     }
 
+    let root_decls: Vec<RawDecl> = extra_vars
+        .iter()
+        .filter(|decl| matches!(decl.scope, VariableScope::Root | VariableScope::Universal))
+        .cloned()
+        .collect();
+    derive_official_tokens(&mut tokens, &raw_vars, &apply_decl_cascade(&root_decls), base_theme);
+
     // Apply bidirectional Legacy BetterDiscord <-> Visual Refresh token aliases without clobbering explicit tokens.
     expand_aliases(&mut tokens);
     spoiler_tokens(&mut tokens, &state.var_decls, base_theme);
@@ -1832,6 +1839,75 @@ pub(crate) fn unicode_range_covers_basic_latin(value: &str) -> bool {
     false
 }
 
+/// Official colour tokens that read, through module 952007's declarations, a variable the theme sets on the root element
+/// are worked out again from the theme's value: Dark Matter's `--blurple-36` gives `--icon-brand` on Darker. A token
+/// the theme sets itself is kept, and a variable set on `body` or `#app-mount` changes nothing the root derives, as on
+/// official, where `var()` is substituted on the element that declares the token.
+fn derive_official_tokens(
+    tokens: &mut HashMap<String, u32>,
+    declared: &HashMap<String, String>,
+    root: &HashMap<String, String>,
+    base_theme: Theme,
+) {
+    if root.is_empty() {
+        return;
+    }
+    fn reads_override(
+        name: &'static str,
+        root: &HashMap<String, String>,
+        base_theme: Theme,
+        known: &mut HashMap<&'static str, bool>,
+    ) -> bool {
+        if let Some(&hit) = known.get(name) {
+            return hit;
+        }
+        // A cycle reads nothing new.
+        known.insert(name, false);
+        let Some(declaration) = base_theme.derivation(name) else {
+            return false;
+        };
+        let hit = var_names(declaration)
+            .any(|read| root.contains_key(read) || reads_override(read, root, base_theme, known));
+        known.insert(name, hit);
+        hit
+    }
+    let mut known = HashMap::new();
+    let affected: Vec<(&'static str, &'static str)> = base_theme
+        .derivations()
+        .filter(|(name, _)| !declared.contains_key(*name))
+        .filter(|(name, _)| reads_override(name, root, base_theme, &mut known))
+        .collect();
+    if affected.is_empty() {
+        return;
+    }
+    // What the root element holds: the theme's root declarations, and official's for the tokens they change. Every
+    // other variable falls back to the palette's value.
+    let mut scope = root.clone();
+    for (name, declaration) in &affected {
+        scope
+            .entry((*name).to_owned())
+            .or_insert_with(|| (*declaration).to_owned());
+    }
+    let mut cache = HashMap::new();
+    for (name, _) in affected {
+        let value = resolve_var_key(name, &scope, &mut cache, &mut HashSet::new(), base_theme);
+        if let Some(color) = parse_color(&value) {
+            tokens.entry(name.to_owned()).or_insert(color);
+        }
+    }
+}
+
+/// The variables a value reads with `var(--name ...)`.
+fn var_names(value: &str) -> impl Iterator<Item = &str> {
+    value.match_indices("var(").filter_map(|(at, _)| {
+        let rest = value[at + 4..].trim_start();
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(rest.len());
+        rest[..end].starts_with("--").then(|| &rest[..end])
+    })
+}
+
 fn apply_decl_cascade(decls: &[RawDecl]) -> HashMap<String, String> {
     let mut best: HashMap<&str, &RawDecl> = HashMap::new();
     for d in decls {
@@ -2550,6 +2626,58 @@ body {
         assert_eq!(raster.background.image_url.as_deref(), Some(png));
         assert_eq!(extract_css_url("url(javascript:alert(1))"), None);
         assert_eq!(extract_css_url("url(data:text/css;base64,Ym9keXt9)"), None);
+    }
+
+    #[test]
+    fn every_official_derivation_gives_the_palette_value_when_no_theme_changes_it() {
+        let close = |a: u32, b: u32| {
+            (0..4).all(|i| ((a >> (i * 8)) & 0xff).abs_diff((b >> (i * 8)) & 0xff) <= 1)
+        };
+        for theme in [Theme::Dark, Theme::Light, Theme::Darker, Theme::Midnight] {
+            let mut checked = 0;
+            let mut wrong = Vec::new();
+            for (name, declaration) in theme.derivations() {
+                let value = expand_var_expr(
+                    declaration,
+                    &HashMap::new(),
+                    &mut HashMap::new(),
+                    &mut HashSet::new(),
+                    theme,
+                );
+                let Some(color) = crate::color::parse_color(&value) else {
+                    continue;
+                };
+                checked += 1;
+                if !close(color, theme.color(name)) {
+                    wrong.push(format!("{name}: {declaration} = {color:08x}, palette {:08x}", theme.color(name)));
+                }
+            }
+            assert!(wrong.is_empty(), "{theme:?}: {wrong:#?}");
+            // The rest read `-hsl` channel triplets, which the colour palette does not hold.
+            assert!(checked > 500, "{theme:?}: only {checked} derivations checked");
+        }
+    }
+
+    #[test]
+    fn official_tokens_follow_the_primitives_a_theme_sets_on_the_root() {
+        // Dark Matter recolours the blurple ramp; Darker's `--icon-brand` and `--tabs-indicator-default` read
+        // `--blurple-36`, Ash's read `--blurple-26`.
+        let dark_matter = ":root { --accentcolor: 37, 172, 232; --blurple-36: rgba(var(--accentcolor), 0.36); }";
+        let darker = compile_stylesheets(&[dark_matter], Theme::Darker).tokens;
+        assert_eq!(darker.get("--icon-brand"), Some(&0x25ac_e85c));
+        assert_eq!(darker.get("--tabs-indicator-default"), Some(&0x25ac_e85c));
+        let ash = compile_stylesheets(&[dark_matter], Theme::Dark).tokens;
+        assert_eq!(ash.get("--icon-brand"), None);
+        // Set on `body`, it changes nothing the root derives.
+        let body = compile_stylesheets(&["body { --blurple-36: #ff0000; }"], Theme::Darker).tokens;
+        assert_eq!(body.get("--icon-brand"), None);
+        // What the theme sets itself is kept.
+        let own = compile_stylesheets(
+            &[":root { --blurple-36: #ff0000; } body { --icon-brand: #00ff00; }"],
+            Theme::Darker,
+        )
+        .tokens;
+        assert_eq!(own.get("--icon-brand"), Some(&0x00ff_00ff));
     }
 
     #[test]

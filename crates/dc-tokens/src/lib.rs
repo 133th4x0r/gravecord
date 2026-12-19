@@ -2,6 +2,7 @@
 
 mod emoji;
 mod generated;
+mod graph;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Theme {
@@ -36,6 +37,30 @@ impl Theme {
         let table = self.table();
         let index = table.binary_search_by(|(key, _)| (*key).cmp(name)).ok()?;
         Some(table[index].1)
+    }
+
+    /// The official declaration of a colour token that reads other variables (module 952007): `var(--blurple-36)` for
+    /// `--icon-brand` on Darker. A theme that sets what it reads changes the token on official.
+    pub fn derivation(self, name: &str) -> Option<&'static str> {
+        let find = |table: &'static [(&'static str, &'static str)]| {
+            let index = table.binary_search_by(|(key, _)| (*key).cmp(name)).ok()?;
+            Some(table[index].1)
+        };
+        find(self.graph()).or_else(|| find(graph::SHARED))
+    }
+
+    /// Every `(token, declaration)` [`Self::derivation`] knows for this palette.
+    pub fn derivations(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        graph::SHARED.iter().chain(self.graph()).copied()
+    }
+
+    fn graph(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Dark => graph::DARK,
+            Self::Light => graph::LIGHT,
+            Self::Darker => graph::DARKER,
+            Self::Midnight => graph::MIDNIGHT,
+        }
     }
 
     /// `0xRRGGBBAA` of a token. Unknown names are a programming error: they come from code, not from data, so a
