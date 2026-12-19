@@ -3071,9 +3071,9 @@ mod member_rows_tests {
     }
 }
 
-/// The channel list of a server with a crowded voice channel.
+/// A server with a crowded voice channel: its channel list and its call.
 #[cfg(all(test, feature = "capture"))]
-mod crowded_sidebar_tests {
+mod crowded_voice_tests {
     use crate::net::request_channel;
     use crate::ui::Root;
     use dc_state::{Id, permissions};
@@ -3188,6 +3188,27 @@ mod crowded_sidebar_tests {
                 !root.read_with(cx, |root, _| root.sidebar_window.get().is_off()),
                 "the list's height follows its bookkeeping"
             );
+        });
+    }
+
+    /// In a call of 300 people the grid builds the tiles of the rows that reach into the view, not all 300.
+    #[test]
+    fn only_the_call_tiles_in_view_are_built() {
+        window_test(|cx| {
+            let (root, cx) = crowded(cx);
+            root.update(cx, |root, cx| {
+                root.open_call(GUILD, VOICE);
+                root.channel = Some(VOICE);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tiles = (FIRST..FIRST + PEOPLE)
+                .filter(|id| {
+                    let selector = Box::leak(format!("vtile-{id}").into_boxed_str());
+                    cx.debug_bounds(selector).is_some()
+                })
+                .count();
+            assert!(tiles > 0 && tiles < 60, "{tiles} of {PEOPLE} tiles built");
         });
     }
 }
