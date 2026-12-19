@@ -1019,6 +1019,66 @@ fn an_own_send_reads_the_channel_locally_and_an_upload_waits_for_its_message() {
     });
 }
 
+#[test]
+fn an_upload_sent_while_scrolled_up_keeps_the_place_and_the_line_until_its_message_arrives() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        scroll_up(&root, cx, 30);
+        let place = root.update(cx, |root, cx| {
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 1, DM, OTHER), cx);
+            assert_eq!(root.divider_after(), Some(LAST));
+            drain(&mut queue);
+            let place = root.scroll_anchor().map(|(id, _)| id);
+            assert!(place.is_some());
+            let upload = crate::net::Upload {
+                path: "missing.png".into(),
+                ..Default::default()
+            };
+            root.start_local_send(DM, String::new(), vec![upload], None, Vec::new());
+            cx.notify();
+            place
+        });
+        run_frames(cx);
+        // Module 891522 `componentDidUpdate` scrolls to the bottom for a new last message in state SENDING, and an
+        // upload has none (module 138399 dispatches no message before its files are up): the list stays, unread.
+        root.update(cx, |root, cx| {
+            assert!(!root.is_at_bottom());
+            assert_eq!(root.scroll_anchor().map(|(id, _)| id), place);
+            assert!(root.stores.is_unread(DM));
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+            assert_eq!(root.divider_after(), Some(LAST));
+            // The upload's message: module 218461 `MESSAGE_CREATE` of the account's own message is a local ack.
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 2, DM, ME), cx);
+            assert!(!root.stores.is_unread(DM));
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+}
+
+#[test]
+fn a_send_during_the_landing_on_the_new_line_leaves_the_list_at_its_bottom() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            root.stores.load_messages(DM, &page(DM, 50));
+            root.stores.read_states.ack_local(DM, LAST - 30, false);
+            root.notification_focused = true;
+            root.select_home(Some(DM));
+            assert!(root.jump_pending());
+            root.start_local_send(DM, "hello".into(), Vec::new(), None, Vec::new());
+            assert!(!root.jump_pending());
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(root.is_at_bottom());
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+}
+
 const FORUM: Id = 40;
 const POST: Id = 800;
 const VOICE: Id = 50;
@@ -1166,12 +1226,42 @@ fn a_thread_beside_the_chat_is_read_at_its_bottom_unless_idle_and_by_escape() {
     with_window(|cx| {
         let (root, _queue, cx) = root(cx);
         open_thread_side(&root, cx, 30);
+        run_frames(cx);
         root.update_in(cx, |root, window, cx| {
             root.notification_focused = false;
             root.stores.read_states.ack_local(THREAD, LAST - 5, false);
             assert!(root.escape_chain(window, cx));
             assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST);
             assert!(root.side_view(SideKind::Thread).is_some());
+        });
+    });
+}
+
+#[test]
+fn a_thread_panel_off_the_screen_is_read_neither_by_focus_nor_by_escape() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_thread_side(&root, cx, 30);
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            // A page without the chat keeps the panel (Browse Channels takes `channel` away and leaves it).
+            root.channel = None;
+            root.notification_focused = false;
+            root.stores.read_states.ack_local(THREAD, LAST - 5, false);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            assert!(root.side_view(SideKind::Thread).is_some());
+            drain(&mut queue);
+            root.notification_focus_changed(true, cx);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update_in(cx, |root, window, cx| {
+            assert_eq!(acks(&mut queue, THREAD), Vec::<Id>::new());
+            root.escape_chain(window, cx);
+            assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST - 5);
         });
     });
 }

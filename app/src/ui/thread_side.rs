@@ -165,6 +165,9 @@ pub(super) struct SideView {
     /// The ack of a thread opened with unread messages: the first build that holds a message after it lands there
     /// (module 891522 `restoreScroll` with `hasUnreads`), and nothing is read before.
     land_after: Option<Id>,
+    /// Whether the last frame drew the view: a thread panel kept while another page has the chat's place is not on
+    /// screen, and nothing reads it there.
+    pub(super) drawn: bool,
     pub(super) composer: Entity<Editor>,
     /// The composer's hint while the account may send here (`IYKTTc` stands in when it may not).
     placeholder: String,
@@ -191,6 +194,7 @@ impl SideView {
             built_from: None,
             row_ids: Vec::new(),
             land_after: None,
+            drawn: false,
             composer,
             placeholder,
             width,
@@ -748,10 +752,14 @@ impl Root {
     /// Module 218461 `eP` reads the thread open beside the chat as it reads the chat: the window focused and in
     /// front with nothing over it, and the thread's list at its bottom.
     pub(super) fn read_side_thread(&mut self, active: bool, cx: &mut Context<Self>) {
-        let Some(channel) = self.thread_side.as_ref().map(|side| side.channel) else {
+        let Some(side) = self.thread_side.as_mut() else {
             return;
         };
-        if !self.has_unread_or_mentions(channel)
+        // Drawn on the last frame; this frame's draw marks it again.
+        let drawn = std::mem::take(&mut side.drawn);
+        let channel = side.channel;
+        if !drawn
+            || !self.has_unread_or_mentions(channel)
             || !self.notification_focused
             || !active
             || self.layer_count() != 0
@@ -1270,6 +1278,7 @@ impl Root {
     /// The panel: the thread's header (icon, name, Notification Settings, More, Close), its messages and its composer.
     pub(super) fn thread_side_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (rows, composer_bar) = self.side_view_body(SideKind::Thread, cx)?;
+        self.thread_side.as_mut()?.drawn = true;
         let side = self.thread_side.as_ref()?;
         let thread = side.channel;
         let name = self

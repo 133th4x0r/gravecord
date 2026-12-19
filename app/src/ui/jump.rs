@@ -615,6 +615,19 @@ impl Root {
             .is_some_and(|pending| pending.channel == channel && !pending.land_unread)
     }
 
+    /// A send that takes the open list to its bottom ends the landing on `channel`'s NEW line, which would otherwise
+    /// go on to the top of the page once the line is gone.
+    pub(super) fn end_unread_landing(&mut self, channel: Id) {
+        if self
+            .jump
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.channel == channel && pending.land_unread)
+        {
+            self.jump.pending = None;
+        }
+    }
+
     /// Takes the mark of the page that lands `channel` as it opens: whether this page is that one.
     pub(super) fn take_opening(&mut self, channel: Id) -> bool {
         if self.jump.opening != Some(channel) {

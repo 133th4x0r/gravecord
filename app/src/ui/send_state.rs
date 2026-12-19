@@ -645,21 +645,26 @@ impl Root {
         // Not in the pinned client: Phoenix's `MessageArrival` (`motion/arrival.rs`), for a send made while the open
         // channel's list shows its bottom.
         let arrives = shown && self.channel == Some(channel) && self.shows_present();
-        // A list cut off from the newest message stays where it is, as in the pinned client: the message is posted
-        // and shows once the list is back at the present.
-        let attached = self.channel == Some(channel) && !self.window_detached();
-        // Any other send leaves the open list where it is: a cut-off list gets no row, and a send to another
-        // channel does not change this one.
-        let anchor = if attached { None } else { self.scroll_anchor() };
-        if attached && let Some(w) = self.stores.windows.get_mut(&channel) {
-            w.at_bottom = true;
-            w.anchor_message_id = None;
+        // Module 138399 dispatches the optimistic `MESSAGE_CREATE` only for a send with nothing to upload first
+        // (`eagerDispatch`).
+        let eager = files.is_empty() && !preparing;
+        // Module 891522 `componentDidUpdate` takes the list to its bottom for a new last message in state SENDING,
+        // which an upload does not add. A list cut off from the newest message stays where it is, as in the pinned
+        // client: the message is posted and shows once the list is back at the present.
+        let follows = eager && self.channel == Some(channel) && !self.window_detached();
+        // Any other send leaves the open list where it is: an upload, a cut-off list, and a send to another channel.
+        let anchor = if follows { None } else { self.scroll_anchor() };
+        if follows {
+            self.end_unread_landing(channel);
+            if let Some(w) = self.stores.windows.get_mut(&channel) {
+                w.at_bottom = true;
+                w.anchor_message_id = None;
+            }
         }
         // A thread beside the chat or a popped-out call's chat sends through the same path.
-        let side = self.side_send_follows(channel);
-        // Module 138399 dispatches the optimistic `MESSAGE_CREATE` only for a send with nothing to upload first
-        // (`eagerDispatch`), and module 218461 reads the channel locally on it (`eZ`, `local: true`, no request).
-        if files.is_empty() && !preparing {
+        let side = eager && self.side_send_follows(channel);
+        // Module 218461 reads the channel locally on the optimistic message (`eZ`, `local: true`, no request).
+        if eager {
             self.own_message_sent(channel);
             self.stores.read_states.ack_local(channel, id, false);
             self.data_revision += 1;
@@ -698,7 +703,7 @@ impl Root {
         );
         self.send_pump();
         self.rebuild_rows();
-        if attached {
+        if follows {
             self.list.scroll_to_end();
         } else {
             self.restore_scroll_anchor(anchor);

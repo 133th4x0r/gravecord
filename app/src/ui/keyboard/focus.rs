@@ -1097,10 +1097,11 @@ impl Root {
             sidebar_open: self.new_thread.is_some() || self.post_sidebar_open(window),
             has_more_after: self.window_detached(),
             unread,
+            // A thread panel on screen: one kept while another page has the chat's place is not read.
             side_unread: self
                 .thread_side
                 .as_ref()
-                .is_some_and(|side| self.stores.is_unread(side.channel)),
+                .is_some_and(|side| side.drawn && self.stores.is_unread(side.channel)),
             at_bottom: self.list.is_scrolled_to_end().unwrap_or(true),
             voice_chat_open: self.voice_chat_docked(),
         }
