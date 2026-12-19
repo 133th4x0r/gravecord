@@ -812,6 +812,29 @@ pub(crate) fn watch_pressure(
     .detach();
 }
 
+/// Minimum gap between Checkpoint asset re-requests triggered by visible memory-pressure releases.
+pub(super) const CHECKPOINT_PRESSURE_RESTORE_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// Delay before re-requesting Checkpoint's loops/backdrop after a memory release while visible, or `None` when
+/// hidden or not a pressure release.
+pub(super) fn checkpoint_pressure_restore_delay(
+    reason: Reason,
+    visible: bool,
+    last_restore: Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    if !visible || !matches!(reason, Moderate | Critical) {
+        return None;
+    }
+    match last_restore {
+        Some(prev) => Some(
+            CHECKPOINT_PRESSURE_RESTORE_COOLDOWN
+                .saturating_sub(now.saturating_duration_since(prev)),
+        ),
+        None => Some(Duration::ZERO),
+    }
+}
+
 impl Root {
     /// Releases what `reason` releases, then gives the heaps' free pages back.
     pub(crate) fn release_memory(&mut self, reason: Reason, cx: &mut Context<Self>) {
@@ -929,6 +952,34 @@ impl Root {
             self.clear_go_live_thumbnails(cx);
             self.release_idle_paused_videos(true, cx);
             dc_media::trim_scratch();
+        }
+        if self.checkpoint_2026.is_some()
+            && let Some(delay) = checkpoint_pressure_restore_delay(
+                reason,
+                super::motion::window_visible(),
+                self.checkpoint_pressure_restore_at,
+                Instant::now(),
+            )
+        {
+            if delay.is_zero() {
+                self.checkpoint_pressure_restore_at = Some(Instant::now());
+                self.checkpoint_pressure_restore_armed = false;
+                self.request_checkpoint_assets(cx);
+            } else if !self.checkpoint_pressure_restore_armed {
+                self.checkpoint_pressure_restore_armed = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = this.update(cx, |root, cx| {
+                        root.checkpoint_pressure_restore_armed = false;
+                        if root.checkpoint_2026.is_some() && super::motion::window_visible() {
+                            root.checkpoint_pressure_restore_at = Some(Instant::now());
+                            root.request_checkpoint_assets(cx);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
         }
         let redraw = redraws(reason);
         let trim_now = trims_gpui_immediately(reason);

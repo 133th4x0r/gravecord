@@ -140,20 +140,25 @@ enum ApngFrames {
     },
 }
 
+/// The frame of a loop with these `delays` (summing to `total_ms`) shown `elapsed_ms` after it started.
+fn loop_frame_index(delays: &[u32], total_ms: u32, elapsed_ms: f64) -> usize {
+    if delays.len() <= 1 || total_ms == 0 {
+        return 0;
+    }
+    let t = (elapsed_ms.max(0.0) as u64 % u64::from(total_ms)) as u32;
+    let mut acc = 0u32;
+    for (index, dur) in delays.iter().enumerate() {
+        acc = acc.saturating_add(*dur);
+        if t < acc {
+            return index;
+        }
+    }
+    0
+}
+
 impl ApngAnim {
     fn frame_index_at(&self, elapsed_ms: f64) -> usize {
-        if self.delays.len() <= 1 || self.total_ms == 0 {
-            return 0;
-        }
-        let t = (elapsed_ms.max(0.0) as u64 % u64::from(self.total_ms)) as u32;
-        let mut acc = 0u32;
-        for (index, dur) in self.delays.iter().enumerate() {
-            acc = acc.saturating_add(*dur);
-            if t < acc {
-                return index;
-            }
-        }
-        0
+        loop_frame_index(&self.delays, self.total_ms, elapsed_ms)
     }
 
     fn elapsed(&self, now_ms: f64) -> f64 {
@@ -208,17 +213,19 @@ impl ApngAnim {
 
     /// Milliseconds until the next frame boundary, or `None` if static.
     pub(crate) fn next_frame_in_ms(&self, now_ms: f64) -> Option<f64> {
+        if motion::reduced() {
+            return None;
+        }
         if let ApngFrames::Stream { failed, .. } = &self.frames
             && failed.get()
         {
             return None;
         }
         if self.started_ms.get().is_none() && matches!(self.frames, ApngFrames::Stream { .. }) {
-            // A streamed loop whose first frame is still being decoded (also the still frame under reduced
-            // motion).
+            // A streamed loop whose first frame is still being decoded.
             return Some(16.0);
         }
-        if self.delays.len() <= 1 || self.total_ms == 0 || motion::reduced() {
+        if self.delays.len() <= 1 || self.total_ms == 0 {
             return None;
         }
         let t = (self.elapsed(now_ms).max(0.0) as u64 % u64::from(self.total_ms)) as u32;
@@ -274,13 +281,27 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
+/// Every size of the backdrop clip shares one entry: a clip this system cannot decode fails at any size.
+fn apng_static_only_key(key: &str) -> &str {
+    if key
+        .strip_prefix(APNG_PREFIX)
+        .is_some_and(|rest| rest.starts_with(BG_VIDEO_PREFIX))
+    {
+        "cp-apng:bg-video"
+    } else {
+        key
+    }
+}
+
 fn mark_apng_static_only(key: &str) {
+    let key = apng_static_only_key(key).to_owned();
     APNG_STATIC_ONLY.with(|keys| {
-        keys.borrow_mut().insert(key.to_owned());
+        keys.borrow_mut().insert(key);
     });
 }
 
 fn apng_is_static_only(key: &str) -> bool {
+    let key = apng_static_only_key(key);
     APNG_STATIC_ONLY.with(|keys| keys.borrow().contains(key))
 }
 
@@ -622,6 +643,8 @@ fn apng_stream_worker(
 const BG_VIDEO_FADE_MS: f64 = 350.0;
 /// Where the video rests under reduced motion (`er` sets `currentTime = 1`).
 const BG_VIDEO_STILL_MS: f64 = 1000.0;
+/// Debounce before restarting the backdrop stream after a window resize or scale change.
+const BG_VIDEO_RESIZE_DEBOUNCE_MS: u64 = 150;
 /// `--custom-checkpoint-background-gradient-start` outside Summary and Share (`ah`, `Q.bI`).
 const BG_GRADIENT_DEFAULT_START: u32 = 0x3bd4f2ff;
 /// `.gradient_1i8KgA`: `linear-gradient(166.25deg, start 13.52%, #11333e 79.19%)`.
@@ -653,18 +676,38 @@ fn bg_video_fade_start(shown_ms: f64, first_frame_ms: Option<f64>) -> f64 {
     first_frame_ms.map_or(shown_ms, |first| first.max(shown_ms))
 }
 
-/// The gradient is multiplied into the frames, so each start colour is its own loop.
-fn bg_video_key(start: u32) -> String {
-    apng_key(&format!("{BG_VIDEO_PREFIX}{start:08x}"))
+/// Logical viewport converted to device pixels for backdrop sizing (`(0, 0)` before first layout).
+fn bg_video_device_viewport(logical: (f32, f32), scale: f32) -> (u32, u32) {
+    if logical.0 <= 0.0 || logical.1 <= 0.0 {
+        return (0, 0);
+    }
+    let scale = scale.max(1.0);
+    (
+        (logical.0 * scale).round().max(1.0) as u32,
+        (logical.1 * scale).round().max(1.0) as u32,
+    )
 }
 
-fn bg_video_start_from_key(key: &str) -> Option<u32> {
-    let hex = key.strip_prefix(APNG_PREFIX)?.strip_prefix(BG_VIDEO_PREFIX)?;
-    u32::from_str_radix(hex, 16).ok()
+/// The gradient and cover size are baked into the frames, so each `(start, device_viewport)` is its own key.
+fn bg_video_key(start: u32, device_viewport: (u32, u32)) -> String {
+    apng_key(&format!(
+        "{BG_VIDEO_PREFIX}{start:08x}-{}x{}",
+        device_viewport.0, device_viewport.1
+    ))
 }
 
-/// The size frames are kept at: just large enough to cover the viewport (`object-fit: cover`), never above the
-/// clip's own size.
+fn bg_video_spec_from_key(key: &str) -> Option<(u32, (u32, u32))> {
+    let rest = key.strip_prefix(APNG_PREFIX)?.strip_prefix(BG_VIDEO_PREFIX)?;
+    let (hex, dims) = rest.split_once('-')?;
+    let (w, h) = dims.split_once('x')?;
+    let start = u32::from_str_radix(hex, 16).ok()?;
+    let w = w.parse::<u32>().ok()?;
+    let h = h.parse::<u32>().ok()?;
+    Some((start, (w, h)))
+}
+
+/// The size frames are kept at: just large enough to cover the device-pixel viewport (`object-fit: cover`),
+/// never above the clip's own size.
 fn bg_video_size(natural: (u32, u32), viewport: (f32, f32)) -> (u32, u32) {
     let (nw, nh) = (natural.0.max(1) as f32, natural.1.max(1) as f32);
     if viewport.0 <= 0.0 || viewport.1 <= 0.0 {
@@ -687,7 +730,8 @@ fn bg_gradient_position(x: f32, y: f32, width: f32, height: f32) -> f32 {
     ((x - width / 2.0) * sin - (y - height / 2.0) * cos) / length + 0.5
 }
 
-/// The gradient colour at a gradient-line position as RGB.
+/// The gradient colour at a gradient-line position as RGB (reference for unit tests).
+#[cfg(test)]
 fn bg_gradient_color(position: f32, start: u32) -> [f32; 3] {
     let (from, to) = BG_GRADIENT_STOPS;
     let t = ((position - from) / (to - from)).clamp(0.0, 1.0);
@@ -700,7 +744,13 @@ fn bg_gradient_color(position: f32, start: u32) -> [f32; 3] {
 }
 
 /// `mix-blend-mode: multiply` of the gradient over one BGRA frame drawn with `object-fit: cover` in `viewport`.
+/// Uses Q14 fixed-point channel stepping (`* 257` baked in) and integer rounding `((p * c + 0x8000) >> 16)` with
+/// no float math, division, or `round` inside the pixel loop.
 fn multiply_bg_gradient(frame: &mut image::RgbaImage, viewport: (f32, f32), start: u32) {
+    const SHIFT: u32 = 14;
+    const SCALE: f64 = (1u32 << SHIFT) as f64 * 257.0;
+
+    let width = frame.width() as usize;
     let (fw, fh) = (frame.width() as f32, frame.height() as f32);
     let (vw, vh) = if viewport.0 > 0.0 && viewport.1 > 0.0 {
         viewport
@@ -709,26 +759,86 @@ fn multiply_bg_gradient(frame: &mut image::RgbaImage, viewport: (f32, f32), star
     };
     let k = (vw / fw).max(vh / fh);
     let (ox, oy) = ((fw * k - vw) / 2.0, (fh * k - vh) / 2.0);
-    let width = frame.width() as usize;
-    // The position is linear in x: one step per column instead of the angle per pixel.
-    let step = bg_gradient_position(k, 0.0, vw, vh) - bg_gradient_position(0.0, 0.0, vw, vh);
+    let (from, to) = BG_GRADIENT_STOPS;
+    let inv_span = 1.0 / (to - from);
+    let step =
+        (bg_gradient_position(k, 0.0, vw, vh) - bg_gradient_position(0.0, 0.0, vw, vh)) * inv_span;
+
+    let r0 = (start >> 24) & 0xff;
+    let g0 = (start >> 16) & 0xff;
+    let b0 = (start >> 8) & 0xff;
+    let r1 = (BG_GRADIENT_END >> 24) & 0xff;
+    let g1 = (BG_GRADIENT_END >> 16) & 0xff;
+    let b1 = (BG_GRADIENT_END >> 8) & 0xff;
+
+    let dr_f = r1 as f64 - r0 as f64;
+    let dg_f = g1 as f64 - g0 as f64;
+    let db_f = b1 as f64 - b0 as f64;
+    let dr_fp = (dr_f * f64::from(step) * SCALE).round() as i32;
+    let dg_fp = (dg_f * f64::from(step) * SCALE).round() as i32;
+    let db_fp = (db_f * f64::from(step) * SCALE).round() as i32;
+
+    let (r0_257, g0_257, b0_257) = (r0 * 257, g0 * 257, b0 * 257);
+    let (r1_257, g1_257, b1_257) = (r1 * 257, g1 * 257, b1 * 257);
+
     for (row, line) in frame.as_mut().chunks_exact_mut(width * 4).enumerate() {
         let vy = (row as f32 + 0.5) * k - oy;
-        let mut position = bg_gradient_position(0.5 * k - ox, vy, vw, vh);
-        for px in line.as_chunks_mut::<4>().0 {
-            let [r, g, b] = bg_gradient_color(position, start);
-            position += step;
-            px[0] = (f32::from(px[0]) * b / 255.0).round() as u8;
-            px[1] = (f32::from(px[1]) * g / 255.0).round() as u8;
-            px[2] = (f32::from(px[2]) * r / 255.0).round() as u8;
+        let t0 = (bg_gradient_position(0.5 * k - ox, vy, vw, vh) - from) * inv_span;
+        let (left_end, mid_end) = if step > 0.0 {
+            let le = if t0 >= 0.0 {
+                0
+            } else {
+                ((-t0) / step).ceil().clamp(0.0, width as f32) as usize
+            };
+            let me = if t0 >= 1.0 {
+                0
+            } else {
+                ((1.0 - t0) / step).ceil().clamp(0.0, width as f32) as usize
+            };
+            (le.min(width), me.min(width))
+        } else {
+            (0, width)
+        };
+
+        let (left_bytes, rest) = line.split_at_mut(left_end * 4);
+        for px in left_bytes.as_chunks_mut::<4>().0 {
+            px[0] = ((u32::from(px[0]) * b0_257 + 0x8000) >> 16) as u8;
+            px[1] = ((u32::from(px[1]) * g0_257 + 0x8000) >> 16) as u8;
+            px[2] = ((u32::from(px[2]) * r0_257 + 0x8000) >> 16) as u8;
+        }
+
+        let mid_cols = mid_end.saturating_sub(left_end);
+        let (mid_bytes, right_bytes) = rest.split_at_mut(mid_cols * 4);
+        if mid_cols > 0 {
+            let t_start = (f64::from(t0) + f64::from(step) * left_end as f64).clamp(0.0, 1.0);
+            let mut r_fp = ((r0 as f64 + dr_f * t_start) * SCALE).round() as i32;
+            let mut g_fp = ((g0 as f64 + dg_f * t_start) * SCALE).round() as i32;
+            let mut b_fp = ((b0 as f64 + db_f * t_start) * SCALE).round() as i32;
+            for px in mid_bytes.as_chunks_mut::<4>().0 {
+                let cr = (r_fp.max(0) >> SHIFT) as u32;
+                let cg = (g_fp.max(0) >> SHIFT) as u32;
+                let cb = (b_fp.max(0) >> SHIFT) as u32;
+                r_fp += dr_fp;
+                g_fp += dg_fp;
+                b_fp += db_fp;
+                px[0] = ((u32::from(px[0]) * cb + 0x8000) >> 16) as u8;
+                px[1] = ((u32::from(px[1]) * cg + 0x8000) >> 16) as u8;
+                px[2] = ((u32::from(px[2]) * cr + 0x8000) >> 16) as u8;
+            }
+        }
+
+        for px in right_bytes.as_chunks_mut::<4>().0 {
+            px[0] = ((u32::from(px[0]) * b1_257 + 0x8000) >> 16) as u8;
+            px[1] = ((u32::from(px[1]) * g1_257 + 0x8000) >> 16) as u8;
+            px[2] = ((u32::from(px[2]) * r1_257 + 0x8000) >> 16) as u8;
         }
     }
 }
 
-/// Opens the backdrop clip (off the UI thread) as a streamed loop. One thread decodes at cover size (the CPU
-/// decoder, so hardware decoders stay free for calls and videos) and hands each frame over without a queue;
-/// another multiplies the gradient in and keeps at most [`APNG_STREAM_RING`] frames ready. Both end once the
-/// loop is dropped. Under reduced motion it starts at the still frame and goes no further.
+/// Opens the backdrop clip (off the UI thread). Under reduced motion it decodes up to the still frame once and
+/// keeps only that picture; no decoder or thread stays behind. Otherwise one thread decodes at cover size (the CPU
+/// decoder, so hardware decoders stay free for calls and videos) and another multiplies the gradient in, keeping
+/// at most [`APNG_STREAM_RING`] frames ready; both end once the loop is dropped.
 fn decode_bg_video(
     bytes: &[u8],
     viewport: (f32, f32),
@@ -749,6 +859,19 @@ fn decode_bg_video(
         return None;
     }
     let total_ms = delays.iter().fold(0u32, |acc, d| acc.saturating_add(*d));
+    if reduced {
+        let still = loop_frame_index(&delays, total_ms, BG_VIDEO_STILL_MS);
+        let mut frame = crate::video_clip::still_bgra(bytes, size, still).ok()?;
+        multiply_bg_gradient(&mut frame, viewport, start);
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(frame)]));
+        return Some(ApngAnim {
+            delays: vec![1],
+            total_ms: 1,
+            frames: ApngFrames::All(vec![image]),
+            started_ms: std::cell::Cell::new(None),
+            retired: std::cell::RefCell::new(Vec::new()),
+        });
+    }
     let (tx, rx) = std::sync::mpsc::sync_channel(APNG_STREAM_RING);
     let anim = ApngAnim {
         delays,
@@ -761,11 +884,6 @@ fn decode_bg_video(
         started_ms: std::cell::Cell::new(None),
         retired: std::cell::RefCell::new(Vec::new()),
     };
-    let first = if reduced {
-        anim.frame_index_at(BG_VIDEO_STILL_MS)
-    } else {
-        0
-    };
     let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel::<(usize, image::RgbaImage)>(0);
     let ticket = Arc::new(());
     let live = Arc::downgrade(&ticket);
@@ -773,7 +891,7 @@ fn decode_bg_video(
     std::thread::Builder::new()
         .name("gravecord-cp-backdrop".into())
         .spawn(move || {
-            if let Err(error) = crate::video_clip::stream(&source, size, first, &live, &raw_tx)
+            if let Err(error) = crate::video_clip::stream(&source, size, 0, &live, &raw_tx)
                 && live.strong_count() != 0
             {
                 tracing::debug!("checkpoint backdrop stopped: {error}");
@@ -1657,6 +1775,14 @@ pub(crate) struct CheckpointState {
     pub volume_dragging: bool,
     /// When the backdrop video layer last became visible, for its 350ms fade and scale.
     pub bg_video_shown_ms: f64,
+    /// Device-pixel viewport the active backdrop stream is sized for.
+    pub bg_video_viewport: (u32, u32),
+    /// Pending device-pixel viewport awaiting resize debounce.
+    pub bg_video_pending_viewport: Option<(u32, u32)>,
+    /// Generation bumped on each resize debounce timer.
+    pub bg_video_resize_gen: u64,
+    /// The backdrop stream a resize replaced, drawn until the new one shows its first frame.
+    pub bg_video_outgoing: Option<String>,
     pub bgm_handle: Option<dc_voice::sound::Handle>,
     /// Bumped on every route change and on close so stingers still waiting on their delay stay silent.
     pub stinger_generation: u64,
@@ -1729,6 +1855,10 @@ impl CheckpointState {
             volume_changed_ms: f64::NEG_INFINITY,
             volume_dragging: false,
             bg_video_shown_ms: f64::NEG_INFINITY,
+            bg_video_viewport: (0, 0),
+            bg_video_pending_viewport: None,
+            bg_video_resize_gen: 0,
+            bg_video_outgoing: None,
             bgm_handle: None,
             stinger_generation: 0,
             stingers: Vec::new(),
@@ -3266,9 +3396,103 @@ impl Root {
             _ => {}
         }
         if bg_video_visible(cp.slide) {
-            keys.push(bg_video_key(bg_video_gradient_start(cp)));
+            keys.push(bg_video_key(bg_video_gradient_start(cp), cp.bg_video_viewport));
+            keys.extend(cp.bg_video_outgoing.clone());
         }
         keys
+    }
+
+    /// Restarts the backdrop stream (debounced) when the window's device-pixel viewport changes. The stream it
+    /// replaces stays on screen until the new one shows its first frame.
+    pub(super) fn note_checkpoint_viewport(&mut self, cx: &mut Context<Self>) {
+        self.hand_off_checkpoint_backdrop(cx);
+        let now_vp = bg_video_device_viewport(self.viewport, self.ui_scale.get());
+        if now_vp == (0, 0) {
+            return;
+        }
+        let Some(cp) = self.checkpoint_2026.as_mut() else {
+            return;
+        };
+        if cp.bg_video_viewport == now_vp {
+            cp.bg_video_pending_viewport = None;
+            return;
+        }
+        if cp.bg_video_viewport == (0, 0) {
+            cp.bg_video_viewport = now_vp;
+            cp.bg_video_pending_viewport = None;
+            if bg_video_visible(cp.slide) {
+                self.evict_unused_checkpoint_apng(cx);
+                self.request_checkpoint_assets(cx);
+            }
+            return;
+        }
+        if cp.bg_video_pending_viewport == Some(now_vp) {
+            return;
+        }
+        cp.bg_video_pending_viewport = Some(now_vp);
+        cp.bg_video_resize_gen = cp.bg_video_resize_gen.wrapping_add(1);
+        let generation = cp.bg_video_resize_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(BG_VIDEO_RESIZE_DEBOUNCE_MS))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                let apply = root.checkpoint_2026.as_ref().is_some_and(|cp| {
+                    cp.bg_video_resize_gen == generation
+                        && cp.bg_video_pending_viewport == Some(now_vp)
+                });
+                if !apply {
+                    return;
+                }
+                let shown = root.checkpoint_2026.as_ref().and_then(|cp| {
+                    let key = bg_video_key(bg_video_gradient_start(cp), cp.bg_video_viewport);
+                    root.checkpoint_apng
+                        .get(&key)
+                        .is_some_and(|anim| anim.started_ms.get().is_some())
+                        .then_some(key)
+                });
+                if let Some(cp) = root.checkpoint_2026.as_mut() {
+                    cp.bg_video_viewport = now_vp;
+                    cp.bg_video_pending_viewport = None;
+                    if shown.is_some() {
+                        cp.bg_video_outgoing = shown;
+                    }
+                }
+                root.evict_unused_checkpoint_apng(cx);
+                root.request_checkpoint_assets(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Drops the backdrop stream a resize replaced once its successor has shown a frame (or it is gone). The layer
+    /// was already faded in, so the successor does not fade again.
+    fn hand_off_checkpoint_backdrop(&mut self, cx: &mut Context<Self>) {
+        let Some(cp) = self.checkpoint_2026.as_ref() else {
+            return;
+        };
+        let Some(outgoing) = cp.bg_video_outgoing.clone() else {
+            return;
+        };
+        let current = bg_video_key(bg_video_gradient_start(cp), cp.bg_video_viewport);
+        let successor_shown = self
+            .checkpoint_apng
+            .get(&current)
+            .is_some_and(|anim| anim.started_ms.get().is_some());
+        let outgoing_live = self.checkpoint_apng.contains_key(&outgoing);
+        if outgoing_live && !successor_shown {
+            return;
+        }
+        if let Some(cp) = self.checkpoint_2026.as_mut() {
+            cp.bg_video_outgoing = None;
+            if outgoing_live {
+                cp.bg_video_shown_ms = f64::NEG_INFINITY;
+            }
+        }
+        if outgoing_live {
+            self.evict_unused_checkpoint_apng(cx);
+        }
     }
 
     /// Releases all decoded Checkpoint APNG frames, drops their GPU textures, and clears their
@@ -3328,15 +3552,16 @@ impl Root {
         }
         let key_owned = key.to_owned();
         let target = apng_target_size(key);
-        let backdrop = bg_video_start_from_key(key);
-        let viewport = self.viewport;
+        let backdrop = bg_video_spec_from_key(key);
         let reduced = motion::reduced();
         cx.spawn(async move |this, cx| {
             let decoded = cx
                 .background_executor()
                 .spawn(async move {
                     match backdrop {
-                        Some(start) => decode_bg_video(&bytes, viewport, start, reduced),
+                        Some((start, vp)) => {
+                            decode_bg_video(&bytes, (vp.0 as f32, vp.1 as f32), start, reduced)
+                        }
                         None => decode_apng_frames(&bytes, target),
                     }
                 })
@@ -3540,7 +3765,7 @@ impl Root {
 
         let slide = cp.slide;
         if bg_video_visible(slide) {
-            let key = bg_video_key(bg_video_gradient_start(cp));
+            let key = bg_video_key(bg_video_gradient_start(cp), cp.bg_video_viewport);
             if !self.checkpoint_apng.contains_key(&key) && !apng_is_static_only(&key) {
                 self.want_image(key, BG_VIDEO_URL.to_owned(), cx);
             }
@@ -3745,7 +3970,8 @@ impl Root {
         let has_nitro = self.stores.account.premium_type.unwrap_or(0) > 0;
         let prefs = CheckpointPrefs::load();
         let now_ms = motion::now();
-        let state = CheckpointState::new(body, has_nitro, prefs, now_ms);
+        let mut state = CheckpointState::new(body, has_nitro, prefs, now_ms);
+        state.bg_video_viewport = bg_video_device_viewport(self.viewport, self.ui_scale.get());
         self.checkpoint_2026 = Some(state);
         self.sync_checkpoint_bgm();
         self.request_checkpoint_assets(cx);
@@ -4808,11 +5034,30 @@ impl Root {
     }
 
     fn checkpoint_backdrop_fade_start(&self, cp: &CheckpointState) -> f64 {
+        // While a resize hands over, the fade belongs to the stream already on screen.
+        let key = cp
+            .bg_video_outgoing
+            .clone()
+            .filter(|key| self.checkpoint_apng.contains_key(key))
+            .unwrap_or_else(|| bg_video_key(bg_video_gradient_start(cp), cp.bg_video_viewport));
         let first_frame = self
             .checkpoint_apng
-            .get(&bg_video_key(bg_video_gradient_start(cp)))
+            .get(&key)
             .and_then(|anim| anim.started_ms.get());
         bg_video_fade_start(cp.bg_video_shown_ms, first_frame)
+    }
+
+    /// The backdrop frame to draw: the current stream's, or the one a resize replaced until the new one has a frame.
+    fn checkpoint_backdrop_frame(&self, cp: &CheckpointState, now_ms: f64) -> Option<Arc<RenderImage>> {
+        self.checkpoint_apng
+            .get(&bg_video_key(bg_video_gradient_start(cp), cp.bg_video_viewport))
+            .and_then(|anim| anim.frame_at(now_ms))
+            .or_else(|| {
+                cp.bg_video_outgoing
+                    .as_ref()
+                    .and_then(|key| self.checkpoint_apng.get(key))
+                    .and_then(|anim| anim.frame_at(now_ms))
+            })
     }
 
     fn apng_or_static_image(&self, name: &str, now_ms: f64) -> Option<ImageSource> {
@@ -6218,10 +6463,7 @@ impl Root {
         // `.container_AJis7Y` is black; on Home and the stats screens the looping video fades in over it
         // (`ed` with `1437.js` `Jl`: 350ms ease-in-out from scale 1.02, instant under reduced motion).
         let backdrop = bg_video_visible(cp.slide).then(|| {
-            let frame = self
-                .checkpoint_apng
-                .get(&bg_video_key(bg_video_gradient_start(cp)))
-                .and_then(|anim| anim.frame_at(now_ms));
+            let frame = self.checkpoint_backdrop_frame(cp, now_ms);
             let t = if reduced {
                 1.0
             } else {
@@ -9779,10 +10021,12 @@ mod tests {
         assert_eq!(bg_video_gradient_start(&cp), 0x3bd4f2ff);
         cp.slide = S::Summary;
         assert_eq!(bg_video_gradient_start(&cp), cp.palette_for_slide().primary);
-        let key = bg_video_key(0x3bd4f2ff);
+        let key = bg_video_key(0x3bd4f2ff, (1920, 1080));
         assert!(key.starts_with(APNG_PREFIX));
-        assert_eq!(bg_video_start_from_key(&key), Some(0x3bd4f2ff));
-        assert_eq!(bg_video_start_from_key(&apng_key("clyde-1")), None);
+        assert_eq!(bg_video_spec_from_key(&key), Some((0x3bd4f2ff, (1920, 1080))));
+        assert_eq!(bg_video_spec_from_key(&apng_key("clyde-1")), None);
+        assert_eq!(bg_video_device_viewport((1280., 720.), 1.5), (1920, 1080));
+        assert_eq!(bg_video_device_viewport((0., 0.), 1.5), (0, 0));
 
         // `object-fit: cover`, never above the clip's own size.
         assert_eq!(bg_video_size((1440, 1260), (1280., 720.)), (1280, 1120));
@@ -9826,9 +10070,22 @@ mod tests {
         assert_eq!(next, 1);
         drop(anim);
 
+        // Under reduced motion only the picture the loop shows 1 s in is kept: no stream, no decoder thread.
         let still = decode_bg_video(clip, (32., 24.), 0x3bd4f2ff, true).expect("clip opens");
-        let (index, _) = recv(&still);
-        assert_eq!(index, still.frame_index_at(BG_VIDEO_STILL_MS));
+        let ApngFrames::All(kept) = &still.frames else {
+            panic!("the still is one decoded picture");
+        };
+        assert_eq!(kept.len(), 1);
+        assert_eq!(still.next_frame_in_ms(0.), None);
+        let played = decode_bg_video(clip, (32., 24.), 0x3bd4f2ff, false).expect("clip opens");
+        let frames: Vec<_> = (0..played.delays.len()).map(|_| recv(&played)).collect();
+        let want = played.frame_index_at(BG_VIDEO_STILL_MS);
+        assert_eq!(frames[want].0, want);
+        assert_eq!(kept[0].as_bytes(0), frames[want].1.as_bytes(0), "the still is the 1 s frame");
+        let mut third = crate::video_clip::still_bgra(clip, (32, 24), 3).expect("a picture");
+        multiply_bg_gradient(&mut third, (32., 24.), 0x3bd4f2ff);
+        assert_eq!(Some(third.as_raw().as_slice()), frames[3].1.as_bytes(0));
+        drop(played);
         assert!(decode_bg_video(&[1, 2, 3], (32., 24.), 0x3bd4f2ff, false).is_none());
     }
 
@@ -9872,9 +10129,10 @@ mod tests {
                 let (requests, mut queue) = crate::net::request_channel();
                 let (updates, _) = tokio::sync::mpsc::unbounded_channel();
                 let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
-                let key = bg_video_key(BG_GRADIENT_DEFAULT_START);
-                let asked = |root: &mut Root| {
-                    let asked = root.avatar_wants.borrow().iter().any(|(k, _)| *k == key);
+                cx.run_until_parked();
+                let mut key = String::new();
+                let asked = |root: &mut Root, key: &String| {
+                    let asked = root.avatar_wants.borrow().iter().any(|(k, _)| k == key);
                     root.avatar_wants.borrow_mut().clear();
                     asked
                 };
@@ -9883,10 +10141,12 @@ mod tests {
                     root.open_checkpoint_2026(false, false, false, cx);
                     assert!(root.handle_checkpoint_response(KEY_GET, &body, cx));
                     while queue.try_recv().is_some() {}
-                    assert!(asked(root), "Home asks for the backdrop");
+                    key = current_backdrop_key(root);
+                    assert!(asked(root, &key), "Home asks for the backdrop");
                     let clip = include_bytes!("../../../tests/fixtures/av1_clip.webm").to_vec();
                     root.checkpoint_apng_fetched(&key, clip, cx);
                 });
+                let asked = |root: &mut Root| asked(root, &key);
                 cx.run_until_parked();
                 root.update(cx, |root, cx| {
                     assert!(root.checkpoint_apng.contains_key(&key));
@@ -10061,6 +10321,206 @@ mod tests {
                     assert!(!image_keys.iter().any(|k| k == "cp-lab:fg-left"));
                     assert!(!image_keys.iter().any(|k| k == "cp-lab:fg-right"));
                 });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn multiply_bg_gradient_fixed_point_matches_float_reference() {
+        let mut reference = image::RgbaImage::from_fn(128, 72, |x, y| {
+            image::Rgba([
+                ((x * 13 + y * 7) & 0xff) as u8,
+                ((x * 5 + y * 19) & 0xff) as u8,
+                ((x * 23 + y * 3) & 0xff) as u8,
+                255,
+            ])
+        });
+        let mut actual = reference.clone();
+        let viewport = (160.0, 90.0);
+        let start = 0x3bd4f2ff;
+        // Float reference matching the original formula.
+        let (fw, fh) = (reference.width() as f32, reference.height() as f32);
+        let k = (viewport.0 / fw).max(viewport.1 / fh);
+        let (ox, oy) = ((fw * k - viewport.0) / 2.0, (fh * k - viewport.1) / 2.0);
+        let step = bg_gradient_position(k, 0.0, viewport.0, viewport.1)
+            - bg_gradient_position(0.0, 0.0, viewport.0, viewport.1);
+        for (row, line) in reference.as_mut().chunks_exact_mut(128 * 4).enumerate() {
+            let vy = (row as f32 + 0.5) * k - oy;
+            let mut pos = bg_gradient_position(0.5 * k - ox, vy, viewport.0, viewport.1);
+            for px in line.as_chunks_mut::<4>().0 {
+                let [r, g, b] = bg_gradient_color(pos, start);
+                pos += step;
+                px[0] = (f32::from(px[0]) * b / 255.0).round() as u8;
+                px[1] = (f32::from(px[1]) * g / 255.0).round() as u8;
+                px[2] = (f32::from(px[2]) * r / 255.0).round() as u8;
+            }
+        }
+        multiply_bg_gradient(&mut actual, viewport, start);
+        let max_diff = reference
+            .as_raw()
+            .iter()
+            .zip(actual.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(max_diff <= 1, "fixed-point blend drifted by {max_diff}");
+    }
+
+    #[test]
+    fn reduced_motion_stream_schedules_no_frames() {
+        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        let pending = ApngAnim {
+            delays: vec![40, 40],
+            total_ms: 80,
+            frames: ApngFrames::Stream {
+                rx,
+                shown: std::cell::RefCell::new(None),
+                failed: std::cell::Cell::new(false),
+            },
+            started_ms: std::cell::Cell::new(None),
+            retired: std::cell::RefCell::new(Vec::new()),
+        };
+        motion::begin_frame(true);
+        let wait = pending.next_frame_in_ms(0.0);
+        motion::begin_frame(false);
+        assert_eq!(wait, None, "reduced motion must not poll at 60 Hz while a still is pending");
+        assert_eq!(pending.next_frame_in_ms(0.0), Some(16.0), "a playing stream still waits for its first frame");
+    }
+
+    /// The backdrop key the open Checkpoint draws now.
+    fn current_backdrop_key(root: &Root) -> String {
+        let cp = root.checkpoint_2026.as_ref().expect("Checkpoint is open");
+        bg_video_key(bg_video_gradient_start(cp), cp.bg_video_viewport)
+    }
+
+    /// Whether `key` waits for the next frame's request or was already requested by a draw.
+    fn asked_for(root: &Root, key: &String) -> bool {
+        root.avatar_wants.borrow().iter().any(|(k, _)| k == key) || root.requested.contains(key)
+    }
+
+    /// A resize restarts the backdrop at the new size in device pixels once the debounce has passed. The stream it
+    /// replaces stays drawn until the new one shows a frame, and the layer does not fade in again.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn backdrop_restarts_at_device_px_on_debounced_resize() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                motion::freeze(Some(1000.0));
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                cx.simulate_resize(gpui::size(px(1280.), px(720.)));
+                cx.run_until_parked();
+                let initial_key = root.update(cx, |root, cx| {
+                    root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx);
+                    // Shown after a lab step, so the layer fades in once (from 1000 ms).
+                    root.goto_checkpoint_slide(CheckpointSlide::VoiceFace, cx);
+                    root.goto_checkpoint_slide(CheckpointSlide::VoiceStats, cx);
+                    let key = current_backdrop_key(root);
+                    let device = bg_video_device_viewport((1280., 720.), root.ui_scale.get());
+                    assert_eq!(bg_video_spec_from_key(&key).map(|(_, size)| size), Some(device));
+                    assert!(asked_for(root, &key));
+                    root.checkpoint_apng.insert(key.clone(), one_frame_anim());
+                    key
+                });
+                cx.run_until_parked();
+                let scale = root.update(cx, |root, _| {
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert!(root.checkpoint_backdrop_frame(cp, 1000.).is_some());
+                    assert_eq!(root.checkpoint_backdrop_fade_start(cp), 1000.);
+                    root.ui_scale.get()
+                });
+                motion::freeze(Some(3000.0));
+
+                cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+                cx.run_until_parked();
+                let resized_key = bg_video_key(
+                    BG_GRADIENT_DEFAULT_START,
+                    bg_video_device_viewport((1600., 900.), scale),
+                );
+                assert_ne!(resized_key, initial_key);
+                root.update(cx, |root, _| {
+                    assert!(root.checkpoint_apng.contains_key(&initial_key));
+                    assert!(!asked_for(root, &resized_key), "nothing restarts before the debounce");
+                });
+                cx.executor()
+                    .advance_clock(Duration::from_millis(BG_VIDEO_RESIZE_DEBOUNCE_MS + 20));
+                cx.run_until_parked();
+                root.update(cx, |root, cx| {
+                    assert!(asked_for(root, &resized_key), "the new size is asked for");
+                    assert!(root.checkpoint_apng.contains_key(&initial_key), "the old stream stays meanwhile");
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert!(root.checkpoint_backdrop_frame(cp, 3000.).is_some(), "no black gap");
+                    assert_eq!(root.checkpoint_backdrop_fade_start(cp), 1000., "the first fade still counts");
+
+                    root.checkpoint_apng.insert(resized_key.clone(), one_frame_anim());
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert!(root.checkpoint_backdrop_frame(cp, 3000.).is_some());
+                    root.note_checkpoint_viewport(cx);
+                    assert!(!root.checkpoint_apng.contains_key(&initial_key), "let go once replaced");
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert_eq!(cp.bg_video_outgoing, None);
+                    assert_eq!(root.checkpoint_backdrop_fade_start(cp), f64::NEG_INFINITY, "no second fade");
+                });
+                motion::freeze(None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A memory-pressure release while the window shows asks for Checkpoint's loops again, at most once per
+    /// cooldown; one while hidden does not.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn pressure_release_while_visible_restores_checkpoint_assets_throttled() {
+        use super::super::memory_release::{CHECKPOINT_PRESSURE_RESTORE_COOLDOWN, Reason};
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                motion::freeze(Some(1000.0));
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                cx.run_until_parked();
+                let bg_key = root.update(cx, |root, cx| {
+                    motion::set_window_visible(true);
+                    root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx);
+                    let bg_key = current_backdrop_key(root);
+                    root.avatar_wants.borrow_mut().clear();
+                    root.checkpoint_apng.insert(bg_key.clone(), one_frame_anim());
+
+                    root.release_memory(Reason::Moderate, cx);
+                    assert!(root.checkpoint_apng.is_empty());
+                    assert!(asked_for(root, &bg_key), "a visible release asks for the backdrop again");
+                    root.avatar_wants.borrow_mut().clear();
+
+                    root.release_memory(Reason::Critical, cx);
+                    assert!(!asked_for(root, &bg_key), "a second one inside the cooldown waits");
+                    assert!(root.checkpoint_pressure_restore_armed);
+                    bg_key
+                });
+                cx.executor()
+                    .advance_clock(CHECKPOINT_PRESSURE_RESTORE_COOLDOWN + Duration::from_millis(50));
+                cx.run_until_parked();
+                root.update(cx, |root, cx| {
+                    assert!(asked_for(root, &bg_key), "and asks once the cooldown has passed");
+                    assert!(!root.checkpoint_pressure_restore_armed);
+
+                    motion::set_window_visible(false);
+                    root.checkpoint_pressure_restore_at = None;
+                    root.release_memory(Reason::Hidden, cx);
+                    root.avatar_wants.borrow_mut().clear();
+                    root.release_memory(Reason::Moderate, cx);
+                    assert!(!asked_for(root, &bg_key), "nothing is asked for while hidden");
+                    motion::set_window_visible(true);
+                });
+                motion::freeze(None);
             })
             .unwrap()
             .join()
