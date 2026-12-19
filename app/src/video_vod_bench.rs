@@ -19,6 +19,8 @@ pub(crate) struct ServerConfig {
     pub ranges: AtomicBool,
     /// Bytes per second of each answer's body (0: unpaced).
     pub rate: AtomicU64,
+    /// If non-zero, stall body delivery once `sent >= pause_after` until changed or raised.
+    pub pause_after: AtomicU64,
     /// Milliseconds before each answer's head.
     pub latency_ms: AtomicU64,
     /// Requests seen, and the `Range` headers they carried.
@@ -34,6 +36,7 @@ impl ServerConfig {
             files: Mutex::new(std::collections::HashMap::new()),
             ranges: AtomicBool::new(true),
             rate: AtomicU64::new(0),
+            pause_after: AtomicU64::new(0),
             latency_ms: AtomicU64::new(0),
             requests: AtomicUsize::new(0),
             ranges_seen: Mutex::new(Vec::new()),
@@ -141,7 +144,6 @@ fn answer(stream: TcpStream, config: &ServerConfig) {
     if stream.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let rate = config.rate.load(Ordering::SeqCst);
     let began = Instant::now();
     let mut sent = 0u64;
     let body = if file.is_empty() {
@@ -150,6 +152,14 @@ fn answer(stream: TcpStream, config: &ServerConfig) {
         &file[first..=last]
     };
     for chunk in body.chunks(16 * 1024) {
+        loop {
+            let pause_at = config.pause_after.load(Ordering::SeqCst);
+            if pause_at == 0 || sent < pause_at {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let rate = config.rate.load(Ordering::SeqCst);
         if rate > 0 {
             let due = Duration::from_secs_f64(sent as f64 / rate as f64);
             if let Some(wait) = due.checked_sub(began.elapsed()) {
@@ -588,4 +598,155 @@ fn progressive_playback_starts_before_download_completes_for_every_streamable_fo
             drop(player);
         }
     }
+}
+
+#[test]
+fn buffering_pauses_at_downloaded_edge_and_resumes_once_buffered_ahead() {
+    voice_player::set_silent(true);
+    let dir = ffmpeg_fixtures();
+    let bytes = std::fs::read(dir.join("faststart_h264_aac.mp4")).expect("read fixture");
+    let config = ServerConfig::new();
+    config.ranges.store(true, Ordering::SeqCst);
+    config.rate.store(4_000_000, Ordering::SeqCst);
+    // Stall after ~350 KiB (~0.9 s of a 3 Mbps 6 s clip).
+    config.pause_after.store(350_000, Ordering::SeqCst);
+    config
+        .files
+        .lock()
+        .expect("files")
+        .insert("stall.mp4".to_owned(), Arc::new(bytes));
+    let port = serve(Arc::clone(&config));
+
+    let engine = Arc::new(voice_player::Engine::start(true));
+    let mut player = VodPlayer::new(
+        "video:test-rebuffer",
+        format!("http://127.0.0.1:{port}/stall.mp4"),
+        None,
+    );
+    player.test_engine = Some(Arc::clone(&engine));
+    player.play(1.0, false);
+
+    // 1. Playback starts while download is paused at 350 KiB, then hits the downloaded edge and enters buffering.
+    let mut started = false;
+    let mut stalled_pos = None;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        let tick = player.tick();
+        if let LoadStatus::Failed(ref err) = tick.status {
+            panic!("rebuffer test failed: {err}");
+        }
+        if tick.frame.is_some() && !tick.buffering && tick.position > 0.1 {
+            started = true;
+        }
+        if started && tick.buffering {
+            assert!(tick.playing, "buffering keeps playing state active");
+            assert!(tick.buffering_since.is_some(), "buffering_since stamped");
+            stalled_pos = Some(tick.position);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stall_pos = stalled_pos.expect("player must enter buffering at downloaded edge");
+    assert!(stall_pos < 2.0, "expected stall near ~1 s, got {stall_pos}");
+    // Allow engine thread to apply pause command and verify it paused while stalled.
+    std::thread::sleep(Duration::from_millis(30));
+    let still_stalled = player.tick();
+    assert!(still_stalled.buffering, "stays buffering while download is stalled");
+    assert!(
+        (still_stalled.position - stall_pos).abs() < 0.05,
+        "playhead stays paused while buffering"
+    );
+    assert!(
+        !engine.status().playing,
+        "audio engine must pause during buffer stall"
+    );
+
+    // 2. Unpause the server: playback must automatically resume once enough seconds ahead are buffered.
+    config.pause_after.store(0, Ordering::SeqCst);
+    let mut resumed = false;
+    let resume_deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < resume_deadline {
+        let tick = player.tick();
+        if !tick.buffering && tick.playing && tick.position > stall_pos + 0.15 {
+            resumed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(resumed, "player must resume automatically once buffered ahead");
+    engine.stop();
+    drop(player);
+}
+
+#[test]
+fn forward_seek_past_download_edge_requests_ranged_bytes_without_waiting_for_middle() {
+    voice_player::set_silent(true);
+    let dir = ffmpeg_fixtures();
+    let bytes = std::fs::read(dir.join("faststart_h264_aac.mp4")).expect("read fixture");
+    let config = ServerConfig::new();
+    config.ranges.store(true, Ordering::SeqCst);
+    // 200 KB/s: full 2.2 MB linear download takes ~11 s, so seeking to 4.5 s (~1.6 MB) must use a Range request.
+    config.rate.store(200_000, Ordering::SeqCst);
+    config
+        .files
+        .lock()
+        .expect("files")
+        .insert("seek.mp4".to_owned(), Arc::new(bytes));
+    let port = serve(Arc::clone(&config));
+
+    let engine = Arc::new(voice_player::Engine::start(true));
+    let mut player = VodPlayer::new(
+        "video:test-range-seek",
+        format!("http://127.0.0.1:{port}/seek.mp4"),
+        None,
+    );
+    player.test_engine = Some(Arc::clone(&engine));
+    player.play(1.0, false);
+
+    // Wait for first frame so moov is indexed while only ~10% of the file is downloaded.
+    let init_deadline = Instant::now() + Duration::from_secs(5);
+    let mut ready = false;
+    while Instant::now() < init_deadline {
+        let tick = player.tick();
+        if tick.frame.is_some() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ready, "initial frame decoded");
+
+    // Seek forward to 4.5 s (well past the ~0.2 MB downloaded prefix).
+    let seek_began = Instant::now();
+    player.seek(4.5);
+    let mut seek_landed = false;
+    while seek_began.elapsed() < Duration::from_secs(5) {
+        let tick = player.tick();
+        if !player.frame_stale && tick.frame.is_some() && tick.position >= 4.4 {
+            seek_landed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        seek_landed,
+        "forward seek past download edge must decode target frame quickly via Range request"
+    );
+    let elapsed_ms = seek_began.elapsed().as_millis();
+    assert!(
+        elapsed_ms < 4500,
+        "ranged forward seek took too long ({elapsed_ms} ms)"
+    );
+    let seen = config.ranges_seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|r| {
+            r.strip_prefix("bytes=")
+                .and_then(|s| s.split('-').next())
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|start| start > 1_000_000)
+        }),
+        "expected a Range request starting past 1 MB, saw {seen:?}"
+    );
+    engine.stop();
+    drop(player);
 }

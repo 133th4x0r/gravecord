@@ -36,6 +36,9 @@ const SEEK_END_EPSILON: f64 = 0.02;
 /// `dc_voice::voice_player`'s WSOLA lookahead (`WINDOW + SEARCH + HOP` = 3360 samples = 70 ms at 48 kHz), so joining
 /// mid-playback starts rendering immediately instead of stalling the picture.
 const AUDIO_JOIN_AHEAD_SECS: f64 = 0.08;
+/// Seconds of playable media required past the playhead before automatically resuming after a mid-playback buffer
+/// stall (unless the download completes or reaches the end of the file sooner).
+const REBUFFER_RESUME_SECS: f64 = 3.0;
 
 /// Whether `clip` can start playing right now at `position` without wrapping to 0 or stalling on missing samples.
 fn audio_ready_at(clip: &Clip, position: f64) -> bool {
@@ -205,6 +208,8 @@ pub(crate) struct TickResult {
     #[cfg(test)]
     pub has_audio: bool,
     pub playing: bool,
+    pub buffering: bool,
+    pub buffering_since: Option<Instant>,
     pub ended: bool,
     pub position: f64,
     /// Last timestamp backed by a contiguous range of video samples.
@@ -298,6 +303,8 @@ impl<'a> Presentation<'a> {
         let mut next = step;
         let mut cursor = 0;
         let mut required = 0;
+        let mut bucket_start = usize::MAX;
+        let mut bucket_end = 0usize;
         let mut entries = Vec::new();
         for i in 0..self.samples.len() {
             let sample = self.sample(i);
@@ -305,7 +312,10 @@ impl<'a> Presentation<'a> {
                 let Some((offset, size)) = location(cursor) else {
                     return BufferIndex(entries);
                 };
-                required = required.max(offset.saturating_add(size));
+                let sample_end = offset.saturating_add(size);
+                required = required.max(sample_end);
+                bucket_start = bucket_start.min(offset);
+                bucket_end = bucket_end.max(sample_end);
                 cursor += 1;
             }
             let end = sample
@@ -313,7 +323,14 @@ impl<'a> Presentation<'a> {
                 .saturating_add(sample.duration_100ns)
                 .min(duration);
             if end >= next || i + 1 == self.samples.len() {
-                entries.push((required, (end.max(0) as f64) / 10_000_000.0));
+                entries.push(BufferEntry {
+                    prefix_end: required,
+                    span_start: bucket_start.min(bucket_end),
+                    span_end: bucket_end,
+                    end_secs: (end.max(0) as f64) / 10_000_000.0,
+                });
+                bucket_start = usize::MAX;
+                bucket_end = 0;
                 next = end.saturating_add(step);
             }
         }
@@ -321,14 +338,52 @@ impl<'a> Presentation<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BufferEntry {
+    prefix_end: usize,
+    span_start: usize,
+    span_end: usize,
+    end_secs: f64,
+}
+
 /// A sparse seek-rail index, only while streaming. No copy of the samples.
-#[derive(Default)]
-struct BufferIndex(Vec<(usize, f64)>);
+#[derive(Clone, Default)]
+struct BufferIndex(Vec<BufferEntry>);
 
 impl BufferIndex {
     fn end(&self, bytes: usize) -> f64 {
-        let n = self.0.partition_point(|&(offset, _)| offset <= bytes);
-        if n == 0 { 0.0 } else { self.0[n - 1].1 }
+        let n = self.0.partition_point(|entry| entry.prefix_end <= bytes);
+        if n == 0 { 0.0 } else { self.0[n - 1].end_secs }
+    }
+
+    /// Playable buffered end from `position` given disjoint downloaded byte intervals `ranges`.
+    fn end_for_ranges(&self, position: f64, ranges: &[(usize, usize)]) -> f64 {
+        if self.0.is_empty() || ranges.is_empty() {
+            return 0.0;
+        }
+        if ranges.len() == 1 && ranges[0].0 == 0 {
+            return self.end(ranges[0].1);
+        }
+        let start_idx = self.0.partition_point(|entry| entry.end_secs < position);
+        if let Some(first) = self.0.get(start_idx)
+            && let Some(&(rs, re)) = ranges
+                .iter()
+                .find(|&&(s, e)| s <= first.span_start && first.span_end <= e)
+        {
+            let mut covered = first.end_secs;
+            for entry in &self.0[start_idx + 1..] {
+                if entry.span_start >= rs && entry.span_end <= re {
+                    covered = entry.end_secs;
+                } else {
+                    break;
+                }
+            }
+            return covered;
+        }
+        ranges
+            .first()
+            .filter(|(s, _)| *s == 0)
+            .map_or(0.0, |&(_, e)| self.end(e))
     }
 }
 
@@ -474,6 +529,12 @@ pub(crate) struct VodPlayer {
     /// `true` after [`Self::suspend_idle`] stopped the worker while keeping the displayed paused frame and position.
     suspended: bool,
     playing: bool,
+    /// True when active playback reached the downloaded edge and is paused waiting for more media.
+    stalled: bool,
+    /// True when the current stall was caused while audio was active, so audio should also rebuffer before resuming.
+    stalled_with_audio: bool,
+    /// When the current buffering / initial-load wait began (for the spinner fade-in).
+    buffering_since: Option<Instant>,
     ended: bool,
     position_secs: f64,
     volume: f32,
@@ -521,6 +582,9 @@ impl VodPlayer {
             started: false,
             suspended: false,
             playing: false,
+            stalled: false,
+            stalled_with_audio: false,
+            buffering_since: None,
             ended: false,
             position_secs: 0.0,
             volume: 1.0,
@@ -681,6 +745,9 @@ impl VodPlayer {
         if !self.playing {
             return false;
         }
+        if self.stalled || self.current_picture().is_none() {
+            return true;
+        }
         let clock = match self.clock_anchor {
             Some(anchor) => self.clock_base_secs + anchor.elapsed().as_secs_f64(),
             None => self.position_secs,
@@ -736,6 +803,9 @@ impl VodPlayer {
         let mut preserved = match self.sync.shared.lock() {
             Ok(mut shared) => {
                 shared.shutdown = true;
+                if let Some(source) = &shared.source {
+                    source.wake();
+                }
                 shared.clear_ring();
                 retired.append(&mut shared.retired);
                 for surface in shared.retired_surfaces.drain(..) {
@@ -960,6 +1030,8 @@ impl VodPlayer {
             self.seek(0.0);
         }
         self.ended = false;
+        self.stalled = false;
+        self.stalled_with_audio = false;
         self.playing = true;
         self.clock_base_secs = self.position_secs;
         self.clock_anchor = Some(Instant::now());
@@ -986,6 +1058,9 @@ impl VodPlayer {
         }
         self.sync_clock_before_stop();
         self.playing = false;
+        self.stalled = false;
+        self.stalled_with_audio = false;
+        self.buffering_since = None;
         self.clock_anchor = None;
         self.av.reset();
         if let Ok(mut shared) = self.sync.shared.lock() {
@@ -1075,6 +1150,8 @@ impl VodPlayer {
         self.clock_base_secs = clamped;
         self.clock_anchor = self.playing.then(Instant::now);
         self.ended = duration.is_some_and(|dur| dur > 0.0 && clamped >= dur - SEEK_END_EPSILON);
+        self.stalled = false;
+        self.stalled_with_audio = false;
         if self.ended && self.playing {
             self.playing = false;
             self.clock_anchor = None;
@@ -1090,6 +1167,9 @@ impl VodPlayer {
             shared.pending_seek_secs = Some(clamped);
             shared.late_before = None;
             shared.clear_ring();
+            if let Some(source) = &shared.source {
+                source.wake();
+            }
         }
         // The picture from before the seek stays until the first one after it is decoded.
         self.frame_stale = self.current_frame.is_some();
@@ -1097,7 +1177,7 @@ impl VodPlayer {
             && let Some(clip) = audio
         {
             let status = self.audio_engine().status();
-            if clip.is_complete() && clamped >= clip.seconds() - SEEK_END_EPSILON {
+            if !audio_ready_at(&clip, clamped) {
                 if self.engine_asked.take().is_some()
                     || status.key.as_deref() == Some(&self.key)
                 {
@@ -1188,7 +1268,11 @@ impl VodPlayer {
             has_audio,
             audio_clip,
             loaded_at,
-            (download, buffered_end),
+            (download, mut buffered_end),
+            sparse_lookup,
+            download_complete,
+            ring_empty,
+            eof_decoded,
             waiting_for_picture,
             silent_limit,
             seek_gen,
@@ -1210,6 +1294,15 @@ impl VodPlayer {
                         None::<f64>
                     }
                 };
+                let download_complete = shared
+                    .source
+                    .as_ref()
+                    .is_none_or(|source| source.completed_at().is_some());
+                let sparse_lookup = shared
+                    .source
+                    .as_ref()
+                    .filter(|source| !download_complete && source.is_sparse())
+                    .map(|source| (Arc::clone(source), shared.buffer_index.clone()));
                 (
                     shared.status.clone(),
                     shared.dimensions,
@@ -1218,6 +1311,10 @@ impl VodPlayer {
                     shared.audio.clone(),
                     shared.loaded_at,
                     shared.progress(),
+                    sparse_lookup,
+                    download_complete,
+                    shared.ring.is_empty(),
+                    shared.eof_decoded,
                     self.current_picture().is_none()
                         && shared.ring.is_empty()
                         && !shared.eof_decoded,
@@ -1242,6 +1339,8 @@ impl VodPlayer {
                     #[cfg(test)]
                     has_audio: false,
                     playing: false,
+                    buffering: false,
+                    buffering_since: None,
                     ended: false,
                     position: self.position_secs,
                     buffered_end: 0.0,
@@ -1252,7 +1351,13 @@ impl VodPlayer {
             }
         };
 
+        if let Some((source, buffer_index)) = sparse_lookup {
+            let ranges = source.downloaded_ranges();
+            buffered_end = buffer_index.end_for_ranges(self.position_secs, &ranges);
+        }
+
         let can_join_audio = !self.audio_started
+            && !self.stalled
             && audio_clip.as_ref().is_some_and(|clip| {
                 let mut pos = self.position_secs;
                 if let Some(anchor) = self.clock_anchor {
@@ -1267,9 +1372,43 @@ impl VodPlayer {
 
         if matches!(status, LoadStatus::Failed(_)) {
             self.playing = false;
+            self.stalled = false;
+            self.stalled_with_audio = false;
+            self.buffering_since = None;
             self.audio_started = false;
             self.clock_anchor = None;
             self.av.reset();
+        } else if self.playing && self.stalled {
+            let at_end = duration.is_some_and(|dur| dur > 0.0 && buffered_end >= dur - 0.1);
+            let video_rebuffered = download_complete
+                || eof_decoded
+                || at_end
+                || (!ring_empty && buffered_end >= self.position_secs + REBUFFER_RESUME_SECS);
+            let audio_rebuffered = !self.stalled_with_audio
+                || audio_clip.as_ref().is_none_or(|clip| {
+                    clip.is_complete()
+                        || clip.seconds() >= self.position_secs + REBUFFER_RESUME_SECS.min(1.0)
+                });
+            if video_rebuffered
+                && (download_complete || eof_decoded || !ring_empty)
+                && audio_rebuffered
+            {
+                self.stalled = false;
+                self.stalled_with_audio = false;
+                self.buffering_since = None;
+                self.clock_base_secs = self.position_secs;
+                self.clock_anchor = Some(Instant::now());
+                self.av.reset();
+                if let Some(clip) = audio_clip.clone()
+                    && audio_ready_at(&clip, self.position_secs)
+                {
+                    self.start_audio_clip(clip, self.position_secs);
+                }
+            } else {
+                self.clock_base_secs = self.position_secs;
+                self.clock_anchor = None;
+                self.av.reset();
+            }
         } else if self.playing && waiting_for_picture && !self.audio_started {
             // Progressive sound can be ready long before a hardware decoder
             // emits its first picture. Never skip the opening to catch up.
@@ -1285,7 +1424,7 @@ impl VodPlayer {
                         self.position_secs = self.position_secs.min(end);
                     }
                 }
-                if let Some(clip) = audio_clip {
+                if let Some(clip) = audio_clip.clone() {
                     self.start_audio_clip(clip, self.position_secs);
                 }
                 self.clock_base_secs = self.position_secs;
@@ -1345,7 +1484,7 @@ impl VodPlayer {
                     self.playing = false;
                     self.audio_started = false;
                     self.clock_anchor = None;
-                } else if let Some(clip) = audio_clip {
+                } else if let Some(clip) = audio_clip.clone() {
                     // Worker just finished loading audio after user clicked Play.
                     self.start_audio_clip(clip, self.position_secs);
                 }
@@ -1367,6 +1506,42 @@ impl VodPlayer {
                 }
             } else {
                 self.clock_anchor = Some(Instant::now());
+            }
+        }
+
+        // Detect when active playback reaches the downloaded edge before the download completes: pause the clock and
+        // audio engine with the buffering spinner until enough runway is buffered ahead.
+        if self.playing
+            && !self.stalled
+            && !waiting_for_picture
+            && !pending_seek
+            && !download_complete
+            && !eof_decoded
+            && matches!(status, LoadStatus::Ready)
+        {
+            let video_starved = ring_empty
+                && self.current_picture().is_some_and(|cur| {
+                    self.position_secs >= cur.pts_secs + cur.duration_secs - 0.005
+                });
+            let audio_starved = self.audio_started
+                && self.engine_asked.is_none()
+                && audio_clip.as_ref().is_some_and(|clip| {
+                    !clip.is_complete() && self.position_secs >= clip.seconds() - AUDIO_JOIN_AHEAD_SECS
+                });
+            if video_starved || audio_starved {
+                self.stalled = true;
+                self.stalled_with_audio = self.audio_started;
+                self.buffering_since.get_or_insert_with(Instant::now);
+                self.clock_base_secs = self.position_secs;
+                self.clock_anchor = None;
+                self.av.reset();
+                if self.audio_started {
+                    let pending = self.engine_asked.take().is_some();
+                    if pending || self.audio_engine().status().key.as_deref() == Some(&self.key) {
+                        self.audio_engine().pause();
+                    }
+                    self.audio_started = false;
+                }
             }
         }
 
@@ -1396,52 +1571,64 @@ impl VodPlayer {
         }
 
         if !pending_seek && let Ok(mut shared) = self.sync.shared.lock() {
-            // Advance displayed frame only once `seek_generation` matches the current seek.
+            // Advance displayed frame only once `seek_generation` matches the current seek and playback is not stalled.
             if shared.seek_generation == self.active_seek_generation {
-                // The newest frame whose time has come; the ones before it were not shown in time.
-                let due = frames_due(shared.ring.iter().map(|frame| frame.pts_secs), target);
-                let mut newest: Option<DecodedFrame> = None;
-                for _ in 0..due {
-                    if let Some(frame) = shared.ring.pop_front()
-                        && let Some(skipped) = newest.replace(frame)
-                    {
-                        retire_frame(&mut retired, skipped.frame);
-                        if self.playing {
-                            shared.dropped_frames += 1;
+                if !self.stalled {
+                    // The newest frame whose time has come; the ones before it were not shown in time.
+                    let due = frames_due(shared.ring.iter().map(|frame| frame.pts_secs), target);
+                    let mut newest: Option<DecodedFrame> = None;
+                    for _ in 0..due {
+                        if let Some(frame) = shared.ring.pop_front()
+                            && let Some(skipped) = newest.replace(frame)
+                        {
+                            retire_frame(&mut retired, skipped.frame);
+                            if self.playing {
+                                shared.dropped_frames += 1;
+                            }
                         }
                     }
-                }
-                if let Some(frame) = newest {
-                    if let Some(old) = self.current_frame.replace(frame) {
-                        retire_frame(&mut retired, old.frame);
+                    if let Some(frame) = newest {
+                        if let Some(old) = self.current_frame.replace(frame) {
+                            retire_frame(&mut retired, old.frame);
+                        }
+                        self.frame_stale = false;
                     }
-                    self.frame_stale = false;
-                }
-                if (self.current_frame.is_none() || self.frame_stale)
-                    && let Some(first) = shared.ring.front()
-                    && (first.pts_secs <= target + 0.05 || !self.playing)
-                    && let Some(frame) = shared.ring.pop_front()
-                {
-                    if let Some(old) = self.current_frame.replace(frame) {
-                        retire_frame(&mut retired, old.frame);
+                    if (self.current_frame.is_none() || self.frame_stale)
+                        && let Some(first) = shared.ring.front()
+                        && (first.pts_secs <= target + 0.05 || !self.playing)
+                        && let Some(frame) = shared.ring.pop_front()
+                    {
+                        if let Some(old) = self.current_frame.replace(frame) {
+                            retire_frame(&mut retired, old.frame);
+                        }
+                        self.frame_stale = false;
                     }
-                    self.frame_stale = false;
-                }
-                shared.late_before =
-                    (self.playing && self.current_frame.is_some()).then_some(target);
-                if shared.eof_decoded
-                    && shared.ring.is_empty()
-                    && self.playing
-                    && !self.frame_stale
-                    && let Some(cur) = &self.current_frame
-                    && target >= cur.pts_secs + cur.duration_secs.max(DEFAULT_FRAME_SECS)
-                {
-                    self.playing = false;
-                    self.ended = true;
-                    self.clock_anchor = None;
-                    if let Some(dur) = shared.duration_secs {
-                        self.position_secs = dur;
+                    shared.late_before =
+                        (self.playing && self.current_frame.is_some()).then_some(target);
+                    if shared.eof_decoded
+                        && shared.ring.is_empty()
+                        && self.playing
+                        && !self.frame_stale
+                        && let Some(cur) = &self.current_frame
+                        && target >= cur.pts_secs + cur.duration_secs.max(DEFAULT_FRAME_SECS)
+                    {
+                        self.playing = false;
+                        self.ended = true;
+                        self.clock_anchor = None;
+                        if let Some(dur) = shared.duration_secs {
+                            self.position_secs = dur;
+                        }
                     }
+                } else {
+                    if (self.current_frame.is_none() || self.frame_stale)
+                        && let Some(frame) = shared.ring.pop_front()
+                    {
+                        if let Some(old) = self.current_frame.replace(frame) {
+                            retire_frame(&mut retired, old.frame);
+                        }
+                        self.frame_stale = false;
+                    }
+                    shared.late_before = None;
                 }
                 wake_worker = !shared.eof_decoded && shared.ring.len() < RING_CAPACITY;
             }
@@ -1453,6 +1640,14 @@ impl VodPlayer {
             self.update_start_span(has_audio, &status);
         }
 
+        let buffering = self.playing
+            && !matches!(status, LoadStatus::Failed(_))
+            && (self.stalled || (self.current_picture().is_none() && !eof_decoded));
+        if buffering {
+            self.buffering_since.get_or_insert_with(Instant::now);
+        } else {
+            self.buffering_since = None;
+        }
         let show_buffer = loaded_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(400));
         let needs_redraw = self.playing
             || matches!(status, LoadStatus::Loading)
@@ -1471,6 +1666,8 @@ impl VodPlayer {
             #[cfg(test)]
             has_audio,
             playing: self.playing,
+            buffering,
+            buffering_since: self.buffering_since,
             ended: self.ended,
             position: self.position_secs,
             buffered_end,
@@ -1552,6 +1749,9 @@ impl VodPlayer {
         }
         if let Ok(mut shared) = self.sync.shared.lock() {
             shared.shutdown = true;
+            if let Some(source) = &shared.source {
+                source.wake();
+            }
             shared.clear_ring();
             images.append(&mut shared.retired);
             for surface in shared.retired_surfaces.drain(..) {
@@ -1579,6 +1779,9 @@ impl Drop for VodPlayer {
     fn drop(&mut self) {
         if let Ok(mut shared) = self.sync.shared.lock() {
             shared.shutdown = true;
+            if let Some(source) = &shared.source {
+                source.wake();
+            }
             shared.clear_ring();
         }
         self.sync.wake.notify_all();
@@ -2214,6 +2417,12 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         if let Some(target_secs) = seek_req {
             let target_100ns = (target_secs * 10_000_000.0).round() as i64;
             let key_idx = track.keyframe_before(target_100ns);
+            if whole.is_none()
+                && growing_stream.is_none()
+                && let Some((offset, _)) = track.sample_location(key_idx)
+            {
+                source.prioritize(offset);
+            }
             // Dragging the seek bar forward asks for one target after another: when the decoder has already passed
             // the target's keyframe and given nothing at or after the target, the pictures it holds lead straight to
             // it, so it goes on from where it is. Anything else (backward, or a newer keyframe on the way) starts

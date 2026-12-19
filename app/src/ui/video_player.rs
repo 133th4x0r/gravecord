@@ -35,6 +35,8 @@ const VOLUME_HIDE_GRACE_MS: u64 = 150;
 const INLINE_HIDE_SECS: f64 = 3.0;
 const FULLSCREEN_HIDE_SECS: f64 = 1.0;
 const CENTER_POP_MS: f64 = 400.0;
+/// `.full-motion .loadingSpinner_hFq1lM { animation: animate-fade-in_hFq1lM 1s ease-in forwards }` (CSS 734818).
+const BUFFER_SPINNER_FADE_SECS: f64 = 1.0;
 const MAX_CACHED_PLAYERS: usize = 16;
 /// How long a paused VOD player keeps its background `dc-video-vod` worker, decoder, decoded lookahead ring, and
 /// audio clip alive before suspending them while keeping its currently displayed frame and playhead.
@@ -686,9 +688,9 @@ impl VideoHub {
         if !entry.mouse_inside {
             return false;
         }
-        // Keep Pause reachable over a slow poster, even after the normal
-        // idle timeout. Leaving the video still hides the bar immediately.
-        if entry.awaiting_picture() {
+        // Keep Pause reachable over a slow poster or mid-playback buffer stall,
+        // even after the normal idle timeout. Leaving the video still hides the bar immediately.
+        if entry.awaiting_picture() || entry.tick.buffering {
             return true;
         }
         let timeout = if is_fullscreen {
@@ -1530,6 +1532,8 @@ impl Root {
         let (
             has_clicked_play,
             tick_playing,
+            tick_buffering,
+            tick_buffering_since,
             tick_ended,
             tick_pos,
             tick_dur,
@@ -1560,6 +1564,8 @@ impl Root {
             let status = entry.tick.status.clone();
             let pos = entry.tick.position;
             let playing = entry.tick.playing;
+            let buffering = entry.tick.buffering;
+            let buffering_since = entry.tick.buffering_since;
             let ended = entry.tick.ended;
             let has_clicked = entry.has_clicked_play;
             let flash = entry.center_flash;
@@ -1580,6 +1586,8 @@ impl Root {
             (
                 has_clicked,
                 playing,
+                buffering,
+                buffering_since,
                 ended,
                 pos,
                 dur,
@@ -1769,8 +1777,44 @@ impl Root {
                     )
                     .into_any_element(),
             )
+        } else if tick_buffering {
+            // Official `DiscordVideoPlayer` (module 955368 / 682176 / CSS 734818 `loadingSpinner_hFq1lM.centered_hFq1lM`):
+            // centered `WANDERING_CUBES` spinner (module 289873) inside a 12 px rounded translucent badge with 8 px
+            // padding, fading in over 1 s `ease-in` under `.full-motion`.
+            let alpha = if super::motion::reduced() {
+                1.0f32
+            } else {
+                let elapsed = tick_buffering_since
+                    .map_or(BUFFER_SPINNER_FADE_SECS, |at| {
+                        now.saturating_duration_since(at).as_secs_f64()
+                    });
+                let t = (elapsed / BUFFER_SPINNER_FADE_SECS).clamp(0.0, 1.0) as f32;
+                t * t
+            };
+            Some(
+                div()
+                    .parity("video-buffering-spinner")
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(12.0))
+                            .bg(hsla(0.0, 0.0, 0.0, 0.45))
+                            .border_1()
+                            .border_color(hsla(0.0, 0.0, 1.0, 0.05))
+                            .opacity(alpha)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(super::login::wandering_cubes()),
+                    )
+                    .into_any_element(),
+            )
         } else {
-            // While a started video loads, module 153440 draws nothing over it (`onWaiting` only reports analytics).
             None
         };
 
