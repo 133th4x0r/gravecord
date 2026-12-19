@@ -21,6 +21,11 @@ impl Theme {
         }
     }
 
+    /// All `(name, 0xRRGGBBAA)` tokens of this palette.
+    pub fn all(self) -> &'static [(&'static str, u32)] {
+        self.table()
+    }
+
     /// Whether the palette has a token of this name (`color` falls back to transparent for one it has not).
     pub fn has(self, name: &str) -> bool {
         self.get(name).is_some()

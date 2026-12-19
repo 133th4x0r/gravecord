@@ -1869,6 +1869,52 @@ pub(crate) fn script_quick_css(css: Option<String>) {
     bump_generation_locked(&mut rt);
 }
 
+/// Capture-only: dumps the resolved token table (base palette merged with active theme overrides)
+/// as `#rrggbb` / `#rrggbbaa` hex strings for theme parity comparison.
+#[cfg(feature = "capture")]
+pub(crate) fn dump_tokens(base_theme: Theme) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let format_hex = |packed: u32| {
+        let [r, g, b, a] = packed.to_be_bytes();
+        if a == 0xff {
+            format!("#{r:02x}{g:02x}{b:02x}")
+        } else {
+            format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+        }
+    };
+    for &(name, packed) in base_theme.all() {
+        out.insert(name.to_owned(), format_hex(packed));
+    }
+    if ACTIVE.load(Ordering::Relaxed) {
+        let mut rt = lock_rt();
+        let resolved = ensure_compiled_locked(&mut rt, base_theme);
+        for (name, &packed) in &resolved.tokens {
+            out.insert(name.clone(), format_hex(packed));
+        }
+    }
+    out
+}
+
+/// Capture-only: returns a CSS-like `background-image` description if the active theme paints a backdrop.
+#[cfg(feature = "capture")]
+pub(crate) fn active_backdrop_css(base_theme: Theme) -> Option<String> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    let resolved = ensure_compiled_locked(&mut rt, base_theme);
+    if !resolved.background.is_active() {
+        return None;
+    }
+    if let Some(url) = &resolved.background.image_url {
+        return Some(format!("url(\"{url}\")"));
+    }
+    if resolved.background.gradient.is_some() {
+        return Some("linear-gradient(...)".to_owned());
+    }
+    None
+}
+
 #[cfg(test)]
 pub(crate) struct TestQuickCssGuard {
     _lock: std::sync::MutexGuard<'static, ()>,

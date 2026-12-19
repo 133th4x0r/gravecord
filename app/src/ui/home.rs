@@ -553,6 +553,7 @@ impl Root {
                         })
                         .bg(color("--interactive-background-selected"))
                     })
+                    .when(!selected, |this| this.parity("dm-item"))
                     // `.interactive_zln_tS:hover` and `:active` (834050) override `.interactiveSelected_zln_tS`.
                     .hover(|style| style.bg(color("--interactive-background-hover")))
                     .active(|style| style.bg(color("--interactive-background-selected")))

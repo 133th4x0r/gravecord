@@ -11512,6 +11512,8 @@ impl Root {
                     this.parity("channel-selected")
                         .bg(color("--interactive-background-selected"))
                 })
+                .when(!selected && !voice, |this| this.parity("channel-row"))
+                .when(!selected && voice, |this| this.parity("voice-channel-row"))
                 .when(!selected, |this| {
                     this.hover(|style| style.bg(color("--interactive-background-hover")))
                 })
@@ -11538,6 +11540,8 @@ impl Root {
                                 .when(has_timer, |this| this.parity("voice-channel-name"))
                                 .when(has_user_limit, |this| this.parity("voice-channel-limited-name"))
                                 .parity("channel-name")
+                                .when(selected, |this| this.parity("channel-selected-name"))
+                                .when(!selected && !voice, |this| this.parity("channel-row-name"))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
@@ -17485,6 +17489,7 @@ impl Root {
                                 self.official_text.set(None);
                                 this.children(earlier).child(
                                     div()
+                                        .parity("message-text")
                                         .when(
                                             state == Some(send_state::SendState::Sending)
                                                 && !matches!(message.kind, 20 | 23),
@@ -17957,6 +17962,7 @@ impl Root {
                                             )
                                             .after(timestamps::DELAY_MS),
                                             div()
+                                                .parity("message-timestamp")
                                                 .text_size(px(12.))
                                                 .line_height(px(22.))
                                                 .font_weight(FontWeight(500.))
@@ -22075,6 +22081,7 @@ impl Render for Root {
             .line_height(px(22.))
             .text_color(color("--text-default"))
             .bg(frame_background)
+            .parity("app-bg")
             .when(settings::client_theme::previewing(), |root| {
                 root.pr(px(settings::client_theme::panel_width()))
             })
@@ -22532,6 +22539,7 @@ impl Render for Root {
                                                 .flex_col()
                                                 .flex_1()
                                                 .min_h(px(0.))
+                                                .parity("chat-content")
                                                 .when(layout.is_none(), |chat| {
                                                     chat.bg(color("--background-base-lower"))
                                                 })

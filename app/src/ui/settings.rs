@@ -1592,6 +1592,8 @@ impl Root {
         // The Log Out entry (`item_xyJHva destructive_xyJHva`) carries an inline `color: var(--text-feedback-critical)`
         // and `var(--icon-feedback-critical)` on its icon, so hover leaves its colours alone.
         .text_color(nav_fg)
+        .when(active, |this| this.parity("settings-item-active"))
+        .when(!active && !destructive, |this| this.parity("settings-item"))
         // `.item_xyJHva.active_xyJHva`: `transition: background-color .3s ease`. A row that is not the open one has
         // no transition (`:hover:not(.active) { transition: none }`), so the fill only fades in.
         .map(|this| {
