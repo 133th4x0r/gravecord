@@ -205,11 +205,11 @@ fn unlocked_text_notification_click_acks_jumps_and_focuses_main_window() {
             ));
             let author = root.stores.users[&2].clone();
             root.overlay_text_notice(
-                100,
-                Some(555),
+                (100, Some(555)),
                 &author,
                 "alice".to_owned(),
                 "hello there".to_owned(),
+                None,
                 cx,
             );
             cx.notify();
@@ -520,5 +520,242 @@ fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame()
             "ACTIVITY empty frame should be at least 320x100, got {:?}",
             frame.size
         );
+    });
+}
+
+fn text_notice(root: &mut Root, message: u64, body: &str, cx: &mut gpui::Context<Root>) -> u64 {
+    let author = root.stores.users[&2].clone();
+    root.overlay_text_notice(
+        (100, Some(message)),
+        &author,
+        "Alice".to_owned(),
+        body.to_owned(),
+        None,
+        cx,
+    );
+    cx.notify();
+    root.overlay.notices.entries()[0].id
+}
+
+fn settle_springs(root: &mut Root) {
+    let now = root.overlay_now();
+    for spring in root.overlay.springs.values_mut() {
+        spring.snap(spring.target(), now);
+    }
+}
+
+#[test]
+fn text_notifications_stack_leave_and_press_as_module_57019_and_376113() {
+    window_test(|app| {
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        let first = root.update(app, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{
+                        "id": "10",
+                        "name": "Guild",
+                        "channels": [{"id": "100", "type": 0, "name": "general"}]
+                    }],
+                    "users": [{"id": "2", "username": "alice", "global_name": "Alice"}]
+                }),
+            );
+            root.overlay_change_layout(|layout| {
+                layout.reset(&mut super::new_widget_id);
+                true
+            });
+            root.overlay.locked = true;
+            root.overlay.shown = Some((
+                dc_overlay::decision::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                true,
+            ));
+            text_notice(root, 501, "the first message", cx)
+        });
+        let shown = root.clone();
+        let (_, cx) = app.add_window_view(|_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Host(shown)
+        });
+        cx.simulate_resize(size(px(1280.), px(720.)));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        root.update(cx, |root, _| settle_springs(root));
+        cx.refresh().unwrap();
+        let card = |cx: &mut gpui::VisualTestContext, kind: &str, id: u64| {
+            let key: &'static str = Box::leak(format!("overlay-toast-{kind}-{id}").into_boxed_str());
+            cx.debug_bounds(key)
+                .unwrap_or_else(|| panic!("{key} is not drawn"))
+        };
+        let first_height = root.read_with(cx, |root, _| root.overlay.toasts_drawn[0].height);
+        assert!(first_height > 40., "the first toast is measured: {first_height}");
+        // The card is the measured container inside its 1 px border.
+        assert_eq!(f32::from(card(cx, "card", first).size.height), first_height + 2.);
+
+        // A new one in front is not measured on its first frame: it takes no place yet, so the first keeps its place,
+        // its height and its width instead of collapsing behind it.
+        let second = root.update(cx, |root, cx| {
+            text_notice(root, 502, "a second message arriving in front", cx)
+        });
+        cx.refresh().unwrap();
+        root.read_with(cx, |root, _| {
+            let drawn: Vec<(u64, usize)> = root
+                .overlay
+                .toasts_drawn
+                .iter()
+                .map(|toast| (toast.id, toast.place))
+                .collect();
+            assert_eq!(drawn, vec![(first, 0)]);
+        });
+        let kept = card(cx, "card", first).size;
+        assert_eq!(f32::from(kept.height), first_height + 2.);
+        assert_eq!(f32::from(kept.width), 300.);
+
+        // Measured, the new one is in front: the first one's content fades and its height springs to the front one's.
+        cx.refresh().unwrap();
+        let second_height = root.read_with(cx, |root, _| {
+            let front = &root.overlay.toasts_drawn[0];
+            assert_eq!((front.id, front.place), (second, 0));
+            assert_eq!(root.overlay_spring_target((first, 3)), Some(0.));
+            assert_eq!(root.overlay_spring_target((first, 4)), Some(front.height));
+            front.height
+        });
+        root.update(cx, |root, _| settle_springs(root));
+        cx.refresh().unwrap();
+        // Stacked at 92.5 %, scaled when painted: laid out at the full width and the front one's height.
+        let stacked = card(cx, "card", first).size;
+        assert_eq!(f32::from(stacked.height), second_height + 2.);
+        assert_eq!(f32::from(stacked.width), 300.);
+
+        // The stacked one leaves with its content hidden at the front one's height (only opacity, scale and transform
+        // move).
+        root.update(cx, |root, cx| {
+            let now = root.overlay_now();
+            root.overlay
+                .notices
+                .update_status(first, dc_overlay::notify::Status::Dismissed, now);
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.overlay_spring_target((first, 3)), Some(0.));
+            assert_eq!(root.overlay_spring_target((first, 4)), Some(second_height));
+            assert_eq!(root.overlay_spring_target((first, 0)), Some(0.));
+        });
+        assert_eq!(
+            f32::from(card(cx, "leaving", first).size.height),
+            second_height + 2.
+        );
+
+        // Any card's click springs it to 0.975; at its first rest it heads back to 1 and the override goes 300 ms
+        // later.
+        root.update(cx, |root, cx| {
+            root.overlay_toast_card_click(second, None, cx);
+            assert!(root.overlay.toast_press.contains_key(&second));
+            let start = root.overlay_now();
+            root.overlay_toast_press_start(second, start);
+            let dipped = root.overlay_toast_press_scale(second, start + 60.).unwrap();
+            assert!(dipped < 0.99, "the press dips: {dipped}");
+            let mut at = start + 60.;
+            let rested = loop {
+                at += 4.;
+                let scale = root.overlay_toast_press_scale(second, at).unwrap();
+                if root.overlay.toast_press[&second].clear_at.is_some() {
+                    break scale;
+                }
+                assert!(at < start + 5000., "the press spring never rests");
+            };
+            assert!((rested - 0.975).abs() < 0.005, "it rests at 0.975: {rested}");
+            assert!(root.overlay_toast_press_scale(second, at + 299.).is_some());
+            assert!(root.overlay_toast_press_scale(second, at + 300.).is_none());
+        });
+
+        // Unlocked, the pointer over the front card hovers it (the dismiss button and the doubled body lines).
+        root.update(cx, |root, cx| {
+            root.overlay.locked = false;
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        root.update(cx, |root, _| settle_springs(root));
+        cx.refresh().unwrap();
+        let front = card(cx, "card", second);
+        cx.simulate_mouse_move(front.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.overlay.toast_hovered, Some(second), "the front card is hovered");
+        });
+        // The hovered card shows its dismiss button 8 px past its top right corner, and the button takes the click:
+        // the card goes without the card's own click, which would open the message's channel.
+        let corner = point(front.right() - px(4.), front.top() + px(4.));
+        cx.simulate_click(corner, Modifiers::none());
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_ne!(root.channel, Some(100), "the click went to the card, not to its dismiss button");
+            assert!(
+                !root.overlay.notices.entries().iter().any(|entry| entry.id == second),
+                "the dismiss button of the hovered card dismisses it"
+            );
+        });
+    });
+}
+
+#[test]
+fn the_text_toast_body_is_the_message_markup() {
+    window_test(|app| {
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        root.update(app, |root, _| {
+            root.stores.dispatch(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{
+                        "id": "10",
+                        "name": "Guild",
+                        "channels": [{"id": "100", "type": 0, "name": "general"}]
+                    }],
+                    "users": [{"id": "2", "username": "alice", "global_name": "Alice"}]
+                }),
+            );
+            let message = serde_json::json!({
+                "id": "501",
+                "channel_id": "100",
+                "guild_id": "10",
+                "type": 0,
+                "content": "**bold** *ital* ~~strike~~ __under__ `code` ||secret|| <@2> [site](https://a.example) https://discord.com"
+            });
+            let body = root
+                .notification_toast_markdown(100, &message)
+                .expect("a message with content has a markup body");
+            let styled = |test: fn(&super::ToastSpanStyle) -> bool, text: &str| {
+                body.spans
+                    .iter()
+                    .any(|(range, style)| test(style) && &body.text[range.clone()] == text)
+            };
+            assert!(styled(|style| style.bold, "bold"));
+            assert!(styled(|style| style.italic, "ital"));
+            assert!(styled(|style| style.strike, "strike"));
+            assert!(styled(|style| style.underline, "under"));
+            assert!(styled(|style| style.code, "code"));
+            assert!(styled(|style| style.spoiler, "secret"));
+            assert!(styled(|style| style.mention, "@Alice"), "{}", body.text);
+            assert!(styled(|style| style.link, "https://discord.com"));
+            // No `allowLinks`: a masked link stays as written.
+            assert!(body.text.contains("[site]"), "{}", body.text);
+            // A message of another type with content still shows its content as markup.
+            let pinned = serde_json::json!({"id": "502", "channel_id": "100", "type": 7, "content": "*hi*"});
+            assert!(root.notification_toast_markdown(100, &pinned).is_some());
+            let empty = serde_json::json!({"id": "503", "channel_id": "100", "type": 0, "content": ""});
+            assert!(root.notification_toast_markdown(100, &empty).is_none());
+        });
     });
 }

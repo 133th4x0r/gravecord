@@ -49,6 +49,10 @@ use std::time::Instant;
 const CRASH_NOTICE_MS: f64 = 10_000.;
 /// The id the crash notice's toast answers to.
 const CRASH_TOAST: u64 = u64::MAX;
+/// A clicked toast's scale (`scale: e ? .975 : 1` of module 376113) and how long the override stays after its spring
+/// first rests (`setTimeout(..., 300)`).
+const TOAST_PRESSED: f64 = 0.975;
+const TOAST_PRESS_HOLD_MS: f64 = 300.;
 
 /// The harness's hidden desktop (`DESKTOP` of `xtask/src/headless.rs`).
 const HIDDEN_DESKTOP: &str = "gravecord-headless";
@@ -368,6 +372,46 @@ pub(super) enum Footer {
     Reply { channel: Id, message: Id },
 }
 
+/// Style flags for an inline markdown span in a text toast body (`847181` `ei`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ToastSpanStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub spoiler: bool,
+    pub mention: bool,
+    pub link: bool,
+}
+
+impl ToastSpanStyle {
+    pub fn any(self) -> bool {
+        self.bold
+            || self.italic
+            || self.underline
+            || self.strike
+            || self.code
+            || self.spoiler
+            || self.mention
+            || self.link
+    }
+}
+
+/// Inline markdown body for a text toast (`847181` `ei`: `{ noStyleAndInteraction: true, formatInline: true }`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ToastMarkdown {
+    pub text: String,
+    pub spans: Vec<(std::ops::Range<usize>, ToastSpanStyle)>,
+}
+
+/// A clicked toast's `scaleOverride` (`P` of module 376113): a `{ mass: 1, friction: 8, tension: 300 }` spring to
+/// 0.975. When it first rests it heads back to 1 and the override goes 300 ms later (`onRest` with `setTimeout`).
+pub(super) struct ToastPress {
+    pub spring: Spring,
+    pub clear_at: Option<f64>,
+}
+
 /// One toast's content (the props of module 376113's `x`).
 #[derive(Clone, Debug, Default)]
 pub(super) struct Toast {
@@ -376,6 +420,7 @@ pub(super) struct Toast {
     pub icon: Option<String>,
     pub title: Option<Rich>,
     pub body: Option<Rich>,
+    pub body_markdown: Option<ToastMarkdown>,
     pub hint: Option<Rich>,
     /// The text toast's hint is drawn only while locked and not expanded (`hint(t, e)` of `MESSAGE_CREATE`).
     pub hint_locked_only: bool,
@@ -467,6 +512,8 @@ pub(super) struct Overlay {
     /// Toasts drawn in the last frame, and the dismissed ones still leaving with when they left.
     pub(super) toasts_drawn: Vec<super::overlay_widgets::DrawnToast>,
     pub(super) leaving: Vec<(super::overlay_widgets::DrawnToast, f64)>,
+    /// The toasts' click springs (`scaleOverride`), while they run.
+    pub(super) toast_press: HashMap<u64, ToastPress>,
     /// `disableClickableRegions` as last read: the cursor follower reads no storage.
     pub(super) clickable_disabled: bool,
     /// When the follower last looked at the game's window (ms on the clock).
@@ -554,6 +601,7 @@ impl Default for Overlay {
             chat_rows: (None, 0),
             toasts_drawn: Vec::new(),
             leaving: Vec::new(),
+            toast_press: HashMap::new(),
             clickable_disabled: false,
             last_check: 0.,
             failed: false,
@@ -1022,7 +1070,7 @@ impl Root {
                                 }
                             }),
                         )
-                        .child(self.overlay_toast(CRASH_TOAST, &toast, cx))
+                        .child(self.overlay_toast(CRASH_TOAST, &toast, 1., false, false, cx))
                         .child(self.overlay_zone_probe()),
                 )
                 .when(show_trace, |root| {
@@ -1725,14 +1773,6 @@ impl Root {
     ) -> notify::Pose {
         let (tension, friction, mass) = notify::SPRING;
         let config = SpringConfig::new(tension, friction).mass(mass);
-        // Not measured yet: drawn at rest, unseen, until its height is known.
-        if rest.height == 0. && !self.overlay.springs.contains_key(&(id, 0)) {
-            self.overlay.animating = true;
-            return notify::Pose {
-                opacity: 0.,
-                ..rest
-            };
-        }
         notify::Pose {
             opacity: self.overlay_spring((id, 0), start.opacity, rest.opacity, config, now),
             scale: self.overlay_spring((id, 1), start.scale, rest.scale, config, now),
@@ -1746,6 +1786,56 @@ impl Root {
             ),
             height: self.overlay_spring((id, 4), start.height, rest.height, config, now),
         }
+    }
+
+    /// The target a toast spring is heading for, if it runs.
+    pub(super) fn overlay_spring_target(&self, key: (u64, u8)) -> Option<f32> {
+        self.overlay
+            .springs
+            .get(&key)
+            .map(|spring| spring.target() as f32)
+    }
+
+    /// A click on a toast (`handleMouseClick` of module 376113): its scale springs to 0.975 from where it is.
+    pub(super) fn overlay_toast_press_start(&mut self, id: u64, now: f64) {
+        let config = SpringConfig::new(300., 8.).mass(1.);
+        let mut spring = self
+            .overlay
+            .toast_press
+            .remove(&id)
+            .map_or_else(|| Spring::new(config, 1., now), |press| press.spring);
+        spring.retarget(TOAST_PRESSED, now);
+        self.overlay.toast_press.insert(
+            id,
+            ToastPress {
+                spring,
+                clear_at: None,
+            },
+        );
+        self.overlay.animating = true;
+    }
+
+    /// A toast's `scaleOverride` at `now`, while it has one: at its first rest the spring heads back to 1 and the
+    /// override goes 300 ms later, wherever the spring is then.
+    pub(super) fn overlay_toast_press_scale(&mut self, id: u64, now: f64) -> Option<f32> {
+        let reduced = super::motion::reduced();
+        let press = self.overlay.toast_press.get_mut(&id)?;
+        if reduced {
+            press.spring.snap(press.spring.target(), now);
+        } else {
+            press.spring.step_to(now);
+        }
+        if press.clear_at.is_none() && press.spring.is_done() {
+            press.spring.retarget(1., now);
+            press.clear_at = Some(now + TOAST_PRESS_HOLD_MS);
+        }
+        if press.clear_at.is_some_and(|at| now >= at) {
+            self.overlay.toast_press.remove(&id);
+            return None;
+        }
+        let scale = press.spring.position() as f32;
+        self.overlay.animating = true;
+        Some(scale)
     }
 
     /// The joined pill of a row (`eI` and `eS` of module 502812).
@@ -2549,11 +2639,11 @@ impl Root {
     /// managed (it only times out), with "Click here or {keybind} to reply". Off with Text Chat Notifications.
     pub(super) fn overlay_text_notice(
         &mut self,
-        channel: Id,
-        message: Option<Id>,
+        (channel, message): (Id, Option<Id>),
         author: &dc_state::User,
         title: String,
         body: String,
+        body_markdown: Option<ToastMarkdown>,
         cx: &mut Context<Self>,
     ) {
         if self.overlay.shown.is_none() || self.overlay_notification_disabled(store::TEXT_CHAT) {
@@ -2584,6 +2674,7 @@ impl Root {
             icon: Some(key),
             title: Some(title.into()),
             body: Some(body.into()),
+            body_markdown,
             hint: Some(hint),
             hint_locked_only: true,
             max_lines: Some(2),
@@ -2823,12 +2914,38 @@ impl Root {
     /// the moment before the cursor follow turns click-through back on, and a game that hides or pins the cursor
     /// would otherwise unlock the overlay (or answer a call) with its own click.
     pub(super) fn overlay_toast_click(&mut self, id: u64, action: ToastAction, cx: &mut Context<Self>) {
+        if self.overlay_toast_click_allowed() {
+            self.overlay_toast_action(id, action, cx);
+        }
+    }
+
+    /// A click on a toast's card (`b` of module 376113): its own click, if it has one, then the press spring every
+    /// card has.
+    pub(super) fn overlay_toast_card_click(
+        &mut self,
+        id: u64,
+        click: Option<ToastAction>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.overlay_toast_click_allowed() {
+            return;
+        }
+        if let Some(action) = click {
+            self.overlay_toast_action(id, action, cx);
+        }
+        let now = self.overlay_now();
+        self.overlay_toast_press_start(id, now);
+        cx.notify();
+    }
+
+    /// False for a click on a locked notification while the game holds the cursor.
+    fn overlay_toast_click_allowed(&self) -> bool {
         #[cfg(all(windows, not(test)))]
         if self.overlay.locked && !dc_overlay::platform::cursor_free() {
             tracing::info!("overlay: a click on a locked notification while the game holds the cursor, ignored");
-            return;
+            return false;
         }
-        self.overlay_toast_action(id, action, cx);
+        true
     }
 
     pub(super) fn overlay_toast_action(
