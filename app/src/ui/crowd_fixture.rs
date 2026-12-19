@@ -95,7 +95,7 @@ fn user(index: usize) -> Value {
         "global_name": format!("{} {other} {index}", word[..1].to_uppercase() + &word[1..]),
         "discriminator": "0",
         // Every other person has a picture of their own; the rest take a default avatar.
-        "avatar": (index % 2 == 0).then(|| format!("{:032x}", (id as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15))),
+        "avatar": index.is_multiple_of(2).then(|| format!("{:032x}", (id as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15))),
         "public_flags": 0,
         "bot": false,
     })
@@ -131,7 +131,7 @@ fn member(index: usize, person: &Person) -> Value {
     json!({
         "user": user(index),
         // One in six has a server nickname.
-        "nick": (index % 6 == 0).then(|| format!("nick {index}")),
+        "nick": index.is_multiple_of(6).then(|| format!("nick {index}")),
         "roles": [],
         "joined_at": "2026-11-20T12:00:00.000000+00:00",
         "deaf": false,
@@ -157,7 +157,7 @@ fn voice_state(index: usize, person: &Person) -> Value {
         "self_stream": person.stream,
         "suppress": false,
         "request_to_speak_timestamp": null,
-        "member": {"user": user(index), "nick": (index % 6 == 0).then(|| format!("nick {index}")), "roles": [],
+        "member": {"user": user(index), "nick": index.is_multiple_of(6).then(|| format!("nick {index}")), "roles": [],
             "joined_at": "2026-11-20T12:00:00.000000+00:00", "deaf": false, "mute": false, "flags": 0},
     })
 }

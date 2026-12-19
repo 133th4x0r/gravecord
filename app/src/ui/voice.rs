@@ -3130,7 +3130,7 @@ mod crowded_voice_tests {
                     "VOICE_STATE_UPDATE",
                     &json!({
                         "guild_id": GUILD.to_string(), "channel_id": VOICE.to_string(), "user_id": id,
-                        "session_id": format!("s{person}"), "self_mute": person % 3 == 0,
+                        "session_id": format!("s{person}"), "self_mute": person.is_multiple_of(3),
                         "member": {"user": {"id": id, "username": format!("p{person:03}")}, "roles": []},
                     }),
                 );
