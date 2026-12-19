@@ -177,9 +177,64 @@ fn surfaces_of(dir: &Path) -> Result<Map<String, Value>> {
         .with_context(|| format!("{}/surfaces.json has no `surfaces`", dir.display()))
 }
 
+/// The window background official paints on three boxes, `body`, `#app-mount` and `.bg_Fd0FEH`, seen as one, as
+/// gravecord paints it on one: their fills laid over each other, and the topmost picture no filled box covers.
+fn official_window_background(surfaces: &Map<String, Value>, property: &str) -> Option<String> {
+    let layers: Vec<&Map<String, Value>> = ["body", "appMount", "appBg"]
+        .iter()
+        .map(|name| surfaces.get(*name)?.get("style")?.as_object())
+        .collect::<Option<_>>()?;
+    let fill = |style: &Map<String, Value>| {
+        style
+            .get("background-color")
+            .and_then(Value::as_str)
+            .and_then(parse_css_color)
+            .unwrap_or([0., 0., 0., 0.])
+    };
+    let picture = |style: &Map<String, Value>| {
+        style
+            .get("background-image")
+            .and_then(Value::as_str)
+            .filter(|image| has_image(image))
+            .map(str::to_owned)
+    };
+    match property {
+        "background-color" => {
+            let [r, g, b, a] = layers.iter().fold([0., 0., 0., 0.], |under: [f64; 4], style| {
+                let over = fill(style);
+                let a = over[3] + under[3] * (1. - over[3]);
+                if a <= 0. {
+                    return [0., 0., 0., 0.];
+                }
+                let mix = |o: f64, u: f64| (o * over[3] + u * under[3] * (1. - over[3])) / a;
+                [mix(over[0], under[0]), mix(over[1], under[1]), mix(over[2], under[2]), a]
+            });
+            let byte = |c: f64| (c * 255.).round();
+            Some(format!("rgba({}, {}, {}, {a})", byte(r), byte(g), byte(b)))
+        }
+        "background-image" => {
+            for style in layers.iter().rev() {
+                if let Some(image) = picture(style) {
+                    return Some(image);
+                }
+                if fill(style)[3] >= 0.999 {
+                    break;
+                }
+            }
+            Some("none".to_owned())
+        }
+        _ => None,
+    }
+}
+
 /// One side's value of a property of a surface. Ours gives the colour showing through an element without a fill of
 /// its own when the official element has one (a column painted by its parent here, by itself there).
 fn value(surfaces: &Map<String, Value>, name: &str, property: &str, official: Option<&str>) -> Option<String> {
+    if name == "appMount"
+        && let Some(seen) = official_window_background(surfaces, property)
+    {
+        return Some(seen);
+    }
     let entry = surfaces.get(name)?;
     let own = entry.get("style")?.get(property)?.as_str()?.to_owned();
     if property == "background-color"
@@ -698,6 +753,38 @@ mod tests {
             );
         }
         json!({ "surfaces": map })
+    }
+
+    #[test]
+    fn the_official_window_background_is_its_three_boxes_seen_as_one() {
+        let boxes = |body: (&str, &str), app_mount: (&str, &str), bg: (&str, &str)| {
+            let mut map = Map::new();
+            for (name, (fill, image)) in [("body", body), ("appMount", app_mount), ("appBg", bg)] {
+                map.insert(
+                    name.to_owned(),
+                    json!({ "style": { "background-color": fill, "background-image": image } }),
+                );
+            }
+            map
+        };
+        let clear = "rgba(0, 0, 0, 0)";
+        // Midnight: only `.bg_Fd0FEH` is filled.
+        let midnight = boxes((clear, "none"), (clear, "none"), ("rgb(28, 31, 38)", "none"));
+        let fill = value(&midnight, "appMount", "background-color", None).unwrap();
+        assert_eq!(format_hex(parse_css_color(&fill).unwrap()), "#1c1f26");
+        // Dark Matter: its `body` picture stays under the filled `.bg_Fd0FEH`.
+        let dark_matter = boxes((clear, "url(\"a.png\")"), (clear, "none"), ("rgb(18, 18, 20)", "none"));
+        assert_eq!(value(&dark_matter, "appMount", "background-image", None).as_deref(), Some("none"));
+        // Translucence: on `#app-mount`, under a clear `.bg_Fd0FEH`.
+        let translucence = boxes((clear, "none"), (clear, "url(\"a.png\")"), (clear, "none"));
+        assert_eq!(
+            value(&translucence, "appMount", "background-image", None).as_deref(),
+            Some("url(\"a.png\")")
+        );
+        // Ours has one box and is read as it is.
+        let ours = surfaces(&[("appMount", "rgb(18, 18, 20)", true, "rgb(18, 18, 20)")]);
+        let ours = ours["surfaces"].as_object().unwrap();
+        assert_eq!(value(ours, "appMount", "background-color", None).as_deref(), Some("rgb(18, 18, 20)"));
     }
 
     #[test]
