@@ -525,7 +525,6 @@ fn apply_occlusion_transition(root: &Entity<Root>, occluded: bool, cx: &mut App)
 }
 
 /// Capture runs only: the id of the main window `watch_window` registered.
-#[cfg(feature = "capture")]
 pub(crate) fn main_window_id() -> u64 {
     MAIN_WINDOW_ID.get()
 }

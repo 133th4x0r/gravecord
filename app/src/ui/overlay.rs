@@ -385,6 +385,7 @@ pub(super) struct Toast {
     pub cancel: Option<String>,
     pub click: Option<ToastAction>,
     pub channel: Option<Id>,
+    pub message: Option<Id>,
     /// `disableClickableRegions` of the toast itself.
     pub no_zone: bool,
     pub payload: Payload,
@@ -2531,6 +2532,7 @@ impl Root {
             max_lines: Some(2),
             click: Some(ToastAction::Click),
             channel: Some(channel),
+            message,
             footer,
             ..Toast::default()
         };
@@ -2820,12 +2822,20 @@ impl Root {
                     self.stop_ringing(channel, None);
                 }
             }
-            // A text toast: a locked overlay unlocks, an unlocked one opens the channel in the app.
+            // Module 847181 `MESSAGE_CREATE` `onNotificationClick`: always ack up to the message; locked (unless in
+            // Limited Interaction) unlocks into the inline reply, unlocked jumps to the message and brings the main
+            // window to the front (`tX.Ay.focus`).
             (ToastAction::Click, ToastKind::Text) => {
-                if self.overlay.locked {
+                if let (Some(channel), Some(message)) = (toast.channel, toast.message) {
+                    self.ack_channel(channel, message);
+                }
+                let limited = self.overlay_current_method()
+                    == Some(OverlayMethod::OutOfProcessLimitedInteraction);
+                if self.overlay.locked && !limited {
                     self.overlay_toggle_lock(cx);
                 } else if let Some(channel) = toast.channel {
-                    self.open_notification_channel(channel, cx);
+                    self.open_notification_message(channel, toast.message, cx);
+                    self.overlay_focus_main_window(cx);
                 }
             }
             (action, _) => self.overlay_payload_action(&toast.payload, action, cx, dismiss),
@@ -2887,6 +2897,30 @@ impl Root {
             Intent::Unlock => self.overlay_toggle_lock(cx),
             Intent::Nothing => {}
         }
+    }
+
+    /// Brings the main application window to the front over the game (module 253400 `window.focus`), keeping the
+    /// overlay's foreground permission while unlocked so Windows grants `SetForegroundWindow`.
+    pub(super) fn overlay_focus_main_window(&self, cx: &mut Context<Self>) {
+        let main_id = super::memory_release::main_window_id();
+        let overlay_id = self.overlay.window.map(|handle| handle.window_id());
+        let handle = cx.windows().into_iter().find(|window| {
+            if main_id != 0 {
+                window.window_id().as_u64() == main_id
+            } else {
+                Some(window.window_id()) != overlay_id
+            }
+        });
+        let Some(handle) = handle else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| {
+                crate::notifications::restore_window(window);
+                #[cfg(test)]
+                window.activate_window();
+            });
+        });
     }
 
     /// `ts` of module 907357 without a joinable activity: the DM with the friend opens and "Want to play {gameName}?"
@@ -4475,6 +4509,7 @@ impl Root {
                             hint: Some(self.overlay_keybind_hint("ykjOAJ")),
                             hint_locked_only: true,
                             channel: Some(channel),
+                            message: Some(1),
                             footer: Some(Footer::Reply {
                                 channel,
                                 message: 1,

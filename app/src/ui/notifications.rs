@@ -828,6 +828,23 @@ impl Root {
         self.request_images();
         cx.notify();
     }
+
+    /// Opens a notification's channel and jumps to `message` when known (`BVt.CHANNEL(guild, channel, messageId)`).
+    pub(super) fn open_notification_message(
+        &mut self,
+        channel: Id,
+        message: Option<Id>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(message) = message {
+            self.jump.route = Some((channel, message));
+        }
+        self.open_notification_channel(channel, cx);
+        self.jump.route = None;
+        if let Some(message) = message {
+            self.jump_to_message_id(channel, message, true, None);
+        }
+    }
 }
 
 #[cfg(test)]

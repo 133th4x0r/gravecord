@@ -152,3 +152,167 @@ fn unlocked_widgets_block_overlay_background_and_locked_passes_through() {
         });
     });
 }
+
+struct MainBlank;
+
+impl Render for MainBlank {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[test]
+fn unlocked_text_notification_click_acks_jumps_and_focuses_main_window() {
+    window_test(|app| {
+        let (requests, mut queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        let main = app.add_window(|_, _| MainBlank);
+        main.update(app, |_, window, _| {
+            super::super::memory_release::watch_window(&root, window);
+        })
+        .unwrap();
+
+        root.update(app, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{
+                        "id": "10",
+                        "name": "Guild",
+                        "channels": [
+                            {"id": "99", "type": 0, "name": "other"},
+                            {"id": "100", "type": 0, "name": "general"}
+                        ]
+                    }],
+                    "users": [{"id": "2", "username": "alice"}]
+                }),
+            );
+            root.select(10, Some(99));
+            root.overlay.chat_variant = Some(None);
+            root.script_overlay(&["global", "on"], cx);
+            root.script_overlay(&["game", "on"], cx);
+            root.script_overlay(&["demo"], cx);
+            root.overlay.shown = Some((
+                dc_overlay::decision::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                true,
+            ));
+            let author = root.stores.users[&2].clone();
+            root.overlay_text_notice(
+                100,
+                Some(555),
+                &author,
+                "alice".to_owned(),
+                "hello there".to_owned(),
+                cx,
+            );
+            cx.notify();
+        });
+
+        let shown = root.clone();
+        let (_, overlay_cx) = app.add_window_view(|_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Host(shown)
+        });
+        overlay_cx.update(|window, _| window.activate_window());
+        overlay_cx.run_until_parked();
+        while queue.try_recv().is_some() {}
+
+        // Locked click: acks the message and unlocks without activating the main window.
+        let id = root.read_with(overlay_cx, |root, _| root.overlay.notices.entries()[0].id);
+        root.update(overlay_cx, |root, cx| {
+            root.overlay.locked = true;
+            root.overlay_toast_action(id, super::ToastAction::Click, cx);
+        });
+        overlay_cx.run_until_parked();
+        let mut locked_reqs = Vec::new();
+        while let Some(req) = queue.try_recv() {
+            locked_reqs.push(req);
+        }
+        root.read_with(overlay_cx, |root, _| {
+            assert!(!root.overlay.locked, "locked text click should unlock");
+            assert_eq!(
+                root.stores.read_states.states.get(&100).map(|s| s.acked),
+                Some(555),
+                "locked text click should ack the message"
+            );
+            assert_eq!(
+                root.channel,
+                Some(99),
+                "locked text click should not jump away from the current channel"
+            );
+        });
+        assert!(
+            locked_reqs.iter().any(|req| matches!(
+                req,
+                crate::net::Request::Ack {
+                    channel: 100,
+                    message: 555,
+                    ..
+                }
+            )),
+            "locked click should send Ack"
+        );
+        assert!(
+            !main
+                .update(overlay_cx, |_, window, _| window.is_window_active())
+                .unwrap(),
+            "locked click must not focus main window"
+        );
+
+        // Unlocked click: acks the message, selects the channel, jumps to the message, and focuses the main window.
+        root.update(overlay_cx, |root, cx| {
+            root.overlay.locked = false;
+            root.stores.read_states.states.remove(&100);
+            root.overlay_toast_action(id, super::ToastAction::Click, cx);
+        });
+        overlay_cx.run_until_parked();
+        let mut unlocked_reqs = Vec::new();
+        while let Some(req) = queue.try_recv() {
+            unlocked_reqs.push(req);
+        }
+        root.read_with(overlay_cx, |root, _| {
+            assert_eq!(
+                root.stores.read_states.states.get(&100).map(|s| s.acked),
+                Some(555),
+                "unlocked text click should ack the message"
+            );
+            assert_eq!(
+                root.channel,
+                Some(100),
+                "unlocked text click should select the notification's channel"
+            );
+        });
+        assert!(
+            unlocked_reqs.iter().any(|req| matches!(
+                req,
+                crate::net::Request::Ack {
+                    channel: 100,
+                    message: 555,
+                    ..
+                }
+            )),
+            "unlocked click should send Ack"
+        );
+        assert!(
+            unlocked_reqs.iter().any(|req| matches!(
+                req,
+                crate::net::Request::FetchMessages { spec }
+                    if spec.channel == 100
+                        && spec.jump.as_ref().is_some_and(|jump| jump.message_id == Some(555))
+            )),
+            "unlocked click should jump to message 555"
+        );
+        assert!(
+            main.update(overlay_cx, |_, window, _| window.is_window_active())
+                .unwrap(),
+            "unlocked click should bring the main window to the front"
+        );
+    });
+}
