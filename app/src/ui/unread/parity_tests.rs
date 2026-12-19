@@ -1406,6 +1406,53 @@ fn escape_takes_a_thread_panel_cut_off_from_its_newest_messages_to_the_present()
     });
 }
 
+#[test]
+fn escape_after_the_ceiling_cut_takes_the_thread_panel_to_the_present_from_its_cache() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        let ceiling = dc_state::message_window::BESIDE_ONLY_LIMIT as Id;
+        open_thread_side(&root, cx, ceiling);
+        root.update(cx, |root, cx| {
+            root.side_view(SideKind::Thread)
+                .unwrap()
+                .list
+                .scroll_to(gpui::ListOffset {
+                    item_ix: 0,
+                    offset_in_item: gpui::px(0.),
+                });
+            // One message past the ceiling: the newest goes to the cache and the window stops short of the present.
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 1, THREAD, OTHER), cx);
+            let window = &root.stores.windows[&THREAD];
+            assert!(window.has_more_after);
+            assert_eq!(root.stores.messages[&THREAD].last().unwrap().id, LAST);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update_in(cx, |root, window, cx| {
+            drain(&mut queue);
+            assert!(root.escape_chain(window, cx));
+            // The cache holds the present: nothing is asked of the server.
+            let asked = drain(&mut queue).into_iter().any(|request| {
+                matches!(request, Request::FetchMessages { spec } if spec.channel == THREAD)
+            });
+            assert!(!asked);
+            assert!(!root.stores.windows[&THREAD].has_more_after);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            let side = root.side_view(SideKind::Thread).unwrap();
+            let messages = &root.stores.messages[&THREAD];
+            let newest = side.rows.iter().rev().find_map(|row| match row {
+                Row::Message { index, .. } => messages.get(*index).map(|message| message.id),
+                _ => None,
+            });
+            assert_eq!(newest, Some(LAST + 1));
+            assert!(list_at_bottom(&side.list));
+        });
+    });
+}
+
 /// The message drawn by the first message row at or below the top of the thread beside the chat.
 fn side_top_message(root: &Root) -> Option<Id> {
     let side = root.side_view(SideKind::Thread)?;
