@@ -553,6 +553,8 @@ fn a_first_unread_message_in_a_blocked_fold_puts_the_line_above_the_fold() {
 #[test]
 fn a_delete_takes_a_read_channel_s_lingering_line_away() {
     with_window(|cx| {
+        // The departure animation holds the delete only with motion on, whatever the system's setting.
+        crate::ui::motion::force_reduced(Some(false));
         let (root, _queue, cx) = root(cx);
         read_dm(&root, cx);
         root.update(cx, |root, cx| {
@@ -1243,4 +1245,237 @@ fn land_thread(
         assert!(!root.jump_pending());
         root.scroll_anchor().map(|(message, _)| message)
     })
+}
+
+/// The DM opened with `unread` messages after its ack, of a page of 50 that has older messages before it, then
+/// landed on.
+fn open_unread_dm(root: &Entity<Root>, queue: &mut RequestQueue, cx: &mut VisualTestContext, acked: Id) {
+    cx.update(|window, _| window.activate_window());
+    root.update(cx, |root, cx| {
+        root.stores.load_messages(DM, &page(DM, 50));
+        root.stores.read_states.ack_local(DM, acked, false);
+        assert!(root.stores.window(DM).has_more_before);
+        root.notification_focused = true;
+        drain(queue);
+        root.select_home(Some(DM));
+        assert!(root.jump_pending());
+        cx.notify();
+    });
+    run_frames(cx);
+}
+
+fn older_page_asked(queue: &mut RequestQueue, channel: Id) -> bool {
+    drain(queue).into_iter().any(|request| {
+        matches!(request, Request::FetchMessages { spec } if spec.channel == channel && spec.before.is_some())
+    })
+}
+
+#[test]
+fn a_first_unread_message_in_a_closed_fold_lands_on_the_line_above_the_fold() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        const BLOCKED: Id = 77;
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            root.stores.relationships.insert(BLOCKED, 2);
+            root.stores.load_messages(DM, &page(DM, 50));
+            if let Some(list) = root.stores.messages.get_mut(&DM)
+                && let Some(message) = list.iter_mut().find(|message| message.id == LAST - 39)
+            {
+                message.author.id = BLOCKED;
+            }
+            root.stores.read_states.ack_local(DM, LAST - 40, false);
+            root.notification_focused = true;
+            drain(&mut queue);
+            root.select_home(Some(DM));
+            assert!(root.jump_pending());
+            cx.notify();
+        });
+        run_frames(cx);
+        // Module 730276 `scrollToNewMessages` scrolls to the line's own element, drawn above the fold.
+        root.update(cx, |root, _| {
+            assert!(!root.jump_pending());
+            assert!(!root.is_at_bottom());
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 40);
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+        });
+    });
+}
+
+#[test]
+fn a_channel_never_read_shows_the_bar_from_its_join_date() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, _| {
+            root.stores.load_messages(CHAT, &page(CHAT, 50));
+            root.stores.read_states.latest.insert(CHAT, LAST);
+            assert!(!root.stores.read_states.states.contains_key(&CHAT));
+            root.notification_focused = true;
+            root.select(GUILD, Some(CHAT));
+            // Module 218461 `rebuildChannelState`: `ackMessageId ?? guessAckMessageId()`, as the line's.
+            let bar = root.new_messages_bar_content(CHAT).unwrap();
+            assert!(bar.label.starts_with("50+ new messages since"), "{}", bar.label);
+        });
+    });
+}
+
+#[test]
+fn landing_on_a_line_at_the_top_of_the_page_loads_no_older_page() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_unread_dm(&root, &mut queue, cx, LAST - 60);
+        root.update(cx, |root, _| {
+            assert!(!root.jump_pending());
+            assert_eq!(root.divider_after(), Some(LAST - 60));
+            // Module 730276 `getOffsetToTriggerLoading("top")` with `hasUnreads`: `topPlaceholderHeight - 16 - 2`.
+            assert!(!older_page_asked(&mut queue, DM));
+        });
+    });
+}
+
+#[test]
+fn a_scroll_after_a_failed_page_asks_for_it_again() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        assert!(root.update(cx, |root, _| root.stores.window(DM).has_more_before));
+        scroll_up(&root, cx, 0);
+        root.update(cx, |root, cx| {
+            assert!(older_page_asked(&mut queue, DM));
+            root.update(Update::MessagesFailed { channel: DM }, cx);
+            assert!(root.stores.window(DM).error);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(!older_page_asked(&mut queue, DM));
+            assert!(root.stores.window(DM).error);
+        });
+        // Module 730276's scroll loading has no error test: the next scroll asks again.
+        scroll_up(&root, cx, 1);
+        root.update(cx, |_, _| {
+            assert!(older_page_asked(&mut queue, DM));
+        });
+    });
+}
+
+#[test]
+fn the_bar_count_is_an_estimate_while_the_window_lacks_the_newest_message() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            root.stores.read_states.ack_local(DM, LAST - 10, false);
+            root.stores.read_states.latest.insert(DM, LAST + 100);
+            root.stores.windows.get_mut(&DM).unwrap().has_more_after = true;
+            // Module 218461 `rebuildChannelState`: `estimated = !hasPresent() || ...`.
+            let bar = root.new_messages_bar_content(DM).unwrap();
+            assert!(bar.label.starts_with("10+ new messages since"), "{}", bar.label);
+        });
+    });
+}
+
+#[test]
+fn the_bar_click_jumps_past_the_ack() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_unread_dm(&root, &mut queue, cx, LAST - 60);
+        root.update(cx, |root, _| {
+            let bar = root.new_messages_bar_content(DM).unwrap();
+            assert_eq!(bar.ack, LAST - 60);
+            root.jump_past_ack(bar.ack);
+            // Module 383055 `tw`: `jumpToMessage({messageId: ackMessageId, offset: 1})`.
+            let window = root.stores.window(DM);
+            assert_eq!(window.jump_target_id, Some(LAST - 60));
+            assert_eq!(window.jump_target_offset, 1);
+        });
+    });
+}
+
+#[test]
+fn a_message_seven_minutes_after_its_group_s_first_starts_a_new_group() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, _| {
+            let at = |id: Id, time: &str| {
+                let mut message = message(id, DM, OTHER);
+                message["timestamp"] = json!(time);
+                message
+            };
+            root.stores.load_messages(
+                DM,
+                &json!([
+                    at(LAST, "2026-11-01T10:10:00Z"),
+                    at(LAST - 1, "2026-11-01T10:05:00Z"),
+                    at(LAST - 2, "2026-11-01T10:00:00Z"),
+                ]),
+            );
+            root.stores.read_states.ack_local(DM, LAST, false);
+            root.select_home(Some(DM));
+            // Module 730276 tests against the group's first message (`ei.l` with `l`), 7 minutes (857069 `u`).
+            let heads: Vec<bool> = root
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    Row::Message { head, .. } => Some(*head),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(heads, vec![true, false, true]);
+        });
+    });
+}
+
+#[test]
+fn a_page_loaded_while_idle_sets_the_line_and_waits() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            root.go_idle_for_test(1);
+            drain(&mut queue);
+            newest_page(root, DM, LAST + 1, cx);
+            // Module 218461 `LOAD_MESSAGES_SUCCESS` rebuilds the line whatever the idle state; `eP` holds the ack.
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(root.divider_after(), Some(LAST));
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+        });
+    });
+}
+
+#[test]
+fn input_in_the_window_ends_idle_at_once() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            root.go_idle_for_test(1);
+            assert!(root.idle_for_reads());
+            drain(&mut queue);
+        });
+        // Module 885576: `mouseup` (with `keypress` and `wheel`) is activity, not only the ten-second beat.
+        cx.simulate_mouse_up(
+            gpui::point(gpui::px(300.), gpui::px(300.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        root.update(cx, |root, cx| {
+            assert!(!root.idle_for_reads());
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 1, DM, OTHER), cx);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST + 1);
+            assert_eq!(root.divider_after(), None);
+        });
+    });
+}
+
+#[test]
+fn rendered_tests_show_the_default_locale() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, _| {
+            assert_eq!(root.interface_locale(), dc_intl::DEFAULT_LOCALE);
+        });
+    });
 }

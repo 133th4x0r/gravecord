@@ -38,6 +38,11 @@ const TOP_PADDING_UNREAD: f32 = 32.;
 /// `newMessageBarBuffer`: forum posts leave room for their taller header bar above the message.
 const TOP_PADDING_UNREAD_FORUM: f32 = 64.;
 const MIDDLE_NUDGE: f32 = 8.;
+/// The top padding of a date divider row, above its line (`.divider_4TfzT5`).
+pub(super) const DATE_DIVIDER_PADDING: f32 = 25.;
+/// `getOffsetToTriggerLoading("top")` while the channel has a NEW line (`hasUnreads`): `topPlaceholderHeight - 16 - 2`,
+/// so a `before` load waits until this much of the placeholders shows above the first row.
+const UNREAD_TOP_TRIGGER_INSET: f32 = 18.;
 /// Minimum rows above the viewport top before a `before` load starts when skeleton rows precede the window.
 const BEFORE_TRIGGER_ROWS: usize = 5;
 /// Frames a jump waits for its row to be measured before it gives up.
@@ -55,6 +60,8 @@ pub(super) enum EdgeLoad {
 pub(super) struct EdgeQuery {
     pub has_more_before: bool,
     pub has_more_after: bool,
+    /// The channel has a NEW line (`hasUnreads`, an `oldestUnreadMessageId`).
+    pub has_unreads: bool,
     pub history_blocked: bool,
     pub viewport_height: f32,
     pub top_ix: usize,
@@ -118,6 +125,11 @@ pub(super) fn edge_to_load_with(query: EdgeQuery, trigger: f32) -> Option<EdgeLo
     }
     let near_before = if !query.has_more_before || query.history_blocked {
         false
+    } else if query.has_unreads {
+        query.first_real_distance_above_top.map_or(
+            first_real > 0 && query.top_ix < first_real,
+            |above| above <= -UNREAD_TOP_TRIGGER_INSET,
+        )
     } else if query
         .first_real_distance_above_top
         .is_some_and(|above| above <= trigger)
@@ -267,6 +279,9 @@ pub(super) struct JumpUi {
     /// page is the one module 730276 `restoreScroll` lands on the NEW line, once per mounted list. A page that
     /// reloads a channel left open (a later READY) does not.
     opening: Option<Id>,
+    /// Where the view of the channel was when its last page failed: scrolling away from there asks again
+    /// (module 730276's scroll loading has no error test).
+    failed_at: Option<(Id, ListOffset)>,
 }
 
 struct Pending {
@@ -522,16 +537,60 @@ impl Root {
         true
     }
 
-    /// The row the NEW line is drawn in above the message at `row`: its own row, or the date divider it merges into.
-    fn new_line_row(&self, row: usize) -> usize {
-        let mut at = row;
-        if at > 0 && matches!(self.rows.get(at - 1), Some(Row::NewDivider { .. })) {
-            at -= 1;
-            if at > 0 && matches!(self.rows.get(at - 1), Some(Row::Divider(_))) {
-                at -= 1;
-            }
+    /// The row the NEW line is drawn in: its own row, or the date divider right above it, which it merges into.
+    fn new_line_row(&self) -> Option<usize> {
+        let line = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::NewDivider { .. }))?;
+        Some(
+            if line > 0 && matches!(self.rows.get(line - 1), Some(Row::Divider(_))) {
+                line - 1
+            } else {
+                line
+            },
+        )
+    }
+
+    /// How far below the top of `row` its NEW line is drawn: a date divider carrying the line draws it under its top
+    /// padding; the line's own row starts at it.
+    fn new_line_inset(&self, row: usize) -> f32 {
+        if matches!(self.rows.get(row), Some(Row::Divider(_))) {
+            DATE_DIVIDER_PADDING
+                - super::theme_layout()
+                    .and_then(|layout| layout.shell.divider_thickness)
+                    .unwrap_or(1.)
+        } else {
+            0.
         }
-        at
+    }
+
+    /// Notes where the view of `channel` is as its page fails.
+    pub(super) fn page_failed_here(&mut self, channel: Id) {
+        self.jump.failed_at = Some((channel, self.list.logical_scroll_top()));
+    }
+
+    /// Module 383055 `tw`, the new-messages bar's click: a jump to the channel's ack that lands on the message after
+    /// it (`offset: 1`), or from the channel's start when it has none (`castChannelIdAsMessageId`).
+    pub(super) fn jump_past_ack(&mut self, ack: Id) {
+        let Some(channel) = self.channel else {
+            return;
+        };
+        let spec = FetchSpec {
+            channel,
+            limit: super::plugin_hooks::better_backreading::message_count(
+                message_window::JUMP_PAGE,
+            ),
+            jump: Some(Jump {
+                message_id: Some(if ack == 0 { channel } else { ack }),
+                offset: Some(1),
+                ..Jump::default()
+            }),
+            last_message_id: self.stores.read_states.latest.get(&channel).copied(),
+            started_ms: now_ms(),
+            ..FetchSpec::default()
+        };
+        self.fetch(spec);
     }
 
     /// Whether any jump scroll is currently waiting to land.
@@ -946,37 +1005,40 @@ impl Root {
             }
             pending.offset = 0;
         }
-        let resolved = self
-            .row_of(pending.message)
-            .map(|row| (row, pending.message))
-            .or_else(|| {
-                (pending.message == pending.channel).then(|| {
-                    let row = self.first_message_row()?;
-                    let target_id = match self.rows.get(row) {
-                        Some(Row::Message { index, .. }) => self
-                            .stores
-                            .messages
-                            .get(&pending.channel)?
-                            .get(*index)
-                            .map_or(pending.message, |m| m.id),
-                        _ => pending.message,
-                    };
-                    Some((row, target_id))
-                })?
-            })
-            .or_else(|| {
-                let messages = self.stores.messages.get(&pending.channel)?;
-                let ids: Vec<Id> = messages.iter().map(|known| known.id).collect();
-                let nearest = resolve_anchor_message(&ids, pending.message)?;
-                Some((self.row_of(nearest)?, nearest))
-            });
+        let resolved = if pending.land_unread {
+            // `scrollToNewMessages` scrolls to the line itself (`unreadId`), wherever the message after it is
+            // drawn, a closed fold included, and to the top of the list when there is no line.
+            Some((
+                self.new_line_row().or_else(|| self.first_message_row()).unwrap_or(0),
+                pending.message,
+            ))
+        } else {
+            self.row_of(pending.message)
+                .map(|row| (row, pending.message))
+                .or_else(|| {
+                    (pending.message == pending.channel).then(|| {
+                        let row = self.first_message_row()?;
+                        let target_id = match self.rows.get(row) {
+                            Some(Row::Message { index, .. }) => self
+                                .stores
+                                .messages
+                                .get(&pending.channel)?
+                                .get(*index)
+                                .map_or(pending.message, |m| m.id),
+                            _ => pending.message,
+                        };
+                        Some((row, target_id))
+                    })?
+                })
+                .or_else(|| {
+                    let messages = self.stores.messages.get(&pending.channel)?;
+                    let ids: Vec<Id> = messages.iter().map(|known| known.id).collect();
+                    let nearest = resolve_anchor_message(&ids, pending.message)?;
+                    Some((self.row_of(nearest)?, nearest))
+                })
+        };
         let Some((row, target_id)) = resolved else {
             return;
-        };
-        let row = if pending.land_unread {
-            self.new_line_row(row)
-        } else {
-            row
         };
         pending.message = target_id;
         if !pending.anchored {
@@ -1015,8 +1077,9 @@ impl Root {
                     TOP_PADDING
                 };
                 // `scrollToNewMessages` puts the NEW line at the padding; `jumpToMessage` centres the message.
+                // The line itself goes to the padding, not the top of the date divider carrying it.
                 let wanted = if pending.land_unread {
-                    padding
+                    padding - self.new_line_inset(row)
                 } else {
                     middle_offset(
                         f32::from(viewport.size.height),
@@ -1079,7 +1142,12 @@ impl Root {
     /// for another frame; returns `false` only while waiting for freshly rebuilt rows to be measured.
     fn load_when_near_the_edge(&mut self, channel: Id) -> bool {
         let state = self.stores.window(channel);
-        if !state.ready || state.loading_more || state.error || self.list.is_scrollbar_dragging() {
+        let held_by_error = state.error
+            && self
+                .jump
+                .failed_at
+                .is_none_or(|(failed, at)| failed != channel || at == self.list.logical_scroll_top());
+        if !state.ready || state.loading_more || held_by_error || self.list.is_scrollbar_dragging() {
             return true;
         }
         let Some(messages) = self.stores.messages.get(&channel) else {
@@ -1128,6 +1196,7 @@ impl Root {
             EdgeQuery {
                 has_more_before: state.has_more_before,
                 has_more_after: state.has_more_after,
+                has_unreads: self.divider_after().is_some(),
                 history_blocked,
                 viewport_height,
                 top_ix: top.item_ix,
@@ -1658,6 +1727,7 @@ mod tests {
         EdgeQuery {
             has_more_before: true,
             has_more_after: true,
+            has_unreads: false,
             history_blocked: false,
             viewport_height: 600.,
             top_ix: 40,
@@ -1668,6 +1738,31 @@ mod tests {
             last_real_row: Some(74),
             last_real_distance_from_viewport_bottom: None,
         }
+    }
+
+    #[test]
+    fn with_a_new_line_the_top_loads_only_once_the_placeholders_show() {
+        let query = EdgeQuery {
+            has_unreads: true,
+            top_ix: 25,
+            first_real_distance_above_top: Some(-8.),
+            ..base_edge_query()
+        };
+        assert_eq!(edge_to_load(query), None);
+        assert_eq!(
+            edge_to_load(EdgeQuery {
+                first_real_distance_above_top: Some(-18.),
+                ..query
+            }),
+            Some(EdgeLoad::Before)
+        );
+        assert_eq!(
+            edge_to_load(EdgeQuery {
+                has_unreads: false,
+                ..query
+            }),
+            Some(EdgeLoad::Before)
+        );
     }
 
     #[test]

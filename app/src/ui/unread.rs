@@ -130,7 +130,9 @@ impl Root {
         // `shouldAutomaticallyAck` (module 218461 `eP`) is false while idle; the read waits for activity, the next
         // trigger and the bottom (`finish_pending_live_read`).
         if self.idle_for_reads() {
+            // Module 218461 sets the line when the page loads (`rebuildChannelState`); idle only stops the ack.
             if self.hold_unread_until_bottom(channel) {
+                self.remember_unread_start(channel);
                 self.read_waits_for_a_trigger(channel);
             }
             return;
@@ -451,7 +453,7 @@ impl Root {
                 mid_group_divider_margins(spacing).0,
             )
         } else {
-            (0., 8.)
+            (0., before_group_divider_top(self.message_group_spacing()))
         };
         div()
             .relative()
@@ -519,7 +521,7 @@ impl Root {
         };
         let current = self.new_messages_bar_content(channel);
         let frame = super::motion::new_messages::frame(channel, current)?;
-        let first_id = frame.bar.first_id;
+        let ack = frame.bar.ack;
         let label = frame.bar.label;
         Some(
             div()
@@ -555,8 +557,7 @@ impl Root {
                                 .id("new-messages-jump")
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    // `jumpToMessage` to the first unread message.
-                                    this.scroll_to_message(first_id);
+                                    this.jump_past_ack(ack);
                                     cx.notify();
                                 }))
                                 .flex_1()
@@ -624,10 +625,20 @@ impl Root {
         }
         // Module 891522: the count is `getUnreadCount`, the messages after the current ack, and the time is
         // `getOldestUnreadTimestamp`, the message the NEW line stands before, which an ack leaves in place.
-        let acked = self.stores.read_states.states.get(&channel)?.acked;
+        // `ackMessageId`, guessed from the join date for a channel never read, as the line's is.
+        let joined = self
+            .stores
+            .guild_of_channel(channel)
+            .map_or(0, dc_state::Guild::joined_snowflake);
+        let acked = self.stores.read_states.acked(channel, joined);
         let list = self.stores.messages.get(&channel)?;
         let ids: Vec<Id> = list.iter().map(|message| message.id).collect();
-        let summary = unread_summary(&ids, acked)?;
+        let has_present = !self
+            .stores
+            .windows
+            .get(&channel)
+            .is_some_and(|window| window.has_more_after);
+        let summary = unread_summary(&ids, acked, has_present)?;
         let since = self.divider_after().unwrap_or(acked).min(acked);
         let first = list.iter().find(|message| message.id > since)?;
         let local = first.local_time();
@@ -641,17 +652,10 @@ impl Root {
             &super::timestamps::long("LT", &local),
             (!same_day).then(|| super::timestamps::long_date(local)),
         );
-        // Module 383055 `tw`: the click jumps to the message after the current ack, loading around the ack when the
-        // window starts after it.
-        let older_unread = summary.estimated
-            && self
-                .stores
-                .windows
-                .get(&channel)
-                .is_some_and(|window| window.has_more_before);
         Some(super::motion::new_messages::Bar {
             label,
-            first_id: if older_unread { acked } else { summary.first },
+            first_id: summary.first,
+            ack: acked,
         })
     }
 }
@@ -936,6 +940,12 @@ pub(super) fn mid_group_divider_margins(spacing: f32) -> (f32, f32) {
     }
 }
 
+/// `.group-spacing-N .divider_SY_P2T.beforeGroup_SY_P2T{top}`: how far into the gap above a group the line sits, half
+/// the group spacing (`.75rem` at 24px down to `.125rem` at 4px; spacing 0 has no rule, so 0).
+pub(super) fn before_group_divider_top(spacing: f32) -> f32 {
+    (spacing / 2.).max(0.)
+}
+
 /// The room a divider inside a group takes: its margins and the 1px line.
 pub(super) fn mid_group_divider_height(spacing: f32) -> f32 {
     let (top, bottom) = mid_group_divider_margins(spacing);
@@ -1031,13 +1041,15 @@ pub(super) struct UnreadSummary {
     pub first: Id,
 }
 
-/// The loaded message ids (oldest first) after `acked`, or `None` when there is none (`unreadCount` is 0).
-pub(super) fn unread_summary(ids: &[Id], acked: Id) -> Option<UnreadSummary> {
+/// The loaded message ids (oldest first) after `acked`, or `None` when there is none (`unreadCount` is 0). Module
+/// 218461 `rebuildChannelState`: the count is an estimate when the window lacks the newest message
+/// (`!hasPresent()`), or when every loaded message is unread.
+pub(super) fn unread_summary(ids: &[Id], acked: Id, has_present: bool) -> Option<UnreadSummary> {
     let unread: Vec<Id> = ids.iter().copied().filter(|id| *id > acked).collect();
     let first = *unread.first()?;
     Some(UnreadSummary {
         count: unread.len(),
-        estimated: unread.len() == ids.len(),
+        estimated: !has_present || unread.len() == ids.len(),
         first,
     })
 }
@@ -1140,8 +1152,8 @@ mod tests {
 
     #[test]
     fn counts_the_loaded_messages_after_the_ack() {
-        assert_eq!(unread_summary(&[1, 2, 3], 3), None);
-        let summary = unread_summary(&[1, 2, 3, 4], 2).unwrap();
+        assert_eq!(unread_summary(&[1, 2, 3], 3, true), None);
+        let summary = unread_summary(&[1, 2, 3, 4], 2, true).unwrap();
         assert_eq!(
             (summary.count, summary.estimated, summary.first),
             (2, false, 3)
@@ -1150,8 +1162,20 @@ mod tests {
 
     #[test]
     fn all_loaded_messages_unread_is_an_estimate() {
-        let summary = unread_summary(&[5, 6], 1).unwrap();
+        let summary = unread_summary(&[5, 6], 1, true).unwrap();
         assert!(summary.estimated);
+    }
+
+    #[test]
+    fn a_window_without_the_newest_message_counts_an_estimate() {
+        let summary = unread_summary(&[1, 2, 3, 4], 2, false).unwrap();
+        assert_eq!((summary.count, summary.estimated), (2, true));
+    }
+
+    #[test]
+    fn the_line_before_a_group_sits_half_the_group_spacing_into_the_gap() {
+        let tops = [0., 4., 8., 16., 24.].map(before_group_divider_top);
+        assert_eq!(tops, [0., 2., 4., 8., 12.]);
     }
 
     #[test]

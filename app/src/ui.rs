@@ -4591,6 +4591,7 @@ impl Root {
                 // connecting screen ends (`splash_check` runs after every update).
                 if Some(channel) == self.channel {
                     self.ready = true;
+                    self.page_failed_here(channel);
                     regions::wake_kinds(cx, &[regions::Kind::Messages]);
                     self.schedule_messages_retry(channel, cx);
                 }
@@ -8683,6 +8684,9 @@ impl Root {
         // Not in the pinned client: MessageLogger folds deleted messages (`collapseDeleted`).
         let collapse_deleted = self.message_logger_collapses();
         let mut stretch: [Option<Id>; blocked::FOLDS] = [None; blocked::FOLDS];
+        // Module 730276's builder tests a message against the first message of the group the previous one is in, and
+        // starts a group after anything that is not a message (`ei.l`).
+        let mut group_start: Option<usize> = None;
         // Not in the pinned client: NoBlockedMessages' `filterStream` (`plugin_hooks/no_blocked_messages.rs`).
         let no_blocked = plugin_hooks::no_blocked_messages_on();
         for (index, message) in messages.iter().enumerate() {
@@ -8789,11 +8793,16 @@ impl Root {
                 if open {
                     self.rows.push(Row::Message { index, head: true });
                 }
+                group_start = None;
                 continue;
             }
             run = None;
             stretch = [None; blocked::FOLDS];
-            let head = new_day || index == 0 || starts_group(&messages[index - 1], message);
+            let head =
+                new_day || group_start.is_none_or(|start| starts_group(&messages[start], message));
+            if head {
+                group_start = Some(index);
+            }
             if !divided && divider.is_some_and(|acked| message.id > acked) {
                 // Module 891522 reads the previous item before it pushes the unread divider, so the divider does not
                 // break a group: inside one it is its own short row (`.divider_SY_P2T` without `beforeGroup`).
@@ -17035,7 +17044,7 @@ impl Root {
                 // Keep the existing row height when widening the date separator. `margin-inline: 1rem .875rem` sits
                 // inside the scroller's content, which leaves out its 16px scrollbar: 16px in, 30px from the right.
                 div()
-                    .pt(px(25. - width))
+                    .pt(px(jump::DATE_DIVIDER_PADDING - width))
                     .pl(px(16.))
                     .pr(px(30.))
                     .child(
@@ -20835,6 +20844,7 @@ impl Render for Root {
                 }
             }))
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                this.note_input(cx);
                 let raw_handled = dc_hotkey::raw_mouse_active()
                     && this.mouse_record_tap.is_some()
                     && this.is_recording_shortcut()
@@ -20856,6 +20866,7 @@ impl Render for Root {
             // A scroll moves the content under a pointer that stays put; Chromium then sends the element a
             // mouseleave and its tooltip closes. gpui only rereads hover on a move, so the tooltip closes here.
             .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| {
+                this.note_input(cx);
                 let mut changed = false;
                 if this.hovered.is_some() && !this.message_hover_locked() {
                     this.hovered = None;
@@ -20907,6 +20918,10 @@ impl Render for Root {
             ))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
+                // `keypress`: a key that types a character.
+                if keys.key_char.is_some() {
+                    this.note_input(cx);
+                }
                 this.confirm_chat_input(window, cx);
                 this.keyboard_sounds_on_key(keys, event.is_held);
                 this.fast_delete_key_down(keys, cx);
