@@ -1161,13 +1161,11 @@ pub(crate) fn one_line(text: &str) -> SharedString {
 }
 
 fn shape(piece: &Piece, text: &str, window: &Window) -> ShapedLine {
-    let run = run_for(piece, text.len());
-    window.text_system().shape_line(
-        SharedString::from(text.to_owned()),
-        piece.size,
-        &[run],
-        None,
-    )
+    // A channel mention's name, or an emoji whose picture is not drawn, takes the colour emoji font as text does.
+    let runs = crate::emoji_font::split_run(text, run_for(piece, text.len()));
+    window
+        .text_system()
+        .shape_line(SharedString::from(text.to_owned()), piece.size, &runs, None)
 }
 
 fn place(
