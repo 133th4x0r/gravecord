@@ -1076,6 +1076,17 @@ pub(crate) fn theme_layout() -> Option<dc_themes::ThemeLayout> {
     crate::themes::active_layout(theme())
 }
 
+/// The title bar's height and its window buttons' size: `--custom-app-top-bar-height`, 32px in module 419070 unless a
+/// theme sets it.
+pub(crate) fn top_bar_height() -> f32 {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return 32.;
+    }
+    crate::themes::active_top_bar_height(theme()).unwrap_or(32.)
+}
+
 /// Theme geometry is independent of whether the optional floating panel styles are active.
 fn horizontal_rail() -> Option<dc_themes::layout::HorizontalServerList> {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -10308,9 +10319,10 @@ impl Root {
         )
     }
 
-    /// Keep popouts 4px below either the 49px chat header or the 32px title bar.
+    /// Keep popouts 4px below either the 49px chat header or the title bar.
     fn title_popout_top(&self) -> f32 {
-        self.chat_title_gap().map_or(36., |gap| gap + 49. + 4.)
+        self.chat_title_gap()
+            .map_or(top_bar_height() + 4., |gap| gap + 49. + 4.)
     }
 
     fn theme_chat_header(
@@ -10453,7 +10465,7 @@ impl Root {
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .relative()
             .flex_none()
-            .h(px(32.))
+            .h(px(top_bar_height()))
             .w_full()
             .flex()
             .justify_end()
@@ -10611,9 +10623,10 @@ impl Root {
             .child(
                 div()
                     .w(px(1.))
-                    .h(px(20.))
+                    // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`,
+                    // `calc(var(--custom-app-top-bar-height) - var(--space-12))` tall.
+                    .h(px(top_bar_height() - 12.))
                     .mr(px(8.))
-                    // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`.
                     .bg(color("--border-subtle")),
             )
             .child(window_controls())
@@ -20439,11 +20452,12 @@ fn window_controls() -> AnyElement {
         } else {
             "--interactive-text-hover"
         };
+        let size = top_bar_height();
         div()
             .id(id)
             .group(id)
-            .w(px(32.))
-            .h(px(32.))
+            .w(px(size))
+            .h(px(size))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -25132,6 +25146,65 @@ mod tests {
             2.,
             60.,
             true,
+        );
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_title_bar_is_as_tall_as_the_theme_top_bar_height() {
+        use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
+
+        struct Host {
+            root: Entity<super::Root>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let bar = self
+                    .root
+                    .update(cx, |root, cx| root.titlebar(cx).into_any_element());
+                div().size_full().flex().flex_col().child(bar)
+            }
+        }
+
+        let measure = |css: &'static str| {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let root = app.new(|cx| super::Root::new(requests, updates, cx));
+                    crate::parity::clear();
+                    let shown = root.clone();
+                    let (_host, cx) = app.add_window_view(|_, cx| {
+                        cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                        Host { root: shown }
+                    });
+                    cx.run_until_parked();
+                    let bar = crate::parity::snapshot()
+                        .into_iter()
+                        .find(|(id, _)| id == "titlebar")
+                        .map(|(_, bounds)| bounds)
+                        .expect("titlebar parity probe");
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                    bar[3]
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+
+        // Module 419070's default.
+        assert_eq!(measure(":root { --text-muted: #777777; }"), 32.);
+        // T1.
+        assert_eq!(measure(":root { --custom-app-top-bar-height: 28px; }"), 28.);
+        // Discord Mica.
+        assert_eq!(
+            measure(".theme-dark { --custom-app-top-bar-height: calc(24px + var(--space-sm)); }"),
+            36.
         );
     }
 

@@ -124,6 +124,9 @@ pub struct ResolvedTheme {
     pub background: ThemeBackground,
     /// Floating-panel geometry, when the theme spaces the main window's panels apart.
     pub layout: Option<ThemeLayout>,
+    /// The title bar's height from `--custom-app-top-bar-height` (module 300559 sizes the bar and its window buttons
+    /// with it), when the theme sets it.
+    pub top_bar_height: Option<f32>,
     /// Overridden corner radii from `--radius-*` variables, universal `border-radius`, and avatar/rail masks.
     pub radii: ThemeRadii,
     /// Small border labels extracted from `::before` / `::after { content: "..." }` on known panels.
@@ -310,6 +313,16 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let radii = derive_radii(&resolved_vars, &resolved_panel_props, universal_radius);
     let panel_labels = derive_panel_labels(&extra_labels, &resolved_vars, base_theme);
     let surfaces = derive_surfaces(&resolved_panel_props);
+    // Only a theme's own value: `resolved_vars` also holds the defaults its `var()`s read. Kept within a range where
+    // the window buttons stay usable.
+    let top_bar = "--custom-app-top-bar-height";
+    let top_bar_height = raw_vars
+        .contains_key(top_bar)
+        .then(|| resolved_vars.get(top_bar))
+        .flatten()
+        .map(String::as_str)
+        .and_then(eval_length)
+        .map(|height| height.clamp(16., 64.));
 
     let custom_vars_count = resolved_vars.len();
     let resolved_tokens = tokens.len();
@@ -325,6 +338,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         font_faces,
         background,
         layout,
+        top_bar_height,
         radii,
         panel_labels,
         surfaces,
@@ -1121,11 +1135,40 @@ fn strip_css_comments(s: &str) -> String {
     out
 }
 
+/// One selector per branch of each `:is(a, b)` / `:where(a, b)` list in `sel` (`x :is(a, b) y` gives `x :is(a) y` and
+/// `x :is(b) y`): the selector matches when any branch does.
+fn expand_selector_lists(sel: &str) -> Vec<String> {
+    let lower = sel.to_ascii_lowercase();
+    for marker in [":is(", ":where("] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(marker).map(|i| i + from) {
+            let open = at + marker.len() - 1;
+            let Some(close) = find_matching_paren(&sel[open..]).map(|i| i + open) else {
+                break;
+            };
+            let branches = split_top_level(&sel[open + 1..close], ',');
+            if branches.len() > 1 {
+                return branches
+                    .into_iter()
+                    .flat_map(|branch| {
+                        expand_selector_lists(&format!("{}{}{}", &sel[..=open], branch, &sel[close..]))
+                    })
+                    .collect();
+            }
+            from = close;
+        }
+    }
+    vec![sel.to_owned()]
+}
+
 /// Evaluates whether a CSS selector list applies to Gravecord's global root/theme scope.
 fn match_selector_scope(selector_list: &str, base_theme: Theme) -> Option<ScopeMatch> {
     let cleaned = strip_css_comments(selector_list);
     let mut best: Option<ScopeMatch> = None;
-    for raw_sel in split_top_level(&cleaned, ',') {
+    let branches = split_top_level(&cleaned, ',')
+        .into_iter()
+        .flat_map(|sel| expand_selector_lists(sel.trim()));
+    for raw_sel in branches {
         if let Some(m) = match_single_selector(raw_sel.trim(), base_theme) {
             best = Some(match best {
                 Some(prev) => {
@@ -1986,15 +2029,43 @@ pub fn extract_css_url(input: &str) -> Option<String> {
     None
 }
 
+/// The URL as the browser requests it: tabs and line breaks dropped, spaces percent-encoded (the URL parser's path
+/// and query encode sets). `javascript:` is refused, and a `data:` URL is kept only when it is a base64 font or
+/// raster image, the embedded assets the engine can use.
 fn sanitize_url(raw: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    let lower = raw.to_ascii_lowercase();
-    if lower.starts_with("javascript:") || lower.starts_with("data:") {
+    let scheme = raw.get(..11).unwrap_or(raw).to_ascii_lowercase();
+    if scheme.starts_with("javascript:") {
         return None;
     }
-    Some(raw.to_owned())
+    if scheme.starts_with("data:") {
+        return embedded_asset(raw).then(|| raw.to_owned());
+    }
+    let url: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    Some(url.replace(' ', "%20"))
+}
+
+/// A base64 `data:` URL whose media type is a font or a raster image.
+fn embedded_asset(url: &str) -> bool {
+    let Some((meta, _)) = url.get(5..).and_then(|rest| rest.split_once(',')) else {
+        return false;
+    };
+    let meta = meta.to_ascii_lowercase();
+    let mut parts = meta.split(';').map(str::trim);
+    let media = parts.next().unwrap_or_default();
+    let font = media.starts_with("font/")
+        || media.starts_with("application/font-")
+        || media.starts_with("application/x-font-");
+    let image = matches!(
+        media,
+        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
+    );
+    (font || image) && parts.any(|part| part == "base64")
 }
 
 fn build_font_face(decls: &[(String, String, bool)]) -> Option<FontFaceSpec> {
@@ -2323,7 +2394,10 @@ pub fn parse_linear_gradient(input: &str) -> Option<GradientSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile_stylesheets, expand_var_expr, extract_imports, parse_linear_gradient};
+    use super::{
+        compile_stylesheets, eval_length, expand_var_expr, extract_css_url, extract_imports,
+        parse_linear_gradient,
+    };
     use dc_tokens::Theme;
     use std::collections::{HashMap, HashSet};
 
@@ -2376,6 +2450,80 @@ body {
         assert!(resolved.tokens.contains_key("--background-base-low"));
         assert!(resolved.tokens.contains_key("--background-mod-subtle"));
         assert_eq!(resolved.tokens["--background-mod-subtle"] & 0xff, 38);
+    }
+
+    #[test]
+    fn a_selector_list_inside_is_or_where_matches_when_one_branch_does() {
+        // ClearVision's token blocks: the whole list was read as one class name and the block dropped.
+        let css = ":is(.theme-dark,.theme-light) { --background-base-low: #123456; }
+            :where(.theme-light, .theme-midnight) { --text-muted: #654321; }
+            :is(.theme-light,.theme-dark) .lookLink_9OQtot { --text-link: #111111; }";
+        let dark = compile_stylesheets(&[css], Theme::Darker).tokens;
+        assert_eq!(dark.get("--background-base-low"), Some(&0x123456ff));
+        // No branch matches Dark.
+        assert_eq!(dark.get("--text-muted"), None);
+        // A component rule stays out of the root scope.
+        assert_eq!(dark.get("--text-link"), None);
+        let onyx = compile_stylesheets(&[css], Theme::Midnight).tokens;
+        assert_eq!(onyx.get("--text-muted"), Some(&0x654321ff));
+        let light = compile_stylesheets(&[css], Theme::Light).tokens;
+        assert_eq!(light.get("--background-base-low"), Some(&0x123456ff));
+    }
+
+    #[test]
+    fn the_title_bar_height_follows_the_official_top_bar_variable() {
+        let height = |css: &str| compile_stylesheets(&[css], Theme::Darker).top_bar_height;
+        // T1.
+        assert_eq!(height(":root { --custom-app-top-bar-height: 28px; }"), Some(28.));
+        // Discord Mica, over the official 12px `--space-sm`.
+        assert_eq!(
+            height(".theme-dark { --custom-app-top-bar-height: calc(24px + var(--space-sm)); }"),
+            Some(36.)
+        );
+        // A theme that only reads it gets the official 32px in its own lengths.
+        let reads = compile_stylesheets(
+            &[":root { --panel-top: calc(var(--custom-app-top-bar-height) + 8px); }"],
+            Theme::Darker,
+        );
+        assert_eq!(reads.top_bar_height, None);
+        let panel_top = reads.vars.get("--panel-top").map(String::as_str);
+        assert_eq!(panel_top.and_then(eval_length), Some(40.));
+        // Set on a component, it is not the app's.
+        assert_eq!(height(".bar_3zSH5d { --custom-app-top-bar-height: 50px; }"), None);
+    }
+
+    #[test]
+    fn embedded_fonts_and_pictures_are_kept_and_spaces_in_urls_are_encoded() {
+        let css = r#"
+            @import url("https://fonts.googleapis.com/css?family=Source Code Pro");
+            @font-face { font-family: Icons; src: url(data:application/font-ttf;charset=utf-8;base64,AAEAAA==) format("truetype"); }
+            @font-face { font-family: Spaced; src: url("https://example.org/My Font.woff2"); }
+            body { background-image: url("data:image/svg+xml;base64,PHN2Zy8+"); }
+        "#;
+        assert_eq!(
+            extract_imports(css),
+            ["https://fonts.googleapis.com/css?family=Source%20Code%20Pro"]
+        );
+        let theme = compile_stylesheets(&[css], Theme::Darker);
+        let url = |family: &str| {
+            theme
+                .font_faces
+                .iter()
+                .find(|face| face.family == family)
+                .map(|face| face.url.as_str())
+        };
+        assert_eq!(
+            url("Icons"),
+            Some("data:application/font-ttf;charset=utf-8;base64,AAEAAA==")
+        );
+        assert_eq!(url("Spaced"), Some("https://example.org/My%20Font.woff2"));
+        // An SVG has no wallpaper path; a raster picture does.
+        assert_eq!(theme.background.image_url, None);
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        let raster = compile_stylesheets(&[&format!("body {{ background-image: url({png}); }}")], Theme::Darker);
+        assert_eq!(raster.background.image_url.as_deref(), Some(png));
+        assert_eq!(extract_css_url("url(javascript:alert(1))"), None);
+        assert_eq!(extract_css_url("url(data:text/css;base64,Ym9keXt9)"), None);
     }
 
     #[test]

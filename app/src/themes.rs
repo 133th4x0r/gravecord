@@ -21,8 +21,12 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const STORAGE_KEY: &str = "custom_themes";
 const MAX_IMPORT_DEPTH: usize = 4;
-const MAX_IMPORTS_TOTAL: usize = 32;
-const MAX_CSS_BYTES: usize = 2 * 1024 * 1024;
+/// Bounds the requests one theme can start; the bytes are bounded by [`MAX_IMPORTED_CSS_BYTES`].
+const MAX_IMPORTS_TOTAL: usize = 256;
+/// One stylesheet: EmojiReplace's emoji sheet, imported by several themes, is 2.7 MB.
+const MAX_CSS_BYTES: usize = 8 * 1024 * 1024;
+/// The active themes' stylesheets and their imports together.
+const MAX_IMPORTED_CSS_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BG_BYTES: usize = 12 * 1024 * 1024;
 const FONT_FAMILY_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -722,6 +726,68 @@ pub fn is_safe_https_url(url: &str) -> bool {
     trimmed.starts_with("https://") && trimmed.len() <= 2048 && !trimmed.contains(char::is_whitespace)
 }
 
+/// Whether `url` is a `data:` URL: the stylesheet carries the bytes, nothing is requested.
+fn is_data_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
+/// A font or picture source the engine loads: HTTPS, or a `data:` URL the parser kept (a base64 font or raster image).
+fn is_theme_asset_url(url: &str) -> bool {
+    is_safe_https_url(url) || is_data_url(url)
+}
+
+/// The bytes of a base64 `data:` URL. Whitespace in the payload and missing padding are accepted, as a browser does.
+fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let (meta, payload) = url.get(5..)?.split_once(',')?;
+    if !meta
+        .split(';')
+        .any(|part| part.trim().eq_ignore_ascii_case("base64"))
+    {
+        return None;
+    }
+    let payload: String = payload
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    )
+    .decode(payload)
+    .ok()
+}
+
+/// Writes the font or picture a `data:` URL carries into the cache fetched ones land in, so both load the same way.
+fn store_data_url(rt: &mut ThemeRuntime, url: &str, kind: &FetchKind) {
+    let (path, limit) = match kind {
+        FetchKind::Font => (cached_font_path(url), MAX_FONT_BYTES),
+        FetchKind::Background => (cached_bg_path(url), MAX_BG_BYTES),
+        FetchKind::Css => return,
+    };
+    let Some(path) = path else {
+        return;
+    };
+    if path.is_file() || rt.failed_urls.contains_key(url) {
+        return;
+    }
+    let stored = data_url_bytes(url)
+        .filter(|bytes| !bytes.is_empty() && bytes.len() <= limit)
+        .and_then(|bytes| match kind {
+            FetchKind::Font => decode_font_bytes(&bytes),
+            _ => Some(bytes),
+        })
+        .is_some_and(|bytes| write_atomic(&path, &bytes).is_ok());
+    if !stored {
+        rt.failed_urls.insert(
+            url.to_owned(),
+            "Embedded asset invalid or too large".to_owned(),
+        );
+    }
+}
+
 fn resolve_import_url(raw: &str, parent_url: Option<&str>) -> Option<String> {
     let trimmed = raw.trim();
     if is_safe_https_url(trimmed) {
@@ -757,7 +823,11 @@ fn collect_with_imports(
             if !visited.insert(abs_url.clone()) {
                 continue;
             }
+            let collected: usize = out_sources.iter().map(String::len).sum();
             if let Some(path) = cached_css_path(&abs_url)
+                && path
+                    .metadata()
+                    .is_ok_and(|m| collected + m.len() as usize <= MAX_IMPORTED_CSS_BYTES)
                 && let Ok(imported_css) = std::fs::read_to_string(&path)
             {
                 collect_with_imports(
@@ -857,7 +927,9 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
 
     // Queue missing `@font-face` files (Phase 4) and wallpaper images (Phase 5)
     for face in &resolved.font_faces {
-        if is_safe_https_url(&face.url)
+        if is_data_url(&face.url) {
+            store_data_url(rt, &face.url, &FetchKind::Font);
+        } else if is_safe_https_url(&face.url)
             && !rt.failed_urls.contains_key(&face.url)
             && cached_font_path(&face.url).is_some_and(|p| !p.is_file())
         {
@@ -872,7 +944,9 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
         _ => None,
     };
     for img_url in resolved.background.image_url.iter().chain(tile_url) {
-        if is_safe_https_url(img_url)
+        if is_data_url(img_url) {
+            store_data_url(rt, img_url, &FetchKind::Background);
+        } else if is_safe_https_url(img_url)
             && !rt.failed_urls.contains_key(img_url)
             && cached_bg_path(img_url).is_some_and(|p| !p.is_file())
         {
@@ -995,7 +1069,7 @@ fn has_usable_font_face(
 ) -> bool {
     faces.iter().any(|f| {
         f.family.eq_ignore_ascii_case(family)
-            && is_safe_https_url(&f.url)
+            && is_theme_asset_url(&f.url)
             && !failed_urls.contains_key(&f.url)
     })
 }
@@ -1059,6 +1133,15 @@ pub fn active_layout(base_theme: Theme) -> Option<ThemeLayout> {
     }
     let mut rt = lock_rt();
     ensure_compiled_locked(&mut rt, base_theme).layout
+}
+
+/// The title bar height the active CSS themes set with `--custom-app-top-bar-height`.
+pub fn active_top_bar_height(base_theme: Theme) -> Option<f32> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).top_bar_height
 }
 
 pub(crate) fn horizontal_server_list(
@@ -1148,7 +1231,7 @@ fn select_ready_family_faces(
     now: Instant,
 ) -> FamilyFontReady {
     let has_pending = family_faces.iter().any(|face| {
-        is_safe_https_url(&face.url) && !is_failed(&face.url) && !is_cached(&face.url)
+        is_theme_asset_url(&face.url) && !is_failed(&face.url) && !is_cached(&face.url)
     });
     if has_pending {
         let started = wait_started.unwrap_or(now);
@@ -1162,7 +1245,7 @@ fn select_ready_family_faces(
     }
     let mut ready: Vec<FontFaceSpec> = family_faces
         .iter()
-        .filter(|face| is_safe_https_url(&face.url) && is_cached(&face.url))
+        .filter(|face| is_theme_asset_url(&face.url) && is_cached(&face.url))
         .cloned()
         .collect();
     // Register Basic Latin ahead of non-Latin subsets, upright ahead of italic, closest to 400 first.
@@ -2278,20 +2361,24 @@ mod tests {
             covers_basic_latin: true,
         };
         let empty = HashMap::new();
-        // Relative, http:, and data: URLs are not usable by the remote font fetcher.
+        // Relative and http: URLs never load.
         assert!(!has_usable_font_face(
             &[
                 face("/local/demo.woff2"),
                 face("http://example.org/demo.woff2"),
-                face("data:font/woff2;base64,AAAA"),
             ],
             "DemoFont",
             &empty,
         ));
+        // An embedded face loads from the stylesheet itself until its bytes turn out bad.
+        let embedded = "data:font/woff2;base64,AAAA";
+        assert!(has_usable_font_face(&[face(embedded)], "DemoFont", &empty));
+        let bad = HashMap::from([(embedded.to_owned(), "decode".to_owned())]);
+        assert!(!has_usable_font_face(&[face(embedded)], "DemoFont", &bad));
 
         // One safe https face alongside unusable faces counts as usable until it fails.
         let url = "https://example.org/demo.woff2";
-        let faces = vec![face("data:font/woff2;base64,AAAA"), face(url)];
+        let faces = vec![face("http://example.org/demo.woff2"), face(url)];
         assert!(has_usable_font_face(&faces, "demofont", &empty));
 
         let mut failed = HashMap::new();
@@ -2310,6 +2397,60 @@ mod tests {
             Some("network error"),
         ));
         assert!(!has_font_faces_for(Theme::Darker, "FailingFont"));
+    }
+
+    #[test]
+    fn an_embedded_font_or_wallpaper_loads_from_the_stylesheet_without_a_request() {
+        use base64::Engine as _;
+        // The smallest header `decode_font_bytes` accepts as a font.
+        let font = [0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0xe5, 0x8b];
+        let font_url = format!(
+            "data:application/font-ttf;charset=utf-8;base64,{}",
+            base64::engine::general_purpose::STANDARD_NO_PAD.encode(font)
+        );
+        let bad_url = "data:font/woff2;base64,bm90IGEgZm9udA==";
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let png_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        let css = format!(
+            r#"@font-face {{ font-family: 'EmbeddedIcons'; src: url({font_url}) format('truetype'); }}
+@font-face {{ font-family: 'EmbeddedBroken'; src: url("{bad_url}"); }}
+body {{ background-image: url("{png_url}"); }}"#
+        );
+        let font_path = cached_font_path(&font_url).unwrap();
+        let png_path = cached_bg_path(&png_url).unwrap();
+        let _ = std::fs::remove_file(&font_path);
+        let _ = std::fs::remove_file(&png_path);
+        {
+            let _guard = TestQuickCssGuard::install(&css);
+            assert!(take_pending_fetches(Theme::Darker).is_empty());
+            assert!(has_font_faces_for(Theme::Darker, "EmbeddedIcons"));
+            assert!(!has_font_faces_for(Theme::Darker, "EmbeddedBroken"));
+            let (fonts, _) = take_unregistered_font_bytes(Theme::Darker);
+            assert_eq!(fonts, vec![font.to_vec()]);
+            assert_eq!(std::fs::read(&png_path).unwrap(), png);
+            assert!(backdrop_image(Theme::Darker).is_some());
+        }
+        lock_rt().registered_font_paths.remove(&font_path);
+        let _ = std::fs::remove_file(&font_path);
+        let _ = std::fs::remove_file(&png_path);
+    }
+
+    #[test]
+    fn data_urls_decode_like_a_browser() {
+        assert_eq!(
+            data_url_bytes("data:font/ttf;base64,AA EA\nAA").as_deref(),
+            Some(&[0x00, 0x01, 0x00, 0x00][..])
+        );
+        assert_eq!(data_url_bytes("data:font/ttf,AAEAAA"), None);
+        assert_eq!(data_url_bytes("https://example.org/a.ttf"), None);
+        assert!(is_theme_asset_url("DATA:font/ttf;base64,AAEAAA"));
+        assert!(!is_theme_asset_url("file:///font.ttf"));
     }
 
     #[test]

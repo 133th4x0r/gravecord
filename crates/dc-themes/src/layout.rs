@@ -914,6 +914,7 @@ pub(crate) fn discord_length_default(name: &str) -> Option<&'static str> {
         "--space-48" | "--size-48" => "48px",
         "--space-64" | "--size-64" => "64px",
         "--custom-guild-list-width" => "72px",
+        "--custom-app-top-bar-height" => "32px",
         "--space-80" | "--size-80" => "80px",
         "--space-96" | "--size-96" => "96px",
         "--space-128" | "--size-128" => "128px",
