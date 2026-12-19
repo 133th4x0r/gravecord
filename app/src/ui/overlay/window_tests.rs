@@ -468,6 +468,120 @@ fn with_the_overlay_chat_a_text_or_now_playing_click_opens_the_chat_widget() {
     });
 }
 
+/// The app's composer at the bottom of a main window 1000 wide.
+struct MainComposer(Entity<Root>);
+
+impl Render for MainComposer {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let composer = self
+            .0
+            .update(cx, |root, cx| root.composer_bar(cx).into_any_element());
+        div()
+            .w(px(1000.))
+            .h(px(720.))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(composer)
+    }
+}
+
+/// The Chat widget draws the app's composer in the overlay window: each composer is measured on its own and condenses
+/// by its own width. One shared measure made the narrow one and the wide one overwrite each other on every paint, so
+/// both windows redrew every frame.
+#[test]
+fn the_overlay_chat_composer_is_measured_apart_from_the_apps() {
+    window_test(|app| {
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        root.update(app, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{
+                        "id": "10",
+                        "name": "Guild",
+                        "owner_id": "1",
+                        "channels": [{"id": "100", "type": 0, "name": "general"}]
+                    }]
+                }),
+            );
+            root.select(10, Some(100));
+            root.overlay.chat_variant = Some(Some(1));
+            root.overlay_change_layout(|layout| {
+                layout.reset(&mut super::new_widget_id);
+                true
+            });
+            root.script_overlay(&["global", "on"], cx);
+            root.script_overlay(&["game", "on"], cx);
+            root.script_overlay(&["demo"], cx);
+            root.overlay.shown = Some((
+                dc_overlay::decision::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                true,
+            ));
+            root.overlay.locked = false;
+            root.overlay.show_widgets = true;
+            root.overlay_chat_select(100, cx);
+            // One line in the app's composer, several in the Chat widget's.
+            root.composer.update(cx, |composer, _| {
+                composer.set_text("a draft long enough to wrap in the narrow composer and not in the wide one")
+            });
+            cx.notify();
+        });
+        let main = root.clone();
+        let (_, main_cx) = app.add_window_view(|_, cx| {
+            cx.observe(&main, |_, _, cx| cx.notify()).detach();
+            MainComposer(main)
+        });
+        main_cx.simulate_resize(size(px(1000.), px(720.)));
+        main_cx.run_until_parked();
+        let main_form = root.read_with(main_cx, |root, _| root.regions.composer_measured());
+        assert!(main_form > 0., "the app's composer form is measured");
+        let shown = root.clone();
+        let (_, overlay_cx) = app.add_window_view(|_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Host(shown)
+        });
+        overlay_cx.simulate_resize(size(px(1280.), px(720.)));
+        overlay_cx.run_until_parked();
+        let (main_box, overlay_box) = root.read_with(overlay_cx, |root, _| {
+            let anchors = root.tip_anchors.borrow();
+            let size = |key: &str| {
+                anchors
+                    .get(key)
+                    .map(|bounds| (f32::from(bounds.size.width), f32::from(bounds.size.height)))
+            };
+            (size("composer-box"), size("overlay-composer-box"))
+        });
+        assert!(
+            main_box.is_some_and(|(width, _)| width > 450.),
+            "the app's composer keeps its own width: {main_box:?}"
+        );
+        assert!(
+            overlay_box.is_some_and(|(width, _)| width <= 450.),
+            "the Chat widget's composer is measured on its own: {overlay_box:?}"
+        );
+        assert!(
+            overlay_box.zip(main_box).is_some_and(|(overlay, main)| overlay.1 > main.1),
+            "the draft wraps in the Chat widget only: {overlay_box:?} {main_box:?}"
+        );
+        // The main view lays its composer region out at the app's form height: the taller form in the overlay
+        // window does not move it (each would otherwise redraw the other).
+        assert_eq!(
+            root.read_with(overlay_cx, |root, _| root.regions.composer_measured()),
+            main_form,
+            "the Chat widget's composer leaves the app's composer region alone"
+        );
+    });
+}
+
 #[test]
 fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame() {
     window_test(|app| {

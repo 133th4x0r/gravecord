@@ -564,7 +564,9 @@ impl Root {
                     .flex_col()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(div().flex_1().min_h(px(0.)).children(rows))
-                    .when(current, |this| this.child(self.composer_bar(cx))),
+                    .when(current, |this| {
+                        this.child(self.composer_bar_in(true, cx))
+                    }),
             )
             .into_any_element()
     }
