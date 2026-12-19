@@ -630,16 +630,12 @@ impl Root {
         // Not in the pinned client: Phoenix's `MessageArrival` (`motion/arrival.rs`), for a send made while the open
         // channel's list shows its bottom.
         let arrives = shown && self.channel == Some(channel) && self.shows_present();
-        if self.channel == Some(channel) {
-            if !self.window_detached() {
-                if let Some(w) = self.stores.windows.get_mut(&channel) {
-                    w.at_bottom = true;
-                    w.anchor_message_id = None;
-                }
-            } else {
-                let page = self.page().max(dc_state::message_window::INITIAL_PAGE);
-                self.jump_to_present_with(page);
-            }
+        // A list cut off from the newest message stays where it is, as in the pinned client: the message is posted
+        // and shows once the list is back at the present.
+        let attached = self.channel == Some(channel) && !self.window_detached();
+        if attached && let Some(w) = self.stores.windows.get_mut(&channel) {
+            w.at_bottom = true;
+            w.anchor_message_id = None;
         }
         if shown && let Some(message) = message.clone() {
             self.insert_local(message);
@@ -675,7 +671,7 @@ impl Root {
         );
         self.send_pump();
         self.rebuild_rows();
-        if self.channel == Some(channel) {
+        if attached {
             self.list.scroll_to_end();
         }
         Some(id)

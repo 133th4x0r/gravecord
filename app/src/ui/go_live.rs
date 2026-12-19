@@ -1300,6 +1300,25 @@ fn list_input_devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Updates the selected capture device card and matches its audio input device.
+/// Clicking an already-selected card preserves any manual Audio Device override;
+/// switching to a different card falls back to `default_audio` (official module 742527 `maxBy`),
+/// never to the previously selected device's audio.
+fn select_device_card(
+    selected_device: &mut Option<String>,
+    selected_audio_device: &mut Option<String>,
+    device_id: &str,
+    device_name: &str,
+    inputs: &[String],
+    default_audio: Option<&str>,
+) {
+    if selected_device.as_deref() == Some(device_id) {
+        return;
+    }
+    *selected_device = Some(device_id.to_owned());
+    *selected_audio_device = match_audio_device(device_name, inputs, default_audio);
+}
+
 #[cfg(not(feature = "capture"))]
 fn default_audio_source() -> Option<String> {
     dc_voice::prefs()
@@ -2366,14 +2385,13 @@ impl Root {
                         cx,
                         move |this: &mut Root, cx: &mut Context<Root>| {
                             if let Some(state) = this.go_live.as_mut() {
-                                state.selected_device = Some(id.clone());
                                 let inputs = LISTING
                                     .with(|listing| listing.borrow().input_devices.clone());
-                                let fallback = state
-                                    .selected_audio_device
-                                    .clone()
-                                    .or_else(default_audio_source);
-                                state.selected_audio_device = match_audio_device(
+                                let fallback = default_audio_source();
+                                select_device_card(
+                                    &mut state.selected_device,
+                                    &mut state.selected_audio_device,
+                                    &id,
                                     &device_name,
                                     &inputs,
                                     fallback.as_deref(),
@@ -5463,6 +5481,33 @@ mod tests {
                 }
                 assert!(saw_create, "STREAM_CREATE gateway op sent");
 
+                // While our own Go Live device stream holds the camera, Test Video / preview modal
+                // must show the Go Live conflict message without opening the hardware device.
+                let fake_devices = vec![dc_media::camera::CameraDevice {
+                    id: "mf:fake-ugreen-25773".to_owned(),
+                    name: "UGREEN 25773".to_owned(),
+                }];
+                crate::storage::set(
+                    "audio.video_device",
+                    serde_json::Value::String("mf:fake-ugreen-25773".to_owned()),
+                );
+                root.update(cx, |root, cx| {
+                    root.camera_test_start_with(&fake_devices, cx);
+                });
+                cx.run_until_parked();
+                root.read_with(cx, |root, _| {
+                    let test = root
+                        .voice
+                        .camera
+                        .test
+                        .as_ref()
+                        .expect("conflict test state shown");
+                    assert_eq!(
+                        test.error.as_deref(),
+                        Some(super::super::voice_video::GO_LIVE_CAMERA_CONFLICT)
+                    );
+                });
+
                 if let Ok(mut slot) = FAKE_DEVICES.lock() {
                     slot.clear();
                 }
@@ -5475,5 +5520,64 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn device_card_click_preserves_manual_audio_and_falls_back_to_default_input() {
+        let inputs = vec![
+            "Microphone (Blue Yeti)".to_owned(),
+            "Digital Audio Interface (UGREEN 25773)".to_owned(),
+            "Line In (MixAmp)".to_owned(),
+        ];
+        let default_audio = Some("Microphone (Blue Yeti)");
+        let mut selected_device: Option<String> = None;
+        let mut selected_audio: Option<String> = None;
+
+        // First click on capture card auto-matches its audio interface.
+        select_device_card(
+            &mut selected_device,
+            &mut selected_audio,
+            "mf:ugreen",
+            "UGREEN 25773",
+            &inputs,
+            default_audio,
+        );
+        assert_eq!(selected_device.as_deref(), Some("mf:ugreen"));
+        assert_eq!(
+            selected_audio.as_deref(),
+            Some("Digital Audio Interface (UGREEN 25773)")
+        );
+
+        // User manually overrides Audio Device, then clicks the already-selected card again.
+        selected_audio = Some("Line In (MixAmp)".to_owned());
+        select_device_card(
+            &mut selected_device,
+            &mut selected_audio,
+            "mf:ugreen",
+            "UGREEN 25773",
+            &inputs,
+            default_audio,
+        );
+        assert_eq!(
+            selected_audio.as_deref(),
+            Some("Line In (MixAmp)"),
+            "re-clicking the already selected device card must not overwrite manual audio choice"
+        );
+
+        // Switching to an unmatched device falls back to default input, not the previous device's audio.
+        select_device_card(
+            &mut selected_device,
+            &mut selected_audio,
+            "mf:webcam",
+            "Generic USB Video",
+            &inputs,
+            default_audio,
+        );
+        assert_eq!(selected_device.as_deref(), Some("mf:webcam"));
+        assert_eq!(
+            selected_audio.as_deref(),
+            default_audio,
+            "unmatched device card must fall back to default input device"
+        );
     }
 }

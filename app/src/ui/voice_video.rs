@@ -953,6 +953,27 @@ pub(super) fn set_pause_own_preview_unfocused(on: bool) {
     crate::storage::set("UnsyncedUserSettingsStore", store);
 }
 
+/// Message shown when the user tries to open or switch to a camera held by their own Go Live device stream.
+pub(in crate::ui) const GO_LIVE_CAMERA_CONFLICT: &str = "This device is currently being shared as a Go Live stream. Stop streaming or choose another camera.";
+
+fn apply_camera_choice(
+    id: &str,
+    camera_wanted: bool,
+    stream_device_id: Option<&str>,
+    devices: &[dc_media::camera::CameraDevice],
+    persist: impl FnOnce(&str),
+) -> Result<(), &'static str> {
+    if camera_wanted
+        && stream_device_id.is_some_and(|stream_id| {
+            super::go_live::same_camera_device(Some(id), stream_id, devices)
+        })
+    {
+        return Err(GO_LIVE_CAMERA_CONFLICT);
+    }
+    persist(id);
+    Ok(())
+}
+
 impl Root {
     /// Records the main window's native handle (once) and wakes paused video conversion as soon as focus returns.
     pub(super) fn video_note_window(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
@@ -1979,10 +2000,7 @@ impl Root {
             let devices = dc_voice::camera_devices();
             let device = super::settings::voice_camera::chosen(&devices).unwrap_or_default();
             if self.own_stream_uses_camera_device(&device, &devices) {
-                self.camera_error = Some(
-                    "This device is currently being shared as a Go Live stream. Stop streaming or choose another camera."
-                        .to_owned(),
-                );
+                self.camera_error = Some(GO_LIVE_CAMERA_CONFLICT.to_owned());
                 cx.notify();
                 return;
             }
@@ -2003,7 +2021,7 @@ impl Root {
     }
 
     /// Whether our active Go Live capture-device stream currently holds `camera_device` (empty means default camera).
-    fn own_stream_uses_camera_device(
+    pub(in crate::ui) fn own_stream_uses_camera_device(
         &self,
         camera_device: &str,
         devices: &[dc_media::camera::CameraDevice],
@@ -2826,21 +2844,35 @@ impl Root {
     }
 
     /// Picks the camera in Voice & Video or the camera menu: stored in `audio.video_device`, and switched to at once
-    /// when our camera is on.
+    /// when our camera is on. Refuses before updating storage when our active camera would collide with our own Go Live
+    /// capture-device stream.
     pub(super) fn choose_camera(&mut self, id: String, cx: &mut Context<Self>) {
-        crate::storage::set("audio.video_device", Value::String(id.clone()));
+        let camera_wanted = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.controls.camera_wanted());
+        let stream_device_id = self
+            .own_started()
+            .and_then(|started| started.device_id().map(str::to_owned));
+        let devices = if camera_wanted && stream_device_id.is_some() {
+            dc_voice::camera_devices()
+        } else {
+            Vec::new()
+        };
+        if let Err(error) = apply_camera_choice(
+            &id,
+            camera_wanted,
+            stream_device_id.as_deref(),
+            &devices,
+            |chosen| crate::storage::set("audio.video_device", Value::String(chosen.to_owned())),
+        ) {
+            self.camera_error = Some(error.to_owned());
+            cx.notify();
+            return;
+        }
         if let Some(call) = &self.call
             && call.controls.camera_wanted()
         {
-            let devices = dc_voice::camera_devices();
-            if self.own_stream_uses_camera_device(&id, &devices) {
-                self.camera_error = Some(
-                    "This device is currently being shared as a Go Live stream. Stop streaming or choose another camera."
-                        .to_owned(),
-                );
-                cx.notify();
-                return;
-            }
             call.controls.set_camera(Some(id));
         }
         cx.notify();
@@ -4285,5 +4317,52 @@ mod camera_text_tests {
         assert!(should_read_own_stream_preview(
             false, false, false, true, true, false, true
         ));
+    }
+
+    #[test]
+    fn choose_camera_leaves_storage_untouched_when_rejected_by_go_live_conflict() {
+        use super::{GO_LIVE_CAMERA_CONFLICT, apply_camera_choice};
+        let devices = vec![
+            dc_media::camera::CameraDevice {
+                id: "mf:card-1".into(),
+                name: "Capture Card".into(),
+            },
+            dc_media::camera::CameraDevice {
+                id: "mf:cam-2".into(),
+                name: "Webcam".into(),
+            },
+        ];
+        let mut stored = "mf:cam-2".to_owned();
+        let rejected = apply_camera_choice(
+            "mf:card-1",
+            true,
+            Some("mf:card-1"),
+            &devices,
+            |chosen| stored = chosen.to_owned(),
+        );
+        assert_eq!(rejected, Err(GO_LIVE_CAMERA_CONFLICT));
+        assert_eq!(stored, "mf:cam-2", "rejected choice must not overwrite stored camera");
+
+        // Choosing a different camera succeeds and persists.
+        let allowed = apply_camera_choice(
+            "mf:cam-2",
+            true,
+            Some("mf:card-1"),
+            &devices,
+            |chosen| stored = chosen.to_owned(),
+        );
+        assert_eq!(allowed, Ok(()));
+        assert_eq!(stored, "mf:cam-2");
+
+        // When call camera is off, choosing the device still updates storage (camera is not opened).
+        let when_off = apply_camera_choice(
+            "mf:card-1",
+            false,
+            Some("mf:card-1"),
+            &devices,
+            |chosen| stored = chosen.to_owned(),
+        );
+        assert_eq!(when_off, Ok(()));
+        assert_eq!(stored, "mf:card-1");
     }
 }

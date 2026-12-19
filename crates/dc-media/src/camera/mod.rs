@@ -29,7 +29,7 @@ mod stream;
 mod windows;
 
 pub use format::{Mode, PixelFormat, Target};
-pub use stream::{DeviceStreamSettings, StreamWorker};
+pub use stream::{CapturedFrame, DeviceStreamSettings, StreamWorker};
 
 /// Default capture and encode dimensions (`eQ.videoCapture` / `eQ.videoBudget` of module 731854).
 pub const WIDTH: usize = 1280;
@@ -483,10 +483,11 @@ fn run(
         &state.stop,
         device,
         target,
-        &mut || {
+        frame::FrameSizing::Letterbox,
+        &mut |_, _| {
             let _ = opened.try_send(Ok(()));
         },
-        &mut |rgba| {
+        &mut |_, _, rgba| {
             if state.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -517,10 +518,11 @@ fn run(
         &state.stop,
         path,
         target,
-        &mut || {
+        frame::FrameSizing::Letterbox,
+        &mut |_, _| {
             let _ = opened.try_send(Ok(()));
         },
-        &mut |rgba| {
+        &mut |_, _, rgba| {
             if state.stop.load(Ordering::Acquire) {
                 return Ok(());
             }

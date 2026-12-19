@@ -3,7 +3,7 @@
 //! into the Go Live stream format with local preview, thumbnail capture, rate control, and clean unplug handling.
 
 use super::format::Target;
-use super::{NOT_FOUND, OPEN_TIMEOUT, parse_device_id};
+use super::{OPEN_TIMEOUT, parse_device_id};
 use crate::convert::{PixelOrder, Raw, downscale_rgba, to_yuv420};
 use crate::encode::{Backend, Config, Content, Encoder, Profile};
 use crate::screen::{
@@ -18,6 +18,13 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// One captured RGBA frame delivered by a capture-device backend or test source.
+pub struct CapturedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
 
 /// Preview thumbnail bounds matching `screen::worker` (`PREVIEW_WIDTH` x 360).
 const PREVIEW_MAX_WIDTH: u32 = 640;
@@ -101,13 +108,26 @@ impl DeviceStreamSettings {
         })
     }
 
-    /// Capture target handed to the native camera backend's mode selector and software scaler.
+    /// Capture target ceiling handed to the native camera backend's mode selector.
     pub fn target(&self) -> Target {
         Target {
             width: self.width as usize,
             height: self.height as usize,
             fps: self.fps,
         }
+    }
+
+    /// Computes the encoded dimensions for a device delivering `source_width` x `source_height`:
+    /// preserves the source aspect ratio inside `self.width` x `self.height`, never upscales,
+    /// and rounds down to even dimensions (`screen::output_size` rules).
+    pub fn encode_size(&self, source_width: u32, source_height: u32) -> Option<(u32, u32)> {
+        let (width, height) = super::frame::fit_box(
+            source_width as usize,
+            source_height as usize,
+            self.width as usize,
+            self.height as usize,
+        )?;
+        Some((width as u32, height as u32))
     }
 
     pub fn effective_min_bitrate(&self) -> u32 {
@@ -202,6 +222,8 @@ struct State {
     encoded: AtomicU64,
     held: AtomicBool,
     drop_every: AtomicU32,
+    width: AtomicU32,
+    height: AtomicU32,
     error: Mutex<Option<String>>,
     preview: Mutex<Option<Picture>>,
     preview_taken: AtomicU64,
@@ -232,6 +254,8 @@ impl State {
             encoded: AtomicU64::new(0),
             held: AtomicBool::new(false),
             drop_every: AtomicU32::new(0),
+            width: AtomicU32::new(settings.width),
+            height: AtomicU32::new(settings.height),
             error: Mutex::new(None),
             preview: Mutex::new(None),
             preview_taken: AtomicU64::new(0),
@@ -278,11 +302,34 @@ impl StreamWorker {
         driver: impl FnOnce(
             &AtomicBool,
             Target,
-            &mut dyn FnMut(),
-            &mut dyn FnMut(Vec<u8>) -> Result<()>,
+            &mut dyn FnMut(u32, u32),
+            &mut dyn FnMut(CapturedFrame) -> Result<()>,
         ) -> Result<()>
             + Send
             + 'static,
+        video: impl FnMut(EncodedFrame) + Send + 'static,
+    ) -> Result<Self> {
+        Self::start_with_source_and_encoder(
+            settings,
+            start_bitrate,
+            driver,
+            open_stream_encoder,
+            video,
+        )
+    }
+
+    fn start_with_source_and_encoder(
+        settings: DeviceStreamSettings,
+        start_bitrate: u32,
+        driver: impl FnOnce(
+            &AtomicBool,
+            Target,
+            &mut dyn FnMut(u32, u32),
+            &mut dyn FnMut(CapturedFrame) -> Result<()>,
+        ) -> Result<()>
+            + Send
+            + 'static,
+        open_encoder: impl FnMut(Config, Option<u32>) -> Result<Encoder> + Send + 'static,
         video: impl FnMut(EncodedFrame) + Send + 'static,
     ) -> Result<Self> {
         settings.validate_dimensions()?;
@@ -293,16 +340,24 @@ impl StreamWorker {
             .name("dc-media-device-stream".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_pipeline(&worker, settings, start_bitrate, driver, video, &opened_send)
+                    run_pipeline(
+                        &worker,
+                        settings,
+                        start_bitrate,
+                        driver,
+                        open_encoder,
+                        video,
+                        &opened_send,
+                    )
                 }))
                 .unwrap_or_else(|_| Err(Error::failed("capture device worker panicked")));
                 if let Err(error) = result {
                     if !worker.stop.load(Ordering::Acquire) {
-                        let text = error.to_string();
-                        if text == NOT_FOUND {
+                        if matches!(error, Error::DeviceDisconnected(_)) {
                             worker.unplugged.store(true, Ordering::Release);
                         }
-                        *worker.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+                        *worker.error.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(error.to_string());
                     }
                     let _ = opened_send.try_send(Err(error));
                 }
@@ -323,6 +378,19 @@ impl StreamWorker {
                 Err(Error::failed("capture device worker ended"))
             }
         }
+    }
+
+    /// Actual encoded frame dimensions fitted from the capture device's negotiated native mode.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (
+            self.state.width.load(Ordering::Acquire),
+            self.state.height.load(Ordering::Acquire),
+        )
+    }
+
+    /// `maxResolution` to announce in voice signaling op 12 for the negotiated capture mode.
+    pub fn max_resolution(&self) -> (u32, u32) {
+        self.dimensions()
     }
 
     pub fn set_bitrate(&self, bitrate: u32) {
@@ -450,11 +518,18 @@ fn run_os_device(
     stop: &AtomicBool,
     device_id: &str,
     target: Target,
-    opened: &mut dyn FnMut(),
-    emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
+    opened: &mut dyn FnMut(u32, u32),
+    emit: &mut dyn FnMut(CapturedFrame) -> Result<()>,
 ) -> Result<()> {
     let device = parse_device_id(device_id)?;
-    super::windows::run(stop, Some(device), target, opened, emit)
+    super::windows::run(
+        stop,
+        Some(device),
+        target,
+        super::frame::FrameSizing::FitNative,
+        opened,
+        &mut |width, height, rgba| emit(CapturedFrame { width, height, rgba }),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -462,14 +537,21 @@ fn run_os_device(
     stop: &AtomicBool,
     device_id: &str,
     target: Target,
-    opened: &mut dyn FnMut(),
-    emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
+    opened: &mut dyn FnMut(u32, u32),
+    emit: &mut dyn FnMut(CapturedFrame) -> Result<()>,
 ) -> Result<()> {
     let path = match parse_device_id(device_id)? {
         super::DeviceRef::V4l2(path) => path,
         _ => return Err(Error::invalid("not a Linux camera id")),
     };
-    super::linux::run(stop, Some(path), target, opened, emit)
+    super::linux::run(
+        stop,
+        Some(path),
+        target,
+        super::frame::FrameSizing::FitNative,
+        opened,
+        &mut |width, height, rgba| emit(CapturedFrame { width, height, rgba }),
+    )
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -477,16 +559,13 @@ fn run_os_device(
     _stop: &AtomicBool,
     _device_id: &str,
     _target: Target,
-    _opened: &mut dyn FnMut(),
-    _emit: &mut dyn FnMut(Vec<u8>) -> Result<()>,
+    _opened: &mut dyn FnMut(u32, u32),
+    _emit: &mut dyn FnMut(CapturedFrame) -> Result<()>,
 ) -> Result<()> {
     Err(Error::Unsupported("capture device streaming"))
 }
 
-fn open_stream_encoder(
-    config: Config,
-    gop_override: Option<u32>,
-) -> Result<Encoder> {
+fn open_stream_encoder(config: Config, gop_override: Option<u32>) -> Result<Encoder> {
     Encoder::new_with_gop(config, gop_override)
 }
 
@@ -497,50 +576,34 @@ fn run_pipeline(
     driver: impl FnOnce(
         &AtomicBool,
         Target,
-        &mut dyn FnMut(),
-        &mut dyn FnMut(Vec<u8>) -> Result<()>,
+        &mut dyn FnMut(u32, u32),
+        &mut dyn FnMut(CapturedFrame) -> Result<()>,
     ) -> Result<()>,
+    mut open_encoder: impl FnMut(Config, Option<u32>) -> Result<Encoder>,
     mut video: impl FnMut(EncodedFrame),
     opened: &mpsc::SyncSender<Result<()>>,
 ) -> Result<()> {
     let _unthrottled = crate::throttle::Guard::acquire();
     let target = settings.target();
-    let width = settings.width as usize;
-    let height = settings.height as usize;
     let gop_override = gop_override_for(&settings);
     let mut active_codec = u8_to_codec(state.requested_codec.load(Ordering::Acquire));
     state
         .active_codec
         .store(codec_to_u8(active_codec), Ordering::Release);
     let initial_bitrate = start_bitrate.clamp(state.min_bitrate, state.max_bitrate);
-    let make_config = |codec: VideoCodec, bitrate: u32| Config {
+    let make_config = |codec: VideoCodec, enc_w: u32, enc_h: u32, bitrate: u32| Config {
         codec,
-        width: settings.width,
-        height: settings.height,
+        width: enc_w,
+        height: enc_h,
         fps: settings.fps,
         bitrate,
         max_bytes: h264::MAX_ACCESS_UNIT,
         profile: Profile::Main,
         content: Content::Screen,
     };
-    let mut encoder = match open_stream_encoder(make_config(active_codec, initial_bitrate), gop_override) {
-        Ok(encoder) => encoder,
-        Err(_) if active_codec != VideoCodec::H264 => {
-            state
-                .codec_failure
-                .store(codec_to_u8(active_codec) + 1, Ordering::Release);
-            active_codec = VideoCodec::H264;
-            state
-                .requested_codec
-                .store(codec_to_u8(VideoCodec::H264), Ordering::Release);
-            state
-                .active_codec
-                .store(codec_to_u8(VideoCodec::H264), Ordering::Release);
-            open_stream_encoder(make_config(VideoCodec::H264, initial_bitrate), gop_override)?
-        }
-        Err(error) => return Err(error),
-    };
-    let mut yuv = vec![0u8; width * height * 3 / 2];
+    let mut encoder: Option<Encoder> = None;
+    let mut encoded_dims: Option<(u32, u32)> = None;
+    let mut yuv: Vec<u8> = Vec::new();
     let mut last_out: Option<Duration> = None;
     let mut last_preview_at: Option<Instant> = None;
     let mut drop_counter = 0u32;
@@ -548,18 +611,51 @@ fn run_pipeline(
     driver(
         &state.stop,
         target,
-        &mut || {
+        &mut |native_w, native_h| {
+            if let Some((enc_w, enc_h)) = settings.encode_size(native_w, native_h) {
+                state.width.store(enc_w, Ordering::Release);
+                state.height.store(enc_h, Ordering::Release);
+            }
             let _ = opened.try_send(Ok(()));
         },
-        &mut |rgba| {
+        &mut |frame| {
             if state.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
-            if rgba.len() != width * height * 4 {
+            let src_w = frame.width as usize;
+            let src_h = frame.height as usize;
+            let expected_len = src_w
+                .checked_mul(src_h)
+                .and_then(|px| px.checked_mul(4))
+                .ok_or_else(|| Error::failed("capture device frame size overflow"))?;
+            if frame.width < 2 || frame.height < 2 || frame.rgba.len() != expected_len {
                 return Err(Error::failed(format!(
-                    "capture device did not provide a {width}x{height} picture"
+                    "capture device did not provide a valid {}x{} picture",
+                    frame.width, frame.height
                 )));
             }
+            let (enc_w, enc_h) = settings.encode_size(frame.width, frame.height).ok_or_else(|| {
+                Error::failed(format!(
+                    "capture device picture {}x{} cannot fit stream bounds",
+                    frame.width, frame.height
+                ))
+            })?;
+            let width = enc_w as usize;
+            let height = enc_h as usize;
+            let rgba = if frame.width == enc_w && frame.height == enc_h {
+                frame.rgba
+            } else {
+                super::frame::scale_rgba(&frame.rgba, src_w, src_h, width, height)
+            };
+            if encoded_dims != Some((enc_w, enc_h)) {
+                encoder = None;
+                encoded_dims = Some((enc_w, enc_h));
+                state.width.store(enc_w, Ordering::Release);
+                state.height.store(enc_h, Ordering::Release);
+                yuv.resize(width * height * 3 / 2, 0);
+                state.keyframe.store(true, Ordering::Release);
+            }
+
             state.captured.fetch_add(1, Ordering::AcqRel);
             state.delivered.fetch_add(1, Ordering::AcqRel);
 
@@ -592,7 +688,7 @@ fn run_pipeline(
             if state.local_preview_enabled.load(Ordering::Acquire) {
                 let sink = state.local.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(sink) = sink
-                    && let Some(picture) = Picture::rgba(settings.width, settings.height, rgba.clone())
+                    && let Some(picture) = Picture::rgba(enc_w, enc_h, rgba.clone())
                 {
                     sink(picture);
                 }
@@ -610,17 +706,18 @@ fn run_pipeline(
             }
 
             let wanted_codec = u8_to_codec(state.requested_codec.load(Ordering::Acquire));
-            if wanted_codec != active_codec {
-                let rate = state.bitrate.load(Ordering::Acquire).max(state.min_bitrate);
-                match open_stream_encoder(make_config(wanted_codec, rate), gop_override) {
-                    Ok(switched) => {
-                        encoder = switched;
-                        active_codec = wanted_codec;
-                        state
-                            .active_codec
-                            .store(codec_to_u8(active_codec), Ordering::Release);
-                        state.keyframe.store(true, Ordering::Release);
-                    }
+            if encoder.is_none() || wanted_codec != active_codec {
+                let rate = if encoder.is_none() {
+                    initial_bitrate
+                } else {
+                    state.bitrate.load(Ordering::Acquire).max(state.min_bitrate)
+                };
+                encoder = None;
+                let (switched, switched_codec) = match open_encoder(
+                    make_config(wanted_codec, enc_w, enc_h, rate),
+                    gop_override,
+                ) {
+                    Ok(switched) => (switched, wanted_codec),
                     Err(_) if wanted_codec != VideoCodec::H264 => {
                         state
                             .codec_failure
@@ -628,12 +725,24 @@ fn run_pipeline(
                         state
                             .requested_codec
                             .store(codec_to_u8(VideoCodec::H264), Ordering::Release);
+                        let h264 = open_encoder(
+                            make_config(VideoCodec::H264, enc_w, enc_h, rate),
+                            gop_override,
+                        )?;
+                        (h264, VideoCodec::H264)
                     }
-                    Err(_) => {}
-                }
+                    Err(error) => return Err(error),
+                };
+                encoder = Some(switched);
+                active_codec = switched_codec;
+                state
+                    .active_codec
+                    .store(codec_to_u8(active_codec), Ordering::Release);
+                state.keyframe.store(true, Ordering::Release);
             }
+            let enc = encoder.as_mut().expect("encoder initialized");
 
-            let chroma = encoder.chroma();
+            let chroma = enc.chroma();
             to_yuv420(
                 Raw {
                     width,
@@ -650,11 +759,11 @@ fn run_pipeline(
 
             let rate = state.bitrate.load(Ordering::Acquire);
             if rate != 0 {
-                let _ = encoder.set_bitrate(rate);
+                let _ = enc.set_bitrate(rate);
             }
             let force = state.keyframe.swap(false, Ordering::AcqRel);
             let captured_at = state.origin.elapsed();
-            let output = match encoder.encode_at(&yuv, chroma, force, captured_at) {
+            let output = match enc.encode_at(&yuv, chroma, force, captured_at) {
                 Ok(output) => output,
                 Err(_) if active_codec != VideoCodec::H264 => {
                     state
@@ -668,8 +777,14 @@ fn run_pipeline(
                         .active_codec
                         .store(codec_to_u8(VideoCodec::H264), Ordering::Release);
                     let rate = state.bitrate.load(Ordering::Acquire).max(state.min_bitrate);
-                    encoder = open_stream_encoder(make_config(VideoCodec::H264, rate), gop_override)?;
-                    let chroma = encoder.chroma();
+                    encoder = None;
+                    let fallback = open_encoder(
+                        make_config(VideoCodec::H264, enc_w, enc_h, rate),
+                        gop_override,
+                    )?;
+                    let chroma = fallback.chroma();
+                    encoder = Some(fallback);
+                    let enc = encoder.as_mut().expect("H.264 fallback encoder");
                     to_yuv420(
                         Raw {
                             width,
@@ -683,12 +798,13 @@ fn run_pipeline(
                         chroma,
                         &mut yuv,
                     )?;
-                    encoder.encode_at(&yuv, chroma, true, captured_at)?
+                    enc.encode_at(&yuv, chroma, true, captured_at)?
                 }
                 Err(error) => return Err(error),
             };
+            let enc = encoder.as_mut().expect("encoder active");
             state.backend.store(
-                match encoder.backend() {
+                match enc.backend() {
                     Backend::Hardware => 1,
                     Backend::Software => 2,
                 },
@@ -702,17 +818,17 @@ fn run_pipeline(
                     timestamp: rtp_ticks(out_time(out.at, &mut last_out)),
                     keyframe: out.keyframe,
                     data: out.data,
-                    codec: encoder.codec(),
+                    codec: enc.codec(),
                 });
             }
-            while let Some(out) = encoder.take_pending_output()? {
+            while let Some(out) = enc.take_pending_output()? {
                 got_keyframe |= out.keyframe;
                 state.encoded.fetch_add(1, Ordering::AcqRel);
                 video(EncodedFrame {
                     timestamp: rtp_ticks(out_time(out.at, &mut last_out)),
                     keyframe: out.keyframe,
                     data: out.data,
-                    codec: encoder.codec(),
+                    codec: enc.codec(),
                 });
             }
             if force && !got_keyframe {
@@ -774,14 +890,19 @@ mod tests {
             settings,
             BITRATE_STANDARD,
             |stop, target, opened, emit| {
-                opened();
+                let (w, h) = (target.width as u32, target.height as u32);
+                opened(w, h);
                 let mut tick = 0u8;
                 while !stop.load(Ordering::Acquire) {
                     let mut rgba = vec![tick; target.width * target.height * 4];
                     for pixel in rgba.chunks_exact_mut(4).take(target.width) {
                         pixel[3] = 255;
                     }
-                    emit(rgba)?;
+                    emit(CapturedFrame {
+                        width: w,
+                        height: h,
+                        rgba,
+                    })?;
                     tick = tick.wrapping_add(17);
                     std::thread::sleep(Duration::from_millis(15));
                 }
@@ -819,17 +940,152 @@ mod tests {
     }
 
     #[test]
-    fn fake_device_unplug_mid_stream_marks_unplugged_without_hanging() {
+    fn device_stream_sizes_preserve_aspect_and_never_upscale_across_modes() {
+        // (preset, native_w, native_h, expected_enc_w, expected_enc_h)
+        let cases = [
+            // 4:3 webcam at 720p: small native stays 640x480; high-res 4:3 fits to 960x720.
+            (Resolution::P720, 640, 480, 640, 480),
+            (Resolution::P720, 1600, 1200, 960, 720),
+            // 720p-only device at 1080p: never upscaled and announced as 1280x720.
+            (Resolution::P1080, 1280, 720, 1280, 720),
+            // 16:9 device at 480p (box 640x480): keeps 16:9 as 640x360 with no black bars.
+            (Resolution::P480, 1280, 720, 640, 360),
+            // 16:9 native 1080p at 1080p and 720p.
+            (Resolution::P1080, 1920, 1080, 1920, 1080),
+            (Resolution::P720, 1920, 1080, 1280, 720),
+        ];
+        for (res, native_w, native_h, exp_w, exp_h) in cases {
+            let settings = DeviceStreamSettings::new("mf:fake".into(), res, 30).unwrap();
+            assert_eq!(settings.encode_size(native_w, native_h), Some((exp_w, exp_h)));
+        }
+
+        // End-to-end check with the fake source: 4:3 640x480 at 720p, small 720p at 1080p,
+        // and 16:9 1280x720 at 480p all size encoder config, local sink, and max_resolution accurately.
+        for (res, native_w, native_h, exp_w, exp_h) in [
+            (Resolution::P720, 640u32, 480u32, 640u32, 480u32),
+            (Resolution::P1080, 1280, 720, 1280, 720),
+            (Resolution::P480, 1280, 720, 640, 360),
+        ] {
+            let settings = DeviceStreamSettings::new("mf:fake".into(), res, 30).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let seen_config = Arc::new(Mutex::new(None));
+            let seen_config_cb = seen_config.clone();
+            let local_dims = Arc::new(Mutex::new(None));
+            let local_dims_cb = local_dims.clone();
+            let worker = StreamWorker::start_with_source_and_encoder(
+                settings,
+                BITRATE_STANDARD,
+                move |stop, _target, opened, emit| {
+                    opened(native_w, native_h);
+                    let mut count = 0u32;
+                    while !stop.load(Ordering::Acquire) && count < 4 {
+                        let rgba = vec![200u8; (native_w as usize) * (native_h as usize) * 4];
+                        emit(CapturedFrame {
+                            width: native_w,
+                            height: native_h,
+                            rgba,
+                        })?;
+                        count += 1;
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    while !stop.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(())
+                },
+                move |config, _gop| {
+                    *seen_config_cb.lock().unwrap() = Some((config.width, config.height));
+                    Encoder::software(config)
+                },
+                move |frame| {
+                    let _ = tx.send(frame);
+                },
+            )
+            .expect("worker started");
+            assert_eq!(worker.dimensions(), (exp_w, exp_h));
+            assert_eq!(worker.max_resolution(), (exp_w, exp_h));
+            worker.set_local_sink(Some(Arc::new(move |picture| {
+                *local_dims_cb.lock().unwrap() = Some((picture.width, picture.height));
+            })));
+            let _ = rx.recv_timeout(Duration::from_secs(5)).expect("encoded frame");
+            assert_eq!(*seen_config.lock().unwrap(), Some((exp_w, exp_h)));
+            assert_eq!(worker.dimensions(), (exp_w, exp_h));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while local_dims.lock().unwrap().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*local_dims.lock().unwrap(), Some((exp_w, exp_h)));
+            assert!(worker.stop_for_replacement(Duration::from_secs(2)));
+        }
+    }
+
+    #[test]
+    fn failed_switch_back_to_h264_ends_the_stream() {
+        let mut settings = DeviceStreamSettings::new("mf:fake".into(), Resolution::P480, 30).unwrap();
+        settings.codec = VideoCodec::Hevc;
+        let (tx, rx) = mpsc::channel();
+        let worker = StreamWorker::start_with_source_and_encoder(
+            settings,
+            BITRATE_STANDARD,
+            |stop, _target, opened, emit| {
+                opened(640, 480);
+                while !stop.load(Ordering::Acquire) {
+                    let rgba = vec![128u8; 640 * 480 * 4];
+                    emit(CapturedFrame {
+                        width: 640,
+                        height: 480,
+                        rgba,
+                    })?;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(())
+            },
+            |config, _gop| {
+                if config.codec == VideoCodec::H264 {
+                    return Err(Error::failed("h264 reopen failed"));
+                }
+                // Stand in for an active non-H.264 encoder using software H.264 so the test
+                // runs deterministically even on machines without hardware HEVC.
+                Encoder::software(Config {
+                    codec: VideoCodec::H264,
+                    ..config
+                })
+            },
+            move |frame| {
+                let _ = tx.send(frame);
+            },
+        )
+        .expect("worker started");
+
+        let _ = rx.recv_timeout(Duration::from_secs(5)).expect("initial frame");
+        worker.set_codec(VideoCodec::H264);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !worker.finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker.finished(), "failed H.264 reopen must end the stream");
+        assert!(!worker.unplugged());
+        assert_eq!(worker.error().as_deref(), Some("h264 reopen failed"));
+        assert!(worker.stop_for_replacement(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn fake_device_unplug_mid_stream_marks_unplugged_only_on_disconnect_error() {
         let settings = DeviceStreamSettings::new("mf:fake".into(), Resolution::P480, 30).unwrap();
         let (tx, rx) = mpsc::channel();
         let worker = StreamWorker::start_with_source(
-            settings,
+            settings.clone(),
             BITRATE_STANDARD,
-            |_stop, target, opened, emit| {
-                opened();
-                let rgba = vec![128u8; target.width * target.height * 4];
-                emit(rgba)?;
-                Err(Error::unavailable(NOT_FOUND))
+            |_stop, _target, opened, emit| {
+                opened(640, 480);
+                let rgba = vec![128u8; 640 * 480 * 4];
+                emit(CapturedFrame {
+                    width: 640,
+                    height: 480,
+                    rgba,
+                })?;
+                Err(Error::device_disconnected("The camera was disconnected"))
             },
             move |frame| {
                 let _ = tx.send(frame);
@@ -843,8 +1099,40 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(worker.finished(), "worker ended cleanly on unplug");
-        assert!(worker.unplugged(), "NOT_FOUND error flagged as unplugged");
-        assert_eq!(worker.error().as_deref(), Some(NOT_FOUND));
+        assert!(worker.unplugged(), "DeviceDisconnected error flagged as unplugged");
+        assert_eq!(
+            worker.error().as_deref(),
+            Some("The camera was disconnected")
+        );
         assert!(worker.stop_for_replacement(Duration::from_secs(2)));
+
+        // Non-disconnect error (even carrying NOT_FOUND text) does not set unplugged.
+        let (tx2, rx2) = mpsc::channel();
+        let worker2 = StreamWorker::start_with_source(
+            settings,
+            BITRATE_STANDARD,
+            |_stop, _target, opened, emit| {
+                opened(640, 480);
+                let rgba = vec![128u8; 640 * 480 * 4];
+                emit(CapturedFrame {
+                    width: 640,
+                    height: 480,
+                    rgba,
+                })?;
+                Err(Error::unavailable(super::super::NOT_FOUND))
+            },
+            move |frame| {
+                let _ = tx2.send(frame);
+            },
+        )
+        .expect("fake device opened");
+        let _ = rx2.recv_timeout(Duration::from_secs(5)).expect("one frame");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !worker2.finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker2.finished());
+        assert!(!worker2.unplugged());
+        assert!(worker2.stop_for_replacement(Duration::from_secs(2)));
     }
 }

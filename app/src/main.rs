@@ -817,6 +817,11 @@ fn run() -> Result<()> {
     if let Some(path) = mem_report::requested_path() {
         mem_report::write(&path, &[], false, "before the window");
     }
+    #[cfg(windows)]
+    gpui_platform::set_end_session_flush(|| {
+        storage::flush();
+        latency::flush();
+    });
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
