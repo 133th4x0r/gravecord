@@ -11165,7 +11165,8 @@ impl Root {
         let link_w = self.sidebar_row_width() + 8. - space_xs;
         // `getTooltipText` of both row classes in module 338965: a full voice or Stage channel this client is not in
         // shows "This channel is full." (`rZfiNq`).
-        let voice_full = !in_call
+        let connected = self.call.as_ref().is_some_and(|call| call.channel == target);
+        let voice_full = !connected
             && self.guild.is_some_and(|guild| {
                 (voice && self.voice_channel_is_full(guild, target))
                     || (stage && self.stage_channel_is_full(guild, target))
@@ -11360,9 +11361,10 @@ impl Root {
                                                 .items_center()
                                                 .ml(px(12.))
                                                 // `.iconVisibility_Wx6SnQ:hover .channelInfo_Wx6SnQ { display: none }`,
-                                                // collapsed in place so the element keeps its layout pass.
+                                                // collapsed in place and transparent rather than hidden: a hidden
+                                                // element stops tracking the group hover its next layout reads.
                                                 .group_hover(info_hover_group, |style| {
-                                                    style.w(px(0.)).ml(px(0.)).overflow_hidden().invisible()
+                                                    style.w(px(0.)).ml(px(0.)).overflow_hidden().opacity(0.)
                                                 })
                                                 .children(channel_info),
                                         )
@@ -11377,14 +11379,16 @@ impl Root {
                                                 .items_center()
                                                 .gap(px(4.))
                                                 // `.iconItem_Wx6SnQ { margin-inline-start: 4px }` on the first icon.
-                                                // Hidden icons keep their layout pass but take no width and no pointer.
+                                                // Hidden icons take no width and no pointer (the zero-width clip),
+                                                // and stay painted at zero opacity so the hover that shows them is
+                                                // laid out in the frame it starts.
                                                 .when(force_actions, |this| this.ml(px(4.)))
                                                 .when(!force_actions, |this| {
                                                     this.w(px(0.))
                                                         .overflow_hidden()
-                                                        .invisible()
+                                                        .opacity(0.)
                                                         .group_hover(actions_hover_group, |style| {
-                                                            style.w_auto().ml(px(4.)).visible()
+                                                            style.w_auto().ml(px(4.)).opacity(1.)
                                                         })
                                                 })
                                                 .children(permitted_actions.into_iter().map(|name| {
@@ -25733,7 +25737,7 @@ mod tests {
                                 "owner_id": "9",
                                 "channels": [
                                     {"id": "801", "type": 0, "name": "general", "position": 0},
-                                    {"id": "804", "type": 13, "name": "Live Stage", "position": 1, "user_limit": 50},
+                                    {"id": "804", "type": 13, "name": "Live Stage", "position": 1, "user_limit": 3},
                                     {"id": "805", "type": 13, "name": "Full Stage", "position": 2, "user_limit": 2},
                                     {"id": "806", "type": 2, "name": "Full Voice", "position": 3, "user_limit": 1}
                                 ],
@@ -25799,7 +25803,7 @@ mod tests {
                     );
                     assert!(
                         !anchors.contains_key("channel-full-804"),
-                        "the connected Stage has no full tooltip"
+                        "the connected Stage has no full tooltip, full as it is"
                     );
                     assert!(anchors.contains_key("channel-full-806"), "a full voice channel keeps its tooltip");
                 });
@@ -25884,16 +25888,35 @@ mod tests {
                     (icons[0] - (name[0] + name[2]) - 8.).abs() <= 0.5,
                     "the unhovered name {name:?} ends one gap before the row's end {icons:?}"
                 );
+                // One move onto the row lays its icons out at once, one move away takes them back, with no other
+                // redraw in between.
+                let row_802 = anchor(&root, cx, "capture-channel-802".to_string());
+                let icons_802 = |cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+                    crate::parity::clear();
+                    cx.simulate_mouse_move(at, None, Modifiers::none());
+                    cx.run_until_parked();
+                    let all: Vec<[f32; 4]> = crate::parity::probes()
+                        .into_iter()
+                        .filter(|(probe, ..)| probe == "channel-actions")
+                        .map(|(_, rect, _)| rect)
+                        .collect();
+                    assert!(all.len() >= 3, "a frame was drawn after the move: {all:?}");
+                    all[all.len() - 2]
+                };
+                let shown = icons_802(cx, row_802.center());
+                assert!(shown[2] > 0.5, "one move onto the row shows its icons: {shown:?}");
+                let away = point(row_802.origin.x + px(600.), row_802.center().y);
+                let hidden = icons_802(cx, away);
+                assert!(hidden[2] <= 0.5, "one move away hides them again: {hidden:?}");
                 // Hover the row, press its icon, drift one pixel with the button held, release there.
                 let press = |root: &gpui::Entity<super::Root>,
                              cx: &mut gpui::VisualTestContext,
                              channel: u64,
                              action: &str| {
                     let row = anchor(root, cx, format!("capture-channel-{channel}"));
+                    // One move and no extra frame: the icons are laid out under the pointer in the frame the
+                    // hover starts, so a quick press lands on the icon and not on the row.
                     cx.simulate_mouse_move(row.center(), None, Modifiers::none());
-                    cx.run_until_parked();
-                    // One more frame so the icons' anchors are laid out where the hover put them.
-                    root.update(cx, |_, cx| cx.notify());
                     cx.run_until_parked();
                     let icon = anchor(root, cx, format!("channel-action-{channel}-{action}"));
                     let at = icon.center();
@@ -25909,11 +25932,15 @@ mod tests {
                 };
 
                 press(&root, cx, 802, "settings_small");
-                root.update(cx, |root, _| {
+                root.update(cx, |root, cx| {
                     assert!(root.channel_settings.is_some(), "the gear opens Edit Channel");
                     assert_eq!(root.channel, Some(801), "the row underneath must not switch channel");
+                    // Closed the way its close button does it, with a redraw, so the rows are under the pointer
+                    // again before the next move.
                     root.channel_settings = None;
+                    cx.notify();
                 });
+                cx.run_until_parked();
 
                 press(&root, cx, 803, "voice_action_1");
                 root.update(cx, |root, _| {

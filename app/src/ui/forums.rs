@@ -337,7 +337,6 @@ fn top_reaction(message: &Message) -> Option<&dc_state::Reaction> {
     message.reactions.iter().rev().max_by_key(|r| r.count)
 }
 
-/// The key a reaction's picture is stored under (`emoji:` for unicode, as a message's reactions use).
 /// The image key and address of a forum tag's emoji: a custom emoji from the CDN, a unicode one as the web app's
 /// picture of it (`getURL(emojiName)`, module 715434).
 fn forum_tag_emoji(tag: &dc_state::ForumTag) -> Option<(String, String)> {
@@ -355,6 +354,7 @@ fn forum_tag_emoji(tag: &dc_state::ForumTag) -> Option<(String, String)> {
     ))
 }
 
+/// The key a reaction's picture is stored under (`emoji:` for unicode, as a message's reactions use).
 fn reaction_image_key(reaction: &dc_state::Reaction) -> String {
     match reaction.emoji_id {
         Some(id) => format!("custom:{id}"),
