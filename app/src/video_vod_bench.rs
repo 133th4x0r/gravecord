@@ -265,3 +265,117 @@ fn vod_start_bench() {
         }
     }
 }
+
+#[test]
+#[ignore = "measures progressive playback matrix; set GRAVECORD_VOD_MATRIX_DIR"]
+fn progressive_playback_matrix() {
+    voice_player::set_silent(true);
+    let dir = PathBuf::from(
+        std::env::var_os("GRAVECORD_VOD_MATRIX_DIR").expect("GRAVECORD_VOD_MATRIX_DIR not set"),
+    );
+    let cases = [
+        "faststart_h264_aac.mp4",
+        "moov_end_h264_aac.mp4",
+        "two_aac_tracks.mp4",
+        "mp4_opus.mp4",
+        "fragmented.mp4",
+        "iphone_mov.mov",
+        "webm_with_cues.webm",
+        "webm_no_cues.webm",
+        "no_sound.mp4",
+    ];
+    let config = ServerConfig::new();
+    config.rate.store(1_000_000, Ordering::SeqCst);
+    config.latency_ms.store(10, Ordering::SeqCst);
+    for name in cases {
+        let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("read {name}: {e}"));
+        config
+            .files
+            .lock()
+            .expect("files")
+            .insert(name.to_owned(), Arc::new(bytes));
+    }
+    let port = serve(Arc::clone(&config));
+    route_to(port);
+    println!(
+        "| Fixture | Mode | Index | AudioMode | VideoScan | FirstFrame(ms) | PlayStart(ms) | AudioReady(ms) | DownloadDone(ms) | Status |"
+    );
+    println!("|---|---|---|---|---|---:|---:|---:|---:|---|");
+    let mut run = 0usize;
+    for name in cases {
+        for mode in ["range", "norange"] {
+            run += 1;
+            config.ranges.store(mode == "range", Ordering::SeqCst);
+            config.requests.store(0, Ordering::SeqCst);
+            config.sent.store(0, Ordering::SeqCst);
+            let mut player = VodPlayer::new(
+                format!("matrix:{run}:{name}:{mode}"),
+                format!("https://media.example/{name}"),
+                None,
+            );
+            let engine = Arc::new(voice_player::Engine::start(true));
+            player.test_engine = Some(engine);
+            let began = Instant::now();
+            player.play(1.0, false);
+            let mut first_frame_ms: Option<f64> = None;
+            let mut play_start_ms: Option<f64> = None;
+            let mut audio_ready_ms: Option<f64> = None;
+            let mut download_done_ms: Option<f64> = None;
+            let mut status_str = "Ok".to_owned();
+            while began.elapsed() < Duration::from_secs(20) {
+                let tick = player.tick();
+                let now_ms = began.elapsed().as_secs_f64() * 1000.0;
+                if first_frame_ms.is_none() && tick.frame.is_some() {
+                    first_frame_ms = Some(now_ms);
+                }
+                if play_start_ms.is_none() && tick.position > 0.05 {
+                    play_start_ms = Some(now_ms);
+                }
+                if audio_ready_ms.is_none() && tick.has_audio {
+                    audio_ready_ms = Some(now_ms);
+                }
+                if download_done_ms.is_none()
+                    && let Ok(shared) = player.sync.shared.lock()
+                    && let Some(at) = shared.source.as_ref().and_then(|s| s.completed_at())
+                {
+                    download_done_ms =
+                        Some(at.saturating_duration_since(began).as_secs_f64() * 1000.0);
+                }
+                if let LoadStatus::Failed(err) = &tick.status {
+                    status_str = format!("Failed({err})");
+                    break;
+                }
+                let audio_done = player
+                    .sync
+                    .shared
+                    .lock()
+                    .is_ok_and(|s| s.audio_done || s.audio.is_some());
+                if download_done_ms.is_some()
+                    && (play_start_ms.is_some() || began.elapsed() > Duration::from_secs(6))
+                    && (audio_done || began.elapsed() > Duration::from_secs(8))
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let timeline = player
+                .sync
+                .shared
+                .lock()
+                .map(|s| s.timeline)
+                .unwrap_or_default();
+            println!(
+                "| {name} | {mode} | {} | {} | {} | {} | {} | {} | {} | {status_str} |",
+                timeline.index_path,
+                timeline.audio_mode,
+                timeline.video_scan,
+                opt(first_frame_ms),
+                opt(play_start_ms),
+                opt(audio_ready_ms),
+                opt(download_done_ms),
+            );
+            drop(player);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}

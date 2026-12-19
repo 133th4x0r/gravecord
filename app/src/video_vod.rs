@@ -208,6 +208,12 @@ pub(crate) struct LoadTimeline {
     pub container: &'static str,
     pub codec: &'static str,
     pub backend: &'static str,
+    #[cfg(test)]
+    pub index_path: &'static str,
+    #[cfg(test)]
+    pub audio_mode: &'static str,
+    #[cfg(test)]
+    pub video_scan: &'static str,
     pub first_byte: Option<Instant>,
     pub indexed: Option<Instant>,
     pub decoder_open: Option<Instant>,
@@ -1749,6 +1755,12 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             return;
         }
     };
+    #[cfg(test)]
+    let (index_path, initial_video_scan) = match &index {
+        Index::Whole(_) => ("Index::Whole", "Whole"),
+        Index::Moov { .. } => ("Index::Moov", "Moov"),
+        Index::Webm { .. } => ("Index::Webm", "WebmStream"),
+    };
     let (whole, header, file_size, growing) = match index {
         Index::Whole(bytes) => {
             let size = bytes.len();
@@ -1794,6 +1806,24 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
     let first_byte = source.first_byte();
     if let Ok(mut shared) = sync.shared.lock() {
         shared.timeline.first_byte = first_byte;
+        #[cfg(test)]
+        {
+            shared.timeline.index_path = index_path;
+            shared.timeline.video_scan = if index_path == "Index::Webm" && growing.is_none() {
+                "WebmStartFallbackWhole"
+            } else {
+                initial_video_scan
+            };
+            shared.timeline.audio_mode = if !audio_expected {
+                "None"
+            } else {
+                match audio_mode {
+                    AudioRead::Whole => "Whole",
+                    AudioRead::Indexed => "Indexed",
+                    AudioRead::Sequential => "Sequential",
+                }
+            };
+        }
         shared.audio_expected = audio_expected;
         shared.media = Some(Arc::new(MediaInfo { codec, file_size }));
         if let Some(bytes) = &whole {
@@ -1993,6 +2023,12 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     return;
                 }
                 Ok(true) => {
+                    #[cfg(test)]
+                    if stream.fell_back()
+                        && let Ok(mut shared) = sync.shared.lock()
+                    {
+                        shared.timeline.video_scan = "Scan::Whole";
+                    }
                     webm = None;
                     let (samples, total, depth) = track.vod_timing();
                     order = Presentation::new(samples).order.into_owned();

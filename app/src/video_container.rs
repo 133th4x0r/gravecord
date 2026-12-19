@@ -1408,6 +1408,11 @@ impl WebmStream {
         self.fallback = true;
         Scan::Whole
     }
+
+    #[cfg(test)]
+    pub(crate) fn fell_back(&self) -> bool {
+        self.fallback
+    }
 }
 
 fn video_block(
