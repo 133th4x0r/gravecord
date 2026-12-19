@@ -1106,6 +1106,15 @@ pub fn active_surfaces(base_theme: Theme) -> ThemeSurfaces {
     ensure_compiled_locked(&mut rt, base_theme).surfaces
 }
 
+/// Fill, corner and border the active theme gives the server list, channel list and account panel.
+pub fn active_frame(base_theme: Theme) -> dc_themes::ThemeFrame {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return dc_themes::ThemeFrame::default();
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).frame
+}
+
 /// Active border label for a main-window panel slot (`::before`/`::after { content }`), if any.
 pub fn active_panel_label(base_theme: Theme, slot: PanelLabelSlot) -> Option<PanelLabel> {
     if !ACTIVE.load(Ordering::Relaxed) {

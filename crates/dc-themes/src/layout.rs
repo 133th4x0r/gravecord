@@ -144,6 +144,8 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "border-width",
     "border-color",
     "border-radius",
+    "border-top-left-radius",
+    "border-start-start-radius",
     "color",
     "background-color",
     "fill",
@@ -348,6 +350,58 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         settings_item_active_color: color(Panel::SettingsItemActive, "color"),
         dm_item_color: color(Panel::DmItem, "color"),
         dm_item_selected_color: color(Panel::DmItemSelected, "color"),
+    }
+}
+
+/// Fill, top-start corner and border a theme gives one box of the main window's frame through its class rule.
+/// `None` keeps what the box draws without a theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameBox {
+    pub background: Option<u32>,
+    /// `border-top-left-radius` (or `border-start-start-radius`), else the first `border-radius` value; a box drawn
+    /// rounded all round takes it for every corner.
+    pub radius: Option<f32>,
+    pub border_width: Option<f32>,
+    pub border_color: Option<u32>,
+}
+
+/// The frame boxes of module 795186 a theme restyles without floating them: `.guilds_pog62O` (the server list),
+/// `.sidebarList_pog62O` (the channel or direct message list) and `.panels_pog62O` (the account panel).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeFrame {
+    pub guilds: FrameBox,
+    pub sidebar_list: FrameBox,
+    pub panels: FrameBox,
+}
+
+pub(crate) fn derive_frame(props: &HashMap<(Panel, String), String>) -> ThemeFrame {
+    let get = |panel: Panel, prop: &str| props.get(&(panel, prop.to_owned())).map(String::as_str);
+    let first_length = |value: &str| {
+        split_top_level(value.trim(), ' ')
+            .first()
+            .copied()
+            .and_then(eval_length)
+    };
+    let frame_box = |panel: Panel| {
+        // The shorthand first, then its longhands, as `derive_layout` reads a floating panel's border.
+        let (width, color) = get(panel, "border").map_or((None, None), parse_border_shorthand);
+        let border_width = width.or_else(|| get(panel, "border-width").and_then(first_length));
+        let border_color = color.or_else(|| get(panel, "border-color").and_then(parse_color));
+        let radius = get(panel, "border-top-left-radius")
+            .or_else(|| get(panel, "border-start-start-radius"))
+            .or_else(|| get(panel, "border-radius"))
+            .and_then(first_length);
+        FrameBox {
+            background: get(panel, "background-color").and_then(parse_color),
+            radius: radius.map(|n| n.clamp(0., 64.)),
+            border_width: border_width.map(|n| n.clamp(0., 16.)),
+            border_color,
+        }
+    };
+    ThemeFrame {
+        guilds: frame_box(Panel::Guilds),
+        sidebar_list: frame_box(Panel::SidebarList),
+        panels: frame_box(Panel::Panels),
     }
 }
 

@@ -1184,15 +1184,7 @@ impl Root {
             .flex_col()
             // A floating-panel theme draws the list's border round its panel (`crate::ui::theme_panel`).
             .when(super::theme_layout().is_none(), |sidebar| {
-                sidebar.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_l_1()
-                        .border_t_1()
-                        .rounded_tl(px(12.))
-                        .border_color(color("--app-frame-border")),
-                )
+                sidebar.child(super::sidebar_list_edge(true, "--app-frame-border"))
             })
             .child(div().flex_none().h(px(1.)))
             .child(

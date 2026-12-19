@@ -590,6 +590,36 @@ pub(crate) fn theme_surfaces() -> dc_themes::ThemeSurfaces {
     crate::themes::active_surfaces(theme())
 }
 
+/// What the active CSS theme's rules on `.guilds_pog62O`, `.sidebarList_pog62O` and `.panels_pog62O` (795186) give
+/// those boxes when it does not float the panels; a floating-panel theme styles them through
+/// [`theme_layout`].
+pub(crate) fn theme_frame() -> dc_themes::ThemeFrame {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+        || crate::themes::active_layout(theme()).is_some()
+    {
+        return dc_themes::ThemeFrame::default();
+    }
+    crate::themes::active_frame(theme())
+}
+
+/// `.sidebarList_pog62O` (795186): the list's start and, unless a notice sits above it, top border in `token`, with
+/// the 12px top-start corner, or the fill, border and corner the theme gives the list.
+pub(crate) fn sidebar_list_edge(top: bool, token: &str) -> gpui::Div {
+    let frame = theme_frame().sidebar_list;
+    let width = px(frame.border_width.unwrap_or(1.));
+    div()
+        .absolute()
+        .inset_0()
+        .when_some(frame.background, |edge, fill| edge.bg(rgba(fill)))
+        .border_l(width)
+        .when(top, |edge| {
+            edge.border_t(width)
+                .rounded_tl(px(frame.radius.unwrap_or(12.)))
+        })
+        .border_color(frame.border_color.map(rgba).unwrap_or_else(|| color(token)))
+}
+
 /// `.chat_z_gUBg.hasSidebar_z_gUBg` under a colour theme: the column's top and right borders with the 12px corner,
 /// laid over its rows. The column has no surface of its own there (each row lays its layer on the window's gradient),
 /// so borders drawn on the column itself would lie on the bare gradient.
@@ -10916,10 +10946,22 @@ impl Root {
         let reserved = (self.user_panel_height.unwrap_or(px(58.))
             + px(density.space_xs() - 16.))
         .max(px(0.));
+        // `.guilds_pog62O` (795186): the fill, corners and border a theme gives the server list.
+        let frame = theme_frame().guilds;
         div()
             .flex_none()
             .w(px(rail_w))
             .h_full()
+            .when_some(frame.background, |rail, fill| rail.bg(rgba(fill)))
+            .when_some(frame.radius, |rail, radius| rail.rounded(px(radius)))
+            .when_some(frame.border_width.filter(|width| *width > 0.), |rail, width| {
+                rail.border(px(width)).border_color(
+                    frame
+                        .border_color
+                        .map(rgba)
+                        .unwrap_or_else(|| color("--app-frame-border")),
+                )
+            })
             .flex()
             .flex_col()
             .child(
@@ -12435,15 +12477,8 @@ impl Root {
             .flex_col()
             // A floating-panel theme draws the channel list's border round its panel (`crate::ui::theme_panel`).
             .when(theme_layout().is_none(), |sidebar| {
-                sidebar.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_l_1()
-                        .when(!has_top_notice, |d| d.border_t_1().rounded_tl(px(12.)))
-                        // `.sidebarList_pog62O`: start and top borders in `--app-frame-border` (`sidebarListRounded` drops under a top notice).
-                        .border_color(color("--app-frame-border")),
-                )
+                // `sidebarListRounded` drops under a top notice.
+                sidebar.child(sidebar_list_edge(!has_top_notice, "--app-frame-border"))
             })
             .when(!has_top_notice, |sidebar| {
                 sidebar.child(div().flex_none().h(px(1.)))
@@ -13473,7 +13508,12 @@ impl Root {
                     )),
             );
         let layout = theme_layout();
-        let account_border = if layout.is_some() { 0. } else { 1. };
+        let frame = theme_frame().panels;
+        let account_border = if layout.is_some() {
+            0.
+        } else {
+            frame.border_width.unwrap_or(1.)
+        };
         let measured = self.user_panel_height;
         let root = self.weak.clone();
         let measure = gpui::canvas(
@@ -13508,10 +13548,15 @@ impl Root {
             .bottom(px(panels_spacing + rail_inset(true)))
             // Not in the pinned client: BetterFolders' column widens it (`plugin_hooks/better_folders.rs`).
             .w(px(self.user_panel_width()))
-            .rounded(px(theme_radii().sm_or(8.)))
-            .bg(user_panel_card_bg())
-            .border_1()
-            .border_color(color(settings::client_theme::panels_border()))
+            .rounded(px(frame.radius.unwrap_or_else(|| theme_radii().sm_or(8.))))
+            .bg(frame.background.map(rgba).unwrap_or_else(user_panel_card_bg))
+            .border(px(account_border))
+            .border_color(
+                frame
+                    .border_color
+                    .map(rgba)
+                    .unwrap_or_else(|| color(settings::client_theme::panels_border())),
+            )
             // A floating-panel theme: a gap from the window's edges, under the server list and the channel list (the
             // channel list only when the server list runs the full height), the theme's corners and border.
             .when_some(layout, |panel, layout| {
@@ -25383,6 +25428,109 @@ mod tests {
                 assert!(shown_at(941.), "New Group DM is in the toolbar at 941px");
                 assert!(!shown_at(940.), "New Group DM leaves the toolbar at 940px");
                 assert!(!shown_at(800.), "New Group DM stays out of the toolbar at 800px");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme that does not float the panels still gives the account panel, the channel list and the server list
+    /// the fill, corner and border of its `.panels_pog62O`, `.sidebarList_pog62O` and `.guilds_pog62O` rules (795186).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn frame_rules_draw_without_floating_panels() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ".panels_pog62O { background: rgba(16, 32, 48, 0.5); border: 2px solid #bb86fc; border-radius: 0; }
+                     .sidebarList_pog62O { background-color: #304050; border: none; border-top-left-radius: 10px; }
+                     .guilds_pog62O { background-color: #506070; }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                // The fill and the border of a box can be painted as separate quads.
+                let at_bounds = |rect: [f32; 4]| {
+                    quads.iter().filter(move |quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - rect[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - rect[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - rect[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - rect[3]).abs() < 1.5
+                    })
+                };
+                let at = |rect: [f32; 4]| {
+                    at_bounds(rect)
+                        .rfind(|quad| !quad.background.is_transparent())
+                        .cloned()
+                };
+                let border_at = |rect: [f32; 4]| {
+                    at_bounds(rect)
+                        .rfind(|quad| quad.border_widths.top.as_f32() > 0.)
+                        .cloned()
+                };
+                let solid = |quad: &gpui::Quad| gpui::Rgba::from(quad.background.as_solid().expect("a solid fill"));
+                let near = |got: gpui::Rgba, want: [f32; 4]| {
+                    [got.r * 255., got.g * 255., got.b * 255., got.a]
+                        .iter()
+                        .zip(want)
+                        .all(|(got, want)| (got - want).abs() < if want <= 1. { 0.02 } else { 1. })
+                };
+
+                let panel = at(bounds["user-panel"]).expect("the account panel's fill");
+                assert!(near(solid(&panel), [16., 32., 48., 0.5]), "{:?}", solid(&panel));
+                assert_eq!(panel.corner_radii.top_left.as_f32(), 0.);
+                let edge = border_at(bounds["user-panel"]).expect("the account panel's border");
+                assert_eq!(edge.border_widths.top.as_f32() / scale, 2.);
+                assert!(near(gpui::Rgba::from(edge.border_color), [187., 134., 252., 1.]));
+
+                let list = at(bounds["sidebar"]).expect("the channel list's fill");
+                assert!(near(solid(&list), [48., 64., 80., 1.]), "{:?}", solid(&list));
+                assert_eq!(list.border_widths.top.as_f32(), 0.);
+                assert_eq!(list.border_widths.left.as_f32(), 0.);
+                assert_eq!(list.corner_radii.top_left.as_f32() / scale, 10.);
+
+                let rail = bounds["rail"];
+                assert!(
+                    quads.iter().any(|quad| {
+                        (quad.bounds.origin.x.as_f32() / scale - rail[0]).abs() < 1.5
+                            && (quad.bounds.size.width.as_f32() / scale - rail[2]).abs() < 1.5
+                            && quad.background.as_solid().is_some_and(|fill| {
+                                near(gpui::Rgba::from(fill), [80., 96., 112., 1.])
+                            })
+                    }),
+                    "the server list's fill"
+                );
 
                 app.update(|cx| cx.quit());
                 app.run_until_parked();

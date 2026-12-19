@@ -5,8 +5,9 @@
 use crate::aliases::expand_aliases;
 use crate::color::{eval_numeric, parse_color, split_top_level};
 use crate::layout::{
-    LABEL_PROPS, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot, PanelLabels, ThemeLayout,
-    ThemeRadii, ThemeSurfaces, derive_layout, derive_radii, derive_surfaces,
+    LABEL_PROPS, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot, PanelLabels, ThemeFrame,
+    ThemeLayout, ThemeRadii, ThemeSurfaces, derive_frame, derive_layout, derive_radii,
+    derive_surfaces,
     discord_length_default, eval_length, expand_box_shorthand, panel_of_class, parse_css_content,
     parse_font_weight,
 };
@@ -133,6 +134,8 @@ pub struct ResolvedTheme {
     pub panel_labels: PanelLabels,
     /// Component-level surface and text colour overrides (settings sidebar/search/nav, DM list items).
     pub surfaces: ThemeSurfaces,
+    /// Fill, corner and border of the server list, channel list and account panel from their class rules.
+    pub frame: ThemeFrame,
     /// A theme can style the direct messages tile independently of the window.
     pub home_fill: Option<HomeFill>,
     /// Diagnostic counts & warnings for the user.
@@ -320,6 +323,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let radii = derive_radii(&resolved_vars, &resolved_panel_props, universal_radius);
     let panel_labels = derive_panel_labels(&extra_labels, &resolved_vars, base_theme);
     let surfaces = derive_surfaces(&resolved_panel_props);
+    let frame = derive_frame(&resolved_panel_props);
     // Only a theme's own value: `resolved_vars` also holds the defaults its `var()`s read. Official takes any length,
     // midnight and system24 give 12px; a negative one is dropped and the height kept below 96px.
     let top_bar = "--custom-app-top-bar-height";
@@ -350,6 +354,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         radii,
         panel_labels,
         surfaces,
+        frame,
         diagnostics: ThemeDiagnostics {
             total_rules: state.total_rules,
             matched_rules: state.matched_rules,
@@ -985,20 +990,26 @@ fn push_panel_decls(
                 state.order_seq += 1;
                 // The shorthand in popup and sidebar rules is a solid fill. Put it on the
                 // same cascade as background-color, leaving panel images and gradients to
-                // the regular background code.
+                // the regular background code. On the frame boxes only a value without an
+                // image is a fill.
                 let name = if longhand == "background" {
-                    if !matches!(
-                        panel,
-                        Panel::Menu
-                            | Panel::Tooltip
-                            | Panel::Picker
-                            | Panel::Autocomplete
-                            | Panel::Inbox
-                            | Panel::Toolbar
-                            | Panel::Suggestions
-                            | Panel::SettingsSidebar
-                            | Panel::SettingsSearch
-                    ) {
+                    let frame_fill = matches!(panel, Panel::Guilds | Panel::SidebarList | Panel::Panels)
+                        && !side.to_ascii_lowercase().contains("url(")
+                        && !side.to_ascii_lowercase().contains("gradient(");
+                    if !frame_fill
+                        && !matches!(
+                            panel,
+                            Panel::Menu
+                                | Panel::Tooltip
+                                | Panel::Picker
+                                | Panel::Autocomplete
+                                | Panel::Inbox
+                                | Panel::Toolbar
+                                | Panel::Suggestions
+                                | Panel::SettingsSidebar
+                                | Panel::SettingsSearch
+                        )
+                    {
                         continue;
                     }
                     "background-color".to_owned()
@@ -3314,6 +3325,38 @@ body {
         let small = format!("{PANELS_CSS}\nbody {{ --small-user-panel: on; }}");
         let res = compile_stylesheets(&[&small], Theme::Darker);
         assert!(res.layout.expect("layout").rail_full_height);
+    }
+
+    #[test]
+    fn frame_boxes_take_fill_corner_and_border_from_their_class_rules_without_a_gap() {
+        use crate::layout::{FrameBox, ThemeFrame};
+        assert_eq!(compile_stylesheets(&[], Theme::Darker).frame, ThemeFrame::default());
+        // Translucence, ClearVision and Dark+ on the pinned build's classes (module 795186).
+        let css = r#"
+:root { --app-radius: 8px; --shade: 0, 0, 0; }
+.panels_pog62O { border: none; }
+.panels_pog62O { background-color: transparent; border-radius: calc(var(--app-radius) / 1.5); }
+.sidebarList_pog62O { border-top-left-radius: 10px; border: none; }
+.guilds_pog62O { background: rgba(var(--shade), 0.5); }
+.panels_pog62O { border: 2px solid #bb86fc !important; }
+.panels_pog62O { border: none; }
+"#;
+        let res = compile_stylesheets(&[css], Theme::Darker);
+        assert_eq!(res.layout, None, "no gap, no floating layout");
+        let panels = res.frame.panels;
+        assert_eq!(panels.background, Some(0x0000_0000));
+        assert!((panels.radius.expect("radius") - 8. / 1.5).abs() < 0.01);
+        assert_eq!((panels.border_width, panels.border_color), (Some(2.), Some(0xbb86_fcff)));
+        assert_eq!(
+            res.frame.sidebar_list,
+            FrameBox { radius: Some(10.), border_width: Some(0.), ..FrameBox::default() }
+        );
+        assert_eq!(res.frame.guilds.background, Some(0x0000_0080));
+
+        // A wallpaper is not a fill, and a class the pinned build no longer has matches nothing.
+        let css = ".guilds_pog62O { background: url(https://example.com/a.png) center; }
+#app-mount .panels__5e434 { background: red; border: none; }";
+        assert_eq!(compile_stylesheets(&[css], Theme::Darker).frame, ThemeFrame::default());
     }
 
     #[test]
