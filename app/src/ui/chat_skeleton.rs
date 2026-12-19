@@ -220,20 +220,25 @@ impl Root {
         self.channel.filter(|&channel| self.first_page_pending(channel))
     }
 
-    /// `channel` is on its first load: its window is not ready, still has older messages to fetch and holds none
-    /// (`hasMoreBefore` and an empty list, or only messages the gateway brought before any page), and no error stopped
-    /// the load.
+    /// `channel` is on its first load: its window is not ready, still has older messages to fetch and holds no page
+    /// ([`Self::has_no_page`]), and no error stopped the load.
     pub(super) fn first_page_pending(&self, channel: Id) -> bool {
-        let window = self.stores.windows.get(&channel);
-        let empty = gateway_only(window)
+        let loading = self
+            .stores
+            .windows
+            .get(&channel)
+            .is_none_or(|window| !window.ready && window.has_more_before && !window.error);
+        self.has_no_page(channel) && loading
+    }
+
+    /// `channel` holds no page: an empty list, or only messages the gateway brought before any page.
+    pub(super) fn has_no_page(&self, channel: Id) -> bool {
+        gateway_only(self.stores.windows.get(&channel))
             || self
                 .stores
                 .messages
                 .get(&channel)
-                .is_none_or(|list| list.is_empty());
-        let loading =
-            window.is_none_or(|window| !window.ready && window.has_more_before && !window.error);
-        empty && loading
+                .is_none_or(|list| list.is_empty())
     }
 
     /// Ensures the cached skeleton spec matches `channel` and current display settings, returning its line count.

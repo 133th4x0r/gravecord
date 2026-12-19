@@ -886,6 +886,13 @@ impl Root {
     fn fetch(&mut self, spec: FetchSpec) {
         let channel = spec.channel;
         if self.stores.fetch_messages(&spec) {
+            // `loadStart` keeps the failure of the last page: a page asked for while the channel holds none is a first
+            // load again, with its skeleton, its watch and Try again when it fails.
+            if self.has_no_page(channel)
+                && let Some(window) = self.stores.windows.get_mut(&channel)
+            {
+                window.error = false;
+            }
             let _ = self.requests.send(Request::FetchMessages { spec });
             self.note_first_page_ask(channel);
         } else {

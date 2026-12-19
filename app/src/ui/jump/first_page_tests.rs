@@ -336,3 +336,45 @@ fn a_first_page_waiting_out_a_rate_limit_keeps_the_skeleton_until_it_asks_again(
         });
     });
 }
+
+/// The DM is on its first load, then the load fails when its watch runs out.
+fn the_first_page_is_watched(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    root.update(cx, |root, cx| {
+        assert!(root.first_page_pending(DM), "no skeleton");
+        assert!(root.messages_load_error(cx).is_none());
+    });
+    passes(cx, FIRST_PAGE_WAIT);
+    root.update(cx, |root, cx| {
+        assert!(root.stores.window(DM).error);
+        assert!(root.messages_load_error(cx).is_some(), "no Try again");
+    });
+}
+
+#[test]
+fn a_jump_into_a_channel_whose_page_failed_loads_as_a_first_page() {
+    // A link from another channel.
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            root.update(Update::MessagesFailed { channel: DM }, cx);
+            root.select(GUILD, Some(CHAT));
+            root.jump_to_message_id(DM, LINKED, true, None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        the_first_page_is_watched(&root, cx);
+    });
+    // A jump in the open channel.
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            root.update(Update::MessagesFailed { channel: DM }, cx);
+            root.jump_to_message_id(DM, LINKED, true, None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        the_first_page_is_watched(&root, cx);
+    });
+}
