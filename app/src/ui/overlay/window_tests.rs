@@ -316,3 +316,185 @@ fn unlocked_text_notification_click_acks_jumps_and_focuses_main_window() {
         );
     });
 }
+
+#[test]
+fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame() {
+    window_test(|app| {
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+
+        let fg = |pid: u32, hwnd: isize| dc_overlay::decision::Foreground {
+            pid,
+            hwnd,
+            client: dc_overlay::decision::Rect {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+            },
+            fullscreen: dc_overlay::decision::FullscreenType::BorderlessFullscreen,
+            kind: dc_overlay::decision::WindowKind::Normal,
+            root: hwnd,
+        };
+        let game = |pid: u32, id: Option<&str>, name: &str| dc_state::running_games::Game {
+            pid: Some(pid),
+            id: id.map(str::to_owned),
+            name: Some(name.to_owned()),
+            exe_path: format!("c:/games/{name}.exe"),
+            ..Default::default()
+        };
+
+        root.update(app, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"}
+                }),
+            );
+            root.overlay_change_layout(|layout| {
+                layout.reset(&mut super::new_widget_id);
+                true
+            });
+            // Force chat experiment off so ACTIVITY is in the default layout.
+            root.overlay.chat_variant = Some(None);
+            root.overlay.locked = false;
+            root.overlay.show_widgets = true;
+            root.overlay.shown = Some((fg(42, 1).client, true));
+
+            // Case 1: Custom status at raw index 0 + game at raw index 1.
+            // Previously `visible_activities()` stripped custom status, shifting index 1 out of range.
+            root.stores.dispatch(
+                "PRESENCE_UPDATE",
+                &serde_json::json!({
+                    "user": { "id": "1" },
+                    "status": "online",
+                    "activities": [
+                        { "type": 4, "name": "Custom Status", "state": "chilling" },
+                        { "type": 0, "name": "Elden Ring", "application_id": "777", "details": "Limgrave" }
+                    ]
+                }),
+            );
+            root.overlay.demo = Some(super::Demo {
+                foreground: fg(42, 1),
+                game: game(42, Some("777"), "Elden Ring"),
+            });
+            root.overlay.focused = Some(fg(42, 1));
+            assert!(
+                root.overlay_activity_content(false, cx).is_some(),
+                "custom status at index 0 must not shift/drop the game activity card"
+            );
+            cx.notify();
+        });
+        let shown = root.clone();
+        let (_, cx) = app.add_window_view(|_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Host(shown)
+        });
+        cx.simulate_resize(size(px(1280.), px(720.)));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("overlay-activity-widget").is_some(),
+            "activity widget should render when custom status precedes game activity"
+        );
+
+        // Case 2: Invisible / activity sharing off (presence has no activities), fallback to unfiltered LocalActivityStore.
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "PRESENCE_UPDATE",
+                &serde_json::json!({
+                    "user": { "id": "1" },
+                    "status": "invisible",
+                    "activities": []
+                }),
+            );
+            root.detect.local.update(
+                1,
+                Some(42),
+                Some(serde_json::json!({
+                    "type": 0,
+                    "name": "Elden Ring",
+                    "application_id": "777",
+                    "details": "Caelid"
+                })),
+                None,
+            );
+            assert!(
+                root.overlay_activity_content(false, cx).is_some(),
+                "unfiltered LocalActivityStore fallback should render while invisible"
+            );
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        assert!(
+            cx.debug_bounds("overlay-activity-widget").is_some(),
+            "activity widget should render from local activity when invisible"
+        );
+
+        // Case 3: Running game has id: None, RPC activity for PID provides altId ("888").
+        root.update(cx, |root, cx| {
+            root.overlay.demo = Some(super::Demo {
+                foreground: fg(99, 2),
+                game: game(99, None, "Indie Game"),
+            });
+            root.overlay.focused = Some(fg(99, 2));
+            root.detect.local.update(
+                2,
+                Some(99),
+                Some(serde_json::json!({
+                    "type": 0,
+                    "name": "Indie Game",
+                    "application_id": "888"
+                })),
+                None,
+            );
+            assert_eq!(root.overlay_focused_gaming_id().as_deref(), Some("888"));
+            assert!(
+                root.overlay_activity_content(false, cx).is_some(),
+                "RPC altId fallback should render when running game has no id"
+            );
+
+            // Case 4: Friend playing "888" whose user record is missing must not leave a lone divider.
+            root.stores
+                .relationships
+                .insert(505, crate::ui::friends::RELATIONSHIP_FRIEND);
+            root.stores.dispatch(
+                "PRESENCE_UPDATE",
+                &serde_json::json!({
+                    "user": { "id": "505" },
+                    "status": "online",
+                    "activities": [
+                        { "type": 0, "name": "Indie Game", "application_id": "888" }
+                    ]
+                }),
+            );
+            assert!(
+                root.overlay_friends_playing("888", 12, false, cx).is_none(),
+                "friends list with all missing user records must return None"
+            );
+
+            // Case 5: Unlocked with no own activity and no friends still renders the 320x100 ACTIVITY dashed frame.
+            root.detect.local.clear();
+            root.overlay.demo = Some(super::Demo {
+                foreground: fg(100, 3),
+                game: game(100, Some("999"), "Empty Game"),
+            });
+            root.overlay.focused = Some(fg(100, 3));
+            assert!(root.overlay_activity_content(false, cx).is_none());
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        assert!(
+            cx.debug_bounds("overlay-activity-widget").is_none(),
+            "empty activity widget should not render inner card"
+        );
+        let frame = cx
+            .debug_bounds("overlay-widget-ACTIVITY")
+            .expect("unlocked empty ACTIVITY widget should still render its 320x100 dashed frame");
+        assert!(
+            f32::from(frame.size.width) >= 320. && f32::from(frame.size.height) >= 100.,
+            "ACTIVITY empty frame should be at least 320x100, got {:?}",
+            frame.size
+        );
+    });
+}

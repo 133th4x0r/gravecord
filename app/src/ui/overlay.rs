@@ -782,6 +782,60 @@ impl Root {
         Some((focused, game))
     }
 
+    /// `243612` `u`/`b4`/`qv`: `(id, altId)` for the focused game window, combining `RunningGameStore.getGameForPID`
+    /// with `LocalActivityStore.getActivityForPID`.
+    pub(super) fn overlay_focused_game_ids(&self) -> Option<(Option<String>, Option<String>)> {
+        let focused = self.overlay.focused?;
+        let running_id = self.overlay_focused_game().and_then(|(_, game)| game.id);
+        let alt_id = self
+            .detect
+            .local
+            .activity_for_pid(focused.pid as i64)
+            .and_then(|activity| activity["application_id"].as_str())
+            .map(str::to_owned);
+        if running_id.is_none() && alt_id.is_none() {
+            return None;
+        }
+        Some((running_id.or_else(|| alt_id.clone()), alt_id))
+    }
+
+    /// `907357` `tm`: `altId ?? id` for the focused game.
+    pub(super) fn overlay_focused_gaming_id(&self) -> Option<String> {
+        let (id, alt_id) = self.overlay_focused_game_ids()?;
+        alt_id.or(id)
+    }
+
+    /// `243612` `xl`: `SelfPresenceStore.getApplicationActivity(id, true) ?? LocalActivityStore.getApplicationActivity(id)`.
+    /// Falls back to unfiltered local activities so invisible or non-sharing users still see their own activity card.
+    pub(super) fn overlay_own_application_activity(&self, application_id: &str) -> Option<Value> {
+        if let Some(activity) = self
+            .overlay_own_activities()
+            .into_iter()
+            .find(|activity| activity["application_id"].as_str() == Some(application_id))
+        {
+            return Some(activity);
+        }
+        let local = self
+            .detect
+            .local
+            .activities(None, self.detect.store.activity());
+        dc_state::local_activity::LocalActivityStore::application_activity(&local, application_id)
+            .cloned()
+    }
+
+    /// `243612` `JH`: joinable activity for `application_id` from presence, else unfiltered local activities.
+    pub(super) fn overlay_joinable_activity(&self, application_id: Option<&str>) -> Option<Value> {
+        let presence = self.overlay_own_activities();
+        if let Some(activity) = nudge::joinable_activity(&presence, application_id) {
+            return Some(activity.clone());
+        }
+        let local = self
+            .detect
+            .local
+            .activities(None, self.detect.store.activity());
+        nudge::joinable_activity(&local, application_id).cloned()
+    }
+
     /// The running game shown on the Game Overlay page's Current Game row: the focused one, else the first running
     /// one (`i8` of module 158935 reads the store's current game).
     pub(in crate::ui) fn overlay_current_game(&self) -> Option<Game> {
@@ -1934,13 +1988,11 @@ impl Root {
         if nudges.is_empty() {
             return;
         }
-        let game = self.overlay_focused_game().map(|(_, game)| game);
-        let game_id = game.as_ref().and_then(|game| game.id.clone());
+        let game_id = self.overlay_focused_gaming_id();
         if let Some(id) = &game_id {
             self.overlay_fetch_application(id);
         }
-        let activities = self.overlay_own_activities();
-        let joinable = nudge::joinable_activity(&activities, game_id.as_deref()).cloned();
+        let joinable = self.overlay_joinable_activity(game_id.as_deref());
         let parts = nudge::welcome(&nudges, joinable.is_some());
         let gaming_id = game_id.clone();
         let toast = Toast {
@@ -2026,21 +2078,33 @@ impl Root {
             self.overlay_push_activity(toast, kind, sender.id, channel, None, cx);
             return true;
         }
-        let Some((_, game)) = self.overlay_focused_game() else {
+        let Some((id, alt_id)) = self.overlay_focused_game_ids() else {
             return false;
         };
-        let Some(game_id) = game.id.clone() else {
+        let Some(game_id) = id else {
             return false;
         };
         let party = message["activity"]["party_id"].as_str();
-        let own = self.overlay_own_activities();
+        let mut own = self.overlay_own_activities();
+        let local = self
+            .detect
+            .local
+            .activities(None, self.detect.store.activity());
+        for activity in local {
+            if !own
+                .iter()
+                .any(|existing| existing["application_id"] == activity["application_id"])
+            {
+                own.push(activity);
+            }
+        }
         let theirs = self
             .stores
             .presence
             .get(sender.id, None)
             .map(|presence| presence.activities.to_vec())
             .unwrap_or_default();
-        let candidates = nudge::candidate_applications(&game_id, None, &[]);
+        let candidates = nudge::candidate_applications(&game_id, alt_id.as_deref(), &[]);
         let found = candidates.iter().find_map(|application| {
             let pool = if kind == nudge::JOIN { &theirs } else { &own };
             pool.iter()
@@ -2056,7 +2120,7 @@ impl Root {
         let game_name = activity["name"]
             .as_str()
             .map(str::to_owned)
-            .or(game.name.clone())
+            .or_else(|| self.overlay_focused_game().and_then(|(_, game)| game.name))
             .unwrap_or_default();
         let toast = match kind {
             nudge::JOIN => {
@@ -2387,30 +2451,29 @@ impl Root {
 
     /// `tm` of module 907357 (`container_DKsPd0`): unlocked, the own activity of the focused game (`xl(altId ?? id)`)
     /// as the profile's activity card with Invite Friends (`6Qgrev`) when it is joinable, then the friends playing it
-    /// without the header, at most 12. Without content inventory entries the widget needs the own activity.
+    /// without the header, at most 12. Returns `None` while locked or when neither own activity nor friends are present.
     fn overlay_activity_content(&self, locked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if locked {
             return None;
         }
-        let gaming_id = self.overlay_focused_game().and_then(|(_, game)| game.id)?;
+        let gaming_id = self.overlay_focused_gaming_id()?;
         let me = self.stores.current_user.as_ref()?.id;
-        let own = self.overlay_own_activities();
-        let index = own
-            .iter()
-            .position(|activity| activity["application_id"].as_str() == Some(gaming_id.as_str()))?;
-        let joinable = nudge::joinable_activity(&own, Some(&gaming_id)).cloned();
-        // `activityCard_DKsPd0`: transparent, no padding, filling the row.
-        let card = self
-            .live_activity_cards_picked(
+        let own_activity = self.overlay_own_application_activity(&gaming_id);
+        let joinable = own_activity
+            .as_ref()
+            .and_then(|_| self.overlay_joinable_activity(Some(&gaming_id)));
+        // `activityCard_DKsPd0`: transparent, no padding, filling the row; passes the resolved activity directly
+        // (`ty` -> `B.A`) so custom statuses or invisible/unshared sessions never shift or drop the card.
+        let card = own_activity.as_ref().and_then(|activity| {
+            self.live_activity_card_for(
                 me,
+                activity,
                 super::live_activity::Surface::Popout,
                 onyx("--text-strong").into(),
                 onyx("--text-muted").into(),
-                Some(&[(index, false)]),
                 cx,
             )
-            .into_iter()
-            .next();
+        });
         // `inviteFriendsButton_DKsPd0`: 12 px above, 68 px in; a small secondary button opening the invite popout.
         let invite = joinable.map(|activity| {
             div()
@@ -2439,9 +2502,14 @@ impl Root {
                 .child(dc_intl::t("6Qgrev"))
         });
         let list = self.overlay_friends_playing(&gaming_id, 12, false, cx);
+        if card.is_none() && list.is_none() {
+            return None;
+        }
+        let has_card = card.is_some();
         Some(
             div()
                 .id("overlay-activity-widget")
+                .debug_selector(|| "overlay-activity-widget".to_owned())
                 .flex_1()
                 .size_full()
                 .max_w(px(300.))
@@ -2454,13 +2522,15 @@ impl Root {
                 .flex_col()
                 .children(card.map(|card| div().flex_1().child(card)))
                 .children(invite)
-                // `contentInventoryContainer_DKsPd0`: a line above, 12 px either side.
+                // `contentInventoryContainer_DKsPd0`: a line above, 12 px either side when own activity is above it.
                 .children(list.map(|list| {
                     div()
-                        .mt(px(12.))
-                        .pt(px(12.))
-                        .border_t_1()
-                        .border_color(onyx("--background-mod-strong"))
+                        .when(has_card, |this| {
+                            this.mt(px(12.))
+                                .pt(px(12.))
+                                .border_t_1()
+                                .border_color(onyx("--background-mod-strong"))
+                        })
                         .child(list)
                 }))
                 .into_any_element(),
@@ -3978,14 +4048,13 @@ impl Root {
                     self.overlay_go_live_content(&widget, locked, show_empty, (width, height), cx)
                         .unwrap_or_else(|| div().into_any_element()),
                 ),
-                // Module 907357 (`OverlayActivityWidget` `Ay`): hidden while locked or when empty.
-                layout::ACTIVITY => {
-                    let Some(content) = self.overlay_activity_content(locked, cx) else {
-                        gated_out += 1;
-                        continue;
-                    };
-                    (dc_intl::tr("Activity"), content)
-                }
+                // Module 192692 `eP`: ACTIVITY has no containerRenderGate; unlocked with nothing to draw, the empty
+                // 320x100 dashed frame still shows (hidden while locked by `widget.pinned == false`).
+                layout::ACTIVITY => (
+                    dc_intl::tr("Activity"),
+                    self.overlay_activity_content(locked, cx)
+                        .unwrap_or_else(|| div().into_any_element()),
+                ),
                 _ => continue,
             };
             widgets.push(self.overlay_widget_frame(&widget, title, content, &frame, cx));
