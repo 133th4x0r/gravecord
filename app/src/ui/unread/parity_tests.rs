@@ -768,7 +768,15 @@ fn a_reconnect_reload_keeps_a_scrolled_up_view_where_it_is_and_unread() {
             dispatch(root, "READY", ready(), cx);
             assert_eq!(root.scroll_anchor().map(|(message, _)| message), place);
             drain(&mut queue);
-            newest_page(root, DM, LAST + 1, cx);
+            // The reloaded page reaches past the oldest message the view could start at.
+            root.update(
+                Update::Messages {
+                    channel: DM,
+                    page: page_to(DM, LAST + 1, 60),
+                    started_ms: 0,
+                },
+                cx,
+            );
             assert!(!root.jump_pending());
             assert_eq!(root.scroll_anchor().map(|(message, _)| message), place);
             assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
