@@ -36,6 +36,7 @@ impl Root {
         self.clear_channel_replies();
         self.pending_dms.clear();
         self.keys.pending_live_read = None;
+        self.keys.read_waits_at = None;
         self.recent_dm_cycle = None;
         self.emoji_studio = None;
         self.emoji_originals = Default::default();

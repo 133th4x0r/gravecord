@@ -649,7 +649,8 @@ impl Root {
             return;
         };
         let channel = view.channel;
-        if !self.has_unread_or_mentions(channel) {
+        // Module 218461 `eP`: "Is idle".
+        if !self.has_unread_or_mentions(channel) || self.idle_for_reads() {
             return;
         }
         // A focused call may show an older page, or be scrolled up within
@@ -681,6 +682,36 @@ impl Root {
         self.notification_runtime.clear(channel);
         self.send_channel_ack(channel, latest);
         // The sidebar's unread mark and badge follow at once, not at some later redraw.
+        cx.notify();
+    }
+
+    /// Module 218461 `eP` reads the thread open beside the chat as it reads the chat: the window focused and in
+    /// front with nothing over it, and the thread's list at its bottom.
+    pub(super) fn read_side_thread(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.thread_side.is_none()
+            || !self.notification_focused
+            || !active
+            || self.layer_count() != 0
+            || !self.notification_runtime.foreground(active)
+        {
+            return;
+        }
+        self.read_side_view(SideKind::Thread, cx);
+    }
+
+    /// Escape acks the thread beside the chat as it acks the chat (module 92960 `b(c)`), Mark Unread or not.
+    pub(super) fn mark_side_thread_read(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = self.thread_side.as_ref().map(|side| side.channel) else {
+            return;
+        };
+        if let Some(state) = self.stores.read_states.states.get_mut(&channel) {
+            state.manual = false;
+        }
+        if self.has_unread_or_mentions(channel) {
+            let latest = self.ack_target_id(channel);
+            self.notification_runtime.clear(channel);
+            self.send_channel_ack(channel, latest);
+        }
         cx.notify();
     }
 

@@ -221,6 +221,31 @@ pub(super) fn resolve_anchor_message(ids: &[Id], target: Id) -> Option<Id> {
         .or_else(|| ids.last().copied())
 }
 
+/// Module 730276 `is`: the message a jump to `target` lands on, `offset` messages past it. A target the window does
+/// not hold is placed among its messages by id, and the jump lands `offset` past that place (the next message for
+/// none), else on the message before it.
+pub(super) fn jump_target_with_offset(ids: &[Id], target: Id, offset: i32) -> Option<Id> {
+    let step = |at: usize, by: i32| {
+        isize::try_from(by)
+            .ok()
+            .and_then(|by| at.checked_add_signed(by))
+    };
+    if let Some(at) = ids.iter().position(|id| *id == target) {
+        if offset == 0 {
+            return Some(target);
+        }
+        return Some(step(at, offset).and_then(|i| ids.get(i)).copied().unwrap_or(target));
+    }
+    let mut placed = ids.to_vec();
+    placed.push(target);
+    placed.sort_unstable();
+    let at = placed.iter().position(|id| *id == target)?;
+    step(at, if offset == 0 { 1 } else { offset })
+        .and_then(|i| placed.get(i))
+        .or_else(|| at.checked_sub(1).and_then(|i| placed.get(i)))
+        .copied()
+}
+
 /// Whether an initial latest-page load (`Update::Messages`) must be ignored because the channel
 /// already holds or is loading a jumped window.
 pub(super) fn should_ignore_initial_load(
@@ -255,6 +280,8 @@ struct Pending {
     /// `scrollToNewMessages` of a channel opened with unread messages: the NEW line goes to the top padding instead
     /// of the middle.
     land_unread: bool,
+    /// `jumpTargetOffset`: how many messages past `message` the jump lands, applied once the page is there.
+    offset: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -396,6 +423,23 @@ impl Root {
             if let Some(window) = self.stores.windows.get_mut(&channel) {
                 window.error = false;
             }
+            // 123363 `P`: an active thread with unread messages opens on the page around its ack and lands on the
+            // message after it ("Jumping to most recent message in thread").
+            if let Some(ack) = self.unread_thread_ack(channel) {
+                self.fetch_window_spec(FetchSpec {
+                    channel,
+                    limit: self.page(),
+                    jump: Some(Jump {
+                        message_id: Some(ack),
+                        offset: Some(1),
+                        ..Jump::default()
+                    }),
+                    last_message_id: self.stores.read_states.latest.get(&channel).copied(),
+                    started_ms: now_ms(),
+                    ..FetchSpec::default()
+                });
+                return;
+            }
             super::plugin_hooks::message_fetch_timer::begin_fetch(channel);
             let _ = self.requests.send(Request::LoadMessages { channel });
         } else if self.channel == Some(channel)
@@ -404,6 +448,21 @@ impl Root {
             // What the arriving page would have done: the newest messages are on screen, so they are read.
             self.read_current_channel();
         }
+    }
+
+    /// `hasTrackedUnread` and `getTrackedAckMessageId` of module 218461 for a thread: the ack of an active (not
+    /// archived) thread with unread messages.
+    fn unread_thread_ack(&self, channel: Id) -> Option<Id> {
+        let active = self.stores.guilds.iter().any(|guild| {
+            guild
+                .threads
+                .iter()
+                .any(|thread| thread.id == channel && !thread.archived)
+        });
+        if !active || !self.stores.is_unread(channel) {
+            return None;
+        }
+        self.stores.read_states.tracked_ack(channel)
     }
 
     /// Module 891522 `restoreScroll`: a channel opened with unread messages (`hasUnreads`), other than a voice or
@@ -438,6 +497,7 @@ impl Root {
                 .map(|message| message.id)
         }) else {
             self.keys.pending_live_read = None;
+            self.keys.read_waits_at = None;
             return false;
         };
         self.clear_channel_notifications(channel);
@@ -457,6 +517,7 @@ impl Root {
             frames: 0,
             last_at: None,
             land_unread: true,
+            offset: 0,
         });
         true
     }
@@ -673,7 +734,7 @@ impl Root {
         if !window.has_more_after {
             let follows_end = window.jumped_to_present
                 || (!(window.jumped && window.jump_target_id.is_some()) && anchor.is_none());
-            if follows_end {
+            if follows_end || self.read_wherever_shown(channel) {
                 self.read_current_channel();
             } else if self.hold_unread_until_bottom(channel) {
                 self.remember_unread_start(channel);
@@ -698,6 +759,7 @@ impl Root {
                 frames: 0,
                 last_at: None,
                 land_unread: false,
+                offset: window.jump_target_offset,
             });
         } else if self.jump.pending.is_none() {
             self.restore_scroll_anchor(anchor);
@@ -871,6 +933,18 @@ impl Root {
         if self.stores.window(pending.channel).loading_more {
             self.jump.pending = Some(pending);
             return;
+        }
+        if pending.offset != 0 {
+            let ids: Vec<Id> = self
+                .stores
+                .messages
+                .get(&pending.channel)
+                .map(|messages| messages.iter().map(|known| known.id).collect())
+                .unwrap_or_default();
+            if let Some(target) = jump_target_with_offset(&ids, pending.message, pending.offset) {
+                pending.message = target;
+            }
+            pending.offset = 0;
         }
         let resolved = self
             .row_of(pending.message)
@@ -1767,6 +1841,20 @@ mod tests {
         assert_eq!(resolve_anchor_message(&ids, 5), Some(10));
         assert_eq!(resolve_anchor_message(&ids, 50), Some(40));
         assert_eq!(resolve_anchor_message(&[], 20), None);
+    }
+
+    #[test]
+    fn a_jump_with_an_offset_lands_that_many_messages_past_its_target() {
+        let ids = [10, 20, 30, 40];
+        assert_eq!(jump_target_with_offset(&ids, 20, 0), Some(20));
+        assert_eq!(jump_target_with_offset(&ids, 20, 1), Some(30));
+        assert_eq!(jump_target_with_offset(&ids, 20, -1), Some(10));
+        assert_eq!(jump_target_with_offset(&ids, 40, 1), Some(40));
+        // A target the window does not hold: the message after its place, or `offset` past it, else the one before.
+        assert_eq!(jump_target_with_offset(&ids, 25, 0), Some(30));
+        assert_eq!(jump_target_with_offset(&ids, 25, 2), Some(40));
+        assert_eq!(jump_target_with_offset(&ids, 45, 1), Some(40));
+        assert_eq!(jump_target_with_offset(&[], 20, 1), None);
     }
 
     #[test]

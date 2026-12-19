@@ -6367,6 +6367,7 @@ impl Root {
             self.unread_from = None;
             self.unread_stale = false;
             self.keys.pending_live_read = None;
+            self.keys.read_waits_at = None;
         }
         self.data_revision += 1;
         if let Some(channel) = channel {

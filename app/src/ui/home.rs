@@ -255,6 +255,7 @@ impl Root {
             self.unread_from = None;
             self.unread_stale = false;
             self.keys.pending_live_read = None;
+            self.keys.read_waits_at = None;
         }
         self.clear_navigation_overlays();
         if let Some(channel) = channel {

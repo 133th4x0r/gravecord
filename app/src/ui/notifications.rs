@@ -762,12 +762,16 @@ impl Root {
     pub(super) fn notification_focus_changed(&mut self, focused: bool, cx: &mut Context<Self>) {
         self.notification_focused = focused;
         self.window_blurred = !focused;
-        // `WINDOW_FOCUS` is activity to `IdleStore` (module 885576 `O`), either way.
-        self.note_activity();
         if focused {
             self.resume_foreground_updates(cx);
+            // Module 885576 `O` dispatches `IDLE` after `WINDOW_FOCUS`, so the read state store handles the focus
+            // with the account still idle, if it was.
             self.read_current_channel();
-        } else if let Some((channel, _)) = self.unread_from
+        }
+        // `WINDOW_FOCUS` is activity to `IdleStore` (module 885576 `O`), either way.
+        self.note_activity();
+        if !focused
+            && let Some((channel, _)) = self.unread_from
             && Some(channel) == self.channel
             && !self.has_unread_or_mentions(channel)
             && !self

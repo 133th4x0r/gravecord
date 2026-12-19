@@ -127,28 +127,37 @@ impl Root {
         let Some(channel) = self.channel else {
             return;
         };
-        // `shouldAutomaticallyAck` (module 218461 `eP`) is false while idle; the read waits for activity and the
-        // bottom (`finish_pending_live_read`).
+        // `shouldAutomaticallyAck` (module 218461 `eP`) is false while idle; the read waits for activity, the next
+        // trigger and the bottom (`finish_pending_live_read`).
         if self.idle_for_reads() {
+            if self.hold_unread_until_bottom(channel) {
+                self.read_waits_for_a_trigger(channel);
+            }
+            return;
+        }
+        // "Fullscreen video": a call view whose chat is closed does not read that chat.
+        if self.chat_hidden_by_call() {
             self.hold_unread_until_bottom(channel);
             return;
         }
-        if self.jump_pending_for(channel)
-            || (self
-                .keys
-                .pending_live_read
-                .is_some_and(|(_, open)| open == channel)
-                && !self.is_at_bottom())
+        if !self.read_wherever_shown(channel)
+            && (self.jump_pending_for(channel)
+                || (self
+                    .keys
+                    .pending_live_read
+                    .is_some_and(|(_, open)| open == channel)
+                    && !self.is_at_bottom()))
         {
             self.hold_unread_until_bottom(channel);
             return;
         }
         self.keys.pending_live_read = None;
+        self.keys.read_waits_at = None;
         self.clear_channel_notifications(channel);
         self.view_new_channel(channel);
         // `shouldAutomaticallyAck` (module 218461 `eM`): a forum post this account never opened is acked when shown,
         // read or not, so it stops counting as new.
-        let unopened_post = self.read_wherever_shown(channel);
+        let unopened_post = self.unopened_forum_post(channel);
         // A window that stops short of the newest message is not the end of the channel: nothing is read there.
         if self.window_detached() || !(self.has_unread_or_mentions(channel) || unopened_post) {
             return;
@@ -162,10 +171,53 @@ impl Root {
         self.send_channel_ack(channel, latest);
     }
 
-    /// Module 218461 `eP`: a forum post this account never opened (`i && !e._persisted`, "unpersisted forum post") is
-    /// acked wherever the view is.
-    pub(super) fn read_wherever_shown(&self, channel: Id) -> bool {
+    /// Module 218461 `eP`: a forum post this account never opened (`i && !e._persisted`, "unpersisted forum post"),
+    /// which is acked even with nothing unread.
+    pub(super) fn unopened_forum_post(&self, channel: Id) -> bool {
         self.stores.is_forum_post(channel) && !self.stores.read_states.has_opened(channel)
+    }
+
+    /// Module 218461 `eP` acks wherever the view is a forum post never opened, or one the account has not joined
+    /// (`!(i && !e._isJoinedThread) && !isAtBottom`): the bottom test is skipped for it.
+    pub(super) fn read_wherever_shown(&self, channel: Id) -> bool {
+        self.stores.is_forum_post(channel)
+            && (!self.stores.read_states.has_opened(channel)
+                || !self.stores.thread_members.has_joined(channel))
+    }
+
+    /// Whether the open channel's view counts as at its bottom for a read: it is, or the channel is read wherever
+    /// it is shown, as long as the window reaches the newest message.
+    pub(super) fn at_bottom_for_reads(&self, channel: Id) -> bool {
+        self.is_at_bottom() || (!self.window_detached() && self.read_wherever_shown(channel))
+    }
+
+    /// Module 218461 `eP`, "Fullscreen video": the open voice or Stage channel shows its call with the chat closed
+    /// (`getChatOpen`), so its chat is not read.
+    pub(super) fn chat_hidden_by_call(&self) -> bool {
+        (self.voice_view_open() || self.stage_view_open()) && !self.voice_chat_docked()
+    }
+
+    /// Module 218461 `eq` on `VOICE_CHANNEL_SELECT`: joining a voice channel reads its chat and takes its NEW line
+    /// away, unless something there mentions the account.
+    pub(super) fn voice_channel_selected(&mut self, channel: Id) {
+        if self.stores.read_states.mentions(channel) != 0 {
+            return;
+        }
+        if self.channel == Some(channel) {
+            self.unread_from = None;
+            self.unread_stale = false;
+        }
+        if self.stores.is_unread(channel) {
+            let latest = self.ack_target_id(channel);
+            self.send_channel_ack(channel, latest);
+        }
+    }
+
+    /// A read refused while idle waits for the next trigger as well as for activity: module 218461 has no `IDLE`
+    /// handler, so the end of idle reads nothing until the list moves (`UPDATE_CHANNEL_DIMENSIONS`), a message
+    /// arrives or the window focus changes.
+    pub(super) fn read_waits_for_a_trigger(&mut self, channel: Id) {
+        self.keys.read_waits_at = Some((channel, self.scroll_anchor()));
     }
 
     /// Module 218461 `oldestUnreadMessageId`: the NEW line goes before the first unread message when there is none
@@ -209,18 +261,25 @@ impl Root {
         if self.window_detached() {
             return;
         }
-        let at_bottom = self.is_at_bottom();
+        let at_bottom = self.at_bottom_for_reads(channel);
         let idle = self.idle_for_reads();
-        if !self.notification_focused || !at_bottom || idle {
+        let hidden = self.chat_hidden_by_call();
+        if !self.notification_focused || !at_bottom || idle || hidden {
             // Module 218461 `MESSAGE_CREATE` not read at once: the NEW line goes before the message when there is
             // none or the one there is stale. An unfocused flag left by a foreground sample of a window that never
             // lost focus (`sample_message_focus`) is not a blur, and adds no line.
-            if self.hold_unread_until_bottom(channel) && (!at_bottom || idle || self.window_blurred) {
+            if self.hold_unread_until_bottom(channel)
+                && (!at_bottom || idle || hidden || self.window_blurred)
+            {
                 self.remember_unread_start(channel);
+                if idle {
+                    self.read_waits_for_a_trigger(channel);
+                }
             }
             return;
         }
         self.keys.pending_live_read = None;
+        self.keys.read_waits_at = None;
         self.clear_channel_notifications(channel);
         self.view_new_channel(channel);
         if !self.has_unread_or_mentions(channel) {
@@ -320,6 +379,7 @@ impl Root {
             .is_some_and(|(_, open)| open == channel)
         {
             self.keys.pending_live_read = None;
+            self.keys.read_waits_at = None;
         }
         if self.unread_from.is_some_and(|(open, _)| open == channel) {
             self.unread_from = None;

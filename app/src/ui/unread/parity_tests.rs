@@ -283,8 +283,25 @@ fn an_idle_account_leaves_an_arriving_message_unread_until_it_is_back() {
             assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
             assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
             assert_eq!(root.divider_after(), Some(LAST));
-            // A window focus is activity (module 885576 `O`): the read goes through.
+            // A window focus ends idle (module 885576 `O` dispatches `IDLE` after `WINDOW_FOCUS`), but the read
+            // state store still sees the account idle while it handles that focus, and has no `IDLE` handler.
             root.notification_focus_changed(true, cx);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+        });
+        // The next trigger reads it: the list moving (`UPDATE_CHANNEL_DIMENSIONS`) back to its bottom.
+        scroll_up(&root, cx, 30);
+        root.update(cx, |root, cx| {
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            root.list.scroll_to_end();
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
             assert_eq!(root.stores.read_states.acked(DM, 0), LAST + 1);
             assert_eq!(root.divider_after(), Some(LAST));
         });
@@ -984,4 +1001,246 @@ fn an_own_send_reads_the_channel_locally_and_an_upload_waits_for_its_message() {
             assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
         });
     });
+}
+
+const FORUM: Id = 40;
+const POST: Id = 800;
+const VOICE: Id = 50;
+
+/// A forum in the server with one post, opened before (acked at `acked`) and joined or not, its page loaded.
+fn forum_post(root: &mut Root, joined: bool, acked: Id) {
+    root.stores.dispatch(
+        "CHANNEL_CREATE",
+        &json!({"id": FORUM.to_string(), "guild_id": GUILD.to_string(), "type": 15, "name": "forum", "position": 1}),
+    );
+    let mut post = json!({
+        "id": POST.to_string(), "guild_id": GUILD.to_string(), "parent_id": FORUM.to_string(), "type": 11,
+        "name": "post", "owner_id": OTHER.to_string(), "thread_metadata": {"archived": false},
+    });
+    if joined {
+        post["member"] = json!({"flags": 1, "join_timestamp": "2026-11-01T12:00:00Z"});
+    }
+    root.stores.dispatch("THREAD_CREATE", &post);
+    root.stores.load_messages(POST, &page(POST, 50));
+    root.stores.read_states.ack_local(POST, acked, false);
+}
+
+#[test]
+fn an_opened_forum_post_not_joined_is_read_where_it_lands() {
+    with_window(open_post::<false>);
+    with_window(open_post::<true>);
+}
+
+/// Opens the post with 40 unread replies: module 218461 `eP` skips the bottom test for a post not joined
+/// (`!(i && !e._isJoinedThread) && !isAtBottom`), so only a joined one waits for the bottom.
+fn open_post<const JOINED: bool>(cx: &mut gpui::TestAppContext) {
+    let (root, mut queue, cx) = root(cx);
+    cx.update(|window, _| window.activate_window());
+    root.update(cx, |root, cx| {
+        forum_post(root, JOINED, LAST - 40);
+        root.notification_focused = true;
+        drain(&mut queue);
+        root.select(GUILD, Some(POST));
+        assert!(root.jump_pending());
+        assert_eq!(root.divider_after(), Some(LAST - 40));
+        cx.notify();
+    });
+    run_frames(cx);
+    root.update(cx, |root, _| {
+        assert!(!root.is_at_bottom());
+        assert_eq!(root.divider_after(), Some(LAST - 40));
+        if JOINED {
+            assert_eq!(root.stores.read_states.acked(POST, 0), LAST - 40);
+            assert_eq!(acks(&mut queue, POST), Vec::<Id>::new());
+        } else {
+            assert_eq!(root.stores.read_states.acked(POST, 0), LAST);
+            assert_eq!(acks(&mut queue, POST), vec![LAST]);
+        }
+    });
+}
+
+/// The server's voice channel, its chat loaded and acked at `acked` with `mentions` mentions, then opened.
+fn open_voice(root: &mut Root, acked: Id, mentions: u64) {
+    root.stores.dispatch(
+        "CHANNEL_CREATE",
+        &json!({"id": VOICE.to_string(), "guild_id": GUILD.to_string(), "type": 2, "name": "voice", "position": 2}),
+    );
+    root.stores.load_messages(VOICE, &page(VOICE, 50));
+    root.stores.read_states.ack_local(VOICE, acked, false);
+    root.stores
+        .read_states
+        .states
+        .get_mut(&VOICE)
+        .unwrap()
+        .mention_count = mentions;
+    root.notification_focused = true;
+    root.select(GUILD, Some(VOICE));
+    assert!(root.voice_view_open());
+}
+
+#[test]
+fn a_call_view_with_its_chat_closed_leaves_the_voice_chat_unread() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            open_voice(root, LAST, 0);
+            drain(&mut queue);
+            let mut arrived = message(LAST + 1, VOICE, OTHER);
+            arrived["guild_id"] = json!(GUILD.to_string());
+            dispatch(root, "MESSAGE_CREATE", arrived, cx);
+            // Module 218461 `eP`: "Fullscreen video" while the chat is closed.
+            assert_eq!(root.stores.read_states.acked(VOICE, 0), LAST);
+            assert_eq!(acks(&mut queue, VOICE), Vec::<Id>::new());
+        });
+    });
+    // Opening it reads nothing (module 218461 `CHANNEL_SELECT` runs `eq` for an app channel only); joining it
+    // (`VOICE_CHANNEL_SELECT`) reads its chat when nothing there mentions the account (`eq`).
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, _| {
+            drain(&mut queue);
+            open_voice(root, LAST - 5, 1);
+            root.voice_channel_selected(VOICE);
+            assert_eq!(root.stores.read_states.acked(VOICE, 0), LAST - 5);
+            assert_eq!(acks(&mut queue, VOICE), Vec::<Id>::new());
+        });
+    });
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, _| {
+            drain(&mut queue);
+            open_voice(root, LAST - 5, 0);
+            assert_eq!(root.stores.read_states.acked(VOICE, 0), LAST - 5);
+            assert_eq!(acks(&mut queue, VOICE), Vec::<Id>::new());
+            root.voice_channel_selected(VOICE);
+            assert_eq!(root.stores.read_states.acked(VOICE, 0), LAST);
+            assert_eq!(acks(&mut queue, VOICE), vec![LAST]);
+        });
+    });
+}
+
+#[test]
+fn a_thread_beside_the_chat_is_read_at_its_bottom_unless_idle_and_by_escape() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_thread_side(&root, cx, 30);
+        root.update(cx, |root, cx| {
+            root.stores.read_states.ack_local(THREAD, LAST - 5, false);
+            root.go_idle_for_test(1);
+            drain(&mut queue);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            // Module 218461 `eP`: "Is idle".
+            assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST - 5);
+            root.note_activity();
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST);
+            assert_eq!(acks(&mut queue, THREAD), vec![LAST]);
+        });
+    });
+    // Escape reads it as it reads the chat (module 92960 `b(c)`), and the panel stays.
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        open_thread_side(&root, cx, 30);
+        root.update_in(cx, |root, window, cx| {
+            root.notification_focused = false;
+            root.stores.read_states.ack_local(THREAD, LAST - 5, false);
+            assert!(root.escape_chain(window, cx));
+            assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST);
+            assert!(root.side_view(SideKind::Thread).is_some());
+        });
+    });
+}
+
+#[test]
+fn an_unread_thread_opens_on_the_page_around_its_ack() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        let requested = select_unread_thread(&root, &mut queue, cx);
+        assert_eq!(requested.message_id, Some(LAST - 100));
+        assert_eq!(requested.offset, Some(1));
+        assert!(!requested.flash);
+        // Module 730276 `is`: it lands where a jump to the message after the ack lands.
+        let landed = land_thread(&root, cx, requested);
+        let (root, mut queue, cx) = self::root(cx);
+        select_unread_thread(&root, &mut queue, cx);
+        let after_ack = land_thread(
+            &root,
+            cx,
+            dc_state::message_window::Jump::to_message(LAST - 99, false, None),
+        );
+        assert!(landed.is_some());
+        assert_eq!(landed, after_ack);
+    });
+}
+
+/// `THREAD` in the server, joined, acked 100 messages back and nothing of it loaded, then opened: the jump of the
+/// page it asks for.
+fn select_unread_thread(
+    root: &Entity<Root>,
+    queue: &mut RequestQueue,
+    cx: &mut VisualTestContext,
+) -> dc_state::message_window::Jump {
+    cx.update(|window, _| window.activate_window());
+    root.update(cx, |root, _| {
+        root.stores.dispatch(
+            "THREAD_CREATE",
+            &json!({
+                "id": THREAD.to_string(), "guild_id": GUILD.to_string(), "parent_id": CHAT.to_string(),
+                "type": 11, "name": "thread", "thread_metadata": {"archived": false},
+                "member": {"flags": 1, "join_timestamp": "2026-11-01T12:00:00Z"},
+            }),
+        );
+        root.stores.read_states.ack_local(THREAD, LAST - 100, false);
+        root.stores.read_states.latest.insert(THREAD, LAST);
+        root.notification_focused = true;
+        drain(queue);
+        root.select(GUILD, Some(THREAD));
+        // Module 123363 `P`: "Jumping to most recent message in thread".
+        drain(queue)
+            .into_iter()
+            .find_map(|request| match request {
+                Request::FetchMessages { spec } if spec.channel == THREAD => spec.jump,
+                _ => None,
+            })
+            .unwrap()
+    })
+}
+
+/// The page around `LAST - 100` arrives for `jump`; the message the view then starts at.
+fn land_thread(
+    root: &Entity<Root>,
+    cx: &mut VisualTestContext,
+    jump: dc_state::message_window::Jump,
+) -> Option<Id> {
+    root.update(cx, |root, cx| {
+        let spec = dc_state::message_window::FetchSpec {
+            channel: THREAD,
+            limit: 50,
+            jump: Some(jump),
+            last_message_id: Some(LAST),
+            ..Default::default()
+        };
+        root.update(
+            Update::MessagesLoaded {
+                spec,
+                page: page_to(THREAD, LAST - 75, 50),
+            },
+            cx,
+        );
+        cx.notify();
+    });
+    run_frames(cx);
+    root.update(cx, |root, _| {
+        assert!(!root.jump_pending());
+        root.scroll_anchor().map(|(message, _)| message)
+    })
 }

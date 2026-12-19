@@ -92,6 +92,8 @@ pub(super) struct EscapeState {
     pub sidebar_open: bool,
     pub has_more_after: bool,
     pub unread: bool,
+    /// The thread open beside the chat is unread (`b(c)` of module 92960 for the `VIEW_CHANNEL` sidebar).
+    pub side_unread: bool,
     pub at_bottom: bool,
     pub voice_chat_open: bool,
 }
@@ -108,6 +110,8 @@ pub(super) struct EscapeEffects {
     pub close_sidebar: bool,
     pub jump_to_present: bool,
     pub mark_read: bool,
+    /// The thread beside the chat is acked too.
+    pub mark_side_read: bool,
     /// `CHANNEL_LOCAL_ACK` (module 334738 `fb`): the last stage takes the NEW line away, read or not.
     pub clear_line: bool,
     pub scroll_to_present: bool,
@@ -141,10 +145,13 @@ pub(super) fn escape_effects(state: EscapeState) -> EscapeEffects {
     } else {
         effects.jump_to_present = state.has_more_after;
         effects.mark_read = state.unread;
+        effects.mark_side_read = state.side_unread;
         effects.clear_line = true;
-        let acted = effects.jump_to_present || effects.mark_read;
-        if acted || !state.sidebar_open {
-            if !acted && state.at_bottom && state.voice_chat_open {
+        // `b(a)` for the chat, `b(c)` for the thread beside it: either acting keeps the panel open, and only the
+        // chat's keeps its voice chat open.
+        let chat_acted = effects.jump_to_present || effects.mark_read;
+        if chat_acted || effects.mark_side_read || !state.sidebar_open {
+            if !chat_acted && state.at_bottom && state.voice_chat_open {
                 effects.close_voice_chat = true;
             } else {
                 effects.scroll_to_present = true;
@@ -410,6 +417,8 @@ pub(in crate::ui) struct State {
     /// Account and channel whose latest message still needs a visible,
     /// foreground list at its bottom.
     pub(in crate::ui) pending_live_read: Option<(Id, Id)>,
+    /// A read refused while idle (`read_waits_for_a_trigger`): the channel, and where its view was then.
+    pub(in crate::ui) read_waits_at: Option<(Id, Option<(Id, f32)>)>,
     pub(super) last_step: Option<std::time::Instant>,
     /// The Keyboard Shortcuts help, while it is open.
     pub(super) help: Option<super::help::Help>,
@@ -540,7 +549,7 @@ impl Root {
     }
 
     /// Everything that sits over the page and gives focus back when it closes: dialogs and menus plus popouts.
-    fn layer_count(&self) -> usize {
+    pub(in crate::ui) fn layer_count(&self) -> usize {
         self.modal_open()
             + [
                 self.picker.is_some(),
@@ -923,6 +932,7 @@ impl Root {
         self.watch_undrawn_focus(window, cx);
         self.recheck_live_chat(window, cx);
         self.finish_pending_live_read(window, cx);
+        self.read_side_thread(window.is_window_active(), cx);
         // Channel changes can render a placeholder first. Like FOCUS_CHANNEL_TEXT_AREA
         // (699344), verify the channel again after the new editor has mounted.
         if let Some(channel) = self.keys.opening_editor {
@@ -1087,6 +1097,10 @@ impl Root {
             sidebar_open: self.new_thread.is_some() || self.post_sidebar_open(window),
             has_more_after: self.window_detached(),
             unread,
+            side_unread: self
+                .thread_side
+                .as_ref()
+                .is_some_and(|side| self.stores.is_unread(side.channel)),
             at_bottom: self.list.is_scrolled_to_end().unwrap_or(true),
             voice_chat_open: self.voice_chat_docked(),
         }
@@ -1131,6 +1145,9 @@ impl Root {
         }
         if effects.mark_read {
             self.mark_current_read(cx);
+        }
+        if effects.mark_side_read {
+            self.mark_side_thread_read(cx);
         }
         if effects.clear_line {
             self.clear_new_line();
@@ -1242,12 +1259,21 @@ impl Root {
                 .is_some_and(|state| state.manual)
         {
             self.keys.pending_live_read = None;
+            self.keys.read_waits_at = None;
             return;
+        }
+        if let Some((waiting, at)) = self.keys.read_waits_at
+            && waiting == channel
+        {
+            if self.scroll_anchor() == at {
+                return;
+            }
+            self.keys.read_waits_at = None;
         }
         if !self.notification_focused
             || self.idle_for_reads()
             || !window.is_window_active()
-            || !self.is_at_bottom()
+            || !self.at_bottom_for_reads(channel)
             || !self.composer_drawn()
             || self.layer_count() != 0
             || !self
@@ -1291,7 +1317,10 @@ impl Root {
         }
         self.notification_focused = true;
         self.resume_foreground_updates(cx);
-        if self.is_at_bottom() {
+        if self
+            .channel
+            .is_some_and(|channel| self.at_bottom_for_reads(channel))
+        {
             self.read_current_channel_live();
         }
         cx.notify();
@@ -1634,6 +1663,26 @@ mod tests {
             EscapeEffects {
                 close_sidebar: true,
                 clear_line: true,
+                ..EscapeEffects::default()
+            }
+        );
+    }
+
+    #[test]
+    fn escape_reads_an_unread_thread_beside_the_chat_and_keeps_the_panel() {
+        let effects = escape_effects(EscapeState {
+            sidebar_open: true,
+            side_unread: true,
+            at_bottom: true,
+            voice_chat_open: true,
+            ..open()
+        });
+        assert_eq!(
+            effects,
+            EscapeEffects {
+                mark_side_read: true,
+                clear_line: true,
+                close_voice_chat: true,
                 ..EscapeEffects::default()
             }
         );
