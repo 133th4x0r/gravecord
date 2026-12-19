@@ -2694,12 +2694,17 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 });
                 last_scanned_bytes = prefix_len;
                 if fell_whole {
+                    // Nothing more decodes until the whole file is in, so this wait is one for bytes too.
+                    let waited = std::cell::Cell::new(false);
                     let cancel = || {
-                        sync.shared
-                            .lock()
-                            .map_or(true, |s| s.shutdown || s.seek_generation != active_gen)
+                        waited.set(true);
+                        waiting_cancel(&sync, active_gen)
                     };
-                    source.whole_when_in(&cancel).and_then(|whole| {
+                    let whole = source.whole_when_in(&cancel);
+                    if waited.get() {
+                        done_waiting(&sync);
+                    }
+                    whole.and_then(|whole| {
                         track = VideoTrack::read(&whole)
                             .map_err(|e| ReadError::Failed(e.to_string()))?
                             .into_index();
