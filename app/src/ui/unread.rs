@@ -148,8 +148,7 @@ impl Root {
         self.view_new_channel(channel);
         // `shouldAutomaticallyAck` (module 218461 `eM`): a forum post this account never opened is acked when shown,
         // read or not, so it stops counting as new.
-        let unopened_post = self.stores.is_forum_post(channel)
-            && !self.stores.read_states.has_opened(channel);
+        let unopened_post = self.read_wherever_shown(channel);
         // A window that stops short of the newest message is not the end of the channel: nothing is read there.
         if self.window_detached() || !(self.has_unread_or_mentions(channel) || unopened_post) {
             return;
@@ -161,6 +160,12 @@ impl Root {
         let latest = self.ack_target_id(channel);
         self.remember_unread_start(channel);
         self.send_channel_ack(channel, latest);
+    }
+
+    /// Module 218461 `eP`: a forum post this account never opened (`i && !e._persisted`, "unpersisted forum post") is
+    /// acked wherever the view is.
+    pub(super) fn read_wherever_shown(&self, channel: Id) -> bool {
+        self.stores.is_forum_post(channel) && !self.stores.read_states.has_opened(channel)
     }
 
     /// Module 218461 `oldestUnreadMessageId`: the NEW line goes before the first unread message when there is none

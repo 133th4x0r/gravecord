@@ -21,29 +21,31 @@ fn root(cx: &mut gpui::TestAppContext) -> (Entity<Root>, RequestQueue, &mut Visu
     let (updates, _) = tokio::sync::mpsc::unbounded_channel();
     let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
     root.update(cx, |root, cx| {
-        root.stores.dispatch(
-            "READY",
-            &json!({
-                "user": {"id": ME.to_string(), "username": "me"},
-                "guilds": [{
-                    "id": GUILD.to_string(),
-                    "properties": {"name": "fixture", "owner_id": ME.to_string()},
-                    "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": "3072"}],
-                    "channels": [
-                        {"id": CHAT.to_string(), "type": 0, "name": "chat", "position": 0},
-                    ],
-                }],
-                "private_channels": [{
-                    "id": DM.to_string(),
-                    "type": 1,
-                    "recipients": [{"id": OTHER.to_string(), "username": "other"}],
-                }],
-            }),
-        );
+        root.stores.dispatch("READY", &ready());
         cx.notify();
     });
     cx.run_until_parked();
     (root, queue, cx)
+}
+
+/// The READY of the fixture: the account, one server with one text channel, and the DM.
+fn ready() -> serde_json::Value {
+    json!({
+        "user": {"id": ME.to_string(), "username": "me"},
+        "guilds": [{
+            "id": GUILD.to_string(),
+            "properties": {"name": "fixture", "owner_id": ME.to_string()},
+            "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": "3072"}],
+            "channels": [
+                {"id": CHAT.to_string(), "type": 0, "name": "chat", "position": 0},
+            ],
+        }],
+        "private_channels": [{
+            "id": DM.to_string(),
+            "type": 1,
+            "recipients": [{"id": OTHER.to_string(), "username": "other"}],
+        }],
+    })
 }
 
 fn with_window(test: fn(&mut gpui::TestAppContext)) {
@@ -71,15 +73,59 @@ fn message(id: Id, channel: Id, author: Id) -> serde_json::Value {
 
 /// `count` messages of `channel` ending at `LAST`, newest first as the route returns them.
 fn page(channel: Id, count: Id) -> serde_json::Value {
+    page_to(channel, LAST, count)
+}
+
+/// `count` messages of `channel` ending at `newest`, newest first.
+fn page_to(channel: Id, newest: Id, count: Id) -> serde_json::Value {
     json!(
         (0..count)
-            .map(|i| message(LAST - i, channel, OTHER))
+            .map(|i| message(newest - i, channel, OTHER))
             .collect::<Vec<_>>()
     )
 }
 
 fn drain(queue: &mut RequestQueue) -> Vec<Request> {
     std::iter::from_fn(|| queue.try_recv()).collect()
+}
+
+/// The messages `channel` was acked at by the requests queued since the last drain.
+fn acks(queue: &mut RequestQueue, channel: Id) -> Vec<Id> {
+    drain(queue)
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::Ack {
+                channel: acked,
+                message,
+                ..
+            } if acked == channel => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The newest page of `channel` arriving for a `LoadMessages`.
+fn newest_page(root: &mut Root, channel: Id, newest: Id, cx: &mut gpui::Context<Root>) {
+    root.update(
+        Update::Messages {
+            channel,
+            page: page_to(channel, newest, 50),
+            started_ms: 0,
+        },
+        cx,
+    );
+}
+
+/// Scrolls the chat up to `row` and lets it lay out there.
+fn scroll_up(root: &Entity<Root>, cx: &mut VisualTestContext, row: usize) {
+    root.update(cx, |root, cx| {
+        root.list.scroll_to(gpui::ListOffset {
+            item_ix: row,
+            offset_in_item: gpui::px(0.),
+        });
+        cx.notify();
+    });
+    run_frames(cx);
 }
 
 /// Runs rendered frames and any `request_animation_frame` callbacks they schedule (bounded so unrelated
@@ -681,6 +727,129 @@ fn opening_an_unread_channel_lands_on_the_line_and_stays_unread() {
                     .count(),
                 1
             );
+        });
+    });
+}
+
+#[test]
+fn a_reconnect_reload_keeps_a_view_at_the_bottom_there_and_reads_it() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            crate::ui::last_channel::start_recording();
+            dispatch(root, "READY", ready(), cx);
+            assert!(!root.stores.window(DM).ready);
+            drain(&mut queue);
+            newest_page(root, DM, LAST + 1, cx);
+            // Module 730276 `restoreScroll` runs once per mounted list: a reload does not land on the NEW line.
+            assert!(!root.jump_pending());
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(root.is_at_bottom());
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST + 1);
+            assert_eq!(acks(&mut queue, DM), vec![LAST + 1]);
+        });
+    });
+}
+
+#[test]
+fn a_reconnect_reload_keeps_a_scrolled_up_view_where_it_is_and_unread() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        scroll_up(&root, cx, 30);
+        root.update(cx, |root, cx| {
+            let place = root.scroll_anchor().map(|(message, _)| message);
+            assert!(place.is_some());
+            crate::ui::last_channel::start_recording();
+            dispatch(root, "READY", ready(), cx);
+            assert_eq!(root.scroll_anchor().map(|(message, _)| message), place);
+            drain(&mut queue);
+            newest_page(root, DM, LAST + 1, cx);
+            assert!(!root.jump_pending());
+            assert_eq!(root.scroll_anchor().map(|(message, _)| message), place);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert_eq!(root.divider_after(), Some(LAST));
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+            // Unfocused and focused again: still above the bottom, so still unread (module 218461 `eP`).
+            root.notification_focus_changed(false, cx);
+            root.notification_focus_changed(true, cx);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+        });
+    });
+}
+
+#[test]
+fn a_page_landing_with_the_view_scrolled_up_keeps_the_channel_unread() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        scroll_up(&root, cx, 30);
+        root.update(cx, |root, cx| {
+            drain(&mut queue);
+            newest_page(root, DM, LAST + 1, cx);
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST);
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert_eq!(root.divider_after(), Some(LAST));
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+        });
+    });
+}
+
+#[test]
+fn a_fresh_page_arriving_during_the_landing_is_loaded_and_the_landing_goes_on() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            root.stores.read_states.ack_local(DM, LAST - 40, false);
+            root.notification_focused = true;
+            root.select_home(Some(DM));
+            // The page kept from before (`DeliverThenFetch`), then the server's answer with a newer message.
+            newest_page(root, DM, LAST, cx);
+            assert!(root.jump_pending());
+            newest_page(root, DM, LAST + 1, cx);
+            assert_eq!(root.stores.messages[&DM].last().unwrap().id, LAST + 1);
+            assert!(root.jump_pending());
+            drain(&mut queue);
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(!root.jump_pending());
+            assert!(!root.is_at_bottom());
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 40);
+            assert_eq!(root.divider_after(), Some(LAST - 40));
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+        });
+    });
+}
+
+#[test]
+fn the_first_ready_of_the_run_lands_the_open_channel_on_its_line() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            root.notification_focused = true;
+            root.stores.read_states.ack_local(DM, LAST, false);
+            root.select_home(Some(DM));
+            // The page from before READY, read.
+            newest_page(root, DM, LAST, cx);
+            assert!(!root.jump_pending());
+            let mut ready = ready();
+            ready["read_state"] = json!({"entries": [
+                {"id": DM.to_string(), "last_message_id": (LAST - 40).to_string(), "mention_count": 0},
+            ]});
+            dispatch(root, "READY", ready, cx);
+            newest_page(root, DM, LAST, cx);
+            assert!(root.jump_pending());
+            assert_eq!(root.divider_after(), Some(LAST - 40));
         });
     });
 }

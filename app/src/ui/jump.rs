@@ -238,6 +238,10 @@ pub(super) struct JumpUi {
     route: Option<(Id, Id)>,
     /// Post-rebuild animation frames reserved to re-check edge loading once visible rows are measured.
     edge_recheck_frames: u8,
+    /// The channel selected (or reopened by the first READY of the run) whose newest page has not landed yet: that
+    /// page is the one module 730276 `restoreScroll` lands on the NEW line, once per mounted list. A page that
+    /// reloads a channel left open (a later READY) does not.
+    opening: Option<Id>,
 }
 
 struct Pending {
@@ -335,6 +339,9 @@ impl Root {
         self.jump.pending = None;
         self.jump.flash = None;
         self.jump.edge_recheck_frames = 0;
+        if !same_channel {
+            self.jump.opening = None;
+        }
         // Mark Unread holds a channel only while it stays open: coming back to it reads it again (module 218461 `eQ`
         // takes the channel out of the held set when another one is selected, never for the same one).
         if !same_channel && let Some(state) = self.stores.read_states.states.get_mut(&channel) {
@@ -369,6 +376,15 @@ impl Root {
         // A channel with nothing loaded draws the page kept of it (`page_shelf`) while its page is asked for: the
         // window stays stale, so the request below still goes out.
         self.paint_kept_page(channel);
+        if !same_channel
+            && !self
+                .stores
+                .windows
+                .get(&channel)
+                .is_some_and(|window| window.ready)
+        {
+            self.jump.opening = Some(channel);
+        }
         // 123363 `P` on `CHANNEL_SELECT`: a channel whose messages are loading, or loaded and kept current by the
         // gateway since this session opened (`ready`; READY makes every window stale), is not fetched again.
         if !self
@@ -468,6 +484,29 @@ impl Root {
             .pending
             .as_ref()
             .is_some_and(|pending| pending.channel == channel)
+    }
+
+    /// Whether a jump to a message, not the landing on the NEW line of a channel just opened, is pending for
+    /// `channel`: its window is the jump's, so a newest page arriving behind it is not loaded.
+    pub(super) fn message_jump_pending_for(&self, channel: Id) -> bool {
+        self.jump
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.channel == channel && !pending.land_unread)
+    }
+
+    /// Takes the mark of the page that lands `channel` as it opens: whether this page is that one.
+    pub(super) fn take_opening(&mut self, channel: Id) -> bool {
+        if self.jump.opening != Some(channel) {
+            return false;
+        }
+        self.jump.opening = None;
+        true
+    }
+
+    /// The first READY of the run reopens `channel`: its page lands as on a channel select.
+    pub(super) fn reopen_at_first_ready(&mut self, channel: Id) {
+        self.jump.opening = Some(channel);
     }
 
     /// Called after `self.list.reset(...)` in `rebuild_rows`: if a jump is mid-flight, re-anchor it
@@ -601,6 +640,7 @@ impl Root {
         let anchor = self.scroll_anchor();
         if Some(channel) == self.channel {
             self.sync_window_scroll_state(channel);
+            self.take_opening(channel);
         }
         self.stores.messages_loaded(&spec, &page);
         if self

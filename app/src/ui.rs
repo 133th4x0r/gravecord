@@ -3803,6 +3803,12 @@ impl Root {
                 let ready_prev_place = (name == "READY"
                     && (self.hydrated_from_cache || self.stores.current_user.is_some()))
                 .then_some((self.guild, self.channel));
+                // Where the open channel's view is, kept across the reload READY starts (module 730276 keeps a
+                // mounted list where it is).
+                let ready_anchor = ready_prev_place
+                    .is_some()
+                    .then(|| self.scroll_anchor())
+                    .flatten();
                 let open_channel = self.channel.map(|id| id.to_string());
                 let event_channel = data["channel_id"].as_str();
                 let affects_open_channel =
@@ -4298,7 +4304,7 @@ impl Root {
                     self.refresh_start_members();
                     self.guild_subscriptions_connection_open();
                     if let Some((prev_guild, prev_channel)) = ready_prev_place {
-                        self.reconcile_after_ready(prev_guild, prev_channel, cx);
+                        self.reconcile_after_ready(prev_guild, prev_channel, ready_anchor, cx);
                     } else {
                         self.after_ready(cx);
                     }
@@ -4509,7 +4515,7 @@ impl Root {
                 plugin_hooks::message_fetch_timer::finish_fetch(channel);
                 if jump::should_ignore_initial_load(
                     &self.stores.window(channel),
-                    self.jump_pending_for(channel),
+                    self.message_jump_pending_for(channel),
                 ) {
                     return;
                 }
@@ -4517,14 +4523,8 @@ impl Root {
                 let hooked = self.plugins_loaded_page(channel, true, false, &page);
                 let for_open = Some(channel) == self.channel;
                 let anchor = for_open.then(|| self.scroll_anchor()).flatten();
-                // The first page of a channel just opened (`restoreScroll` runs as its list mounts).
-                let first_open = for_open
-                    && anchor.is_none()
-                    && !self
-                        .stores
-                        .windows
-                        .get(&channel)
-                        .is_some_and(|window| window.ready);
+                // The first page of a channel just opened (`restoreScroll` runs once, as its list mounts).
+                let first_open = for_open && self.take_opening(channel);
                 self.messages_retry_attempts.remove(&channel);
                 self.stores.load_messages_since(
                     channel,
@@ -4535,7 +4535,16 @@ impl Root {
                 self.reinsert_local_sends(channel);
                 if for_open {
                     self.drop_read_line(channel);
-                    if !(first_open && self.open_on_new_line(channel)) {
+                    if anchor.is_some() && !self.read_wherever_shown(channel) {
+                        // A view held above the bottom keeps the channel unread until it gets there (module
+                        // 218461 `eP`, "Not at bottom").
+                        if self.hold_unread_until_bottom(channel) {
+                            self.remember_unread_start(channel);
+                        }
+                    } else if !(first_open
+                        && anchor.is_none()
+                        && self.open_on_new_line(channel))
+                    {
                         self.read_current_channel();
                     }
                     self.rebuild_rows();
@@ -6077,6 +6086,7 @@ impl Root {
         &mut self,
         prev_guild: Option<Id>,
         prev_channel: Option<Id>,
+        anchor: Option<(Id, f32)>,
         cx: &mut Context<Self>,
     ) {
         let first_ready = !last_channel::recording();
@@ -6093,9 +6103,13 @@ impl Root {
                         }
                         self.subscribe_selected_channel(guild_id, chan);
                         if !self.current_channel().is_some_and(Channel::is_forum) {
+                            if first_ready {
+                                self.reopen_at_first_ready(chan);
+                            }
                             let _ = self.requests.send(Request::LoadMessages { channel: chan });
                         }
                         self.rebuild_rows();
+                        self.restore_scroll_anchor(anchor);
                     } else {
                         let channel = self.last_channel_of(guild_id);
                         self.select(guild_id, channel);
@@ -6109,10 +6123,14 @@ impl Root {
                     if self.stores.private_channels.iter().any(|dm| dm.id == dm_id) {
                         self.guild = None;
                         self.channel = Some(dm_id);
+                        if first_ready {
+                            self.reopen_at_first_ready(dm_id);
+                        }
                         let _ = self.requests.send(Request::LoadMessages { channel: dm_id });
                         self.stores.calls.connect_channel(dm_id, true, false);
                         self.calls_after_dispatch_effects();
                         self.rebuild_rows();
+                        self.restore_scroll_anchor(anchor);
                     } else {
                         self.select_home(None);
                     }
