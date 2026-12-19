@@ -1005,6 +1005,7 @@ impl Root {
             div()
                 .id("apps-nested-submenu")
                 .occlude()
+                .child(self.anchor_probe("apps-nested-submenu"))
                 .absolute()
                 .left(px(n_left))
                 .top(px(n_top))

@@ -1359,6 +1359,9 @@ impl Root {
                 || anchors
                     .get("submenu")
                     .is_some_and(|bounds| in_submenu(bounds, point))
+                || anchors
+                    .get("apps-nested-submenu")
+                    .is_some_and(|bounds| in_submenu(bounds, point))
                 || (nested
                     && anchors
                         .get("submenu2")
