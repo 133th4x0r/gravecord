@@ -425,6 +425,9 @@ fn resolving() -> AnyElement {
         .into_any_element()
 }
 
+/// Where the text keys of a message's link cards start, past its own blocks and its embeds'.
+const EVENT_TEXT_KEY: u32 = 900_000;
+
 impl Root {
     /// `renderCodedLinks`: one card per coded link, in the links' order.
     pub(super) fn coded_link_cards(
@@ -438,7 +441,8 @@ impl Root {
         }
         let cards: Vec<AnyElement> = links
             .iter()
-            .filter_map(|link| self.coded_link_card(link, message, cx))
+            .enumerate()
+            .filter_map(|(index, link)| self.coded_link_card(link, index, message, cx))
             .collect();
         (!cards.is_empty()).then(|| {
             div()
@@ -453,9 +457,16 @@ impl Root {
     fn coded_link_card(
         &self,
         link: &CodedLink,
+        index: usize,
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // The selection and spoiler keys of the card's text: its message and its place among the message's links, so
+        // two cards of one event keep their own.
+        let text_key = (
+            message.id,
+            self.block_offset_override.get() + EVENT_TEXT_KEY + index as u32 * 100,
+        );
         match link.kind {
             Kind::Invite => {
                 // `shouldRenderInvite`: a one-to-one DM hides the cards of a few official servers.
@@ -465,10 +476,10 @@ impl Root {
                 {
                     return None;
                 }
-                self.invite_card(&link.code, message, cx)
+                self.invite_card(&link.code, message, text_key, cx)
             }
             Kind::Template => Some(self.template_link_card(&link.code, cx)),
-            Kind::Event => self.event_link_card(&link.code, cx),
+            Kind::Event => self.event_link_card(&link.code, text_key, cx),
             Kind::ChannelLink => self.channel_link_card(&link.code, cx),
             Kind::QuestsEmbed => Some(self.quest_link_card(&link.code, message, cx)),
             _ => self.other_card(link, message, cx),
@@ -539,14 +550,12 @@ impl Root {
                     {
                         self.event_fetch_counts(guild, event);
                     }
-                    self.request_event_cover(event, 1024);
                     if self
                         .stores
                         .scheduled_events
                         .get_guild_scheduled_event(event)
                         .is_some()
                     {
-                        self.request_event_cover(event, 1024);
                         continue;
                     }
                     let key = format!("{EVENT_KEY}{guild}:{event}");
@@ -574,7 +583,6 @@ impl Root {
                     {
                         self.event_fetch_counts(guild, event);
                     }
-                    self.request_event_cover(event, 1024);
                 }
                 Kind::AppDirectoryProfile
                 | Kind::AppDirectoryStorefront
@@ -692,9 +700,6 @@ impl Root {
                     "FETCH_GUILD_EVENT",
                     &serde_json::json!({"guildScheduledEvent": body}),
                 );
-                if let Some(event) = snowflake(&body["id"]) {
-                    self.request_event_cover(event, 1024);
-                }
             }
             let parts: Vec<Id> = rest
                 .split(':')
@@ -1039,23 +1044,30 @@ impl Root {
 
     /// Module 484724 over module 427080: the event card. Nothing until the event is known (a fetch that fails draws
     /// nothing either).
-    fn event_link_card(&self, code: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn event_link_card(
+        &self,
+        code: &str,
+        text_key: (Id, u32),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (_guild, event_id, _recurrence) = event_code(code)?;
         let event = self
             .stores
             .scheduled_events
             .get_guild_scheduled_event(event_id)?
             .clone();
-        Some(self.scheduled_event_card(&event, None, None, cx))
+        Some(self.scheduled_event_card(&event, None, None, text_key, cx))
     }
 
     /// Module 427080 for an event: from an event link (`invite` none, module 484724) or from an invite that carries
     /// one (`cr`'s `ly` branch, whose Join accepts the invite; `invite` is its key and the card's channel and message).
+    /// `text_key` keys the description's selection and spoilers.
     pub(super) fn scheduled_event_card(
         &self,
         event: &dc_state::scheduled_events::ScheduledEvent,
         invite: Option<(String, Id, Id)>,
         invite_body: Option<&Value>,
+        text_key: (Id, u32),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let event = event.clone();
@@ -1126,20 +1138,11 @@ impl Root {
             }
             cx.notify();
         }));
-        let cover = self.event_cover_image(&event, 1024).map(|picture| {
-            // `.banner_tDgX5x` over `.container_S6aeAs` (modules 427080 + 850183): 164px, cover, flush to the frame's top edges.
-            div()
-                .w_full()
-                .h(px(164.))
-                .overflow_hidden()
-                .flex_none()
-                .child(
-                    img(picture)
-                        .w_full()
-                        .h(px(164.))
-                        .object_fit(ObjectFit::Cover),
-                )
-        });
+        // `.banner_tDgX5x` over `.container_S6aeAs` (modules 427080 + 850183): 164px, flush to the frame's top edges,
+        // its top corners rounded 4px.
+        let cover = self
+            .event_cover(&event, 164., 4., false)
+            .map(|cover| cover.debug_selector(|| "coded-event-cover".into()));
         // `L` of module 557582: the status, then (pushed right) the creator's 20px avatar and the interested count
         // (`rsvpCount_dUw4ZS`: 20px, 8px in, 12px corners on `--background-base-lowest`).
         let status_line = div()
@@ -1190,13 +1193,11 @@ impl Root {
             .as_deref()
             .filter(|text| !text.is_empty())
             .map(|text| {
-                // `descriptionText_414Hsw` + `truncate_414Hsw` (modules 773955 + 813754):
-                // markdown at 14/18 clamped to 4 lines (72px) on cards.
+                // `descriptionText_414Hsw` + `truncate_414Hsw` (modules 773955 + 813754): 4 lines in 72px.
                 div()
                     .mt(px(8.))
-                    .max_h(px(72.))
-                    .overflow_hidden()
-                    .child(self.embed_text(text, (event_id, 900_000)))
+                    .debug_selector(|| "coded-event-description".into())
+                    .child(self.event_description(text, text_key, true))
             });
         // `U`: the server's icon, its name (body-sm/medium) and where the event is (body-xs/normal, 4px below).
         // `U` reads the server and the channel the card was given: an invite's own when the account is not in that

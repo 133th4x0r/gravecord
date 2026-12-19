@@ -27,9 +27,21 @@ use gpui::{
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-/// Cache key for an event cover image, scoped by image hash so updates refetch cleanly.
-pub(super) fn event_cover_key(event: Id, image: &str) -> String {
-    format!("event-cover:{event}:{image}")
+/// The widest place a cover is drawn: the detail dialog's `.banner_7pDS2B`, 680px less the dialog's border and its
+/// 24px margins.
+const COVER_WIDEST: f32 = 630.;
+
+/// The one size every place asks a cover for: the widest place times the screen's pixel ratio, as the first size the
+/// CDN serves that holds it (module 776231), at most the 2048 the list and the detail ask for (modules 327241 and
+/// 237519).
+pub(super) fn event_cover_size() -> u32 {
+    super::media_image::cdn_size_at_least(COVER_WIDEST * super::media_image::pixel_ratio())
+        .min(2048)
+}
+
+/// The key of an event's cover at one size; a new image hash is a new key.
+pub(super) fn event_cover_key(event: Id, image: &str, size: u32) -> String {
+    format!("event-cover:{event}:{image}:{size}")
 }
 
 /// Official CDN cover URL (`691012.js`): `https://{CDN_HOST}/guild-events/{id}/{image}?size={size}`.
@@ -261,37 +273,40 @@ impl Root {
             .map(|open| (open.guild, open.detail.as_ref().map(|detail| detail.event)))
     }
 
-    /// Requests the cover image of a known scheduled event if present.
-    pub(super) fn request_event_cover(&mut self, event: Id, size: u32) {
-        let Some(image) = self
-            .stores
-            .scheduled_events
-            .get_guild_scheduled_event(event)
-            .and_then(|found| found.image.as_deref())
-            .filter(|image| !image.is_empty())
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        let key = event_cover_key(event, &image);
-        if self.images.get(&key).is_none() {
-            self.request_image(key, event_cover_url(event, &image, size));
-        }
-    }
-
-    /// Returns the cached cover image for `event`, queueing an on-demand fetch if not loaded yet.
-    pub(super) fn event_cover_image(
+    /// An event's cover (module 850183): a box `height` tall whenever the event has a cover, before its picture
+    /// arrives and after a fetch that failed, with the picture in it once it is here. The picture is asked for here,
+    /// where it is drawn, and rounds its own corners: `radius` at the top, or all round with `all`.
+    pub(super) fn event_cover(
         &self,
         event: &ScheduledEvent,
-        size: u32,
-    ) -> Option<std::sync::Arc<gpui::Image>> {
+        height: f32,
+        radius: f32,
+        all: bool,
+    ) -> Option<gpui::Div> {
         let image = event.image.as_deref().filter(|image| !image.is_empty())?;
-        let key = event_cover_key(event.id, image);
+        let size = event_cover_size();
+        let key = event_cover_key(event.id, image, size);
         let picture = self.images.get(&key).cloned();
         if picture.is_none() {
-            self.images.want(key, event_cover_url(event.id, image, size));
+            self.images
+                .want(key, event_cover_url(event.id, image, size));
         }
-        picture
+        Some(
+            div()
+                .h(px(height))
+                .flex_none()
+                .children(picture.map(|picture| {
+                    let picture = gpui::img(picture)
+                        .w_full()
+                        .h(px(height))
+                        .object_fit(gpui::ObjectFit::Cover);
+                    if all {
+                        picture.rounded(px(radius))
+                    } else {
+                        picture.rounded_t(px(radius))
+                    }
+                })),
+        )
     }
 
     pub(super) fn open_guild_events(&mut self, cx: &mut Context<Self>) {
@@ -308,16 +323,6 @@ impl Root {
             asked: HashSet::new(),
             scroll: gpui::ScrollHandle::new(),
         });
-        let known: Vec<Id> = self
-            .stores
-            .scheduled_events
-            .upcoming(guild)
-            .iter()
-            .map(|event| event.id)
-            .collect();
-        for id in known {
-            self.request_event_cover(id, 2048);
-        }
         let _ = self.requests.send(Request::Fetch {
             key: format!("{LIST_KEY}{guild}"),
             route: format!("/guilds/{guild}/scheduled-events"),
@@ -400,9 +405,6 @@ impl Root {
                     .collect();
                 self.event_fetch_details(guild, &events);
                 self.event_prepare_users(guild, &events);
-                for &id in &events {
-                    self.request_event_cover(id, 2048);
-                }
             }
             cx.notify();
             // The sidebar keeps its own copy of the answer of its key.
@@ -704,6 +706,7 @@ fn events_modal_shell(
     div()
         .parity_with_border("events-modal", 1.)
         .id("events-modal")
+        .debug_selector(|| "events-modal".into())
         .occlude()
         .w(px(604.))
         .min_h(px(min_h))
@@ -787,216 +790,18 @@ pub(super) fn field_label(text: impl Into<SharedString>, required: bool) -> gpui
         })
 }
 
+#[cfg(all(test, feature = "capture"))]
+mod window_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, Pixels, Render, size};
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    struct EventsModalHarness {
-        viewport_h: f32,
-        card_count: usize,
-        scroll: gpui::ScrollHandle,
-        header_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-        modal_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    }
-
-    impl Render for EventsModalHarness {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let header_bounds = self.header_bounds.clone();
-            let modal_bounds = self.modal_bounds.clone();
-            let header = div()
-                .flex_none()
-                .h(px(56.))
-                .child(gpui::canvas(
-                    move |bounds, _, _| {
-                        *header_bounds.borrow_mut() = Some(bounds);
-                    },
-                    |_, _, _, _| {},
-                ))
-                .into_any_element();
-            let cards: Vec<AnyElement> = (0..self.card_count)
-                .map(|_| div().w(px(554.)).h(px(210.)).flex_none().into_any_element())
-                .collect();
-            let modal = events_modal_shell(
-                self.viewport_h,
-                header,
-                div().h(px(300.)).into_any_element(),
-                cards,
-                self.scroll.clone(),
-            )
-            .child(
-                gpui::canvas(
-                    move |bounds, _, _| {
-                        *modal_bounds.borrow_mut() = Some(bounds);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .child(div().max_h_full().min_h(px(0.)).flex().flex_col().child(modal))
-        }
-    }
-
-    #[gpui::test]
-    fn events_modal_caps_to_viewport_and_scrolls_many_events(cx: &mut gpui::TestAppContext) {
-        let viewport_h = 700.;
-        let scroll = gpui::ScrollHandle::new();
-        let header_bounds = Rc::new(RefCell::new(None));
-        let modal_bounds = Rc::new(RefCell::new(None));
-        let window = cx.open_window(size(px(900.), px(viewport_h)), |_, _| EventsModalHarness {
-            viewport_h,
-            card_count: 6,
-            scroll: scroll.clone(),
-            header_bounds: header_bounds.clone(),
-            modal_bounds: modal_bounds.clone(),
-        });
-        cx.run_until_parked();
-        window.update(cx, |_, window, _| window.refresh()).unwrap();
-        cx.run_until_parked();
-
-        let modal = modal_bounds.borrow().expect("modal laid out");
-        let header = header_bounds.borrow().expect("header laid out");
-        let (expected_max_h, _, _) = events_modal_heights(viewport_h);
-        assert!(
-            f32::from(modal.size.height) <= expected_max_h + 0.5,
-            "modal height {:?} exceeded cap {expected_max_h}",
-            modal.size.height
-        );
-        assert!(
-            f32::from(modal.top()) >= 23. && f32::from(modal.bottom()) <= viewport_h - 23.,
-            "modal {modal:?} overflowed {viewport_h}px viewport"
-        );
-        assert!(
-            f32::from(header.top()) >= 0. && f32::from(header.bottom()) <= viewport_h,
-            "header {header:?} pushed off screen"
-        );
-        assert!(
-            scroll.max_offset().y > px(400.),
-            "events list must scroll; max_offset={:?}",
-            scroll.max_offset()
-        );
-    }
 
     #[test]
-    fn events_modal_heights_match_medium_modal_and_viewport_inset() {
-        assert_eq!(events_modal_heights(1080.), (802., 402., 744.));
-        assert_eq!(events_modal_heights(700.), (652., 402., 594.));
-        assert_eq!(events_modal_heights(400.), (352., 352., 294.));
-    }
-
-    #[test]
-    fn event_cover_url_and_key_match_module_691012() {
+    fn event_cover_url_matches_module_691012() {
         assert_eq!(
             event_cover_url(12345, "abc987", 1024),
             "https://cdn.discordapp.com/guild-events/12345/abc987?size=1024"
         );
-        assert_eq!(
-            event_cover_url(12345, "abc987", 2048),
-            "https://cdn.discordapp.com/guild-events/12345/abc987?size=2048"
-        );
-        assert_ne!(
-            event_cover_key(12345, "oldhash"),
-            event_cover_key(12345, "newhash")
-        );
-    }
-
-    #[gpui::test]
-    fn invite_and_events_modal_request_cover_images(cx: &mut gpui::TestAppContext) {
-        let (requests, mut queue) = crate::net::request_channel();
-        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
-        let cx = cx.add_empty_window();
-        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
-
-        // Invite carrying a scheduled event with a cover image must request its cover image.
-        root.update(cx, |root, _| {
-            root.fetched.insert(
-                "invite:evcode".to_owned(),
-                json!({
-                    "code": "evcode",
-                    "guild": {"id": "100", "name": "Test Guild"},
-                    "guild_scheduled_event": {
-                        "id": "777",
-                        "guild_id": "100",
-                        "name": "Movie Night",
-                        "description": "## Lineup\n**Starts** at 8pm",
-                        "scheduled_start_time": "2099-01-01T20:00:00Z",
-                        "status": 1,
-                        "entity_type": 3,
-                        "image": "coverhash1"
-                    }
-                }),
-            );
-            root.invite_fetched("invite:evcode");
-        });
-        let sent: Vec<Request> = std::iter::from_fn(|| queue.try_recv()).collect();
-        assert!(
-            sent.iter().any(|req| matches!(
-                req,
-                Request::Image { key, url }
-                    if key == &event_cover_key(777, "coverhash1")
-                        && url == "https://cdn.discordapp.com/guild-events/777/coverhash1?size=1024"
-            )),
-            "invite_fetched did not request event cover image"
-        );
-
-        // Opening the Events modal must request cover images for upcoming events at size 2048.
-        root.update(cx, |root, cx| {
-            root.stores.scheduled_events.dispatch(
-                "FETCH_GUILD_EVENTS_FOR_GUILD",
-                &json!({
-                    "guild_id": "200",
-                    "guild_scheduled_events": [{
-                        "id": "888",
-                        "guild_id": "200",
-                        "name": "Launch Party",
-                        "description": "See [details](https://example.com)",
-                        "scheduled_start_time": "2099-06-01T18:00:00Z",
-                        "status": 1,
-                        "entity_type": 3,
-                        "image": "modalhash2"
-                    }]
-                }),
-            );
-            root.guild = Some(200);
-            root.open_guild_events(cx);
-        });
-        let sent: Vec<Request> = std::iter::from_fn(|| queue.try_recv()).collect();
-        assert!(
-            sent.iter().any(|req| matches!(
-                req,
-                Request::Image { key, url }
-                    if key == &event_cover_key(888, "modalhash2")
-                        && url == "https://cdn.discordapp.com/guild-events/888/modalhash2?size=2048"
-            )),
-            "open_guild_events did not request event cover image"
-        );
-
-        // Draw-path fallback via event_cover_image queues an on-demand want when uncached.
-        root.update(cx, |root, _| {
-            let event = root
-                .stores
-                .scheduled_events
-                .get_guild_scheduled_event(888)
-                .unwrap()
-                .clone();
-            assert!(root.event_cover_image(&event, 2048).is_none());
-            let wants = root.images.take_wants();
-            assert_eq!(
-                wants,
-                vec![(
-                    event_cover_key(888, "modalhash2"),
-                    event_cover_url(888, "modalhash2", 2048)
-                )]
-            );
-        });
     }
 }

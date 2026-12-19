@@ -8,10 +8,14 @@ use super::list::{Detail, Size, Tab, event_status, interested_sentence, status_r
 use crate::parity::Parity;
 use chrono::NaiveDateTime;
 use dc_state::{Id, scheduled_events::ScheduledEvent};
-use gpui::{AnyElement, Context, FontWeight, IntoElement, ObjectFit, StyledImage, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px};
 
 /// `er(4, ...)` of module 893110: occurrences come four at a time.
 const SERIES_PAGE: usize = 4;
+
+/// `.outerContainer_dvN-MP`'s padding above and below the dialog: `--custom-app-top-bar-height` (32px) plus
+/// `--space-24`.
+const DETAIL_INSET: f32 = 32. + 24.;
 
 impl Root {
     /// Opens the detail view of an event on its Event Info tab and asks for its count and who is interested.
@@ -34,7 +38,6 @@ impl Root {
         }
         self.event_fetch_counts(guild, event);
         self.event_fetch_users(guild, event);
-        self.request_event_cover(event, 2048);
         cx.notify();
     }
 
@@ -301,9 +304,11 @@ impl Root {
                             .as_deref()
                             .filter(|text| !text.is_empty())
                             .map(|text| {
-                                div()
-                                    .mt(px(16.))
-                                    .child(self.embed_text(text, (event.id, 920_000)))
+                                div().mt(px(16.)).child(self.event_description(
+                                    text,
+                                    (event.id, 920_000),
+                                    false,
+                                ))
                             }),
                     ),
             )
@@ -643,31 +648,25 @@ impl Root {
                     .child(self.event_share_or_copy_button("event-detail-copy", &event, Size::Md, cx))
                     .child(self.interested_button("event-detail-interested", &event, Size::Md, cx)),
             );
+        // `.banner_7pDS2B` (module 237519 + 895a870e.css): clamp(100px, 30vh, 240px), 8px above, 24px aside, its
+        // four corners at `--radius-sm`.
         let banner_h = (self.viewport.1 * 0.30).clamp(100., 240.);
-        let cover = self.event_cover_image(&event, 2048).map(|picture| {
-            // `.banner_7pDS2B` (module 237519 + 895a870e.css): clamp(100px, 30vh, 240px), 8px corners.
-            div()
+        let cover = self.event_cover(&event, banner_h, 8., true).map(|cover| {
+            cover
                 .mt(px(8.))
                 .mx(px(24.))
-                .h(px(banner_h))
-                .rounded(px(8.))
-                .overflow_hidden()
-                .flex_none()
-                .child(
-                    gpui::img(picture)
-                        .w_full()
-                        .h(px(banner_h))
-                        .object_fit(ObjectFit::Cover),
-                )
+                .debug_selector(|| "event-detail-cover".into())
         });
-        let panel_max_h =
-            (self.viewport.1 - 300. - if cover.is_some() { banner_h + 8. } else { 0. }).max(160.);
+        // `.container_dvN-MP{max-height:100%}` inside its outer container: the dialog keeps its header, cover, tabs and
+        // footer, and the panel between them (`.body_dvN-MP{flex-shrink:1;min-height:1px}`) gives up height.
         let modal = div()
             .parity_with_border("event-detail-modal", 1.)
             .id("event-detail-modal")
+            .debug_selector(|| "event-detail-modal".into())
             .occlude()
             .w_full()
             .max_w(px(680.))
+            .max_h(px((self.viewport.1 - 2. * DETAIL_INSET).max(0.)))
             .pt(px(8.))
             .pb(px(16.))
             .flex()
@@ -678,37 +677,58 @@ impl Root {
             .border_color(color("--border-subtle"))
             .bg(color("--background-surface-high"))
             .shadow(modal_shadow_large())
-            .child(header)
+            .child(header.flex_none())
             .children(cover)
             .child(
-                div().mt(px(16.)).mb(px(8.)).px(px(24.)).child(
-                    div()
-                        .parity("event-detail-tabs")
-                        .child(self.event_tabs(detail.tab, count, cx))
-                        // A long series scrolls inside the dialog rather than pushing it past the window.
-                        .child(
-                            div()
-                                .relative()
-                                .mr(px(-24.))
-                                .child(
-                                    div()
-                                        .parity("event-detail-panel")
-                                        .id("event-detail-panel")
-                                        .w_full()
-                                        .pr(px(24.))
-                                        .max_h(px(panel_max_h))
-                                        .overflow_y_scroll()
-                                        .track_scroll(&detail.panel_scroll)
-                                        .child(panel),
-                                )
-                                // `body_dvN-MP` (`404938.a` `516521.Gt`, `auto_tqapBM`).
-                                .child(crate::ui::scrollbar::auto_vertical(
-                                    detail.panel_scroll.clone(),
-                                )),
-                        ),
-                ),
+                div()
+                    .mt(px(16.))
+                    .mb(px(8.))
+                    .px(px(24.))
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .parity("event-detail-tabs")
+                            .min_h(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(self.event_tabs(detail.tab, count, cx)),
+                            )
+                            // A long series scrolls inside the dialog rather than pushing it past the window.
+                            .child(
+                                div()
+                                    .relative()
+                                    .mr(px(-24.))
+                                    .min_h(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .parity("event-detail-panel")
+                                            .id("event-detail-panel")
+                                            .w_full()
+                                            .pr(px(24.))
+                                            .min_h(px(1.))
+                                            .overflow_y_scroll()
+                                            .track_scroll(&detail.panel_scroll)
+                                            .child(panel),
+                                    )
+                                    // `body_dvN-MP` (`404938.a` `516521.Gt`, `auto_tqapBM`).
+                                    .child(crate::ui::scrollbar::auto_vertical(
+                                        detail.panel_scroll.clone(),
+                                    )),
+                            ),
+                    ),
             )
-            .child(footer);
+            .child(
+                footer
+                    .flex_none()
+                    .debug_selector(|| "event-detail-footer".into()),
+            );
         Some(layer(
             "event-detail-layer",
             0.,

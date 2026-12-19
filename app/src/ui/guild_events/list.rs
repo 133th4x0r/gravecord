@@ -17,8 +17,7 @@ use dc_state::{
     },
 };
 use gpui::{
-    AnyElement, Context, ElementId, FontWeight, IntoElement, ObjectFit, Stateful, StyledImage, div,
-    img, prelude::*, px,
+    AnyElement, Context, ElementId, FontWeight, IntoElement, Stateful, div, img, prelude::*, px,
 };
 use serde_json::Value;
 
@@ -1046,20 +1045,11 @@ impl Root {
         if first {
             card = card.parity_with_border("events-card", 1.);
         }
-        let cover = self.event_cover_image(event, 2048).map(|picture| {
-            // `.thumbnail_dUw4ZS` (module 557582 + 886631.css): 120px cover image flush to the card top.
-            div()
-                .w_full()
-                .h(px(120.))
-                .overflow_hidden()
-                .flex_none()
-                .child(
-                    img(picture)
-                        .w_full()
-                        .h(px(120.))
-                        .object_fit(ObjectFit::Cover),
-                )
-        });
+        // `.thumbnail_dUw4ZS` (module 557582 + 886631.css): 120px, flush to the card's top, its top corners at
+        // `--radius-sm`.
+        let cover = self
+            .event_cover(event, 120., 8., false)
+            .map(|cover| cover.debug_selector(|| "events-card-cover".into()));
         let mut status_line = div()
             .flex()
             .items_center()
@@ -1311,12 +1301,12 @@ impl Root {
                                     .filter(|text| !text.is_empty())
                                     .map(|text| {
                                         // `descriptionText_414Hsw` + `truncate_414Hsw` (modules 773955 + 813754):
-                                        // markdown at 14/18 clamped to 4 lines (72px) on cards.
-                                        div()
-                                            .mt(px(8.))
-                                            .max_h(px(72.))
-                                            .overflow_hidden()
-                                            .child(self.embed_text(text, (id, 910_000)))
+                                        // 4 lines in 72px.
+                                        div().mt(px(8.)).child(self.event_description(
+                                            text,
+                                            (id, 910_000),
+                                            true,
+                                        ))
                                     }),
                             ),
                     )
