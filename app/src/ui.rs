@@ -6147,7 +6147,7 @@ impl Root {
                             if first_ready {
                                 self.reopen_at_first_ready(chan);
                             }
-                            let _ = self.requests.send(Request::LoadMessages { channel: chan });
+                            self.load_newest_page(chan);
                         }
                         self.rebuild_rows();
                         self.restore_scroll_anchor(anchor);
@@ -6167,7 +6167,7 @@ impl Root {
                         if first_ready {
                             self.reopen_at_first_ready(dm_id);
                         }
-                        let _ = self.requests.send(Request::LoadMessages { channel: dm_id });
+                        self.load_newest_page(dm_id);
                         self.stores.calls.connect_channel(dm_id, true, false);
                         self.calls_after_dispatch_effects();
                         self.rebuild_rows();
@@ -8507,10 +8507,12 @@ impl Root {
     }
 
     fn begin_messages_retry(&mut self, channel: Id, cx: &mut Context<Self>) {
+        self.forget_failed_jump(channel);
         let window = self.stores.windows.entry(channel).or_default();
         window.error = false;
         window.loading_more = true;
-        let _ = self.requests.send(Request::LoadMessages { channel });
+        self.load_newest_page(channel);
+        self.watch_first_pages(cx);
         regions::wake_kinds(cx, &[regions::Kind::Messages]);
         cx.notify();
     }
@@ -20524,6 +20526,7 @@ impl Render for Root {
         self.home_link_frame();
         self.customize_frame(cx);
         self.drafts_frame(cx);
+        self.watch_first_pages(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
             self.back_to_login(cx);
         }

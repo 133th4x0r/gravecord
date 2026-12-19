@@ -215,23 +215,25 @@ impl Root {
             .is_some_and(|channel| gateway_only(self.stores.windows.get(&channel)))
     }
 
-    /// The open channel is on its first load: its window is not ready, still has older messages to fetch and holds
-    /// none (`hasMoreBefore` and an empty list, or only messages the gateway brought before any page), and no error
-    /// stopped the load.
+    /// The open channel is on its first load ([`Self::first_page_pending`]).
     fn chat_loading(&self) -> Option<Id> {
-        let channel = self.channel?;
-        let empty = self.chat_gateway_only()
+        self.channel.filter(|&channel| self.first_page_pending(channel))
+    }
+
+    /// `channel` is on its first load: its window is not ready, still has older messages to fetch and holds none
+    /// (`hasMoreBefore` and an empty list, or only messages the gateway brought before any page), and no error stopped
+    /// the load.
+    pub(super) fn first_page_pending(&self, channel: Id) -> bool {
+        let window = self.stores.windows.get(&channel);
+        let empty = gateway_only(window)
             || self
                 .stores
                 .messages
                 .get(&channel)
                 .is_none_or(|list| list.is_empty());
-        let loading = self
-            .stores
-            .windows
-            .get(&channel)
-            .is_none_or(|window| !window.ready && window.has_more_before && !window.error);
-        (empty && loading).then_some(channel)
+        let loading =
+            window.is_none_or(|window| !window.ready && window.has_more_before && !window.error);
+        empty && loading
     }
 
     /// Ensures the cached skeleton spec matches `channel` and current display settings, returning its line count.

@@ -1,0 +1,193 @@
+//! A channel's first page on a whole `Root`: a load that ends with no page and no failure must not leave the channel on
+//! the loading placeholders.
+use super::FIRST_PAGE_WAIT;
+use crate::net::{Request, RequestQueue, Update, request_channel};
+use crate::ui::Root;
+use dc_state::Id;
+use gpui::{Entity, VisualTestContext};
+use serde_json::json;
+use std::time::Duration;
+
+const ME: Id = 1;
+const OTHER: Id = 14;
+const DM: Id = 501;
+pub(in crate::ui) const GUILD: Id = 100;
+pub(in crate::ui) const CHAT: Id = 32;
+/// A message of the DM a link points at.
+const LINKED: Id = 900_000;
+
+pub(in crate::ui) fn with_window(test: fn(&mut gpui::TestAppContext)) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let mut cx = gpui::TestAppContext::single();
+            test(&mut cx);
+            cx.run_until_parked();
+            cx.update(|cx| cx.quit());
+            cx.run_until_parked();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+pub(in crate::ui) fn root(
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+    let (requests, queue) = request_channel();
+    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+    let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
+    root.update(cx, |root, cx| {
+        root.stores.dispatch(
+            "READY",
+            &json!({
+                "user": {"id": ME.to_string(), "username": "me"},
+                "guilds": [{
+                    "id": GUILD.to_string(),
+                    "properties": {"name": "fixture", "owner_id": ME.to_string()},
+                    "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": "3072"}],
+                    "channels": [{"id": CHAT.to_string(), "type": 0, "name": "chat", "position": 0}],
+                }],
+                "private_channels": [{
+                    "id": DM.to_string(),
+                    "type": 1,
+                    "recipients": [{"id": OTHER.to_string(), "username": "other"}],
+                }],
+            }),
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (root, queue, cx)
+}
+
+fn drain(queue: &mut RequestQueue) -> Vec<Request> {
+    std::iter::from_fn(|| queue.try_recv()).collect()
+}
+
+fn asked_newest(queue: &mut RequestQueue, channel: Id) -> bool {
+    drain(queue).into_iter().any(
+        |request| matches!(request, Request::LoadMessages { channel: asked } if asked == channel),
+    )
+}
+
+/// The newest page of the DM, newest first as the route returns it.
+fn page() -> serde_json::Value {
+    json!(
+        (0..50)
+            .map(|i| json!({
+                "id": (LINKED + 100 - i).to_string(), "channel_id": DM.to_string(),
+                "author": {"id": OTHER.to_string(), "username": "other"},
+                "timestamp": "2026-11-01T12:00:00Z", "type": 0, "content": "A row of history"
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Opens the DM and, as a message link does, asks for the page around [`LINKED`] instead of the newest one.
+fn open_dm_on_a_link(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    root.update(cx, |root, cx| {
+        root.select_home(Some(DM));
+        root.jump_to_message_id(DM, LINKED, true, None);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+pub(in crate::ui) fn passes(cx: &mut VisualTestContext, wait: Duration) {
+    cx.executor().advance_clock(wait);
+    cx.run_until_parked();
+}
+
+#[test]
+fn the_retry_of_a_failed_jump_draws_the_newest_page() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_dm_on_a_link(&root, cx);
+        root.update(cx, |root, cx| {
+            root.update(Update::MessagesFailed { channel: DM }, cx);
+            assert!(root.messages_load_error(cx).is_some());
+            drain(&mut queue);
+            // Try again (the automatic retries do the same) asks for the newest page.
+            root.retry_load_messages(DM, cx);
+        });
+        assert!(asked_newest(&mut queue, DM));
+        root.update(cx, |root, cx| {
+            root.update(
+                Update::Messages {
+                    channel: DM,
+                    page: page(),
+                    started_ms: 0,
+                },
+                cx,
+            );
+            assert!(root.stores.window(DM).ready, "the page was set aside");
+            assert!(!root.first_page_pending(DM));
+        });
+    });
+}
+
+#[test]
+fn a_first_page_that_never_comes_ends_in_the_error_state() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        passes(cx, FIRST_PAGE_WAIT / 2);
+        root.update(cx, |root, cx| {
+            assert!(root.first_page_pending(DM), "still waited for");
+            assert!(root.messages_load_error(cx).is_none());
+        });
+        passes(cx, FIRST_PAGE_WAIT);
+        root.update(cx, |root, cx| {
+            assert!(!root.first_page_pending(DM));
+            assert!(root.stores.window(DM).error);
+            assert!(root.messages_load_error(cx).is_some(), "no Try again");
+        });
+    });
+    // A page that came in time is left alone.
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            cx.notify();
+            root.update(
+                Update::Messages {
+                    channel: DM,
+                    page: page(),
+                    started_ms: 0,
+                },
+                cx,
+            );
+        });
+        passes(cx, FIRST_PAGE_WAIT * 2);
+        root.update(cx, |root, _| {
+            let window = root.stores.window(DM);
+            assert!(window.ready && !window.error);
+        });
+    });
+}
+
+#[test]
+fn reopening_a_channel_whose_first_page_is_overdue_asks_again() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        // The page around the link is on its way (`loadingMore`) when another channel is opened.
+        open_dm_on_a_link(&root, cx);
+        root.update(cx, |root, cx| {
+            root.select(GUILD, Some(CHAT));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        passes(cx, FIRST_PAGE_WAIT);
+        drain(&mut queue);
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            cx.notify();
+        });
+        assert!(asked_newest(&mut queue, DM));
+    });
+}
