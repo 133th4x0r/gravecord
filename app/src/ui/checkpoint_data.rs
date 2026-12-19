@@ -672,6 +672,15 @@ pub(crate) fn cp_str(key: &str) -> &'static str {
         "MugpMu" => if turkish { "{numSessions} oturum" } else { "{numSessions} sessions" },
         "i5nVyC" => if turkish { "{count} saat" } else { "{count} hours" },
         "Gobn4e" => if turkish { "{count} dakika" } else { "{count} minutes" },
+        // `countHook` around the count, as `[[...]]`.
+        "SMXZXX" => if turkish { "[[{earnedCount}/{totalCount}]] Kazanılan Temeller:" } else { "[[{earnedCount}/{totalCount}]] Bases Earned:" },
+        "IgiEDV" => if turkish { "[[{earnedCount}/{totalCount}]] Kazanılan Kozmetik Varyantlar:" } else { "[[{earnedCount}/{totalCount}]] Colorways Earned:" },
+        "xGh/fq" => if turkish { "[[{earnedCount}/{totalCount}]] Kazanılan Kıyafetler:" } else { "[[{earnedCount}/{totalCount}]] Outfits Earned:" },
+        "fYp+yq" => if turkish { "[[{earnedCount}/{totalCount}]] Kazanılan Auralar:" } else { "[[{earnedCount}/{totalCount}]] Auras Earned:" },
+        "l57q3i" => if turkish { "[[{earnedCount}/{totalCount}]] Kazanılan Giyilebilir Eşyalar:" } else { "[[{earnedCount}/{totalCount}]] Wearables Earned:" },
+        "BaI4wD" => if turkish { "[[{earnedCount}/{totalCount}]] Kazanılan Ayakkabılar:" } else { "[[{earnedCount}/{totalCount}]] Shoes Earned:" },
+        "QqeBEO" => if turkish { "[[{earnedCount}/{totalCount}]] Kazanılan Başlıklar:" } else { "[[{earnedCount}/{totalCount}]] Headwear Earned:" },
+        "q8GA6h" => if turkish { "[[{earnedCount}/{totalCount}]] Kazanılan İfadeler:" } else { "[[{earnedCount}/{totalCount}]] Expressions Earned:" },
         _ => {
             let existing = dc_intl::t(key);
             if !existing.is_empty() && existing != key { existing } else { "" }

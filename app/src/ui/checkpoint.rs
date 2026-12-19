@@ -327,7 +327,33 @@ fn wordmark_shapes() -> &'static std::sync::Mutex<std::collections::HashMap<&'st
 static WORDMARKS_ATTEMPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// The outline of an SVG's paths (moves and lines; a curve contributes its end point).
+/// Line segments each quadratic or cubic curve of a wordmark outline is cut into.
+const WORDMARK_CURVE_STEPS: usize = 8;
+
+/// The points along a quadratic (`c2` is `None`) or cubic curve from `from`, after it, ending on `to`.
+fn flatten_curve(
+    from: (f32, f32),
+    c1: (f32, f32),
+    c2: Option<(f32, f32)>,
+    to: (f32, f32),
+    out: &mut Vec<(f32, f32)>,
+) {
+    for step in 1..=WORDMARK_CURVE_STEPS {
+        let t = step as f32 / WORDMARK_CURVE_STEPS as f32;
+        let u = 1. - t;
+        let (a, b, c, d) = match c2 {
+            None => (u * u, 2. * u * t, 0., t * t),
+            Some(_) => (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t),
+        };
+        let c2 = c2.unwrap_or_default();
+        out.push((
+            a * from.0 + b * c1.0 + c * c2.0 + d * to.0,
+            a * from.1 + b * c1.1 + c * c2.1 + d * to.1,
+        ));
+    }
+}
+
+/// The outline of an SVG's paths: moves and lines, curves cut into `WORDMARK_CURVE_STEPS` lines.
 fn parse_wordmark(svg: &[u8]) -> Option<WordmarkShape> {
     use resvg::usvg;
     use usvg::tiny_skia_path::PathSegment;
@@ -348,9 +374,21 @@ fn parse_wordmark(svg: &[u8]) -> Option<WordmarkShape> {
                                 }
                                 current = vec![(p.x, p.y)];
                             }
-                            PathSegment::LineTo(p)
-                            | PathSegment::QuadTo(_, p)
-                            | PathSegment::CubicTo(_, _, p) => current.push((p.x, p.y)),
+                            PathSegment::LineTo(p) => current.push((p.x, p.y)),
+                            PathSegment::QuadTo(c, p) => {
+                                let from = current.last().copied().unwrap_or((p.x, p.y));
+                                flatten_curve(from, (c.x, c.y), None, (p.x, p.y), &mut current);
+                            }
+                            PathSegment::CubicTo(c1, c2, p) => {
+                                let from = current.last().copied().unwrap_or((p.x, p.y));
+                                flatten_curve(
+                                    from,
+                                    (c1.x, c1.y),
+                                    Some((c2.x, c2.y)),
+                                    (p.x, p.y),
+                                    &mut current,
+                                );
+                            }
                             PathSegment::Close => {
                                 if current.len() > 2 {
                                     out.push(std::mem::take(&mut current));
@@ -1023,6 +1061,8 @@ pub(crate) enum CheckpointSlide {
     SquadTransition,
     Squad,
     Sidekick,
+    /// `sidekick_leave`: the sidekick pair leaves for 1000 ms before Finalize.
+    SidekickLeave,
     FinalizeCharacter,
     Summary,
     Share,
@@ -1058,7 +1098,9 @@ impl CheckpointSlide {
                 Some(CheckpointStage::Games)
             }
             Self::GameTimeStats | Self::GameTimeAura => Some(CheckpointStage::GameTime),
-            Self::SquadTransition | Self::Squad | Self::Sidekick => Some(CheckpointStage::Squad),
+            Self::SquadTransition | Self::Squad | Self::Sidekick | Self::SidekickLeave => {
+                Some(CheckpointStage::Squad)
+            }
             Self::FinalizeCharacter => Some(CheckpointStage::Finalize),
             Self::Summary | Self::Share => Some(CheckpointStage::Summary),
         }
@@ -1336,9 +1378,23 @@ pub(crate) struct CheckpointPerson {
     pub id: String,
     pub username: String,
     pub global_name: Option<String>,
+    pub avatar: Option<String>,
+    pub discriminator: String,
 }
 
 impl CheckpointPerson {
+    /// The user record the avatar helpers take (`getUserAvatarURL` reads the id, avatar hash and discriminator).
+    pub(crate) fn as_user(&self) -> Option<dc_state::User> {
+        Some(dc_state::User {
+            id: self.id.parse().ok()?,
+            username: self.username.clone(),
+            global_name: self.global_name.clone(),
+            avatar: self.avatar.clone(),
+            discriminator: self.discriminator.clone(),
+            ..dc_state::User::default()
+        })
+    }
+
     pub(crate) fn display_name(&self) -> &str {
         self.global_name
             .as_deref()
@@ -1622,6 +1678,8 @@ fn parse_person(v: &Value) -> CheckpointPerson {
         id: json_id_str(&v["id"]),
         username: v["username"].as_str().unwrap_or("").to_owned(),
         global_name: v["global_name"].as_str().map(str::to_owned),
+        avatar: v["avatar"].as_str().map(str::to_owned),
+        discriminator: v["discriminator"].as_str().unwrap_or("0").to_owned(),
     }
 }
 
@@ -1660,6 +1718,7 @@ pub(crate) fn active_slides(
             CheckpointSlide::SquadTransition,
             CheckpointSlide::Squad,
             CheckpointSlide::Sidekick,
+            CheckpointSlide::SidekickLeave,
             CheckpointSlide::FinalizeCharacter,
             CheckpointSlide::Summary,
             CheckpointSlide::Share,
@@ -1705,7 +1764,7 @@ pub(crate) fn active_slides(
                 CheckpointSlide::GamesIntro => stats.has_personal && !stats.has_games(),
                 CheckpointSlide::TopServerStats => stats.has_guilds(),
                 CheckpointSlide::SquadTransition | CheckpointSlide::Squad => stats.has_squad(),
-                CheckpointSlide::Sidekick => stats.has_sidekick(),
+                CheckpointSlide::Sidekick | CheckpointSlide::SidekickLeave => stats.has_sidekick(),
                 _ => true,
             }
         })
@@ -1740,6 +1799,10 @@ pub(crate) fn should_show_relaunch(
 /// Active Checkpoint 2026 full-screen experience state.
 pub(crate) struct CheckpointState {
     pub slide: CheckpointSlide,
+    /// The route before the current one; the squad and sidekick layers fade by it (`rT`).
+    pub route_before: CheckpointSlide,
+    /// Bumped on every route change, so a `sidekick_leave` timer from an earlier visit stays idle.
+    pub route_generation: u64,
     pub content_enter_ms: f64,
     /// When the current slide was entered; the stat counters count up from here.
     pub slide_enter_ms: f64,
@@ -1819,6 +1882,8 @@ impl CheckpointState {
         };
         Self {
             slide: initial_slide,
+            route_before: initial_slide,
+            route_generation: 0,
             content_enter_ms: now_ms - CONTENT_ENTER_DELAY_MS - CONTENT_ENTER_MS,
             slide_enter_ms: now_ms,
             opened_at_ms: now_ms,
@@ -1926,17 +1991,139 @@ pub(crate) fn has_stats_screen(slide: CheckpointSlide) -> bool {
     ) && !slide.is_lab()
 }
 
+/// `rT` `setTimeout(i, 1e3)`: how long `sidekick_leave` shows before the next route.
+const SIDEKICK_LEAVE_MS: u64 = 1000;
+/// The MAIN artboard of the `rT` Rive scene (`360450`), drawn with `fit: "contain"` over the screen.
+const SQUAD_ARTBOARD: (f32, f32) = (1440., 1108.);
+/// Avatar centres in the scene's "Friends 01 Rotation" artboard (origin at its centre): Avatar01 (the sidekick),
+/// Avatar02 (`users[1]`) and Avatar03 (`users[0]`).
+const SQUAD_TRIO_AT: [(f32, f32); 3] = [(449.5, 63.), (-128.5, 307.), (-204.5, -283.)];
+/// Avatar centres in the scene's "Sidekick" artboard: Avatar04 (the sidekick) and Avatar05 (the current user).
+const SQUAD_PAIR_AT: [(f32, f32); 2] = [(-400., 0.), (400., 0.)];
+/// The nested "Avatar" artboards: 120 units wide, placed at scale 1.25.
+const SQUAD_AVATAR_SCALE: f32 = 1.25;
+const SQUAD_AVATAR_UNITS: f32 = 120.;
+/// `rN`: `getUserAvatarURL(user, false, 160, "png")`.
+const SQUAD_AVATAR_PX: u32 = 160;
+
+/// The text layers `rT` fades with `ed`: `rR` on squad_transition, the squad header, and the sidekick details
+/// (kept on `sidekick_leave`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SquadLayer {
+    Transition,
+    Squad,
+    Sidekick,
+}
+
+fn squad_layer(slide: CheckpointSlide) -> Option<SquadLayer> {
+    match slide {
+        CheckpointSlide::SquadTransition => Some(SquadLayer::Transition),
+        CheckpointSlide::Squad => Some(SquadLayer::Squad),
+        CheckpointSlide::Sidekick | CheckpointSlide::SidekickLeave => Some(SquadLayer::Sidekick),
+        _ => None,
+    }
+}
+
+/// `rw`: how long `rT` hides both text layers while the avatars move from the squad to the sidekick pair
+/// (1100 ms) or back (1000 ms). None under reduced motion.
+fn squad_transition_ms(prev: CheckpointSlide, next: CheckpointSlide, reduced: bool) -> f64 {
+    match (prev, next) {
+        _ if reduced => 0.,
+        (CheckpointSlide::Squad, CheckpointSlide::Sidekick) => 1100.,
+        (CheckpointSlide::Sidekick, CheckpointSlide::Squad) => 1000.,
+        _ => 0.,
+    }
+}
+
+/// `ed` opacities `elapsed_ms` after a route change, as (the current layer, the layer it replaced), with the
+/// `1437.js` timings: the squad layers enter with `aw` (175 ms delay, 175 ms), the sidekick details with `Mj`
+/// (700 ms delay, 175 ms), both once the transition is over; the replaced layer leaves with `VI` (125 ms). A layer
+/// already showing when `rT` mounts, or kept across the change, shows at once.
+fn squad_layer_opacity(
+    prev: CheckpointSlide,
+    slide: CheckpointSlide,
+    elapsed_ms: f64,
+    reduced: bool,
+) -> (f32, f32) {
+    let (Some(layer), Some(before)) = (squad_layer(slide), squad_layer(prev)) else {
+        return (1., 0.);
+    };
+    if layer == before || reduced {
+        return (1., 0.);
+    }
+    let (delay, duration) = if layer == SquadLayer::Sidekick {
+        (700., 175.)
+    } else {
+        (175., 175.)
+    };
+    let hold = squad_transition_ms(prev, slide, reduced);
+    let enter = ((elapsed_ms - hold - delay) / duration).clamp(0., 1.);
+    let leave = (elapsed_ms / 125.).clamp(0., 1.);
+    (
+        Ease::EaseInOut.apply(enter) as f32,
+        1. - Ease::EaseInOut.apply(leave) as f32,
+    )
+}
+
+/// Whether the scene stands as the sidekick pair (`showsSidekickPair`): on the sidekick routes once the
+/// squad-to-sidekick transition is over, on the squad while the way back runs. `None`: no avatars
+/// (squad_transition and the other routes).
+fn squad_shows_pair(
+    prev: CheckpointSlide,
+    slide: CheckpointSlide,
+    elapsed_ms: f64,
+    reduced: bool,
+) -> Option<bool> {
+    let moving = elapsed_ms < squad_transition_ms(prev, slide, reduced);
+    match slide {
+        CheckpointSlide::Squad => Some(moving),
+        CheckpointSlide::Sidekick | CheckpointSlide::SidekickLeave => Some(!moving),
+        _ => None,
+    }
+}
+
+/// The users the `rT` scene binds, with their centres in artboard units and their name tags (`iK.tx`, uppercase):
+/// the sidekick, `users[1]` and `users[0]` on the squad (`twoFriends`, fewer than two users, hides `users[1]`);
+/// the sidekick and the current user, who has no tag, as the pair.
+fn squad_avatars(
+    stats: &CheckpointStats,
+    me: Option<&dc_state::User>,
+    pair: bool,
+) -> Vec<(dc_state::User, (f32, f32), Option<String>)> {
+    let sidekick = stats.sidekick.as_ref().map(|sk| &sk.user);
+    let tagged = |person: &CheckpointPerson, at: (f32, f32)| {
+        Some((person.as_user()?, at, Some(person.display_name().to_uppercase())))
+    };
+    if pair {
+        return sidekick
+            .and_then(|person| tagged(person, SQUAD_PAIR_AT[0]))
+            .into_iter()
+            .chain(me.map(|me| (me.clone(), SQUAD_PAIR_AT[1], None)))
+            .collect();
+    }
+    let squad = &stats.squad;
+    let trio = [sidekick, squad.get(1), squad.first()];
+    trio.into_iter()
+        .zip(SQUAD_TRIO_AT)
+        .filter_map(|(person, at)| tagged(person?, at))
+        .collect()
+}
+
 /// Official `323692.js` `eu`: the stingers a route change plays, as `(url, delay ms)`. `k` is a route
-/// other than Home without a stats screen, `D` one with a stats screen.
+/// other than Home without a stats screen, `D` one with a stats screen. `None` (the step back from
+/// `sidekick_leave` to the sidekick) leaves the playing stingers alone; an empty list stops them.
 pub(crate) fn route_stingers(
     prev: CheckpointSlide,
     next: CheckpointSlide,
-) -> Vec<(&'static str, u64)> {
+) -> Option<Vec<(&'static str, u64)>> {
     let k = |s: CheckpointSlide| s != CheckpointSlide::Home && !has_stats_screen(s);
-    if prev == CheckpointSlide::FinalizeCharacter && next == CheckpointSlide::Summary {
-        return vec![(AUDIO_STINGER_R, 0)];
+    if prev == CheckpointSlide::SidekickLeave && next == CheckpointSlide::Sidekick {
+        return None;
     }
-    if next == CheckpointSlide::Introduction {
+    if prev == CheckpointSlide::FinalizeCharacter && next == CheckpointSlide::Summary {
+        return Some(vec![(AUDIO_STINGER_R, 0)]);
+    }
+    Some(if next == CheckpointSlide::Introduction {
         vec![(AUDIO_STINGER_N, 0), (AUDIO_STINGER_Y, 2500), (AUDIO_STINGER_T, 2800)]
     } else if k(prev) && has_stats_screen(next) {
         vec![(AUDIO_STINGER_O, 0)]
@@ -1944,7 +2131,7 @@ pub(crate) fn route_stingers(
         vec![(AUDIO_STINGER_M, 0), (AUDIO_STINGER_Y, 0)]
     } else {
         Vec::new()
-    }
+    })
 }
 
 /// Pointer-down listener for the forward buttons: official `aJ` plays on press, not on release.
@@ -3202,7 +3389,50 @@ fn corner_frame(primary_rgba: u32, active: bool) -> impl FnOnce(gpui::Stateful<g
     }
 }
 
-/// Renders the interactive 3D-projected rotating Emoji Cube (`323692.js` `rc`).
+/// The earned line over the trait tiles in runs, `true` on the `countHook` part ("3/8").
+fn earned_header_runs(tab: TraitTab, earned: usize, total: usize) -> Vec<(String, bool)> {
+    let text = cp_fmt(
+        tab.earned_header_key(),
+        &[
+            ("earnedCount", &earned.to_string()),
+            ("totalCount", &total.to_string()),
+        ],
+    );
+    let (before, count, after) = hook_parts(&text);
+    [(before, false), (count.unwrap_or(""), true), (after, false)]
+        .into_iter()
+        .map(|(text, count)| (text.trim().to_owned(), count))
+        .filter(|(text, _)| !text.is_empty())
+        .collect()
+}
+
+/// A tile picture as (greyscale, opacity) layers: `filter: saturate(.3)` on locked and Nitro-locked tiles is the grey
+/// picture under the picture at 30% (the shader greys with the same luma weights as the CSS filter).
+fn tile_picture_layers(dimmed: bool) -> &'static [(bool, f32)] {
+    if dimmed {
+        &[(true, 1.), (false, 0.3)]
+    } else {
+        &[(false, 1.)]
+    }
+}
+
+/// Distance of the eye from the cube centre in half-edges; the perspective divides by it.
+const CUBE_EYE_Z: f32 = 4.2;
+
+/// `rc` draws the cube with `CULL_FACE`: a face shows when it turns toward the eye, i.e. its rotated centre (one
+/// half-edge out along its normal) has `z` above `1 / CUBE_EYE_Z`.
+fn cube_face_visible(centre_z: f32) -> bool {
+    centre_z > 1. / CUBE_EYE_Z
+}
+
+/// `rc` face texture: a 512px canvas filled black with the emoji drawn over it and 2px `Q.Kr` edges, so the edge is
+/// 2/512 of a face (at least 1px here).
+fn cube_edge_width(face_px: f32) -> f32 {
+    (face_px * 2. / 512.).max(1.)
+}
+
+/// Renders the interactive 3D-projected rotating Emoji Cube (`323692.js` `rc`). The faces are opaque black with
+/// primary edges; the emoji is drawn once over the cube centre, not mapped onto each face.
 fn emoji_cube_canvas(
     now_ms: f64,
     yaw_offset: f64,
@@ -3240,7 +3470,7 @@ fn emoji_cube_canvas(
                 let z1 = -x0 * sy + z0 * cy_r;
                 let y2 = y0 * cx_r - z1 * sx;
                 let z2 = y0 * sx + z1 * cx_r;
-                let persp = 4.2 / (4.2 - z2);
+                let persp = CUBE_EYE_Z / (CUBE_EYE_Z - z2);
                 (cx + x1 * half * persp, cy + y2 * half * persp, z2)
             });
 
@@ -3262,7 +3492,11 @@ fn emoji_cube_canvas(
                 .collect();
             order.sort_by(|a, b| a.1.total_cmp(&b.1));
 
+            let edge = cube_edge_width(half * 2.);
             for (idx, avg_z) in order {
+                if !cube_face_visible(avg_z) {
+                    continue;
+                }
                 let f = faces[idx];
                 let pts = [
                     point(px(proj[f[0]].0), px(proj[f[0]].1)),
@@ -3270,9 +3504,6 @@ fn emoji_cube_canvas(
                     point(px(proj[f[2]].0), px(proj[f[2]].1)),
                     point(px(proj[f[3]].0), px(proj[f[3]].1)),
                 ];
-                // Subtle depth shading on faces
-                let shade = ((avg_z + 1.4) / 2.8).clamp(0.15, 0.95);
-                let fill_color = hsla(0.51, 0.85, 0.08 + shade * 0.14, 0.72);
                 let mut fp = PathBuilder::fill();
                 fp.move_to(pts[0]);
                 fp.line_to(pts[1]);
@@ -3280,11 +3511,10 @@ fn emoji_cube_canvas(
                 fp.line_to(pts[3]);
                 fp.close();
                 if let Ok(path) = fp.build() {
-                    window.paint_path(path, fill_color);
+                    window.paint_path(path, rgba(0x000000ff));
                 }
 
-                // Bright cyan 2px wireframe border matching official `.face`
-                let mut sp = PathBuilder::stroke(px(2.0));
+                let mut sp = PathBuilder::stroke(px(edge));
                 sp.move_to(pts[0]);
                 sp.line_to(pts[1]);
                 sp.line_to(pts[2]);
@@ -3853,12 +4083,15 @@ impl Root {
         next: CheckpointSlide,
         cx: &mut Context<Self>,
     ) {
+        let Some(list) = route_stingers(prev, next) else {
+            return;
+        };
         let Some(cp) = self.checkpoint_2026.as_mut() else {
             return;
         };
         cp.stop_stingers();
         let generation = cp.stinger_generation;
-        for (url, delay) in route_stingers(prev, next) {
+        for (url, delay) in list {
             if delay == 0 {
                 if let Some(handle) = self.play_checkpoint_sfx(url)
                     && let Some(cp) = self.checkpoint_2026.as_mut()
@@ -4124,6 +4357,8 @@ impl Root {
         let was_lab = cp.slide.is_lab();
         let prev = cp.slide;
         cp.slide = next;
+        cp.route_before = prev;
+        cp.route_generation = cp.route_generation.wrapping_add(1);
         cp.slide_enter_ms = motion::now();
         if !bg_video_visible(prev) && bg_video_visible(next) {
             cp.bg_video_shown_ms = cp.slide_enter_ms;
@@ -4149,6 +4384,51 @@ impl Root {
         self.evict_unused_checkpoint_apng(cx);
         self.request_checkpoint_assets(cx);
         cx.notify();
+        if next == CheckpointSlide::SidekickLeave {
+            self.run_sidekick_leave(prev, cx);
+        }
+    }
+
+    /// Official `rT` effect on `sidekick_leave`: reached from outside the squad screens (Back from Finalize) it
+    /// returns to the sidekick at once, under reduced motion it moves on at once, otherwise after 1000 ms.
+    fn run_sidekick_leave(&mut self, prev: CheckpointSlide, cx: &mut Context<Self>) {
+        let Some(cp) = self.checkpoint_2026.as_ref() else {
+            return;
+        };
+        if squad_layer(prev).is_none() {
+            if let Some(back) = cp.prev_slide() {
+                self.goto_checkpoint_slide(back, cx);
+            }
+            return;
+        }
+        if motion::reduced() {
+            self.leave_sidekick_leave(cx);
+            return;
+        }
+        let generation = cp.route_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(SIDEKICK_LEAVE_MS))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.checkpoint_2026.as_ref().is_some_and(|cp| {
+                    cp.route_generation == generation
+                        && cp.slide == CheckpointSlide::SidekickLeave
+                        && cp.closing_at_ms.is_none()
+                }) {
+                    root.leave_sidekick_leave(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `onNextStep` from `sidekick_leave`: the next route, or the end of the flow when there is none.
+    fn leave_sidekick_leave(&mut self, cx: &mut Context<Self>) {
+        match self.checkpoint_2026.as_ref().and_then(CheckpointState::next_slide) {
+            Some(next) => self.goto_checkpoint_slide(next, cx),
+            None => self.close_checkpoint_2026(cx),
+        }
     }
 
     fn checkpoint_advance(&mut self, cx: &mut Context<Self>) {
@@ -4307,7 +4587,7 @@ impl Root {
         let key = event.keystroke.key.as_str();
 
         // Editable sidekick special message textarea (`323692.js` `ry`: maxLength 250, Enter inserts newline).
-        if cp.slide == CheckpointSlide::Sidekick
+        if matches!(cp.slide, CheckpointSlide::Sidekick | CheckpointSlide::SidekickLeave)
             && cp.sidekick_editing
             && !cp.sidekick_dm_sent
             && !cp.sidekick_dm_sending
@@ -6153,9 +6433,10 @@ impl Root {
             CheckpointSlide::EmojiStats => self.render_slide_emoji(cp, now_ms, cx),
             CheckpointSlide::GamesStats => self.render_slide_games(cp, now_ms),
             CheckpointSlide::GameTimeStats => self.render_slide_game_time(cp, now_ms),
-            CheckpointSlide::SquadTransition => self.render_slide_squad_transition(),
-            CheckpointSlide::Squad => self.render_slide_squad(cp),
-            CheckpointSlide::Sidekick => self.render_slide_sidekick(cp, cx),
+            CheckpointSlide::SquadTransition
+            | CheckpointSlide::Squad
+            | CheckpointSlide::Sidekick
+            | CheckpointSlide::SidekickLeave => self.render_squad_screens(cp, now_ms, reduced, cx),
             CheckpointSlide::VoiceFace
             | CheckpointSlide::MessagesOutfit
             | CheckpointSlide::ServersHeadwear
@@ -7556,8 +7837,136 @@ impl Root {
             .child(stat_description(text, primary, true))
     }
 
-    /// Official `rT` Squad layer (`.content_Gv2-5Z`, max 570). The avatars are drawn by the Rive scene.
-    fn render_slide_squad(&self, _cp: &CheckpointState) -> AnyElement {
+    /// Official `rT`: the Rive scene's avatars behind the text layer of the route, the layer it replaced fading
+    /// out over it (`ed` keeps the old children while it leaves; `inert`, so it takes no clicks).
+    fn render_squad_screens(
+        &self,
+        cp: &CheckpointState,
+        now_ms: f64,
+        reduced: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let elapsed = now_ms - cp.slide_enter_ms;
+        let (shown, leaving) = squad_layer_opacity(cp.route_before, cp.slide, elapsed, reduced);
+        let body_of = |layer: SquadLayer, root: &Self, cx: &mut Context<Self>| match layer {
+            SquadLayer::Transition => root.render_slide_squad_transition(),
+            SquadLayer::Squad => root.render_slide_squad(),
+            SquadLayer::Sidekick => root.render_slide_sidekick(cp, cx),
+        };
+        let outgoing = squad_layer(cp.route_before)
+            .filter(|_| leaving > 0.)
+            .map(|before| {
+                let body = body_of(before, self, cx);
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(leaving)
+                    .child(body)
+                    .child(div().id("cp26-squad-leaving").absolute().inset_0().occlude())
+            });
+        let current = squad_layer(cp.slide).filter(|_| shown > 0.).map(|current| {
+            let body = body_of(current, self, cx);
+            div().absolute().inset_0().opacity(shown).child(body)
+        });
+        div()
+            .relative()
+            .size_full()
+            .children(self.render_squad_avatars(cp, elapsed, reduced, cx))
+            .children(outgoing)
+            .children(current)
+            .into_any_element()
+    }
+
+    /// The avatars of the `rT` Rive scene, drawn as elements at the static layout of its artboards: the trio of
+    /// "Friends 01 Rotation" on the squad, the "Sidekick" pair on the sidekick routes. Each is a 120-unit circle at
+    /// scale 1.25 with a black 2-unit stroke over the primary fill (`rC`) and a 70% black copy 10 units down and
+    /// right; the name tag (`Username` artboard, 18-unit uppercase name on the primary fill) starts 27 units right
+    /// and 35 down from the centre. The current user has no tag.
+    fn render_squad_avatars(
+        &self,
+        cp: &CheckpointState,
+        elapsed_ms: f64,
+        reduced: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let pair = squad_shows_pair(cp.route_before, cp.slide, elapsed_ms, reduced)?;
+        let avatars = squad_avatars(&cp.stats, self.stores.current_user.as_ref(), pair);
+        let (vw, vh) = (self.viewport.0, self.viewport.1);
+        let fit = (vw / SQUAD_ARTBOARD.0).min(vh / SQUAD_ARTBOARD.1);
+        let unit = SQUAD_AVATAR_SCALE * fit;
+        let side = SQUAD_AVATAR_UNITS * unit;
+        let primary = CYAN_PRIMARY;
+        let layer = div().absolute().inset_0().children(avatars.into_iter().map(|(user, at, label)| {
+            let (key, url) = super::avatar_source_at(&user, SQUAD_AVATAR_PX);
+            let picture = self.images.get(&key).cloned();
+            if picture.is_none() {
+                self.want_image(key, url, cx);
+            }
+            let centre = (vw / 2. + at.0 * fit, vh / 2. + at.1 * fit);
+            div()
+                .absolute()
+                .left(px(centre.0 - side / 2.))
+                .top(px(centre.1 - side / 2.))
+                .size(px(side))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(10. * unit))
+                        .top(px(10. * unit))
+                        .size(px(side))
+                        .rounded_full()
+                        .bg(rgba(0x000000b3)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(rgba(primary))
+                        .children(picture.map(|picture| img(picture).size_full().rounded_full())),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_full()
+                        .border(px(2. * unit))
+                        .border_color(rgba(0x000000ff)),
+                )
+                .children(label.map(|label| {
+                    div()
+                        .absolute()
+                        .left(px(side / 2. + 27. * unit))
+                        .top(px(side / 2. + 35. * unit))
+                        .max_w(px(240. * unit))
+                        .px(px(8. * unit))
+                        .py(px(2. * unit))
+                        .bg(rgba(primary))
+                        .border(px(1.75 * unit))
+                        .border_color(rgba(0x000000ff))
+                        .shadow(vec![BoxShadow {
+                            color: rgba(0x0000006b).into(),
+                            offset: point(px(7. * unit), px(7. * unit)),
+                            blur_radius: px(0.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                        .font_family(crate::fonts::MUNRO_FONT)
+                        .text_size(px(18. * unit))
+                        .line_height(px(24.85 * unit))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_color(rgba(0x000000ff))
+                        .child(label)
+                }))
+        }));
+        Some(layer)
+    }
+
+    /// Official `rT` Squad layer (`.content_Gv2-5Z`, max 570): the header; the names are only in a visually
+    /// hidden list there, the scene draws them on the avatars.
+    fn render_slide_squad(&self) -> AnyElement {
         checkpoint_screen(self.viewport.0)
             .child(
                 div()
@@ -7662,18 +8071,33 @@ impl Root {
                         })),
                 )
                 .child(
-                    div().flex().justify_end().gap(px(12.)).child(
-                        div()
-                            .id("cp26-sidekick-send")
-                            .flex()
-                            .when(can_send, |d| d.cursor_pointer())
-                            .when(!can_send, |d| d.opacity(0.5))
-                            .child(icon("send_message", 20., rgba(primary)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.send_sidekick_dm(cx);
-                                cx.stop_propagation();
-                            })),
-                    ),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(12.))
+                        // `ry` GiftIcon button: the official one opens the gift modal for the sidekick; here it
+                        // takes the click and sends nothing.
+                        .child(
+                            div()
+                                .id("cp26-sidekick-gift")
+                                .debug_selector(|| "cp26-sidekick-gift".into())
+                                .flex()
+                                .cursor_pointer()
+                                .child(icon("gift", 20., rgba(primary)))
+                                .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation())),
+                        )
+                        .child(
+                            div()
+                                .id("cp26-sidekick-send")
+                                .flex()
+                                .when(can_send, |d| d.cursor_pointer())
+                                .when(!can_send, |d| d.opacity(0.5))
+                                .child(icon("send_message", 20., rgba(primary)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.send_sidekick_dm(cx);
+                                    cx.stop_propagation();
+                                })),
+                        ),
                 )
         });
         checkpoint_screen(self.viewport.0)
@@ -7883,7 +8307,21 @@ impl Root {
                 .justify_center()
                 .p(px(4.))
                 .when_some(thumb, |d, im| {
-                    d.child(img(im).size_full().object_fit(ObjectFit::Contain))
+                    d.children(tile_picture_layers(dimmed).iter().map(|&(grey, opacity)| {
+                        div()
+                            .absolute()
+                            .top(px(4.))
+                            .left(px(4.))
+                            .right(px(4.))
+                            .bottom(px(4.))
+                            .opacity(opacity)
+                            .child(
+                                img(im.clone())
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain)
+                                    .grayscale(grey),
+                            )
+                    }))
                 })
                 .when(self.images.get(&thumb_key(kind, opt.id)).is_none(), |d| {
                     d.child(
@@ -8094,19 +8532,27 @@ impl Root {
                             })
                             .children(finalize_tabs)
                             .when(total_count > 0, |d| {
+                                // `.container_Ed-dxR`: a nowrap flex row, gap 4; the `countHook` part is
+                                // mono-md/bold in the primary colour (`.count_Ed-dxR`, 16/20).
+                                let runs = earned_header_runs(active_tab, earned_count, total_count);
                                 d.child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .whitespace_nowrap()
                                         .text_size(px(16.))
                                         .line_height(px(20.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(color("--text-subtle"))
-                                        .child(cp_fmt(
-                                            active_tab.earned_header_key(),
-                                            &[
-                                                ("earnedCount", &earned_count.to_string()),
-                                                ("totalCount", &total_count.to_string()),
-                                            ],
-                                        )),
+                                        .children(runs.into_iter().map(|(text, count)| {
+                                            div().when(count, |d| {
+                                                d.font_family(super::ui_code_font())
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgba(CYAN_PRIMARY))
+                                            })
+                                            .child(text)
+                                        })),
                                 )
                             })
                             .child(div().flex().flex_wrap().gap(px(16.)).children(tiles)),
@@ -8891,6 +9337,7 @@ impl Root {
                     "squad_transition" => CheckpointSlide::SquadTransition,
                     "squad" => CheckpointSlide::Squad,
                     "sidekick" => CheckpointSlide::Sidekick,
+                    "sidekick_leave" => CheckpointSlide::SidekickLeave,
                     "finalize" => CheckpointSlide::FinalizeCharacter,
                     "summary" => CheckpointSlide::Summary,
                     "share" => CheckpointSlide::Share,
@@ -9224,7 +9671,7 @@ mod tests {
     fn route_changes_play_the_official_stingers_and_buttons_use_the_official_sounds() {
         use CheckpointSlide as S;
         type Route = (S, S, Vec<(&'static str, u64)>);
-        let table: [Route; 9] = [
+        let table: [Route; 11] = [
             (
                 S::Home,
                 S::Introduction,
@@ -9234,14 +9681,18 @@ mod tests {
             (S::VoiceIntro, S::VoiceStats, vec![]),
             (S::VoiceStats, S::VoiceFace, vec![(AUDIO_STINGER_M, 0), (AUDIO_STINGER_Y, 0)]),
             (S::VoiceFace, S::MessagesIntro, vec![(AUDIO_STINGER_O, 0)]),
-            (S::Sidekick, S::FinalizeCharacter, vec![(AUDIO_STINGER_M, 0), (AUDIO_STINGER_Y, 0)]),
+            (S::Sidekick, S::SidekickLeave, vec![]),
+            (S::SidekickLeave, S::FinalizeCharacter, vec![(AUDIO_STINGER_M, 0), (AUDIO_STINGER_Y, 0)]),
+            (S::FinalizeCharacter, S::SidekickLeave, vec![(AUDIO_STINGER_O, 0)]),
             (S::FinalizeCharacter, S::Summary, vec![(AUDIO_STINGER_R, 0)]),
             (S::Summary, S::Share, vec![]),
             (S::Summary, S::Home, vec![]),
         ];
         for (prev, next, want) in table {
-            assert_eq!(route_stingers(prev, next), want, "{prev:?} -> {next:?}");
+            assert_eq!(route_stingers(prev, next), Some(want), "{prev:?} -> {next:?}");
         }
+        // Back from `sidekick_leave` to the sidekick neither plays nor stops a stinger.
+        assert_eq!(route_stingers(S::SidekickLeave, S::Sidekick), None);
         assert!(has_stats_screen(S::CharacterUnavailable) && !has_stats_screen(S::Home));
         assert!(AUDIO_SFX_BACK.contains("/914f6f5e"));
         assert!(AUDIO_SFX_FORWARD.contains("/d1dfc828"));
@@ -9377,6 +9828,51 @@ mod tests {
         // Two cards of one palette and message count in different messages or components are told apart.
         assert_ne!(checkpoint_card_id(1, "c1"), checkpoint_card_id(2, "c1"));
         assert_ne!(checkpoint_card_id(1, "c1"), checkpoint_card_id(1, "c2"));
+    }
+
+    /// The earned line keeps the "3/8" count apart for its mono bold primary style, and locked tiles show their
+    /// picture at 30% saturation.
+    #[test]
+    fn lab_earned_count_and_locked_tile_saturation_follow_the_official_css() {
+        let runs = earned_header_runs(TraitTab::Face, 3, 8);
+        let counts: Vec<&str> = runs
+            .iter()
+            .filter(|(_, count)| *count)
+            .map(|(text, _)| text.as_str())
+            .collect();
+        assert_eq!(counts, ["3/8"]);
+        assert!(runs.iter().any(|(text, count)| !count && !text.is_empty()));
+        assert_eq!(tile_picture_layers(true), &[(true, 1.), (false, 0.3)]);
+        assert_eq!(tile_picture_layers(false), &[(false, 1.)]);
+    }
+
+    /// The cube culls the faces turned away from the eye and edges its opaque faces at 2/512 of a face (`rc`).
+    #[test]
+    fn emoji_cube_culls_back_faces_and_scales_edges_to_the_texture() {
+        assert!(cube_face_visible(1.));
+        assert!(!cube_face_visible(-1.));
+        assert!(!cube_face_visible(0.));
+        // Turned slightly toward the viewer's plane but still away from the eye under the perspective.
+        assert!(!cube_face_visible(0.2));
+        assert!(cube_face_visible(0.3));
+        assert_eq!(cube_edge_width(512.), 2.);
+        assert_eq!(cube_edge_width(140.), 1.);
+    }
+
+    /// Curves in the wordmark outline follow the curve instead of cutting straight to its end point.
+    #[test]
+    fn wordmark_curves_are_flattened_along_the_curve() {
+        let svg = br#"<svg width="10" height="10" viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"><path d="M0,10Q5,-10 10,10ZM0,0C0,10 10,10 10,0Z" fill="black"/></svg>"#;
+        let shape = parse_wordmark(svg).unwrap();
+        assert_eq!(shape.subpaths.len(), 2);
+        let (quad, cubic) = (&shape.subpaths[0], &shape.subpaths[1]);
+        assert_eq!(quad.len(), 1 + WORDMARK_CURVE_STEPS);
+        assert_eq!(cubic.len(), 1 + WORDMARK_CURVE_STEPS);
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        // The quadratic's midpoint is at (5, 0), the cubic's at (5, 7.5).
+        assert!(near(quad[WORDMARK_CURVE_STEPS / 2], (5., 0.)));
+        assert!(near(cubic[WORDMARK_CURVE_STEPS / 2], (5., 7.5)));
+        assert!(near(*quad.last().unwrap(), (10., 10.)) && near(*cubic.last().unwrap(), (10., 0.)));
     }
 
     /// An RGBA APNG of `written` frames (each 33 ms) whose acTL declares `declared` frames.
@@ -10630,6 +11126,225 @@ mod tests {
                     let cp = root.checkpoint_2026.as_ref().unwrap();
                     assert!(cp.bgm_handle.as_ref().is_some_and(|handle| !handle.is_stopped()), "music again");
                 });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// `rT` hides both text layers for the squad/sidekick transition (`rw`), fades the new layer in with `aw` or
+    /// `Mj` after it and the old one out with `VI`; kept or freshly mounted layers and reduced motion show at once.
+    #[test]
+    fn squad_layers_follow_the_official_transitions_and_fades() {
+        use CheckpointSlide as S;
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let at = |prev, next, ms| squad_layer_opacity(prev, next, ms, false);
+        let (shown, leaving) = at(S::SquadTransition, S::Squad, 0.);
+        assert!(near(shown, 0.) && near(leaving, 1.));
+        let (shown, leaving) = at(S::SquadTransition, S::Squad, 125.);
+        assert!(near(shown, 0.) && near(leaving, 0.));
+        assert!(near(at(S::SquadTransition, S::Squad, 175.).0, 0.));
+        let mid = at(S::SquadTransition, S::Squad, 262.5).0;
+        assert!(mid > 0.1 && mid < 0.9);
+        assert!(near(at(S::SquadTransition, S::Squad, 350.).0, 1.));
+        // Squad to sidekick: 1100 ms transition, then `Mj` (700 ms delay, 175 ms).
+        assert!(near(at(S::Squad, S::Sidekick, 1799.).0, 0.));
+        let mid = at(S::Squad, S::Sidekick, 1887.5).0;
+        assert!(mid > 0.1 && mid < 0.9);
+        assert!(near(at(S::Squad, S::Sidekick, 1975.).0, 1.));
+        // Sidekick to squad: 1000 ms, then `aw`.
+        assert!(near(at(S::Sidekick, S::Squad, 1174.).0, 0.));
+        assert!(near(at(S::Sidekick, S::Squad, 1350.).0, 1.));
+        for (prev, next, reduced) in [
+            (S::Sidekick, S::SidekickLeave, false),
+            (S::SidekickLeave, S::Sidekick, false),
+            (S::GameTimeAura, S::SquadTransition, false),
+            (S::FinalizeCharacter, S::SidekickLeave, false),
+            (S::Squad, S::Sidekick, true),
+        ] {
+            assert_eq!(squad_layer_opacity(prev, next, 0., reduced), (1., 0.), "{prev:?} -> {next:?}");
+        }
+        // The trio stands until the way to the sidekick is over, the pair until the way back is.
+        assert_eq!(squad_shows_pair(S::Squad, S::Sidekick, 1099., false), Some(false));
+        assert_eq!(squad_shows_pair(S::Squad, S::Sidekick, 1100., false), Some(true));
+        assert_eq!(squad_shows_pair(S::Sidekick, S::Squad, 999., false), Some(true));
+        assert_eq!(squad_shows_pair(S::Sidekick, S::Squad, 1000., false), Some(false));
+        assert_eq!(squad_shows_pair(S::Squad, S::Sidekick, 0., true), Some(true));
+        assert_eq!(squad_shows_pair(S::Sidekick, S::SidekickLeave, 0., false), Some(true));
+        assert_eq!(squad_shows_pair(S::Squad, S::SquadTransition, 0., false), None);
+    }
+
+    /// The scene binds the sidekick, `users[1]` and `users[0]` with uppercase tags on the squad, the sidekick and the
+    /// current user (untagged) as the pair, and leaves Avatar02 out with fewer than two users. The avatar hash comes
+    /// through to the 160px CDN address.
+    #[test]
+    fn squad_scene_binds_the_official_avatars_and_tags() {
+        let mut stats = CheckpointStats::from_response(&realistic_checkpoint_fixture());
+        let me = dc_state::User {
+            id: 42,
+            username: "me".to_owned(),
+            ..dc_state::User::default()
+        };
+        let summary = |list: Vec<(dc_state::User, (f32, f32), Option<String>)>| {
+            list.into_iter()
+                .map(|(user, at, tag)| (user.id, at, tag))
+                .collect::<Vec<_>>()
+        };
+        let tag = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            summary(squad_avatars(&stats, Some(&me), false)),
+            vec![
+                (3001, SQUAD_TRIO_AT[0], tag("NOVA")),
+                (3002, SQUAD_TRIO_AT[1], tag("KESTREL")),
+                (3001, SQUAD_TRIO_AT[2], tag("NOVA")),
+            ]
+        );
+        assert_eq!(
+            summary(squad_avatars(&stats, Some(&me), true)),
+            vec![(3001, (-400., 0.), tag("NOVA")), (42, (400., 0.), None)]
+        );
+        stats.squad.truncate(1);
+        assert_eq!(
+            summary(squad_avatars(&stats, None, false)),
+            vec![(3001, SQUAD_TRIO_AT[0], tag("NOVA")), (3001, SQUAD_TRIO_AT[2], tag("NOVA"))]
+        );
+
+        let person = parse_person(&json!({ "id": "5", "username": "x", "avatar": "abc", "discriminator": "0" }));
+        let (key, url) = super::super::avatar_source_at(&person.as_user().unwrap(), SQUAD_AVATAR_PX);
+        assert_eq!(key, "avatar:5:abc@160");
+        assert!(url.contains("/avatars/5/abc.") && url.contains("size=160"));
+    }
+
+    /// `sidekick_leave` moves on after 1000 ms, at once under reduced motion, and sends back to the sidekick at once
+    /// when Back from Finalize lands on it, without touching the stinger Finalize started. A timer from an earlier
+    /// visit does nothing once the route moved on, so it never saves the character.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn sidekick_leave_moves_on_after_a_second_and_returns_on_back() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                let slide = |root: &Root| root.checkpoint_2026.as_ref().unwrap().slide;
+                let after = root.update(cx, |root, cx| {
+                    root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx);
+                    let cp = root.checkpoint_2026.as_mut().unwrap();
+                    cp.muted = false;
+                    cp.volume = 1.0;
+                    root.goto_checkpoint_slide(CheckpointSlide::Sidekick, cx);
+                    root.checkpoint_advance(cx);
+                    assert_eq!(slide(root), CheckpointSlide::SidekickLeave);
+                    root.checkpoint_2026.as_ref().unwrap().next_slide().expect("a route after sidekick_leave")
+                });
+                cx.executor().advance_clock(Duration::from_millis(999));
+                cx.run_until_parked();
+                root.update(cx, |root, _| assert_eq!(slide(root), CheckpointSlide::SidekickLeave));
+                cx.executor().advance_clock(Duration::from_millis(1));
+                cx.run_until_parked();
+                root.update(cx, |root, _| assert_eq!(slide(root), after));
+
+                // Back from Finalize returns to the sidekick at once; the stinger Finalize to sidekick_leave started
+                // keeps playing.
+                let stinger = root.update(cx, |root, cx| {
+                    root.checkpoint_go_back(cx);
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert_eq!(cp.slide, CheckpointSlide::Sidekick);
+                    assert_eq!(cp.route_before, CheckpointSlide::SidekickLeave);
+                    cp.stingers.first().cloned().expect("the stinger of the step back")
+                });
+                assert!(!stinger.is_stopped());
+
+                // Next twice inside the second: the old timer finds Finalize and leaves it alone.
+                root.update(cx, |root, cx| {
+                    root.checkpoint_advance(cx);
+                    assert_eq!(slide(root), CheckpointSlide::SidekickLeave);
+                    root.checkpoint_advance(cx);
+                    assert_eq!(slide(root), after);
+                    while queue.try_recv().is_some() {}
+                });
+                cx.executor().advance_clock(Duration::from_millis(1500));
+                cx.run_until_parked();
+                root.update(cx, |root, _| {
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert_eq!(cp.slide, after);
+                    assert!(!cp.saving);
+                });
+                let mut sent = Vec::new();
+                while let Some(request) = queue.try_recv() {
+                    sent.push(request);
+                }
+                assert!(!sent.iter().any(|r| matches!(r, Request::Rest { route, .. } if route == "/checkpoint/complete")));
+
+                // Reduced motion moves on at once.
+                root.update(cx, |root, cx| {
+                    motion::begin_frame(true);
+                    root.goto_checkpoint_slide(CheckpointSlide::Sidekick, cx);
+                    root.checkpoint_advance(cx);
+                    assert_eq!(slide(root), after);
+                    motion::begin_frame(false);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The squad and pair avatars are asked for at 160px, the pair and the sidekick details only once the
+    /// squad-to-sidekick transition is over. The sidekick box has the gift button beside Send; pressing it sends
+    /// nothing and leaves the route and the box as they were.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn sidekick_gift_button_sends_nothing_and_avatars_are_requested() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                motion::freeze(Some(0.));
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                let mut body = realistic_checkpoint_fixture();
+                body["stats"]["sidekick"]["user"]["avatar"] = json!("side1");
+                root.update(cx, |root, cx| {
+                    root.stores.current_user = Some(dc_state::User {
+                        id: 42,
+                        username: "me".to_owned(),
+                        avatar: Some("mine".to_owned()),
+                        ..dc_state::User::default()
+                    });
+                    root.stores.relationships.insert(3001, 1);
+                    root.open_checkpoint_with_body(&body, cx);
+                    root.goto_checkpoint_slide(CheckpointSlide::Squad, cx);
+                });
+                cx.run_until_parked();
+                root.update(cx, |root, cx| {
+                    assert!(asked_for(root, &"avatar:3001:side1@160".to_owned()));
+                    root.goto_checkpoint_slide(CheckpointSlide::Sidekick, cx);
+                });
+                cx.run_until_parked();
+                let mine = "avatar:42:mine@160".to_owned();
+                root.update(cx, |root, _| assert!(!asked_for(root, &mine), "the trio stands during the transition"));
+                assert!(cx.debug_bounds("cp26-sidekick-gift").is_none(), "the details wait for the transition");
+                motion::freeze(Some(1975.));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                root.update(cx, |root, _| assert!(asked_for(root, &mine)));
+                while queue.try_recv().is_some() {}
+                let gift = cx.debug_bounds("cp26-sidekick-gift").expect("the gift button is drawn");
+                cx.simulate_click(gift.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                while let Some(request) = queue.try_recv() {
+                    assert!(!matches!(request, Request::Rest { .. }), "the gift button sends nothing");
+                }
+                root.update(cx, |root, _| {
+                    let cp = root.checkpoint_2026.as_ref().unwrap();
+                    assert_eq!(cp.slide, CheckpointSlide::Sidekick);
+                    assert!(!cp.sidekick_editing && !cp.sidekick_dm_sending);
+                });
+                motion::freeze(None);
             })
             .unwrap()
             .join()
