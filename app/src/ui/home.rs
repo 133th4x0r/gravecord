@@ -498,6 +498,16 @@ impl Root {
             surfaces.dm_item_color.map(gpui::rgba)
         }
         .unwrap_or_else(|| color(tint));
+        // `.interactive_zln_tS{color:var(--text-muted)}` and, selected, `color:var(--text-default)` (834050): what the
+        // row's own text and anything inside it without a colour of its own inherit.
+        let row_color = if selected {
+            surfaces
+                .dm_item_selected_color
+                .map(gpui::rgba)
+                .unwrap_or_else(|| color("--text-default"))
+        } else {
+            tint_color
+        };
         let badge = if id == "friends" {
             super::unread_badges::animated_number(
                 super::motion::key("friends-request-badge"),
@@ -543,6 +553,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .text_color(row_color)
                     .when(selected, |this| {
                         this.parity(match id {
                             "nitro" => "nitro-link",

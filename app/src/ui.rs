@@ -25392,6 +25392,61 @@ mod tests {
             .unwrap();
     }
 
+    /// A home link row carries the colour its text and icon inherit: `--text-muted`, or `--text-default` when selected
+    /// (`.interactive_zln_tS`, `.interactiveSelected_zln_tS`, module 834050).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn home_link_rows_carry_the_official_text_colour() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let row = crate::parity::text_color("dm-item").expect("an unselected home link");
+                let selected = crate::parity::text_color("friends-link").expect("the selected Friends link");
+                let _ = crate::parity::snapshot();
+                let same = |got: [f32; 4], token: &str| {
+                    let want = super::color(token);
+                    [want.r, want.g, want.b, want.a]
+                        .iter()
+                        .zip(got)
+                        .all(|(want, got)| (want - got).abs() < 0.01)
+                };
+                assert!(same(row, "--text-muted"), "{row:?}");
+                assert!(same(selected, "--text-default"), "{selected:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// The Family Center row's close button ends 24px inside the row: the link's `--space-16` end padding plus the
     /// button's own `--space-xs` (`.closeButton_zln_tS`, module 375341 `pt`).
     #[cfg(feature = "capture")]

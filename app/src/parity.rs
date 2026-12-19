@@ -153,6 +153,12 @@ mod registry {
         PROBES.with(|probes| probes.borrow().clone())
     }
 
+    /// The text colour the first visible probe `id` was laid out in.
+    #[cfg(test)]
+    pub fn text_color(id: &str) -> Option<[f32; 4]> {
+        first_visible(id).map(|(_, color, _)| color)
+    }
+
     /// Every recorded id with its bounds.
     pub fn snapshot() -> Vec<(String, [f32; 4])> {
         disarm();
@@ -363,7 +369,7 @@ mod registry {
 #[cfg(feature = "capture")]
 pub use registry::{clear, locate, snapshot, write, write_scene, write_surfaces};
 #[cfg(all(feature = "capture", test))]
-pub use registry::probes;
+pub use registry::{probes, text_color};
 
 pub trait Parity: ParentElement + Styled + Sized {
     /// Call before `.absolute()`: it makes the element a positioning parent for its probe.
