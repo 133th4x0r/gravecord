@@ -528,6 +528,7 @@ impl Root {
             .child(
                 div()
                     .id(SharedString::from(format!("home-link-inner-{id}")))
+                    .when(id == "family-center", |row| row.parity("home-link-family-center"))
                     .h(px(38.))
                     .w(px(self.sidebar_row_width()))
                     .pl(px(self.ui_density().space_xs()))
@@ -1478,6 +1479,7 @@ impl Root {
                             // module 890623), which is not built.
                             .children(links.family_center.then(|| {
                                 let close = div()
+                                    .parity("family-center-close")
                                     .flex_none()
                                     .child(self.family_center_close_button("family-center-row", cx))
                                     .into_any_element();
@@ -1487,7 +1489,10 @@ impl Root {
                                     dc_intl::t("Rkdixs"),
                                     false,
                                     Some(close),
-                                    8.,
+                                    // `.link_zln_tS` keeps its `--space-16` end padding here: the module's
+                                    // `familyCenterLinkButton_u88IQl` override sits on the interactive wrapper
+                                    // (`interactiveClassName`, module 564785 `z9`), not on the link.
+                                    16.,
                                 )
                                 .group("family-center-row")
                                 .cursor_pointer()

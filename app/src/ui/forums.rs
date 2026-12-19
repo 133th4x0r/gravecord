@@ -338,6 +338,23 @@ fn top_reaction(message: &Message) -> Option<&dc_state::Reaction> {
 }
 
 /// The key a reaction's picture is stored under (`emoji:` for unicode, as a message's reactions use).
+/// The image key and address of a forum tag's emoji: a custom emoji from the CDN, a unicode one as the web app's
+/// picture of it (`getURL(emojiName)`, module 715434).
+fn forum_tag_emoji(tag: &dc_state::ForumTag) -> Option<(String, String)> {
+    if let Some(id) = tag.emoji_id {
+        return Some((
+            format!("custom:{id}"),
+            format!("https://cdn.discordapp.com/emojis/{id}.webp?size=96"),
+        ));
+    }
+    let name = tag.emoji_name.as_deref().filter(|name| !name.is_empty())?;
+    let file = dc_tokens::emoji_file(name)?;
+    Some((
+        format!("emoji:{name}"),
+        format!("{}/assets/{file}", dc_proto::pin::WEBAPP_ORIGIN),
+    ))
+}
+
 fn reaction_image_key(reaction: &dc_state::Reaction) -> String {
     match reaction.emoji_id {
         Some(id) => format!("custom:{id}"),
@@ -3660,11 +3677,8 @@ impl Root {
             .available_tags
             .iter()
             .map(|tag| {
-                let emoji_w = tag
-                    .emoji_name
-                    .as_deref()
-                    .filter(|e| !e.is_empty())
-                    .map_or(0., |e| measure_label(window, e, 14., 600.).ceil() + 4.);
+                // `.emoji_snX-u4 { width: 14px; margin-inline-end: 6px }`.
+                let emoji_w = if forum_tag_emoji(tag).is_some() { 20. } else { 0. };
                 let label_w = measure_label(window, &tag.name, 14., 600.);
                 let exact = tag_chip_width(emoji_w + label_w);
                 // Keep exact Chromium 1/64px widths on the default font with plain text; for custom
@@ -4013,7 +4027,6 @@ impl Root {
                                             .flex_none()
                                             .flex()
                                             .items_center()
-                                            .gap(px(4.))
                                             // The chip is its measured label plus 2 x (12 padding + 1 border), as
                                             // `pill_snX-u4` is in Chromium (101.094 for a 75.094 label), painted
                                             // between the pixels its fractional edges round to. gpui rounds an
@@ -4053,16 +4066,28 @@ impl Root {
                                             .text_size(px(14.))
                                             .line_height(px(30.))
                                             .font_weight(FontWeight(600.))
-                                            .children(
-                                                tag.emoji_name
-                                                    .clone()
-                                                    .filter(|e| !e.is_empty())
-                                                    .map(|emoji| div().flex_none().child(emoji)),
-                                            )
+                                            // Module 715434 draws the tag's emoji as a picture in a 14px box.
+                                            .children(forum_tag_emoji(tag).map(|(key, url)| {
+                                                let picture = self.images.get(&key).cloned();
+                                                if picture.is_none() {
+                                                    self.images.want(key, url);
+                                                }
+                                                div()
+                                                    .parity("forum-tag-emoji")
+                                                    .flex_none()
+                                                    .size(px(14.))
+                                                    .mr(px(6.))
+                                                    .children(
+                                                        picture.map(|picture| img(picture).size(px(14.))),
+                                                    )
+                                            }))
                                             // Module 376310: tag label uses `lineClamp: 1` so an over-wide first chip
                                             // truncates with an ellipsis instead of hard-clipping mid-word.
                                             .child(
                                                 div()
+                                                    .when(index == 0, |label| {
+                                                        label.parity("forum-tag-first-label")
+                                                    })
                                                     .min_w_0()
                                                     .whitespace_nowrap()
                                                     .when(needs_ellipsis, |label| label.truncate())
@@ -5634,9 +5659,21 @@ mod tests {
                 let bounds: std::collections::HashMap<String, [f32; 4]> =
                     crate::parity::snapshot().into_iter().collect();
 
+                assert_eq!(crate::ui::ui_font().as_ref(), "Verdana");
                 let sort = bounds["forum-sort"];
                 let first_tag = bounds["forum-tag-first"];
                 let all_btn = bounds["forum-all-tags"];
+                // `.emoji_snX-u4 { height: 14px; width: 14px; margin-inline-end: 6px }`.
+                let emoji = bounds["forum-tag-emoji"];
+                let label = bounds["forum-tag-first-label"];
+                assert!(
+                    (emoji[2] - 14.).abs() <= 0.5 && (emoji[3] - 14.).abs() <= 0.5,
+                    "the tag emoji is a 14px picture: {emoji:?}"
+                );
+                assert!(
+                    (label[0] - (emoji[0] + emoji[2]) - 6.).abs() <= 0.5,
+                    "6px between the tag emoji {emoji:?} and its name {label:?}"
+                );
                 assert!(
                     (sort[3] - 32.).abs() <= 0.5,
                     "Sort & View pill wrapped or grew vertically under wide font: {sort:?}"

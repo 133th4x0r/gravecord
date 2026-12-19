@@ -1880,7 +1880,10 @@ pub(crate) struct TestQuickCssGuard {
     prev_font_wait: HashMap<String, Instant>,
 }
 
-/// Held by every test that installs a stylesheet, and by window tests that read colours while one may be installed.
+/// Serialises the process-wide theme state between tests: taken by [`TestQuickCssGuard::install`] for the guard's
+/// lifetime, by the login-theme test that switches the client theme and suspends overrides, and by window tests that
+/// measure text, which a stylesheet's `--font-primary` would change. Not re-entrant: a test holding it must not install
+/// a stylesheet.
 #[cfg(test)]
 pub(crate) fn test_theme_lock() -> std::sync::MutexGuard<'static, ()> {
     static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
