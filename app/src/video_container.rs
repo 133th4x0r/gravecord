@@ -713,7 +713,7 @@ fn select_mp4_video<'a>(moov: &'a [u8]) -> Result<SelectedMp4Video<'a>, Containe
         }
     }
 
-    selected.ok_or_else(|| match unsupported_codec {
+    selected.ok_or(match unsupported_codec {
         Some(codec) => ContainerError::UnsupportedCodec {
             container: ContainerFormat::Mp4,
             codec,
