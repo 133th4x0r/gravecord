@@ -3211,4 +3211,29 @@ mod crowded_voice_tests {
             assert!(tiles > 0 && tiles < 60, "{tiles} of {PEOPLE} tiles built");
         });
     }
+
+    /// A camera tile below the view is not drawn, and the wait for its first picture ends with it.
+    #[test]
+    fn the_tiles_out_of_view_stop_waiting_for_a_picture() {
+        window_test(|cx| {
+            let (root, cx) = crowded(cx);
+            let now = std::time::Instant::now();
+            root.update(cx, |root, cx| {
+                for id in FIRST..FIRST + PEOPLE {
+                    root.video_ready.borrow_mut().observe(id, true, now);
+                }
+                root.open_call(GUILD, VOICE);
+                root.channel = Some(VOICE);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let waiting = root.update(cx, |root, _| {
+                let mut ready = root.video_ready.borrow_mut();
+                (FIRST..FIRST + PEOPLE)
+                    .filter(|id| !ready.observe(*id, true, now).1)
+                    .count()
+            });
+            assert_eq!(waiting, 0, "{waiting} of {PEOPLE} still wait");
+        });
+    }
 }
