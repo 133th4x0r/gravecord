@@ -111,18 +111,29 @@ impl State {
         }
     }
 
-    /// The next message to post, when none is on its way.
-    fn next(&mut self) -> Option<Id> {
+    /// The next message to post, when none is on its way. A message to a channel whose page is `loading` waits for
+    /// it, with the ones after it in that channel (module 138399 `whenReady`); those of other channels go on.
+    fn next(&mut self, loading: impl Fn(Id) -> bool) -> Option<Id> {
         if self.in_flight.is_some() || self.hold {
             return None;
         }
-        while let Some(id) = self.queue.pop_front() {
-            if let Some(send) = self.sends.get(&id)
-                && send.state == SendState::Sending
-            {
-                self.in_flight = Some((id, send.nonce.clone()));
-                return Some(id);
+        let mut at = 0;
+        while let Some(&id) = self.queue.get(at) {
+            let Some(send) = self
+                .sends
+                .get(&id)
+                .filter(|send| send.state == SendState::Sending)
+            else {
+                self.queue.remove(at);
+                continue;
+            };
+            if loading(send.channel) {
+                at += 1;
+                continue;
             }
+            self.queue.remove(at);
+            self.in_flight = Some((id, send.nonce.clone()));
+            return Some(id);
         }
         None
     }
@@ -646,7 +657,13 @@ impl Root {
         }
         // A thread beside the chat or a popped-out call's chat sends through the same path.
         let side = self.side_send_follows(channel);
-        self.own_message_sent(channel);
+        // Module 138399 dispatches the optimistic `MESSAGE_CREATE` only for a send with nothing to upload first
+        // (`eagerDispatch`), and module 218461 reads the channel locally on it (`eZ`, `local: true`, no request).
+        if files.is_empty() && !preparing {
+            self.own_message_sent(channel);
+            self.stores.read_states.ack_local(channel, id, false);
+            self.data_revision += 1;
+        }
         if shown && let Some(message) = message.clone() {
             self.insert_local(message);
         }
@@ -692,9 +709,15 @@ impl Root {
         Some(id)
     }
 
-    /// Posts the next message the queue holds.
-    fn send_pump(&mut self) {
-        let Some(id) = self.send_ui.next() else {
+    /// Posts the next message the queue holds; a channel whose page is on its way after a jump (`loadStart` makes
+    /// it not ready) is not posted to until the page lands (module 138399 `whenReady`).
+    pub(super) fn send_pump(&mut self) {
+        let windows = &self.stores.windows;
+        let Some(id) = self.send_ui.next(|channel| {
+            windows
+                .get(&channel)
+                .is_some_and(|window| window.loading_more && !window.ready)
+        }) else {
             return;
         };
         let Some(send) = self.send_ui.sends.get(&id) else {
@@ -1497,11 +1520,11 @@ mod tests {
         let mut state = State::default();
         state.begin(1, send(10, "1"));
         state.begin(2, send(10, "2"));
-        assert_eq!(state.next(), Some(1));
+        assert_eq!(state.next(|_| false), Some(1));
         // The first is still on its way.
-        assert_eq!(state.next(), None);
+        assert_eq!(state.next(|_| false), None);
         state.ended(1);
-        assert_eq!(state.next(), Some(2));
+        assert_eq!(state.next(|_| false), Some(2));
     }
 
     #[test]
@@ -1511,10 +1534,10 @@ mod tests {
             ..State::default()
         };
         state.begin(1, send(10, "1"));
-        assert_eq!(state.next(), None);
+        assert_eq!(state.next(|_| false), None);
         assert_eq!(state.first_sending(), Some(1));
         state.hold = false;
-        assert_eq!(state.next(), Some(1));
+        assert_eq!(state.next(|_| false), Some(1));
     }
 
     #[test]
@@ -1524,11 +1547,26 @@ mod tests {
         state.begin(2, send(10, "2"));
         state.begin(3, send(20, "3"));
         state.begin(4, send(10, "4"));
-        assert_eq!(state.next(), Some(1));
+        assert_eq!(state.next(|_| false), Some(1));
         state.ended(1);
         assert_eq!(state.cancel_waiting(10), vec![2, 4]);
         // The other channel's message still has its turn.
-        assert_eq!(state.next(), Some(3));
+        assert_eq!(state.next(|_| false), Some(3));
+    }
+
+    #[test]
+    fn a_message_to_a_loading_channel_waits_and_the_other_channels_go_on() {
+        let mut state = State::default();
+        state.begin(1, send(10, "1"));
+        state.begin(2, send(20, "2"));
+        state.begin(3, send(10, "3"));
+        assert_eq!(state.next(|channel| channel == 10), Some(2));
+        state.ended(2);
+        assert_eq!(state.next(|channel| channel == 10), None);
+        // The page landed: the channel's messages go in their order.
+        assert_eq!(state.next(|_| false), Some(1));
+        state.ended(1);
+        assert_eq!(state.next(|_| false), Some(3));
     }
 
     #[test]
@@ -1536,7 +1574,7 @@ mod tests {
         let mut state = State::default();
         state.begin(1, send(10, "1"));
         state.sends.get_mut(&1).unwrap().state = SendState::Failed;
-        assert_eq!(state.next(), None);
+        assert_eq!(state.next(|_| false), None);
         assert_eq!(state.state_of(1), Some(SendState::Failed));
         assert_eq!(state.id_of_nonce("1"), Some(1));
     }
@@ -1595,7 +1633,7 @@ mod tests {
         let third = state.next_local_id(502, second);
         state.begin(third, send(10, "502"));
 
-        assert_eq!(state.next(), Some(first));
+        assert_eq!(state.next(|_| false), Some(first));
         assert_eq!(state.in_flight_id(), Some(first));
 
         // Simulate gateway MESSAGE_CREATE echo arriving before HTTP SendResult.
@@ -1607,9 +1645,9 @@ mod tests {
         assert_eq!(resolved, Some(first));
         state.ended_for(resolved, "500");
         assert_eq!(state.in_flight_id(), None);
-        assert_eq!(state.next(), Some(second));
+        assert_eq!(state.next(|_| false), Some(second));
         state.ended_for(Some(second), "501");
-        assert_eq!(state.next(), Some(third));
+        assert_eq!(state.next(|_| false), Some(third));
     }
 
     #[test]

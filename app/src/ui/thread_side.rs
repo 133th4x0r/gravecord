@@ -300,19 +300,19 @@ impl Root {
     /// channel's dimensions: a channel shown only beside the chat takes the side view's position, so a view kept at
     /// its bottom cuts the oldest messages instead of the newest (module 755364 `truncateTop` / `truncateBottom`).
     pub(super) fn sync_side_scroll_state(&mut self, channel: Id) {
-        if self.channel == Some(channel) {
-            return;
-        }
         let mut shown = false;
         let mut at_bottom = false;
-        for side in self.side_views().filter(|side| side.channel == channel) {
-            shown = true;
-            at_bottom |= list_at_bottom(&side.list);
+        if self.channel != Some(channel) {
+            for side in self.side_views().filter(|side| side.channel == channel) {
+                shown = true;
+                at_bottom |= list_at_bottom(&side.list);
+            }
         }
-        if !shown {
+        let Some(window) = self.stores.windows.get_mut(&channel) else {
             return;
-        }
-        if let Some(window) = self.stores.windows.get_mut(&channel) {
+        };
+        window.shown_beside_only = shown;
+        if shown {
             window.at_bottom = at_bottom;
             if at_bottom {
                 window.anchor_message_id = None;

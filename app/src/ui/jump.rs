@@ -653,6 +653,7 @@ impl Root {
         }
         self.message_peek_on_messages_loaded(channel);
         self.reinsert_local_sends(channel);
+        self.send_pump();
         self.after_window_change(channel, Some(anchor));
         cx.notify();
     }

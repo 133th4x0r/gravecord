@@ -310,8 +310,9 @@ impl Root {
         self.restore_scroll_anchor(anchor);
     }
 
-    /// Module 218461 `MESSAGE_CREATE` of the account's own message, the optimistic one of a send included: a local
-    /// ack, which takes `channel`'s NEW line away and ends a wait for the bottom. Returns whether the line went.
+    /// Module 218461 `MESSAGE_CREATE` of the account's own message, the optimistic one of a send without files
+    /// included: a local ack, which takes `channel`'s NEW line away and ends a wait for the bottom. Returns whether
+    /// the line went.
     pub(super) fn own_message_sent(&mut self, channel: Id) -> bool {
         if self
             .keys

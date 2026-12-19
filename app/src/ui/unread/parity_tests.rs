@@ -853,3 +853,127 @@ fn the_first_ready_of_the_run_lands_the_open_channel_on_its_line() {
         });
     });
 }
+
+/// Whether a post of a message in `channel` was queued since the last drain.
+fn sent_to(queue: &mut RequestQueue, channel: Id) -> bool {
+    drain(queue)
+        .into_iter()
+        .any(|request| matches!(request, Request::SendLocal { channel: to, .. } if to == channel))
+}
+
+/// The open DM cut off from its newest message with the page of the present on its way (`loadStart` with a jump).
+fn load_the_present(root: &mut Root) {
+    let window = root.stores.windows.get_mut(&DM).unwrap();
+    window.has_more_after = true;
+    window.loading_more = true;
+    window.ready = false;
+}
+
+#[test]
+fn a_send_while_the_present_loads_waits_for_the_page_and_shows_its_row() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            load_the_present(root);
+            drain(&mut queue);
+            root.start_local_send(DM, "hello".into(), Vec::new(), None, Vec::new());
+            // Module 138399 `whenReady`: the message waits for the channel's page.
+            assert!(!sent_to(&mut queue, DM));
+            let spec = dc_state::message_window::FetchSpec {
+                channel: DM,
+                limit: 50,
+                jump: Some(dc_state::message_window::Jump::to_present()),
+                ..Default::default()
+            };
+            root.update(
+                Update::MessagesLoaded {
+                    spec,
+                    page: page(DM, 50),
+                },
+                cx,
+            );
+            assert!(root.stores.messages[&DM].last().unwrap().id > LAST);
+            assert!(sent_to(&mut queue, DM));
+        });
+    });
+    // Only that channel waits.
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, _| {
+            load_the_present(root);
+            drain(&mut queue);
+            root.start_local_send(DM, "hello".into(), Vec::new(), None, Vec::new());
+            root.start_local_send(CHAT, "elsewhere".into(), Vec::new(), None, Vec::new());
+            assert!(sent_to(&mut queue, CHAT));
+        });
+    });
+    // A page that fails lets it go.
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        root.update(cx, |root, cx| {
+            load_the_present(root);
+            drain(&mut queue);
+            root.start_local_send(DM, "hello".into(), Vec::new(), None, Vec::new());
+            assert!(!sent_to(&mut queue, DM));
+            root.update(Update::MessagesFailed { channel: DM }, cx);
+            assert!(sent_to(&mut queue, DM));
+        });
+    });
+}
+
+#[test]
+fn a_thread_beside_the_chat_scrolled_up_keeps_its_newest_messages() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        open_thread_side(&root, cx, 50);
+        root.update(cx, |root, cx| {
+            root.side_view(SideKind::Thread)
+                .unwrap()
+                .list
+                .scroll_to(gpui::ListOffset {
+                    item_ix: 0,
+                    offset_in_item: gpui::px(0.),
+                });
+            for arrived in 1..=80 {
+                dispatch(root, "MESSAGE_CREATE", message(LAST + arrived, THREAD, OTHER), cx);
+            }
+            let window = &root.stores.windows[&THREAD];
+            assert!(!window.has_more_after);
+            assert_eq!(root.stores.messages[&THREAD].last().unwrap().id, LAST + 80);
+            assert_eq!(root.stores.messages[&THREAD].first().unwrap().id, LAST - 49);
+        });
+    });
+}
+
+#[test]
+fn an_own_send_reads_the_channel_locally_and_an_upload_waits_for_its_message() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        read_dm(&root, cx);
+        scroll_up(&root, cx, 30);
+        root.update(cx, |root, cx| {
+            dispatch(root, "MESSAGE_CREATE", message(LAST + 1, DM, OTHER), cx);
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert!(root.stores.is_unread(DM));
+            drain(&mut queue);
+            // A send with files is not dispatched before its message exists (module 138399 `eagerDispatch`).
+            let upload = crate::net::Upload {
+                path: "missing.png".into(),
+                ..Default::default()
+            };
+            root.start_local_send(DM, String::new(), vec![upload], None, Vec::new());
+            assert!(root.stores.is_unread(DM));
+            assert_eq!(root.keys.pending_live_read, Some((ME, DM)));
+            assert_eq!(root.divider_after(), Some(LAST));
+            // A message of text alone is read at once, locally (module 218461 `eZ`, `local: true`).
+            root.start_local_send(DM, "hello".into(), Vec::new(), None, Vec::new());
+            assert!(!root.stores.is_unread(DM));
+            assert_eq!(root.keys.pending_live_read, None);
+            assert_eq!(root.divider_after(), None);
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+        });
+    });
+}

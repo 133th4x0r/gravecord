@@ -4308,6 +4308,8 @@ impl Root {
                     } else {
                         self.after_ready(cx);
                     }
+                    // `CONNECTION_OPEN` ends every load, and the messages waiting for one go.
+                    self.send_pump();
                     if start_cache::enabled() {
                         let trimming = std::time::Instant::now();
                         let last_guild = self.cache_guild();
@@ -4533,6 +4535,7 @@ impl Root {
                 );
                 self.message_peek_on_messages_loaded(channel);
                 self.reinsert_local_sends(channel);
+                self.send_pump();
                 if for_open {
                     self.drop_read_line(channel);
                     if anchor.is_some() && !self.read_wherever_shown(channel) {
@@ -4583,6 +4586,7 @@ impl Root {
             }
             Update::MessagesFailed { channel } => {
                 self.stores.messages_failed(channel);
+                self.send_pump();
                 // The open channel's first page failed: the first content is as in as it will get, so the
                 // connecting screen ends (`splash_check` runs after every update).
                 if Some(channel) == self.channel {
