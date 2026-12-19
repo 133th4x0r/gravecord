@@ -1645,6 +1645,8 @@ impl Root {
         }))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -1657,13 +1659,24 @@ impl Root {
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
                         .child(dc_intl::tr(entry.label)),
                 ),
         )
-        .when(new_badge_after, |this| this.child(new_badge()))
+        // `.item_xyJHva { gap: var(--space-sm) }` (55487d7f3604b694) between the label and the badge.
+        .when(new_badge_after, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .ml(px(self.ui_density().space_sm()))
+                    .child(new_badge()),
+            )
+        })
         .when(
             self.keyboard_mode() && self.keys.stops.has_focus(&handle),
             |this| this.child(super::keyboard::hollow_ring(8.)),

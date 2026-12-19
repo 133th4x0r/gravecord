@@ -1346,7 +1346,7 @@ impl Root {
                         .map(|card| div().mt(px(12.)).child(card)),
                     )
                     .children(
-                        self.checkpoint_status_menu_card(cx)
+                        self.checkpoint_status_menu_card(&palette, themed, menu_bg, menu_border, cx)
                             .map(|card| div().mt(px(12.)).child(card)),
                     )
                     .child(div().mt(px(12.)).child(first))
