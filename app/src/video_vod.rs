@@ -32,6 +32,19 @@ const DEFAULT_FRAME_SECS: f64 = 1.0 / 30.0;
 /// sound runs ahead of what is heard.
 const SOUND_HEAD_SAMPLES: usize = 24_000;
 const SEEK_END_EPSILON: f64 = 0.02;
+/// How far ahead of the playhead a growing audio clip must be decoded before video slaves to it: slightly more than
+/// `dc_voice::voice_player`'s WSOLA lookahead (`WINDOW + SEARCH + HOP` = 3360 samples = 70 ms at 48 kHz), so joining
+/// mid-playback starts rendering immediately instead of stalling the picture.
+const AUDIO_JOIN_AHEAD_SECS: f64 = 0.08;
+
+/// Whether `clip` can start playing right now at `position` without wrapping to 0 or stalling on missing samples.
+fn audio_ready_at(clip: &Clip, position: f64) -> bool {
+    if clip.is_complete() {
+        position < clip.seconds() - SEEK_END_EPSILON
+    } else {
+        clip.seconds() >= position + AUDIO_JOIN_AHEAD_SECS
+    }
+}
 /// How long a Play waits for the audio engine to apply it before its status is believed anyway (a stuck engine). The
 /// first sound of a session opens the output device, which takes a few hundred milliseconds on some machines.
 const ENGINE_ACK_GRACE: Duration = Duration::from_secs(5);
@@ -325,8 +338,6 @@ struct WorkerShared {
     /// The file the worker plays, as it arrives.
     source: Option<Arc<Source>>,
     buffer_index: BufferIndex,
-    /// The file has a sound track: the picture waits for the sound before its clock runs.
-    audio_expected: bool,
     preloaded: Option<Arc<Vec<u8>>>,
     /// Weak reference to the worker's downloaded file buffer so another player for the same URL (e.g. Lightbox)
     /// can reuse the bytes without re-downloading or extending their lifetime.
@@ -369,7 +380,6 @@ impl WorkerShared {
             timeline: LoadTimeline::default(),
             source: None,
             buffer_index: BufferIndex::default(),
-            audio_expected: false,
             preloaded,
             live_bytes: std::sync::Weak::new(),
             adapter_luid: None,
@@ -414,8 +424,13 @@ impl WorkerShared {
 
     /// During a transfer the silent clock cannot pass the last decoded
     /// picture. The audio engine already stops at the end of its samples.
-    fn silent_limit(&self, current: Option<&DecodedFrame>, position: f64) -> Option<f64> {
-        if self.audio.is_some()
+    fn silent_limit(
+        &self,
+        audio_started: bool,
+        current: Option<&DecodedFrame>,
+        position: f64,
+    ) -> Option<f64> {
+        if audio_started
             || self.eof_decoded
             || self.source.as_ref()?.completed_at().is_some()
         {
@@ -736,7 +751,6 @@ impl VodPlayer {
                     timeline: LoadTimeline::default(),
                     source: None,
                     buffer_index: BufferIndex::default(),
-                    audio_expected: false,
                     preloaded: shared.preloaded.clone(),
                     live_bytes: std::sync::Weak::new(),
                     adapter_luid: shared.adapter_luid,
@@ -952,6 +966,7 @@ impl VodPlayer {
         self.av.reset();
         if let Some(clip) = audio
             && self.current_frame.is_some()
+            && audio_ready_at(&clip, self.position_secs)
         {
             self.start_audio_clip(clip, self.position_secs);
         } else {
@@ -1082,7 +1097,14 @@ impl VodPlayer {
             && let Some(clip) = audio
         {
             let status = self.audio_engine().status();
-            if self.playing && self.engine_asked.is_some() {
+            if clip.is_complete() && clamped >= clip.seconds() - SEEK_END_EPSILON {
+                if self.engine_asked.take().is_some()
+                    || status.key.as_deref() == Some(&self.key)
+                {
+                    self.audio_engine().pause();
+                }
+                self.audio_started = false;
+            } else if self.playing && self.engine_asked.is_some() {
                 // The play has not reached the engine yet: it is asked again from the new position.
                 self.start_audio_clip(clip, clamped);
             } else if status.key.as_deref() == Some(&self.key) {
@@ -1119,7 +1141,11 @@ impl VodPlayer {
                     shared.forced_clock_secs,
                     #[cfg(not(feature = "capture"))]
                     None::<f64>,
-                    shared.silent_limit(self.current_picture(), self.position_secs),
+                    shared.silent_limit(
+                        self.audio_started,
+                        self.current_picture(),
+                        self.position_secs,
+                    ),
                 )
             })
             .unwrap_or((false, None, None, None));
@@ -1168,7 +1194,6 @@ impl VodPlayer {
             seek_gen,
             pending_seek,
             forced_clock,
-            sound_pending,
         ) = match self.sync.shared.lock() {
             Ok(mut shared) => {
                 retired.append(&mut shared.retired);
@@ -1196,11 +1221,14 @@ impl VodPlayer {
                     self.current_picture().is_none()
                         && shared.ring.is_empty()
                         && !shared.eof_decoded,
-                    shared.silent_limit(self.current_picture(), self.position_secs),
+                    shared.silent_limit(
+                        self.audio_started,
+                        self.current_picture(),
+                        self.position_secs,
+                    ),
                     shared.seek_generation,
                     shared.pending_seek_secs.is_some(),
                     forced,
-                    shared.audio_expected && !shared.audio_done && shared.audio.is_none(),
                 )
             }
             Err(_) => {
@@ -1224,6 +1252,19 @@ impl VodPlayer {
             }
         };
 
+        let can_join_audio = !self.audio_started
+            && audio_clip.as_ref().is_some_and(|clip| {
+                let mut pos = self.position_secs;
+                if let Some(anchor) = self.clock_anchor {
+                    pos = self.clock_base_secs
+                        + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
+                    if let Some(end) = silent_limit.or(duration) {
+                        pos = pos.min(end);
+                    }
+                }
+                audio_ready_at(clip, pos)
+            });
+
         if matches!(status, LoadStatus::Failed(_)) {
             self.playing = false;
             self.audio_started = false;
@@ -1235,8 +1276,15 @@ impl VodPlayer {
             self.clock_base_secs = self.position_secs;
             self.clock_anchor = Some(Instant::now());
             self.av.reset();
-        } else if self.playing && has_audio {
+        } else if self.playing && has_audio && (self.audio_started || can_join_audio) {
             if !self.audio_started {
+                if let Some(anchor) = self.clock_anchor {
+                    self.position_secs = self.clock_base_secs
+                        + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
+                    if let Some(end) = silent_limit.or(duration) {
+                        self.position_secs = self.position_secs.min(end);
+                    }
+                }
                 if let Some(clip) = audio_clip {
                     self.start_audio_clip(clip, self.position_secs);
                 }
@@ -1303,9 +1351,8 @@ impl VodPlayer {
                 }
             }
         } else if self.playing {
-            if !matches!(status, LoadStatus::Ready) || sound_pending {
-                // Still loading (or the file's sound is still on its way): nothing plays, so time stands still until
-                // the media is ready instead of skipping its start or playing it silent.
+            if !matches!(status, LoadStatus::Ready) {
+                // Still loading: nothing plays yet, so time stands still until the first picture is ready.
                 self.clock_base_secs = self.position_secs;
                 self.clock_anchor = Some(Instant::now());
             } else if let Some(anchor) = self.clock_anchor {
@@ -1824,7 +1871,6 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 }
             };
         }
-        shared.audio_expected = audio_expected;
         shared.media = Some(Arc::new(MediaInfo { codec, file_size }));
         if let Some(bytes) = &whole {
             shared.live_bytes = Arc::downgrade(bytes);
@@ -2998,6 +3044,142 @@ mod tests {
         assert_eq!(player.last_applied_output, Some((0.7, false)));
         player.audio_engine().stop();
         let _ = player.take_all_images();
+    }
+
+    #[test]
+    fn video_plays_while_sound_is_pending_and_joins_at_current_position() {
+        voice_player::set_silent(true);
+        let palette = [
+            [200, 40, 40],
+            [200, 40, 40],
+            [40, 200, 40],
+            [40, 200, 40],
+            [40, 40, 200],
+            [40, 40, 200],
+            [200, 200, 40],
+            [200, 200, 40],
+        ];
+        let mp4 = Arc::new(synthetic_mp4(64, 48, 2, &palette, 2).unwrap());
+        let engine = Arc::new(voice_player::Engine::start(true));
+        let mut player = VodPlayer::new(
+            "video:test-join-sound",
+            "https://example.invalid/join.mp4",
+            Some(mp4),
+        );
+        player.test_engine = Some(Arc::clone(&engine));
+        player.start_load();
+        let _ = wait_ready(&mut player);
+        // Simulate sound still decoding in background (`audio_done = false`, `audio = None`).
+        player.sync.shared.lock().unwrap().audio_done = false;
+
+        player.play(0.8, false);
+        let _ = player.tick();
+        // Advance Instant clock by 1.2s while sound is not yet ready.
+        player.clock_anchor = Some(Instant::now() - Duration::from_millis(1200));
+        let pre_join = player.tick();
+        assert!(pre_join.playing, "video plays while sound is pending");
+        assert!(
+            pre_join.position >= 1.15 && pre_join.position <= 1.35,
+            "expected ~1.2s before sound arrives, got {}",
+            pre_join.position
+        );
+        assert!(!player.audio_started);
+
+        // Sound arrives late: must join at the current position (~1.2s), never restart from 0 or jump back.
+        player.attach_audio_for_test(Arc::new(Clip::from_samples(vec![0.1; 48_000 * 4])));
+        let mut last_pos = pre_join.position;
+        let mut joined = false;
+        for _ in 0..80 {
+            let tick = player.tick();
+            assert!(
+                tick.position + 0.02 >= last_pos,
+                "position jumped backwards on sound join: {} -> {}",
+                last_pos,
+                tick.position
+            );
+            last_pos = tick.position;
+            let status = engine.status();
+            if player.audio_started
+                && player.engine_asked.is_none()
+                && status.key.as_deref() == Some("video:test-join-sound")
+                && status.playing
+                && status.rendered > 0
+            {
+                assert!(
+                    status.position >= 1.15,
+                    "audio must start near video position, not 0: {}",
+                    status.position
+                );
+                joined = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(joined, "sound joined active playback at current position");
+        engine.stop();
+        let _ = player.take_all_images();
+    }
+
+    #[test]
+    fn late_growing_and_short_sound_join_without_restarting_or_stalling() {
+        voice_player::set_silent(true);
+        let palette = [[200, 40, 40]; 8];
+        let mp4 = Arc::new(synthetic_mp4(64, 48, 2, &palette, 2).unwrap());
+        let engine = Arc::new(voice_player::Engine::start(true));
+        let mut player = VodPlayer::new(
+            "video:test-growing-join",
+            "https://example.invalid/growing-join.mp4",
+            Some(mp4),
+        );
+        player.test_engine = Some(Arc::clone(&engine));
+        player.start_load();
+        let _ = wait_ready(&mut player);
+
+        player.play(1.0, false);
+        let _ = player.tick();
+        player.clock_anchor = Some(Instant::now() - Duration::from_millis(1500));
+        let before = player.tick();
+        assert!(before.position >= 1.45);
+
+        // Growing clip with only 0.5s decoded: must not stall or start audio before samples reach playhead.
+        let (growing, writer) = Clip::growing(48_000 * 4);
+        writer.push(&vec![0.1; 24_000]);
+        player.attach_audio_for_test(Arc::new(growing));
+        let while_behind = player.tick();
+        assert!(!player.audio_started, "growing clip behind playhead waits");
+        assert!(while_behind.position >= before.position);
+
+        // Once samples pass the playhead, sound joins at the current position.
+        writer.push(&vec![0.1; 48_000 * 2]);
+        let join_tick = player.tick();
+        assert!(player.audio_started, "growing clip joins once past playhead");
+        assert!(join_tick.position >= before.position);
+        writer.finish();
+        engine.stop();
+        let _ = player.take_all_images();
+
+        // Short complete audio (0.5s) arriving when video is at 2.0s must not wrap back to 0.
+        let mut short_player = VodPlayer::new(
+            "video:test-short-join",
+            "https://example.invalid/short-join.mp4",
+            Some(Arc::new(synthetic_mp4(64, 48, 2, &palette, 2).unwrap())),
+        );
+        short_player.test_engine = Some(Arc::clone(&engine));
+        short_player.start_load();
+        let _ = wait_ready(&mut short_player);
+        short_player.play(1.0, false);
+        let _ = short_player.tick();
+        short_player.clock_anchor = Some(Instant::now() - Duration::from_millis(2000));
+        let at_two = short_player.tick();
+        assert!(at_two.position >= 1.95);
+        short_player.attach_audio_for_test(Arc::new(Clip::from_samples(vec![0.1; 24_000])));
+        let after = short_player.tick();
+        assert!(
+            !short_player.audio_started,
+            "short finished audio must not restart from 0"
+        );
+        assert!(after.position >= at_two.position);
+        let _ = short_player.take_all_images();
     }
 
     #[test]
