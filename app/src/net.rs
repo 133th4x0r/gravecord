@@ -101,6 +101,11 @@ pub enum Update {
     MessagesFailed {
         channel: u64,
     },
+    /// A request for a page of `channel` was answered 429 and waits `wait` before it asks again.
+    MessagesRateLimited {
+        channel: u64,
+        wait: std::time::Duration,
+    },
     Image {
         key: String,
         bytes: Vec<u8>,
@@ -3478,6 +3483,21 @@ fn spawn_first_page(
     }
 }
 
+/// Runs `request`, one for a page of `channel`, telling the view each 429 it waits out (`Update::MessagesRateLimited`).
+async fn telling_rate_limits<T>(
+    channel: u64,
+    updates: &mpsc::UnboundedSender<Update>,
+    request: impl std::future::Future<Output = T>,
+) -> T {
+    let updates = updates.clone();
+    let tell = move |wait| {
+        let _ = updates.send(Update::MessagesRateLimited { channel, wait });
+    };
+    dc_http::RATE_LIMIT_WAITS
+        .scope(Box::new(tell), request)
+        .await
+}
+
 /// Cancels the request for `channel`'s first page that is on its way, if any.
 fn cancel_first_page(first_pages: &FirstPages, channel: u64) {
     let earlier = first_pages
@@ -3507,7 +3527,7 @@ fn warm_ahead(
     let shared = warm.clone();
     let first_pages = first_pages.clone();
     let task = tokio::spawn(async move {
-        match newest_page(&client, channel).await {
+        match telling_rate_limits(channel, &updates, newest_page(&client, channel)).await {
             Ok((page, started_ms)) => {
                 let waited = shared.lock().ok().and_then(|mut warm| {
                     warm.arrived(seq, page, started_ms, std::time::Instant::now())
@@ -3600,7 +3620,7 @@ async fn load_messages(
     updates: &mpsc::UnboundedSender<Update>,
 ) -> bool {
     crate::start_trace::mark("msgs_req");
-    match newest_page(client, channel).await {
+    match telling_rate_limits(channel, updates, newest_page(client, channel)).await {
         Ok((page, started_ms)) => {
             crate::start_trace::mark("msgs_recv");
             let _ = updates.send(Update::Messages {
@@ -4105,7 +4125,8 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             .map(|elapsed| elapsed.as_millis() as u64)
                             .unwrap_or_default();
                         let route = format!("/channels/{channel}/messages?limit={MESSAGE_PAGE}");
-                        match client.get_hedged(&route, PAGE_HEDGE_AFTER).await {
+                        let request = client.get_hedged(&route, PAGE_HEDGE_AFTER);
+                        match telling_rate_limits(channel, &updates, request).await {
                             Ok(page) => {
                                 crate::start_trace::mark("msgs_recv");
                                 let deliver = start_page
@@ -4144,7 +4165,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 // A page above or below the window adds to it; any other (a jump) replaces it as a first page does.
                 let first_page = !spec.is_before() && !spec.is_after();
                 let load = async move {
-                    match client.get_hedged(&spec.route(), PAGE_HEDGE_AFTER).await {
+                    let route = spec.route();
+                    let request = client.get_hedged(&route, PAGE_HEDGE_AFTER);
+                    match telling_rate_limits(channel, &updates, request).await {
                         Ok(page) => {
                             let _ = updates.send(Update::MessagesLoaded { spec, page });
                         }
@@ -9535,5 +9558,47 @@ pub(crate) mod warm_page_replay_tests {
             first_pages.lock().unwrap().is_empty(),
             "a page that came is forgotten"
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_answered_429_tells_the_view_the_wait_before_it_asks_again() {
+        // The first request is answered 429 with a wait of 50 ms, the next one with the page.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let limited = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let limited = limited.clone();
+                tokio::spawn(async move {
+                    let (mut head, mut buffer) = (Vec::new(), [0_u8; 4096]);
+                    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                        match stream.read(&mut buffer).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => head.extend_from_slice(&buffer[..read]),
+                        }
+                    }
+                    let (status, body) = if limited.swap(false, Ordering::SeqCst) {
+                        ("429 Too Many Requests", r#"{"retry_after":0.05}"#)
+                    } else {
+                        ("200 OK", "[]")
+                    };
+                    let answer = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        let (updates, mut received) = mpsc::unbounded_channel();
+        assert!(super::load_messages(&client(&origin), 10, &updates).await);
+        let Ok(Update::MessagesRateLimited { channel: 10, wait }) = received.try_recv() else {
+            panic!("the wait was not told");
+        };
+        assert_eq!(wait, Duration::from_secs_f64(0.05));
+        assert!(matches!(
+            received.try_recv(),
+            Ok(Update::Messages { channel: 10, .. })
+        ));
     }
 }

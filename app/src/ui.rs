@@ -4637,6 +4637,9 @@ impl Root {
                 }
                 cx.notify();
             }
+            Update::MessagesRateLimited { channel, wait } => {
+                self.first_page_rate_limited(channel, wait, cx);
+            }
             Update::Voice(generation, event) => self.on_voice_event(generation, event, cx),
             Update::Stream {
                 generation,

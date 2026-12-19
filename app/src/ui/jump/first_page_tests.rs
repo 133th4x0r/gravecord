@@ -260,3 +260,79 @@ fn a_ready_leaves_the_page_of_a_jump_on_its_way_alone() {
         assert!(asked_newest(&mut queue, DM));
     });
 }
+
+/// How long the DM's request waits out a 429 in [`open_rate_limited_dm`].
+const RATE_LIMIT_WAIT: Duration = Duration::from_secs(45);
+
+/// Opens the DM, whose request is answered 429 and waits [`RATE_LIMIT_WAIT`] before it asks again, past the watch of
+/// its ask. `hovered`: the wait was told before the open, which waits for that request.
+fn open_rate_limited_dm(
+    cx: &mut gpui::TestAppContext,
+    hovered: bool,
+) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+    let (root, queue, cx) = root(cx);
+    if hovered {
+        tell_rate_limit(&root, cx);
+    }
+    root.update(cx, |root, cx| {
+        root.select_home(Some(DM));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    if !hovered {
+        tell_rate_limit(&root, cx);
+    }
+    passes(cx, FIRST_PAGE_WAIT);
+    root.update(cx, |root, cx| {
+        assert!(root.first_page_pending(DM), "the skeleton stays");
+        assert!(root.messages_load_error(cx).is_none());
+    });
+    (root, queue, cx)
+}
+
+fn tell_rate_limit(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    root.update(cx, |root, cx| {
+        let wait = RATE_LIMIT_WAIT;
+        root.update(Update::MessagesRateLimited { channel: DM, wait }, cx);
+    });
+}
+
+#[test]
+fn a_first_page_waiting_out_a_rate_limit_keeps_the_skeleton_until_it_asks_again() {
+    with_window(|cx| {
+        let (root, _queue, cx) = open_rate_limited_dm(cx, false);
+        // Still nothing 20 seconds after it asked again.
+        passes(cx, RATE_LIMIT_WAIT);
+        root.update(cx, |root, cx| {
+            assert!(root.stores.window(DM).error);
+            assert!(root.messages_load_error(cx).is_some(), "no Try again");
+        });
+    });
+    // A hover's request was answered 429 before the open, which then waits for it.
+    with_window(|cx| {
+        let (root, _queue, cx) = open_rate_limited_dm(cx, true);
+        passes(cx, RATE_LIMIT_WAIT);
+        root.update(cx, |root, cx| {
+            assert!(root.messages_load_error(cx).is_some(), "no Try again");
+        });
+    });
+    // The page that comes when the wait ends is drawn, and the watch leaves it.
+    with_window(|cx| {
+        let (root, _queue, cx) = open_rate_limited_dm(cx, false);
+        root.update(cx, |root, cx| {
+            root.update(
+                Update::Messages {
+                    channel: DM,
+                    page: page(),
+                    started_ms: 0,
+                },
+                cx,
+            );
+        });
+        passes(cx, RATE_LIMIT_WAIT);
+        root.update(cx, |root, _| {
+            let window = root.stores.window(DM);
+            assert!(window.ready && !window.error);
+        });
+    });
+}

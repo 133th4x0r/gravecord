@@ -286,6 +286,9 @@ pub(super) struct JumpUi {
     first_page_asks: std::collections::HashMap<Id, FirstPageAsk>,
     /// Numbers the asks, so a watch ends with the ask it was set for.
     first_page_seq: u64,
+    /// When the 429 wait told for a channel that no ask watches yet ends (a hover's request): an ask that then waits
+    /// for that request is watched from there.
+    rate_limited_until: std::collections::HashMap<Id, std::time::Instant>,
 }
 
 /// How long a channel's first page is waited for: a load still without an answer then fails as a failed request does
@@ -295,6 +298,7 @@ pub(super) const FIRST_PAGE_WAIT: std::time::Duration = crate::net::warm_pages::
 
 struct FirstPageAsk {
     seq: u64,
+    /// When the request asked, or asks again after the 429 it waits out.
     at: std::time::Instant,
     watched: bool,
 }
@@ -504,10 +508,12 @@ impl Root {
         if (crate::storage::is_capture_run() && !cfg!(test)) || !self.first_page_pending(channel) {
             return;
         }
+        let now = std::time::Instant::now();
+        let waits_until = self.jump.rate_limited_until.remove(&channel);
         self.jump.first_page_seq += 1;
         let ask = FirstPageAsk {
             seq: self.jump.first_page_seq,
-            at: std::time::Instant::now(),
+            at: waits_until.map_or(now, |until| until.max(now)),
             watched: false,
         };
         self.jump.first_page_asks.insert(channel, ask);
@@ -522,13 +528,38 @@ impl Root {
             }
             ask.watched = true;
             let seq = ask.seq;
-            let wait = FIRST_PAGE_WAIT.saturating_sub(ask.at.elapsed());
+            let wait =
+                (ask.at + FIRST_PAGE_WAIT).saturating_duration_since(std::time::Instant::now());
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |this, cx| this.first_page_overdue(channel, seq, cx));
             })
             .detach();
         }
+    }
+
+    /// The request for `channel`'s first page was answered 429 and waits `wait` before it asks again, as the official
+    /// client waits a rate limit out (module 138399): the skeleton stays, and the watch starts over when it asks. A
+    /// wait told before the channel is asked for (a hover's request, which the open then waits for) is kept for its ask.
+    pub(super) fn first_page_rate_limited(
+        &mut self,
+        channel: Id,
+        wait: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let now = std::time::Instant::now();
+        let Some(ask) = self.jump.first_page_asks.get_mut(&channel) else {
+            self.jump.rate_limited_until.retain(|_, until| *until > now);
+            self.jump.rate_limited_until.insert(channel, now + wait);
+            return;
+        };
+        self.jump.first_page_seq += 1;
+        *ask = FirstPageAsk {
+            seq: self.jump.first_page_seq,
+            at: now + wait,
+            watched: false,
+        };
+        self.watch_first_pages(cx);
     }
 
     /// The watch of ask `seq` ran out. When no later ask replaced it and `channel` still has no page (none came, or the
