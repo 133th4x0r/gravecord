@@ -6790,6 +6790,11 @@ impl Root {
             self.close_forward(cx);
             return true;
         }
+        // The verify-email gate of Send a Gift opened from Checkpoint draws over it, so it closes first.
+        if self.checkpoint_2026.is_some() && self.verify_email_modal.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if let Some(cp) = self.checkpoint_2026.as_mut() {
             if cp.more_dropdown_open {
                 cp.more_dropdown_open = false;

@@ -5187,8 +5187,13 @@ impl Root {
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        // The forward modal and Send a Gift take the keys while they are open over Checkpoint.
-        if self.forward.is_some() || self.nitro.purchase.is_some() {
+        // The forward modal, Send a Gift and its claim and verify gates take the keys while they are open over
+        // Checkpoint.
+        if self.forward.is_some()
+            || self.nitro.purchase.is_some()
+            || self.claim_before_purchase_modal.is_some()
+            || self.verify_email_modal.is_some()
+        {
             return false;
         }
         let Some(cp) = self.checkpoint_2026.as_mut() else {
@@ -12452,6 +12457,14 @@ mod tests {
                     };
                     assert!(!root.checkpoint_key_down(&right, cx));
                     assert_eq!(root.checkpoint_2026.as_ref().unwrap().slide, CheckpointSlide::Sidekick);
+                    // An unverified account meets the verify-email gate first: it takes the arrows, and Escape
+                    // closes it before Checkpoint.
+                    root.nitro.purchase = None;
+                    root.open_verify_email_before_purchase(cx);
+                    assert!(!root.checkpoint_key_down(&right, cx));
+                    assert!(root.close_top_overlay_modal(cx));
+                    assert!(root.verify_email_modal.is_none());
+                    assert_eq!(root.checkpoint_2026.as_ref().unwrap().slide, CheckpointSlide::Sidekick);
                 });
                 motion::freeze(None);
             })
@@ -12498,6 +12511,81 @@ mod tests {
                 cx.run_until_parked();
                 root.update(cx, |root, _| assert!(root.checkpoint_cube_face.is_none()));
                 assert!(CUBE_FRAME.with_borrow(Option::is_none));
+                motion::freeze(None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The pair's connector grows with "Friends Entry"'s trim: none of it until frame 3, all of it from frame 27,
+    /// along the riv's cubic in between, and all of it once the pair has settled.
+    #[test]
+    fn squad_connector_trims_in_with_the_pair() {
+        assert_eq!(squad_connector_trim(0.), 0.);
+        assert_eq!(squad_connector_trim(50.), 0.);
+        let mid = squad_connector_trim(250.);
+        assert!((mid - SQUAD_CONNECTOR_EASE.apply(0.5)).abs() < 1e-12);
+        assert!(mid > 0.75, "the riv's cubic is fast early: {mid}");
+        assert!((squad_connector_trim(450.) - 1.).abs() < 1e-4);
+        assert!((squad_connector_trim(SQUAD_MOVE_MS) - 1.).abs() < 1e-4);
+    }
+
+    /// A locked tile draws the `saturate(.3)` copy of its thumbnail, made from the WebP the tile asks for under the
+    /// key it reads, with a semi-transparent edge keeping its alpha.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn locked_lab_tiles_draw_their_saturated_thumbnail() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                motion::freeze(Some(0.));
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                let mut webp = Vec::new();
+                image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([200, 40, 40, if x == 0 { 255 } else { 77 }]))
+                    .write_to(&mut Cursor::new(&mut webp), image::ImageFormat::WebP)
+                    .unwrap();
+                let key = root.update(cx, |root, cx| {
+                    root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx);
+                    root.goto_checkpoint_slide(CheckpointSlide::FinalizeCharacter, cx);
+                    let cp = root.checkpoint_2026.as_mut().unwrap();
+                    cp.has_nitro = false;
+                    let (tab, opt) = TraitTab::PRIMARY
+                        .into_iter()
+                        .chain(TraitTab::MORE)
+                        .find_map(|tab| {
+                            options_for_tab(tab, cp.traits.outfit)
+                                .into_iter()
+                                .find(|opt| {
+                                    matches!(
+                                        trait_status(tab, opt, &cp.stats, cp.has_nitro),
+                                        TraitStatus::Locked | TraitStatus::NitroLocked
+                                    )
+                                })
+                                .map(|opt| (tab, opt))
+                        })
+                        .expect("a tab has a locked trait");
+                    cp.active_finalize_tab = tab;
+                    let key = thumb_key(tab.kind_key(), opt.id);
+                    let thumb = gpui::Image::from_bytes(gpui::ImageFormat::Webp, webp.clone());
+                    root.images.insert(key.clone(), Arc::new(thumb));
+                    key
+                });
+                motion::freeze(Some(10_000.));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                root.update(cx, |root, _| {
+                    let picture = root
+                        .checkpoint_dimmed_thumbs
+                        .get(&key)
+                        .cloned()
+                        .flatten()
+                        .expect("the locked tile's saturated copy is made");
+                    assert_eq!(picture.as_bytes(0).unwrap(), [64, 64, 112, 255, 64, 64, 112, 77]);
+                });
                 motion::freeze(None);
             })
             .unwrap()
