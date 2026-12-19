@@ -1,17 +1,6 @@
 # gravecord
 
-Personal fork of gravecord.
-
-## Improvements from upstream `main`
-
-Note: These may become obsolete as upstream `main` is updated.
-
-- Fixed non-functional Server Hub channels being shown on the sidebar
-- Fixed guild GIF banners not playing
-- Fixed AutoMod alert cards not rendering
-- Fixed being able to type in read-only channels
-- Fixed avatars on the member list being blurred
-- Fixed role colors not always being shown
+Personal fork of gravecord with many additional fixes and improvements.
 
 ## Development
 
