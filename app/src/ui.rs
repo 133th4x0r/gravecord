@@ -25437,6 +25437,79 @@ mod tests {
             .unwrap();
     }
 
+    /// A theme that sets only the legacy `--background-secondary-alt` / `--background-tertiary` leaves the window fill
+    /// under the server list stock: the official `--background-base-lowest` and `--app-frame-background` (952007)
+    /// never read them.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn legacy_background_names_leave_the_window_fill_stock() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let stock = gpui::rgba(super::theme().color("--background-base-lowest"));
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ":root { --background-solid: #161921; }
+                     .theme-dark { --background-secondary-alt: var(--background-solid); --background-tertiary: var(--background-solid); }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let window_fill = bounds["app-bg"];
+                let fill = quads
+                    .iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - window_fill[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - window_fill[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - window_fill[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - window_fill[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from)
+                    .expect("the window fill");
+                let near = |a: gpui::Rgba, b: gpui::Rgba| {
+                    [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                        .iter()
+                        .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+                };
+                assert!(near(fill, stock), "window fill {fill:?}, stock {stock:?}");
+                assert!(bounds.contains_key("rail"), "the server list is drawn");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// A theme that does not float the panels still gives the account panel, the channel list and the server list
     /// the fill, corner and border of its `.panels_pog62O`, `.sidebarList_pog62O` and `.guilds_pog62O` rules (795186).
     #[cfg(feature = "capture")]

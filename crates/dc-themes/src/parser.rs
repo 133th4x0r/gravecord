@@ -3,7 +3,7 @@
 //! `.theme-*` / `@media` / `@container style(...)`, fonts, backgrounds, gradients, and diagnostics.
 
 use crate::aliases::expand_aliases;
-use crate::color::{eval_numeric, parse_color, split_top_level};
+use crate::color::{eval_numeric, parse_color, split_top_level, split_ws_top_level};
 use crate::layout::{
     LABEL_PROPS, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot, PanelLabels, ThemeFrame,
     ThemeLayout, ThemeRadii, ThemeSurfaces, derive_frame, derive_layout, derive_radii,
@@ -169,6 +169,38 @@ struct UniversalRadiusDecl {
     excludes_avatars: bool,
 }
 
+/// The boxes official paints the window's background on, bottom to top. `body` (with `html`), `#app-mount`
+/// (`.appMount_gEkNtR`), `.app_QbT-Jy` and `.bg_Fd0FEH` each fill the window with `--background-base-lowest` or the
+/// app frame without a theme; `.app_YRXZu0`, between `#app-mount` and `.app_QbT-Jy`, has no fill of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum BgLayer {
+    Body,
+    AppMount,
+    AppWrap,
+    App,
+    Bg,
+}
+
+impl BgLayer {
+    const ALL: [Self; 5] = [Self::Body, Self::AppMount, Self::AppWrap, Self::App, Self::Bg];
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Whether official fills the box without a theme.
+    fn filled_by_default(self) -> bool {
+        self != Self::AppWrap
+    }
+}
+
+/// A `background`, `background-image` or `background-color` declared on one of the window's background boxes.
+#[derive(Clone, Debug)]
+struct BgDecl {
+    layer: BgLayer,
+    decl: RawDecl,
+}
+
 /// A box property declared on one of the main window's panels (`layout::Panel`).
 #[derive(Clone, Debug)]
 struct PanelDecl {
@@ -188,7 +220,7 @@ struct LabelDecl {
 struct ContainerBlock {
     conds: Vec<ContainerCond>,
     decls: Vec<RawDecl>,
-    bg_decls: Vec<RawDecl>,
+    bg_decls: Vec<BgDecl>,
     font_decls: Vec<RawDecl>,
     panel_decls: Vec<PanelDecl>,
     label_decls: Vec<LabelDecl>,
@@ -207,11 +239,14 @@ struct CollectState {
     imports: Vec<String>,
     font_faces: Vec<FontFaceSpec>,
     var_decls: Vec<RawDecl>,
-    bg_decls: Vec<RawDecl>,
+    bg_decls: Vec<BgDecl>,
     font_decls: Vec<RawDecl>,
     panel_decls: Vec<PanelDecl>,
     label_decls: Vec<LabelDecl>,
     universal_radius_decls: Vec<UniversalRadiusDecl>,
+    /// Wallpaper variables (`WALLPAPER_VARS`) a background declaration reads in a rule outside the window's
+    /// background boxes whose selector names no retired class.
+    wallpaper_reads: HashSet<String>,
     total_rules: usize,
     matched_rules: usize,
     unsupported_rules: usize,
@@ -303,7 +338,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let code_font = extract_code_font(&resolved_vars);
 
     // Resolve background image / gradient / blur / shading.
-    let background = extract_background(&resolved_vars, &extra_bg);
+    let background = extract_background(&resolved_vars, &extra_bg, &state.wallpaper_reads);
 
     // Order `@font-face` subsets so Basic Latin registers ahead of non-Latin subsets
     // (`latin-ext`, `cyrillic`, `greek`, `vietnamese`) without dropping non-Latin scripts.
@@ -524,20 +559,28 @@ fn parse_rule_list(
                                     state.var_decls.push(d);
                                 }
                             } else if scope.allow_bg
-                                && matches!(name.as_str(), "background" | "background-image")
+                                && matches!(
+                                    name.as_str(),
+                                    "background" | "background-image" | "background-color"
+                                )
                             {
-                                let d = RawDecl {
-                                    scope: VariableScope::Root,
-                                    name,
-                                    value,
-                                    important,
-                                    specificity: scope.specificity,
-                                    order,
-                                };
-                                if let Some(ref mut cb) = active_container {
-                                    cb.bg_decls.push(d);
-                                } else {
-                                    state.bg_decls.push(d);
+                                for layer in BgLayer::ALL.into_iter().filter(|layer| scope.bg_layers & layer.bit() != 0) {
+                                    let d = BgDecl {
+                                        layer,
+                                        decl: RawDecl {
+                                            scope: VariableScope::Root,
+                                            name: name.clone(),
+                                            value: value.clone(),
+                                            important,
+                                            specificity: scope.specificity,
+                                            order,
+                                        },
+                                    };
+                                    if let Some(ref mut cb) = active_container {
+                                        cb.bg_decls.push(d);
+                                    } else {
+                                        state.bg_decls.push(d);
+                                    }
                                 }
                             } else if scope.allow_font
                                 && matches!(name.as_str(), "font-family" | "font-weight")
@@ -577,6 +620,7 @@ fn parse_rule_list(
                     } else if !panels.is_empty() {
                         state.matched_rules += 1;
                         let (decls, nested_rules) = parse_declaration_block_with_nested(nested);
+                        note_wallpaper_reads(&selector, &decls, state);
                         push_panel_decls(&panels, decls, state, &mut active_container);
                         for (nested_sel, nested_decls) in nested_rules {
                             if let Some(hover) = match_nested_label_pseudo(&nested_sel) {
@@ -610,7 +654,8 @@ fn parse_rule_list(
                         let decls = parse_declaration_block(nested);
                         push_label_decls(&label_targets, decls, state, &mut active_container);
                     } else {
-                        let (_decls, nested_rules) = parse_declaration_block_with_nested(nested);
+                        let (decls, nested_rules) = parse_declaration_block_with_nested(nested);
+                        note_wallpaper_reads(&selector, &decls, state);
                         let mut matched_nested = false;
                         for (nested_sel, nested_decls) in nested_rules {
                             let composed = compose_nested_selector(&selector, &nested_sel);
@@ -970,6 +1015,8 @@ struct ScopeMatch {
     target: VariableScope,
     specificity: u16,
     allow_bg: bool,
+    /// The window background boxes (`BgLayer::bit`) the selector's branches end on.
+    bg_layers: u8,
     allow_font: bool,
     allow_universal_radius: bool,
     excludes_avatars: bool,
@@ -1203,6 +1250,7 @@ fn match_selector_scope(selector_list: &str, base_theme: Theme) -> Option<ScopeM
                             .max((m.target, m.specificity))
                             .1,
                         allow_bg: prev.allow_bg || m.allow_bg,
+                        bg_layers: prev.bg_layers | m.bg_layers,
                         allow_font: prev.allow_font || m.allow_font,
                         allow_universal_radius: prev.allow_universal_radius
                             || m.allow_universal_radius,
@@ -1397,6 +1445,8 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
     let mut scope = VariableScope::Root;
     let mut specificity: u16 = 0;
     let mut allow_bg = false;
+    // The last background box the selector names is the one it styles.
+    let mut bg_layer = None;
     let mut allow_font = false;
     let mut allow_universal_radius = false;
     let mut excludes_avatars = false;
@@ -1442,6 +1492,7 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
             }
             if let Some(rest) = cursor.strip_prefix("html") {
                 saw_root_or_theme = true;
+                bg_layer = Some(BgLayer::Body);
                 specificity = specificity.saturating_add(1);
                 cursor = rest;
                 continue;
@@ -1450,6 +1501,7 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
                 scope = scope.max(VariableScope::Body);
                 saw_root_or_theme = true;
                 allow_bg = true;
+                bg_layer = Some(BgLayer::Body);
                 allow_font = true;
                 specificity = specificity.saturating_add(2);
                 cursor = rest;
@@ -1466,6 +1518,7 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
                 scope = scope.max(VariableScope::App);
                 saw_root_or_theme = true;
                 allow_bg = true;
+                bg_layer = Some(BgLayer::AppMount);
                 specificity = specificity.saturating_add(100);
                 cursor = rest;
                 continue;
@@ -1511,13 +1564,16 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
                         saw_root_or_theme = true;
                         specificity = specificity.saturating_add(12);
                     }
-                    c if c.starts_with("appmount_")
-                        || c.starts_with("bg_")
-                        || c.starts_with("app_")
-                        || c == "app" =>
-                    {
+                    // The pinned build's own classes only: a retired hash such as `bg__960e4` matches nothing there.
+                    "appmount_gekntr" | "app_yrxzu0" | "app_qbt-jy" | "bg_fd0feh" | "app" => {
                         saw_root_or_theme = true;
                         allow_bg = true;
+                        bg_layer = Some(match cls {
+                            "appmount_gekntr" => BgLayer::AppMount,
+                            "app_yrxzu0" => BgLayer::AppWrap,
+                            "bg_fd0feh" => BgLayer::Bg,
+                            _ => BgLayer::App,
+                        });
                         specificity = specificity.saturating_add(15);
                     }
                     _ => return None,
@@ -1536,6 +1592,13 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
                 {
                     saw_root_or_theme = true;
                     allow_bg = true;
+                    bg_layer = Some(if attr.contains("appmount") {
+                        BgLayer::AppMount
+                    } else if attr.contains("bg_") {
+                        BgLayer::Bg
+                    } else {
+                        BgLayer::App
+                    });
                     specificity = specificity.saturating_add(15);
                 } else if attr.contains("theme-dark") {
                     if !is_dark_family {
@@ -1598,6 +1661,7 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
         target: scope,
         specificity,
         allow_bg,
+        bg_layers: bg_layer.map_or(0, BgLayer::bit),
         allow_font,
         allow_universal_radius,
         excludes_avatars,
@@ -2311,65 +2375,151 @@ fn font_family_choice(list: &str) -> FontFamilyChoice {
     FontFamilyChoice::Unspecified
 }
 
-fn extract_background(vars: &HashMap<String, String>, bg_decls: &[RawDecl]) -> ThemeBackground {
+/// Variables themes name their wallpaper with.
+const WALLPAPER_VARS: [&str; 5] = [
+    "--background-image",
+    "--app-bg",
+    "--wallpaper",
+    "--bg-image",
+    "--backdrop-image",
+];
+
+/// Whether `selector` names a class in a hash format the pinned build no longer uses (`bg__960e4`,
+/// `container-2cd8Mz`): such a rule matches nothing on official.
+fn names_a_retired_class(selector: &str) -> bool {
+    selector.split('.').skip(1).any(|rest| {
+        let class: &str = rest
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .next()
+            .unwrap_or("");
+        let double = class.rsplit_once("__").is_some_and(|(name, hash)| {
+            !name.is_empty() && hash.len() == 5 && hash.chars().all(|c| c.is_ascii_hexdigit())
+        });
+        let dashed = !class.contains('_')
+            && class.rsplit_once('-').is_some_and(|(name, hash)| {
+                !name.is_empty()
+                    && hash.len() == 6
+                    && hash.chars().all(|c| c.is_ascii_alphanumeric())
+                    && hash.chars().any(|c| c.is_ascii_digit())
+            });
+        double || dashed
+    })
+}
+
+/// Records the wallpaper variables a background declaration of a rule off the window's background boxes reads.
+fn note_wallpaper_reads(selector: &str, decls: &[(String, String, bool)], state: &mut CollectState) {
+    if names_a_retired_class(selector) {
+        return;
+    }
+    for (name, value, _) in decls {
+        if !matches!(name.as_str(), "background" | "background-image") {
+            continue;
+        }
+        for key in WALLPAPER_VARS {
+            if var_names(value).any(|read| read == key) {
+                state.wallpaper_reads.insert(key.to_owned());
+            }
+        }
+    }
+}
+
+/// A picture on a background box: a raster URL or a linear gradient.
+fn background_picture(value: &str) -> Option<(Option<String>, Option<GradientSpec>)> {
+    if let Some(url) = extract_css_url(value) {
+        return Some((Some(url), None));
+    }
+    parse_linear_gradient(value).map(|gradient| (None, Some(gradient)))
+}
+
+/// What a `background` shorthand leaves as the box's colour: the colour it names, else transparent.
+fn shorthand_fill(value: &str) -> u32 {
+    if let Some(color) = parse_color(value) {
+        return color;
+    }
+    split_ws_top_level(value)
+        .into_iter()
+        .filter(|part| {
+            let lower = part.to_ascii_lowercase();
+            !lower.contains("url(") && !lower.contains("gradient(")
+        })
+        .find_map(parse_color)
+        .unwrap_or(0)
+}
+
+fn extract_background(
+    vars: &HashMap<String, String>,
+    bg_decls: &[BgDecl],
+    wallpaper_reads: &HashSet<String>,
+) -> ThemeBackground {
     let mut bg = ThemeBackground {
         opacity: 1.0,
         ..Default::default()
     };
 
-    // 1. Check dedicated CSS background variables (ClearVision, FrostedGlass, Translucence, etc.)
-    for key in [
-        "--background-image",
-        "--app-bg",
-        "--wallpaper",
-        "--bg-image",
-        "--backdrop-image",
-    ] {
-        if let Some(val) = vars.get(key) {
-            if let Some(u) = extract_css_url(val) {
-                bg.image_url = Some(u);
-                break;
-            }
-            if let Some(grad) = parse_linear_gradient(val) {
-                bg.gradient = Some(grad);
-                break;
-            }
+    // 1. The background boxes, each with its cascaded colour and picture (a `background` shorthand sets both, its
+    //    colour transparent unless it names one). The topmost picture shows when every box above it lets the
+    //    window through; a box official fills, and a theme leaves alone or fills opaque, hides what is under it:
+    //    Dark Matter's `body` wallpaper stays under `.bg_Fd0FEH` there.
+    type Prio = (bool, u16, usize);
+    let mut fills: HashMap<BgLayer, (Prio, Option<u32>)> = HashMap::new();
+    type Picture = Option<(Option<String>, Option<GradientSpec>)>;
+    let mut pictures: HashMap<BgLayer, (Prio, Picture)> = HashMap::new();
+    for BgDecl { layer, decl } in bg_decls {
+        let expanded = expand_var_expr(
+            &decl.value,
+            vars,
+            &mut HashMap::new(),
+            &mut HashSet::new(),
+            Theme::Darker,
+        );
+        let prio = (decl.important, decl.specificity, decl.order);
+        let (fill, picture) = match decl.name.as_str() {
+            // A `var()` that resolves to nothing leaves the initial transparent; a colour this parser cannot read
+            // leaves the box as it was.
+            "background-color" => match parse_color(&expanded) {
+                Some(color) => (Some(Some(color)), None),
+                None if expanded.trim().is_empty() => (Some(Some(0)), None),
+                None => (None, None),
+            },
+            "background-image" => (None, Some(background_picture(&expanded))),
+            _ => (Some(Some(shorthand_fill(&expanded))), Some(background_picture(&expanded))),
+        };
+        if let Some(fill) = fill
+            && fills.get(layer).is_none_or(|(prev, _)| prio >= *prev)
+        {
+            fills.insert(*layer, (prio, fill));
+        }
+        if let Some(picture) = picture
+            && pictures.get(layer).is_none_or(|(prev, _)| prio >= *prev)
+        {
+            pictures.insert(*layer, (prio, picture));
+        }
+    }
+    let any_picture = pictures.values().any(|(_, picture)| picture.is_some());
+    for layer in BgLayer::ALL.into_iter().rev() {
+        if let Some((_, Some((url, gradient)))) = pictures.get(&layer) {
+            bg.image_url = url.clone();
+            bg.gradient = gradient.clone();
+            break;
+        }
+        let opaque = match fills.get(&layer) {
+            Some((_, fill)) => fill.is_some_and(|color| color & 0xff == 0xff),
+            None => layer.filled_by_default(),
+        };
+        if opaque {
+            break;
         }
     }
 
-    // 2. Fallback to `body` / `#app-mount` / `.bg_*` `background-image` / `background` rules. These name different
-    //    elements, so a `background: transparent` that clears one of them (Midnight's `body, #app-mount, .app_*`)
-    //    does not take away the picture another one carries (its `#app-mount .bg_*`): the winner is picked among
-    //    the declarations that carry a picture or a gradient.
-    if !bg.is_active() {
-        let mut best: Option<(&RawDecl, Option<String>, Option<GradientSpec>)> = None;
-        for decl in bg_decls {
-            let expanded = expand_var_expr(
-                &decl.value,
-                vars,
-                &mut HashMap::new(),
-                &mut HashSet::new(),
-                Theme::Darker,
-            );
-            let url = extract_css_url(&expanded);
-            let gradient = url
-                .is_none()
-                .then(|| parse_linear_gradient(&expanded))
-                .flatten();
-            if url.is_none() && gradient.is_none() {
-                continue;
+    // 2. A wallpaper variable the boxes never read, when no box carries a picture: it counts only if a live rule
+    //    elsewhere reads it (Frosted Glass's only reader is the retired `.bg__960e4`, so official shows none).
+    if !any_picture {
+        for key in WALLPAPER_VARS.into_iter().filter(|key| wallpaper_reads.contains(*key)) {
+            if let Some((url, gradient)) = vars.get(key).and_then(|value| background_picture(value)) {
+                bg.image_url = url;
+                bg.gradient = gradient;
+                break;
             }
-            let wins = best.as_ref().is_none_or(|(prev, ..)| {
-                (decl.important, decl.specificity, decl.order)
-                    >= (prev.important, prev.specificity, prev.order)
-            });
-            if wins {
-                best = Some((decl, url, gradient));
-            }
-        }
-        if let Some((_, url, gradient)) = best {
-            bg.image_url = url;
-            bg.gradient = gradient;
         }
     }
 
@@ -2633,7 +2783,7 @@ body {
         // An SVG has no wallpaper path; a raster picture does.
         assert_eq!(theme.background.image_url, None);
         let png = "data:image/png;base64,iVBORw0KGgo=";
-        let raster = compile_stylesheets(&[&format!("body {{ background-image: url({png}); }}")], Theme::Darker);
+        let raster = compile_stylesheets(&[&format!(".bg_Fd0FEH {{ background-image: url({png}); }}")], Theme::Darker);
         assert_eq!(raster.background.image_url.as_deref(), Some(png));
         assert_eq!(extract_css_url("url(javascript:alert(1))"), None);
         assert_eq!(extract_css_url("url(data:text/css;base64,Ym9keXt9)"), None);
@@ -2775,6 +2925,7 @@ body {
     --background-shading: rgba(10, 12, 18, 0.65);
     --main-color: #2780e6;
 }
+.bg_Fd0FEH { background: var(--background-image) center/cover no-repeat; }
 "#;
         let res = compile_stylesheets(&[css], Theme::Darker);
         assert_eq!(
@@ -3391,6 +3542,57 @@ body {
         let off = format!("{css}\n:root {{ --colors: off; }}");
         let res = compile_stylesheets(&[&off], Theme::Darker);
         assert_ne!(res.tokens.get("--background-brand"), Some(&0x1234_56ff));
+    }
+
+    #[test]
+    fn legacy_background_names_leave_the_window_fill_stock() {
+        // Dark Matter's legacy block: the official client reads neither name for its window boxes.
+        let css = ":root { --background-solid: #161921; }
+            :not(div[class*=\"userProfile\"][class*=\"unThemed\"]).theme-dark {
+                --background-secondary-alt: var(--background-solid);
+                --background-tertiary: var(--background-solid);
+            }";
+        let resolved = compile_stylesheets(&[css], Theme::Darker);
+        assert_eq!(resolved.tokens.get("--background-base-lowest"), None);
+        assert_eq!(resolved.tokens.get("--app-frame-background"), None);
+        assert_eq!(resolved.tokens.get("--background-secondary-alt"), Some(&0x1619_21ff));
+    }
+
+    #[test]
+    fn a_wallpaper_shows_only_where_the_boxes_above_it_let_the_window_through() {
+        let shown = |css: &str| compile_stylesheets(&[css], Theme::Darker).background.image_url;
+        let url = Some("https://example.com/a.png".to_owned());
+        // Dark Matter: on `body`, with `#app-mount` cleared but `.app_QbT-Jy` and `.bg_Fd0FEH` filled as official
+        // fills them.
+        let dark_matter = ":root { --background-image: url('https://example.com/a.png'); }
+            body { background: var(--background-image) center/cover no-repeat; }
+            #app-mount { background-color: transparent; }";
+        assert_eq!(shown(dark_matter), None);
+        // Translucence: on `#app-mount`, every box above it cleared (`.app_YRXZu0` has no fill of its own).
+        let translucence = ":root { --app-bg: url('https://example.com/a.png') center/cover; }
+            body, .app_QbT-Jy, .bg_Fd0FEH { background-color: transparent; }
+            .appMount_gEkNtR { background: var(--app-bg) !important; }";
+        assert_eq!(shown(translucence), url);
+        // A translucent box above still lets it through; an opaque one does not.
+        let tinted = format!("{translucence} .app_QbT-Jy {{ background-color: rgba(0, 0, 0, 0.5); }}");
+        assert_eq!(shown(&tinted), url);
+        let covered = format!("{translucence} .app_QbT-Jy {{ background: #000; }}");
+        assert_eq!(shown(&covered), None);
+        // ClearVision: on the top box, through the attribute form too.
+        assert_eq!(shown(".bg_Fd0FEH { background: url('https://example.com/a.png') center/cover; }"), url);
+        assert_eq!(shown("[class*=\"bg_\"] { background-image: url('https://example.com/a.png'); }"), url);
+        // Frosted Glass: its only reader is a retired class, and so are the boxes it clears.
+        let frosted = ":root { --background-image: url('https://example.com/a.png'); }
+            #app-mount .bg__960e4 { background: var(--background-image); }
+            .app__160d8, .appMount__51fd7, body { background: transparent; }
+            .container-2cd8Mz { background: var(--background-image); }";
+        assert_eq!(shown(frosted), None);
+        // A live rule off the boxes that reads the variable keeps it as the wallpaper.
+        let read = ":root { --background-image: url('https://example.com/a.png'); }
+            .chat_z_gUBg { background: var(--background-image); }";
+        assert_eq!(shown(read), url);
+        assert!(!super::names_a_retired_class(".theme-darker .visual-refresh .bg_Fd0FEH .app_QbT-Jy"));
+        assert!(super::names_a_retired_class("body .bg__960e4::before"));
     }
 
     #[test]

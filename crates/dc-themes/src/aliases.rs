@@ -6,6 +6,10 @@ use std::collections::HashMap;
 
 /// Maps legacy Discord CSS token names to the modern Visual Refresh `dc-tokens` names Gravecord queries.
 /// Only applied when the target modern token was NOT explicitly set by the theme itself.
+///
+/// `--background-secondary-alt` and `--background-tertiary` do not feed `--background-base-lowest` or
+/// `--app-frame-background`: the official tokens (module 952007) never read them, so a theme that sets only the
+/// legacy names keeps the stock window fill under the server list and around the panels.
 const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
     (
         "--background-primary",
@@ -24,22 +28,8 @@ const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
             "--bg-base-secondary",
         ],
     ),
-    (
-        "--background-secondary-alt",
-        &[
-            "--background-secondary-alt",
-            "--background-base-lowest",
-            "--app-frame-background",
-        ],
-    ),
-    (
-        "--background-tertiary",
-        &[
-            "--background-base-lowest",
-            "--app-frame-background",
-            "--bg-base-tertiary",
-        ],
-    ),
+    ("--background-secondary-alt", &["--background-secondary-alt"]),
+    ("--background-tertiary", &["--bg-base-tertiary"]),
     (
         "--background-floating",
         &[
@@ -299,5 +289,18 @@ mod tests {
         assert_eq!(map.get("--chat-background-default"), Some(&0x1111_1bff));
         assert_eq!(map.get("--brand-500"), Some(&0xcba6_f7ff));
         assert!(map.contains_key("--control-primary-background-hover"));
+    }
+
+    #[test]
+    fn legacy_tertiary_and_secondary_alt_leave_the_window_fill_alone() {
+        let mut map = HashMap::new();
+        map.insert("--background-secondary-alt".to_owned(), 0x1619_21ff);
+        map.insert("--background-tertiary".to_owned(), 0x1619_21ff);
+
+        expand_aliases(&mut map);
+
+        assert_eq!(map.get("--background-base-lowest"), None);
+        assert_eq!(map.get("--app-frame-background"), None);
+        assert_eq!(map.get("--bg-base-tertiary"), Some(&0x1619_21ff));
     }
 }
