@@ -2288,6 +2288,12 @@ impl Root {
                 .take(shown)
                 .map(|person| self.tile(person, layout, false, false, cx))
                 .collect();
+            // As in a list that unmounts them, the camera tiles not drawn stop waiting for a picture.
+            for person in people.iter().skip(shown) {
+                if person.tile.kind == TileKind::User {
+                    self.video_ready.borrow_mut().unseen(person.user.id);
+                }
+            }
             for inst in channel_activities
                 .iter()
                 .take(shown.saturating_sub(tiles.len()))
