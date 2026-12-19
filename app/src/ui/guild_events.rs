@@ -295,10 +295,11 @@ impl Root {
             div()
                 .h(px(height))
                 .flex_none()
+                .flex()
                 .children(picture.map(|picture| {
                     let picture = gpui::img(picture)
-                        .w_full()
-                        .h(px(height))
+                        .debug_selector(|| "event-cover-picture".into())
+                        .size_full()
                         .object_fit(gpui::ObjectFit::Cover);
                     if all {
                         picture.rounded(px(radius))

@@ -142,27 +142,40 @@ fn png() -> Vec<u8> {
     bytes.into_inner()
 }
 
-/// The heights of the three covers, the card's, the list card's and the detail dialog's banner, to the pixel.
+/// Draws a few frames, so a picture decoded while one is drawn is laid out by the next.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+/// The height of the cover box `selector` names, to the pixel; the picture in it, once there, fills it exactly.
+fn cover_height(selector: &'static str, cx: &mut VisualTestContext) -> f32 {
+    settle(cx);
+    let cover = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no {selector}"));
+    if let Some(picture) = cx.debug_bounds("event-cover-picture") {
+        assert_eq!(picture, cover, "the picture of {selector} is not its box");
+    }
+    f32::from(cover.size.height).round()
+}
+
+/// The heights of the three covers: the card's, the list card's and the detail dialog's banner.
 fn cover_heights(host: &Entity<Host>, root: &Entity<Root>, cx: &mut VisualTestContext) -> [f32; 3] {
     show(host, Show::Card, cx);
-    let card = cx
-        .debug_bounds("coded-event-cover")
-        .expect("no cover on the card");
+    let card = cover_height("coded-event-cover", cx);
     root.update(cx, |root, cx| root.open_guild_events(cx));
     show(host, Show::Layer, cx);
-    let list = cx
-        .debug_bounds("events-card-cover")
-        .expect("no cover on the list card");
+    let list = cover_height("events-card-cover", cx);
     root.update(cx, |root, cx| root.open_event_detail(EVENT, cx));
-    cx.run_until_parked();
-    let detail = cx
-        .debug_bounds("event-detail-cover")
-        .expect("no cover in the detail");
+    let detail = cover_height("event-detail-cover", cx);
     root.update(cx, |root, cx| {
         root.guild_events = None;
         cx.notify();
     });
-    [card, list, detail].map(|bounds| f32::from(bounds.size.height).round())
+    [card, list, detail]
 }
 
 #[test]
