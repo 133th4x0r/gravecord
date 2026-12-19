@@ -380,10 +380,6 @@ fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame()
                 game: game(42, Some("777"), "Elden Ring"),
             });
             root.overlay.focused = Some(fg(42, 1));
-            assert!(
-                root.overlay_activity_content(false, cx).is_some(),
-                "custom status at index 0 must not shift/drop the game activity card"
-            );
             cx.notify();
         });
         let shown = root.clone();
@@ -394,8 +390,8 @@ fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame()
         cx.simulate_resize(size(px(1280.), px(720.)));
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("overlay-activity-widget").is_some(),
-            "activity widget should render when custom status precedes game activity"
+            cx.debug_bounds("overlay-activity-card").is_some(),
+            "a custom status before the game must not shift or drop the game's card"
         );
 
         // Case 2: Invisible / activity sharing off (presence has no activities), fallback to unfiltered LocalActivityStore.
@@ -415,20 +411,27 @@ fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame()
                     "type": 0,
                     "name": "Elden Ring",
                     "application_id": "777",
-                    "details": "Caelid"
+                    "details": "Caelid",
+                    "flags": dc_overlay::nudge::FLAG_JOIN,
+                    "party": {"id": "p1"}
                 })),
                 None,
             );
+            // `_` of module 243612 reads `SelfPresenceStore` only: invisible, nothing is joinable.
             assert!(
-                root.overlay_activity_content(false, cx).is_some(),
-                "unfiltered LocalActivityStore fallback should render while invisible"
+                root.overlay_joinable_activity(Some("777")).is_none(),
+                "the joinable activity must not come from the unfiltered local list"
             );
             cx.notify();
         });
         cx.refresh().unwrap();
         assert!(
-            cx.debug_bounds("overlay-activity-widget").is_some(),
-            "activity widget should render from local activity when invisible"
+            cx.debug_bounds("overlay-activity-card").is_some(),
+            "while invisible the own card comes from the unfiltered local activity"
+        );
+        assert!(
+            cx.debug_bounds("overlay-activity-invite").is_none(),
+            "no Invite Friends while invisible"
         );
 
         // Case 3: Running game has id: None, RPC activity for PID provides altId ("888").
@@ -471,6 +474,27 @@ fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame()
             assert!(
                 root.overlay_friends_playing("888", 12, false, cx).is_none(),
                 "friends list with all missing user records must return None"
+            );
+
+            // A friend playing the game without an own activity: no content inventory here, so `tm` draws nothing.
+            root.stores.users.insert(
+                505,
+                dc_state::User::from_value(&serde_json::json!({"id": "505", "username": "pal"}))
+                    .unwrap(),
+            );
+            root.detect.local.clear();
+            root.overlay.demo = Some(super::Demo {
+                foreground: fg(99, 2),
+                game: game(99, Some("888"), "Indie Game"),
+            });
+            assert_eq!(root.overlay_focused_gaming_id().as_deref(), Some("888"));
+            assert!(
+                root.overlay_friends_playing("888", 12, false, cx).is_some(),
+                "the friend now has a row"
+            );
+            assert!(
+                root.overlay_activity_content(false, cx).is_none(),
+                "friends alone do not open the widget without the own activity"
             );
 
             // Case 5: Unlocked with no own activity and no friends still renders the 320x100 ACTIVITY dashed frame.

@@ -782,21 +782,26 @@ impl Root {
         Some((focused, game))
     }
 
-    /// `243612` `u`/`b4`/`qv`: `(id, altId)` for the focused game window, combining `RunningGameStore.getGameForPID`
-    /// with `LocalActivityStore.getActivityForPID`.
+    /// `u` (`qv`, `b4`) of module 243612: `(id, altId)` of the focused game, `id` from `RunningGameStore.getGameForPID`
+    /// and else the RPC activity's `application_id` (`LocalActivityStore.getActivityForPID`), which is also `altId`.
+    /// Nothing when neither a named running game with an id nor an RPC activity is there.
     pub(super) fn overlay_focused_game_ids(&self) -> Option<(Option<String>, Option<String>)> {
         let focused = self.overlay.focused?;
-        let running_id = self.overlay_focused_game().and_then(|(_, game)| game.id);
+        let game = self.overlay_focused_game().map(|(_, game)| game);
         let alt_id = self
             .detect
             .local
             .activity_for_pid(focused.pid as i64)
             .and_then(|activity| activity["application_id"].as_str())
             .map(str::to_owned);
-        if running_id.is_none() && alt_id.is_none() {
+        let named = game
+            .as_ref()
+            .is_some_and(|game| game.id.is_some() && game.name.is_some());
+        if !named && alt_id.is_none() {
             return None;
         }
-        Some((running_id.or_else(|| alt_id.clone()), alt_id))
+        let id = game.and_then(|game| game.id).or_else(|| alt_id.clone());
+        Some((id, alt_id))
     }
 
     /// `907357` `tm`: `altId ?? id` for the focused game.
@@ -805,8 +810,9 @@ impl Root {
         alt_id.or(id)
     }
 
-    /// `243612` `xl`: `SelfPresenceStore.getApplicationActivity(id, true) ?? LocalActivityStore.getApplicationActivity(id)`.
-    /// Falls back to unfiltered local activities so invisible or non-sharing users still see their own activity card.
+    /// `xl` of module 243612: `SelfPresenceStore.getApplicationActivity(id, true) ?? LocalActivityStore
+    /// .getApplicationActivity(id)`. The local list is not filtered by status or sharing, so the own card still shows
+    /// while invisible or with the game's activity sharing off.
     pub(super) fn overlay_own_application_activity(&self, application_id: &str) -> Option<Value> {
         if let Some(activity) = self
             .overlay_own_activities()
@@ -823,17 +829,10 @@ impl Root {
             .cloned()
     }
 
-    /// `243612` `JH`: joinable activity for `application_id` from presence, else unfiltered local activities.
+    /// `_` (`tg`, `JH`) of module 243612: the joinable activity of `application_id`, else any joinable one, from
+    /// `SelfPresenceStore.getActivities(true)` only (nothing while invisible).
     pub(super) fn overlay_joinable_activity(&self, application_id: Option<&str>) -> Option<Value> {
-        let presence = self.overlay_own_activities();
-        if let Some(activity) = nudge::joinable_activity(&presence, application_id) {
-            return Some(activity.clone());
-        }
-        let local = self
-            .detect
-            .local
-            .activities(None, self.detect.store.activity());
-        nudge::joinable_activity(&local, application_id).cloned()
+        nudge::joinable_activity(&self.overlay_own_activities(), application_id).cloned()
     }
 
     /// The running game shown on the Game Overlay page's Current Game row: the focused one, else the first running
@@ -2085,19 +2084,8 @@ impl Root {
             return false;
         };
         let party = message["activity"]["party_id"].as_str();
-        let mut own = self.overlay_own_activities();
-        let local = self
-            .detect
-            .local
-            .activities(None, self.detect.store.activity());
-        for activity in local {
-            if !own
-                .iter()
-                .any(|existing| existing["application_id"] == activity["application_id"])
-            {
-                own.push(activity);
-            }
-        }
+        // JOIN_REQUEST and STREAM_REQUEST read the own activity from `SelfPresenceStore` (`b.A.getApplicationActivity`).
+        let own = self.overlay_own_activities();
         let theirs = self
             .stores
             .presence
@@ -2451,33 +2439,33 @@ impl Root {
 
     /// `tm` of module 907357 (`container_DKsPd0`): unlocked, the own activity of the focused game (`xl(altId ?? id)`)
     /// as the profile's activity card with Invite Friends (`6Qgrev`) when it is joinable, then the friends playing it
-    /// without the header, at most 12. Returns `None` while locked or when neither own activity nor friends are present.
+    /// without the header, at most 12. Nothing while locked or without the own activity.
     fn overlay_activity_content(&self, locked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if locked {
             return None;
         }
         let gaming_id = self.overlay_focused_gaming_id()?;
         let me = self.stores.current_user.as_ref()?.id;
-        let own_activity = self.overlay_own_application_activity(&gaming_id);
-        let joinable = own_activity
-            .as_ref()
-            .and_then(|_| self.overlay_joinable_activity(Some(&gaming_id)));
-        // `activityCard_DKsPd0`: transparent, no padding, filling the row; passes the resolved activity directly
-        // (`ty` -> `B.A`) so custom statuses or invisible/unshared sessions never shift or drop the card.
-        let card = own_activity.as_ref().and_then(|activity| {
-            self.live_activity_card_for(
-                me,
-                activity,
-                super::live_activity::Surface::Popout,
-                onyx("--text-strong").into(),
-                onyx("--text-muted").into(),
-                cx,
-            )
-        });
+        // Without content inventory entries the widget needs the own activity (`0 === r.length && null == u`).
+        let own_activity = self.overlay_own_application_activity(&gaming_id)?;
+        let joinable = own_activity["application_id"]
+            .as_str()
+            .and_then(|id| self.overlay_joinable_activity(Some(id)));
+        // `activityCard_DKsPd0`: transparent, no padding, filling the row. `ty` hands the activity itself to the card,
+        // so a custom status or a filtered presence never shifts it onto another activity.
+        let card = self.live_activity_card_for(
+            me,
+            &own_activity,
+            super::live_activity::Surface::Popout,
+            onyx("--text-strong").into(),
+            onyx("--text-muted").into(),
+            cx,
+        );
         // `inviteFriendsButton_DKsPd0`: 12 px above, 68 px in; a small secondary button opening the invite popout.
         let invite = joinable.map(|activity| {
             div()
                 .id("overlay-activity-invite")
+                .debug_selector(|| "overlay-activity-invite".to_owned())
                 .mt(px(12.))
                 .ml(px(68.))
                 .h(px(32.))
@@ -2502,10 +2490,6 @@ impl Root {
                 .child(dc_intl::t("6Qgrev"))
         });
         let list = self.overlay_friends_playing(&gaming_id, 12, false, cx);
-        if card.is_none() && list.is_none() {
-            return None;
-        }
-        let has_card = card.is_some();
         Some(
             div()
                 .id("overlay-activity-widget")
@@ -2520,17 +2504,20 @@ impl Root {
                 .border_color(onyx("--border-subtle"))
                 .flex()
                 .flex_col()
-                .children(card.map(|card| div().flex_1().child(card)))
+                .children(card.map(|card| {
+                    div()
+                        .debug_selector(|| "overlay-activity-card".to_owned())
+                        .flex_1()
+                        .child(card)
+                }))
                 .children(invite)
-                // `contentInventoryContainer_DKsPd0`: a line above, 12 px either side when own activity is above it.
+                // `contentInventoryContainer_DKsPd0`: a line above, 12 px either side.
                 .children(list.map(|list| {
                     div()
-                        .when(has_card, |this| {
-                            this.mt(px(12.))
-                                .pt(px(12.))
-                                .border_t_1()
-                                .border_color(onyx("--background-mod-strong"))
-                        })
+                        .mt(px(12.))
+                        .pt(px(12.))
+                        .border_t_1()
+                        .border_color(onyx("--background-mod-strong"))
                         .child(list)
                 }))
                 .into_any_element(),
