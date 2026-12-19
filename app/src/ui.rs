@@ -4615,6 +4615,16 @@ impl Root {
                 self.window_loaded(spec, page, cx);
             }
             Update::MessagesFailed { channel } => {
+                // A window that is loaded and loads nothing more keeps its page: what fails then is the refresh asked
+                // behind a held page already drawn, or a request a newer one replaced.
+                if self
+                    .stores
+                    .windows
+                    .get(&channel)
+                    .is_some_and(|window| window.ready && !window.loading_more)
+                {
+                    return;
+                }
                 self.stores.messages_failed(channel);
                 self.send_pump();
                 // The open channel's first page failed: the first content is as in as it will get, so the
@@ -6147,7 +6157,7 @@ impl Root {
                             if first_ready {
                                 self.reopen_at_first_ready(chan);
                             }
-                            self.load_newest_page(chan);
+                            self.reload_newest_page(chan);
                         }
                         self.rebuild_rows();
                         self.restore_scroll_anchor(anchor);
@@ -6167,7 +6177,7 @@ impl Root {
                         if first_ready {
                             self.reopen_at_first_ready(dm_id);
                         }
-                        self.load_newest_page(dm_id);
+                        self.reload_newest_page(dm_id);
                         self.stores.calls.connect_channel(dm_id, true, false);
                         self.calls_after_dispatch_effects();
                         self.rebuild_rows();
@@ -8954,10 +8964,12 @@ impl Root {
             .map(|user| user.id.to_string())
     }
 
-    /// Harness only: the open channel's message request fails (`LOAD_MESSAGES_FAILURE`).
+    /// Harness only: the open channel's message request fails (`LOAD_MESSAGES_FAILURE`). A loaded window is first
+    /// given a request on its way, as only one it waits for can fail it.
     #[cfg(feature = "capture")]
     pub(crate) fn script_messages_failed(&mut self, cx: &mut Context<Self>) {
         if let Some(channel) = self.channel {
+            self.stores.windows.entry(channel).or_default().loading_more = true;
             self.update(crate::net::Update::MessagesFailed { channel }, cx);
         }
     }

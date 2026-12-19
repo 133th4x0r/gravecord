@@ -38,27 +38,28 @@ pub(in crate::ui) fn root(
     let (updates, _) = tokio::sync::mpsc::unbounded_channel();
     let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
     root.update(cx, |root, cx| {
-        root.stores.dispatch(
-            "READY",
-            &json!({
-                "user": {"id": ME.to_string(), "username": "me"},
-                "guilds": [{
-                    "id": GUILD.to_string(),
-                    "properties": {"name": "fixture", "owner_id": ME.to_string()},
-                    "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": "3072"}],
-                    "channels": [{"id": CHAT.to_string(), "type": 0, "name": "chat", "position": 0}],
-                }],
-                "private_channels": [{
-                    "id": DM.to_string(),
-                    "type": 1,
-                    "recipients": [{"id": OTHER.to_string(), "username": "other"}],
-                }],
-            }),
-        );
+        root.stores.dispatch("READY", &ready());
         cx.notify();
     });
     cx.run_until_parked();
     (root, queue, cx)
+}
+
+fn ready() -> serde_json::Value {
+    json!({
+        "user": {"id": ME.to_string(), "username": "me"},
+        "guilds": [{
+            "id": GUILD.to_string(),
+            "properties": {"name": "fixture", "owner_id": ME.to_string()},
+            "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": "3072"}],
+            "channels": [{"id": CHAT.to_string(), "type": 0, "name": "chat", "position": 0}],
+        }],
+        "private_channels": [{
+            "id": DM.to_string(),
+            "type": 1,
+            "recipients": [{"id": OTHER.to_string(), "username": "other"}],
+        }],
+    })
 }
 
 fn drain(queue: &mut RequestQueue) -> Vec<Request> {
@@ -188,6 +189,74 @@ fn reopening_a_channel_whose_first_page_is_overdue_asks_again() {
             root.select_home(Some(DM));
             cx.notify();
         });
+        assert!(asked_newest(&mut queue, DM));
+    });
+}
+
+#[test]
+fn a_late_failure_after_the_guard_fired_leaves_a_loaded_channel_alone() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        passes(cx, FIRST_PAGE_WAIT);
+        root.update(cx, |root, cx| {
+            assert!(root.stores.window(DM).error);
+            root.retry_load_messages(DM, cx);
+            root.update(
+                Update::Messages {
+                    channel: DM,
+                    page: page(),
+                    started_ms: 0,
+                },
+                cx,
+            );
+            let window = root.stores.window(DM);
+            assert!(window.ready && !window.loading_more && !window.error);
+            // A late failure from the request the guard gave up on must not mark the loaded channel failed.
+            root.update(Update::MessagesFailed { channel: DM }, cx);
+            let window = root.stores.window(DM);
+            assert!(window.ready && !window.error);
+            assert!(root.messages_load_error(cx).is_none());
+            // An edge load on a ready channel still records its failure when `loading_more` is set.
+            root.stores.windows.entry(DM).or_default().loading_more = true;
+            root.update(Update::MessagesFailed { channel: DM }, cx);
+            let window = root.stores.window(DM);
+            assert!(window.error && !window.loading_more);
+        });
+    });
+}
+
+/// READY again with the DM open: the DM's newest page is asked for again, unless it would be set aside.
+fn ready_again(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    root.update(cx, |root, cx| {
+        root.stores.dispatch("READY", &ready());
+        root.reconcile_after_ready(None, Some(DM), None, cx);
+    });
+}
+
+#[test]
+fn a_ready_leaves_the_page_of_a_jump_on_its_way_alone() {
+    // A newest page would cancel the page around the link, then be set aside as one that raced the jump.
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_dm_on_a_link(&root, cx);
+        drain(&mut queue);
+        ready_again(&root, cx);
+        assert!(!asked_newest(&mut queue, DM));
+    });
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select_home(Some(DM));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        drain(&mut queue);
+        ready_again(&root, cx);
         assert!(asked_newest(&mut queue, DM));
     });
 }

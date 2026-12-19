@@ -486,6 +486,17 @@ impl Root {
         self.note_first_page_ask(channel);
     }
 
+    /// After READY, the channel left open asks for its newest page again, unless that page would be set aside
+    /// ([`should_ignore_initial_load`]): asking for it would cancel the page of a jump still on its way.
+    pub(super) fn reload_newest_page(&mut self, channel: Id) {
+        if !should_ignore_initial_load(
+            &self.stores.window(channel),
+            self.message_jump_pending_for(channel),
+        ) {
+            self.load_newest_page(channel);
+        }
+    }
+
     /// A request for `channel`'s first page went out: from the next frame on it is watched
     /// ([`Self::watch_first_pages`]), and an earlier watch of the channel ends without effect.
     fn note_first_page_ask(&mut self, channel: Id) {
