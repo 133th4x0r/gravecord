@@ -6,7 +6,7 @@
 //! voice player engine so video PTS slaves tightly to the live audio playhead and honors `MediaPlayerVolume`. Videos
 //! without an audio stream advance cleanly on a monotonic [`Instant`] clock.
 
-use crate::video_container::{ContainerError, VideoTrack, VodSample, WebmStream, Scan};
+use crate::video_container::{ContainerError, Fmp4Stream, Scan, VideoTrack, VodSample, WebmStream};
 use crate::video_source::{self, Index, ReadError, Source};
 use dc_media::{
     Picture,
@@ -1635,19 +1635,32 @@ fn open_source(url: &str, sync: &SyncState) -> Result<Arc<Source>, String> {
     Ok(source)
 }
 
-/// The number of sound tracks in an MP4 header.
-fn sound_tracks(header: &[u8]) -> usize {
+/// The 0-based `trak` index (matching Symphonia `isomp4`'s `Track.id`) of the first enabled sound track in an MP4
+/// `moov` header, falling back to the first sound track if none has the `tkhd` enabled flag set.
+fn first_enabled_sound_track(header: &[u8]) -> Option<u32> {
     use crate::spinner::{boxes, child, path};
-    let Some(moov) = child(header, b"moov") else {
-        return 0;
-    };
-    boxes(moov)
+    let moov = child(header, b"moov")?;
+    let mut first_any = None;
+    for (idx, trak) in boxes(moov)
         .into_iter()
         .filter(|entry| &entry.kind == b"trak")
-        .filter(|trak| {
-            path(trak.payload, &[b"mdia", b"hdlr"]).and_then(|hdlr| hdlr.get(8..12)) == Some(b"soun")
-        })
-        .count()
+        .enumerate()
+    {
+        let is_sound = path(trak.payload, &[b"mdia", b"hdlr"]).and_then(|hdlr| hdlr.get(8..12))
+            == Some(b"soun");
+        if !is_sound {
+            continue;
+        }
+        let id = u32::try_from(idx).ok()?;
+        first_any.get_or_insert(id);
+        let enabled = child(trak.payload, b"tkhd")
+            .and_then(|tkhd| tkhd.get(1..4))
+            .is_none_or(|flags| flags[2] & 1 != 0);
+        if enabled {
+            return Some(id);
+        }
+    }
+    first_any
 }
 
 /// Gives the decoded sound to the player.
@@ -1666,9 +1679,15 @@ enum AudioRead {
     Sequential,
 }
 
-/// Decode the sound independently. Indexed AAC can use the MP4 tail.
-/// For WebM, only read forward so opening audio never waits on the cues.
-fn decode_sound(source: Arc<Source>, mode: AudioRead, capacity: usize, sync: Arc<SyncState>) {
+/// Decode the sound independently. Indexed MP4 audio can use the MP4 tail.
+/// For WebM and fragmented MP4, read forward sequentially so opening audio never waits on the file's end.
+fn decode_sound(
+    source: Arc<Source>,
+    mode: AudioRead,
+    preferred_track: Option<u32>,
+    capacity: usize,
+    sync: Arc<SyncState>,
+) {
     let stopped = {
         let sync = Arc::clone(&sync);
         move || sync.shared.lock().map_or(true, |shared| shared.shutdown)
@@ -1690,9 +1709,9 @@ fn decode_sound(source: Arc<Source>, mode: AudioRead, capacity: usize, sync: Arc
             !stopped()
         };
         let decoded = if matches!(mode, AudioRead::Sequential) {
-            dc_voice::sound::decode_sequential(reader, write)
+            dc_voice::sound::decode_sequential_track(reader, preferred_track, write)
         } else {
-            dc_voice::sound::decode_stream(reader, scanned, write)
+            dc_voice::sound::decode_stream_track(reader, scanned, preferred_track, write)
         };
         writer.finish();
         if let Err(error) = decoded {
@@ -1731,18 +1750,52 @@ fn decode_sound(source: Arc<Source>, mode: AudioRead, capacity: usize, sync: Arc
     }
 }
 
-/// Extend only to complete blocks and keep at least one extra timestamp
-/// for inferring the preceding frame's duration. A pending seek needs two
-/// pictures beyond its target. Never hold the source and player locks at
-/// the same time. Cancellation supersedes a waiting seek.
-fn read_webm(
+enum StreamIndex {
+    Webm(WebmStream),
+    Fmp4(Fmp4Stream),
+}
+
+impl StreamIndex {
+    fn scan(&mut self, track: &mut VideoTrack<'_>, front: &[u8]) -> Scan {
+        match self {
+            Self::Webm(stream) => stream.scan(track, front),
+            Self::Fmp4(stream) => stream.scan(track, front),
+        }
+    }
+
+    fn finish(&mut self, track: &mut VideoTrack<'_>, front: &[u8]) -> Scan {
+        match self {
+            Self::Webm(stream) => stream.finish(track, front.len()),
+            Self::Fmp4(stream) => stream.finish(track, front),
+        }
+    }
+
+    fn needs_lookahead_sample(&self) -> bool {
+        matches!(self, Self::Webm(_))
+    }
+
+    #[cfg(test)]
+    fn fell_back(&self) -> bool {
+        match self {
+            Self::Webm(stream) => stream.fell_back(),
+            Self::Fmp4(stream) => stream.fell_back(),
+        }
+    }
+}
+
+/// Extend only to complete blocks/fragments. For WebM, keep at least one extra timestamp
+/// for inferring the preceding frame's duration. A pending seek needs pictures beyond its
+/// target. Never hold the source and player locks at the same time. Cancellation supersedes
+/// a waiting seek.
+fn read_stream(
     source: &Source,
-    stream: &mut WebmStream,
+    stream: &mut StreamIndex,
     track: &mut VideoTrack<'_>,
     decode: usize,
     seek: Option<f64>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<bool, ReadError> {
+    let extra = usize::from(stream.needs_lookahead_sample());
     loop {
         if cancel() {
             return Err(ReadError::Cancelled);
@@ -1750,16 +1803,17 @@ fn read_webm(
         let state = source.scan_front(cancel, |front, done| match stream.scan(track, front) {
             Scan::Whole => done.then_some(Scan::Whole),
             Scan::Finished => Some(Scan::Finished),
-            Scan::CaughtUp if done => Some(stream.finish(track, front.len())),
+            Scan::CaughtUp if done => Some(stream.finish(track, front)),
             Scan::More => Some(Scan::More),
             Scan::CaughtUp => {
                 let samples = track.vod_timing().0;
                 let ready = if let Some(target) = seek {
-                    samples.len() >= 3
-                        && samples[samples.len() - 3].pts_100ns
-                            >= (target * 10_000_000.).round() as i64
+                    let target_100ns = (target * 10_000_000.).round() as i64;
+                    let pad = 1 + extra;
+                    samples.len() > pad
+                        && samples[samples.len() - 1 - pad].pts_100ns >= target_100ns
                 } else {
-                    samples.len() >= decode.saturating_add(2)
+                    samples.len() >= decode.saturating_add(1 + extra)
                 };
                 ready.then_some(Scan::CaughtUp)
             }
@@ -1803,20 +1857,44 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         }
     };
     #[cfg(test)]
-    let (index_path, initial_video_scan) = match &index {
+    let (index_path, mut initial_video_scan) = match &index {
         Index::Whole(_) => ("Index::Whole", "Whole"),
         Index::Moov { .. } => ("Index::Moov", "Moov"),
         Index::Webm { .. } => ("Index::Webm", "WebmStream"),
     };
-    let (whole, header, file_size, growing) = match index {
+    let (whole, header, file_size, growing, is_fmp4) = match index {
         Index::Whole(bytes) => {
             let size = bytes.len();
-            (Some(bytes), Vec::new(), size, None)
+            (Some(bytes), Vec::new(), size, None, false)
         }
-        Index::Moov { header, total } => (None, header, total, None),
+        Index::Moov { header, total } => {
+            let size = total.unwrap_or(header.len());
+            if let Some((stream, track)) = Fmp4Stream::start(&header, total) {
+                #[cfg(test)]
+                {
+                    initial_video_scan = "Fmp4Stream";
+                }
+                (
+                    None,
+                    header,
+                    size,
+                    Some((StreamIndex::Fmp4(stream), track)),
+                    true,
+                )
+            } else {
+                (None, header, size, None, false)
+            }
+        }
         Index::Webm { header, total } => {
-            if let Some(start) = WebmStream::start(&header, total) {
-                (None, header, total, Some(start))
+            let size = total.unwrap_or(header.len());
+            if let Some((stream, track)) = WebmStream::start(&header, total) {
+                (
+                    None,
+                    header,
+                    size,
+                    Some((StreamIndex::Webm(stream), track)),
+                    false,
+                )
             } else {
                 let whole = match source.whole_when_in(&shutdown) {
                     Ok(bytes) => bytes,
@@ -1827,24 +1905,27 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     }
                 };
                 let size = whole.len();
-                (Some(whole), Vec::new(), size, None)
+                (Some(whole), Vec::new(), size, None, false)
             }
         }
     };
     let info_bytes: &[u8] = whole.as_deref().map_or(&header, Vec::as_slice);
     let mut codec = crate::mp4_info::read(info_bytes);
-    let audio_mode = if growing.is_some() {
-        codec.video_bitrate = codec
-            .video_bitrate
-            .map(|rate| rate * file_size as f64 / header.len() as f64);
+    let preferred_audio_track = if whole.is_none() && (growing.is_none() || is_fmp4) {
+        first_enabled_sound_track(&header)
+    } else {
+        None
+    };
+    let audio_mode = if is_fmp4 {
         AudioRead::Sequential
-    } else if whole.is_none()
-        && codec
-            .audio_codec
-            .as_deref()
-            .is_some_and(|codec| codec.starts_with("mp4a"))
-        && sound_tracks(&header) == 1
-    {
+    } else if growing.is_some() {
+        if !header.is_empty() {
+            codec.video_bitrate = codec
+                .video_bitrate
+                .map(|rate| rate * file_size as f64 / header.len() as f64);
+        }
+        AudioRead::Sequential
+    } else if whole.is_none() && codec.audio_codec.is_some() {
         AudioRead::Indexed
     } else {
         AudioRead::Whole
@@ -1879,13 +1960,13 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             return;
         }
     }
-    let (mut webm, track) = match growing {
+    let (mut growing_stream, track) = match growing {
         Some((stream, track)) => (Some(stream), Ok(track)),
         None => (
             None,
             match whole.as_deref() {
                 Some(bytes) => VideoTrack::read(bytes),
-                None => VideoTrack::read_mp4_moov(&header, file_size),
+                None => VideoTrack::read_mp4_moov(&header, source.total().unwrap_or(usize::MAX)),
             },
         ),
     };
@@ -1923,7 +2004,15 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         let spawned = if audio_expected || whole.is_some() {
             std::thread::Builder::new()
                 .name("dc-video-vod-audio".to_owned())
-                .spawn(move || decode_sound(audio_source, audio_mode, capacity, audio_sync))
+                .spawn(move || {
+                    decode_sound(
+                        audio_source,
+                        audio_mode,
+                        preferred_audio_track,
+                        capacity,
+                        audio_sync,
+                    )
+                })
                 .is_ok()
         } else {
             false
@@ -2003,13 +2092,15 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         "VOD video decoder started"
     );
     let video_secs = (total_100ns as f64) / 10_000_000.0;
+    let mut active_reorder = reorder_depth;
     if let Ok(mut shared) = sync.shared.lock() {
-        let duration_secs = shared
-            .audio
-            .as_ref()
-            .map_or(video_secs, |clip| video_secs.max(clip.seconds()));
+        let duration_secs = match shared.audio.as_ref().map(|clip| clip.seconds()) {
+            Some(audio_secs) if video_secs > 0.0 => Some(video_secs.max(audio_secs)),
+            Some(audio_secs) if audio_secs > 0.0 => Some(audio_secs),
+            _ => (video_secs > 0.0).then_some(video_secs),
+        };
         shared.dimensions = display_dimensions;
-        shared.duration_secs = Some(duration_secs);
+        shared.duration_secs = duration_secs;
         shared.loaded_at = Some(Instant::now());
         shared.status = LoadStatus::Ready;
     }
@@ -2023,6 +2114,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
     }
 
     let mut order = timing.order.into_owned();
+    let mut indexed_samples = samples.len();
     let mut decode_idx = 0usize;
     // The presentation time of the last picture the decoder gave, since it last started from a keyframe: a seek
     // forward past it, within the same keyframe's reach, goes on decoding from here instead of starting over.
@@ -2056,13 +2148,13 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             return;
         }
         let active_gen = seek_gen;
-        if let Some(stream) = webm.as_mut() {
+        if let Some(stream) = growing_stream.as_mut() {
             let cancel = || {
                 sync.shared
                     .lock()
                     .map_or(true, |s| s.shutdown || s.seek_generation != active_gen)
             };
-            match read_webm(&source, stream, &mut track, decode_idx, seek_req, &cancel) {
+            match read_stream(&source, stream, &mut track, decode_idx, seek_req, &cancel) {
                 Err(ReadError::Cancelled) => continue,
                 Err(ReadError::Failed(reason)) => {
                     fail(&sync, reason);
@@ -2075,10 +2167,11 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     {
                         shared.timeline.video_scan = "Scan::Whole";
                     }
-                    webm = None;
+                    growing_stream = None;
                     let (samples, total, depth) = track.vod_timing();
                     order = Presentation::new(samples).order.into_owned();
-                    if depth != reorder_depth {
+                    if depth != active_reorder {
+                        active_reorder = depth;
                         decoder.set_reorder(depth);
                     }
                     if let Ok(mut shared) = sync.shared.lock() {
@@ -2091,14 +2184,22 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     }
                 }
                 Ok(false) => {
-                    if let Some(last) = track.vod_timing().0.last()
-                        && let Ok(mut shared) = sync.shared.lock()
-                    {
-                        shared.buffer_index.0.clear();
-                        shared
-                            .buffer_index
-                            .0
-                            .push((0, last.pts_100ns as f64 / 10_000_000.));
+                    let (samples, total, depth) = track.vod_timing();
+                    if samples.len() != indexed_samples {
+                        indexed_samples = samples.len();
+                        if depth != active_reorder {
+                            active_reorder = depth;
+                            decoder.set_reorder(depth);
+                        }
+                        let pres = Presentation::new(samples);
+                        order = pres.order.to_vec();
+                        let span = samples.last().map_or(total, |s| {
+                            total.max(s.pts_100ns.saturating_add(s.duration_100ns))
+                        });
+                        let buf_index = pres.buffer_index(span, |i| track.sample_location(i));
+                        if let Ok(mut shared) = sync.shared.lock() {
+                            shared.buffer_index = buf_index;
+                        }
                     }
                 }
             }
@@ -2136,7 +2237,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             let mut previewed = false;
 
             while !seek_done && decode_idx <= samples.len() {
-                if webm.is_some() && decode_idx == samples.len() {
+                if growing_stream.is_some() && decode_idx == samples.len() {
                     break;
                 }
                 if let Ok(shared) = sync.shared.lock()

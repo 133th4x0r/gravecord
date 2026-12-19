@@ -379,3 +379,213 @@ fn progressive_playback_matrix() {
         }
     }
 }
+
+/// Generates all progressive-playback test fixtures with `ffmpeg` once per test process in a temp folder.
+pub(crate) fn ffmpeg_fixtures() -> &'static PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("gravecord-vod-fixtures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create fixture temp dir");
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new("ffmpeg")
+                .args(["-y", "-hide_banner", "-loglevel", "error"])
+                .args(args)
+                .status()
+                .expect("ffmpeg must be installed to generate VOD test fixtures");
+            assert!(status.success(), "ffmpeg failed for args {args:?}");
+        };
+        let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let fast = p("faststart_h264_aac.mp4");
+        run(&[
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-b:v", "3000k", "-minrate", "3000k", "-maxrate", "3000k", "-bufsize", "1500k",
+            "-pix_fmt", "yuv420p", "-g", "30",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            &fast,
+        ]);
+        run(&["-i", &fast, "-c", "copy", &p("moov_end_h264_aac.mp4")]);
+        run(&[
+            "-i", &fast,
+            "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=6",
+            "-map", "0:v:0", "-map", "0:a:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            &p("two_aac_tracks.mp4"),
+        ]);
+        run(&[
+            "-i", &fast,
+            "-c:v", "copy", "-c:a", "libopus", "-b:a", "128k", "-strict", "-2",
+            "-movflags", "+faststart",
+            &p("mp4_opus.mp4"),
+        ]);
+        run(&[
+            "-i", &fast,
+            "-c", "copy",
+            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+            &p("fragmented.mp4"),
+        ]);
+        run(&["-i", &fast, "-c", "copy", "-f", "mov", &p("iphone_mov.mov")]);
+        run(&[
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+            "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+            "-b:v", "3000k", "-minrate", "2500k", "-maxrate", "3500k", "-g", "30",
+            "-c:a", "libopus", "-b:a", "128k",
+            &p("webm_with_cues.webm"),
+        ]);
+        // Streamed WebM without cues or header duration (piped to stdout).
+        let webm_no_cues = std::process::Command::new("ffmpeg")
+            .args([
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+                "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+                "-b:v", "3000k", "-minrate", "2500k", "-maxrate", "3500k", "-g", "30",
+                "-c:a", "libopus", "-b:a", "128k",
+                "-f", "webm", "pipe:1",
+            ])
+            .output()
+            .expect("ffmpeg webm pipe");
+        assert!(webm_no_cues.status.success(), "ffmpeg webm_no_cues failed");
+        std::fs::write(dir.join("webm_no_cues.webm"), &webm_no_cues.stdout)
+            .expect("write webm_no_cues");
+        run(&[
+            "-i", &fast,
+            "-c:v", "copy", "-an",
+            "-movflags", "+faststart",
+            &p("no_sound.mp4"),
+        ]);
+        dir
+    })
+}
+
+#[test]
+fn first_enabled_sound_track_skips_disabled_audio_tracks() {
+    fn mkbox(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    }
+    fn trak(handler: &[u8; 4], enabled: bool) -> Vec<u8> {
+        let mut tkhd = vec![0u8; 24];
+        tkhd[3] = u8::from(enabled);
+        let mut hdlr = vec![0u8; 16];
+        hdlr[8..12].copy_from_slice(handler);
+        let mdia = mkbox(b"mdia", &mkbox(b"hdlr", &hdlr));
+        let mut body = mkbox(b"tkhd", &tkhd);
+        body.extend_from_slice(&mdia);
+        mkbox(b"trak", &body)
+    }
+    let mut moov_body = trak(b"vide", true);
+    moov_body.extend_from_slice(&trak(b"soun", false));
+    moov_body.extend_from_slice(&trak(b"soun", true));
+    let header = mkbox(b"moov", &moov_body);
+    assert_eq!(first_enabled_sound_track(&header), Some(2));
+}
+
+#[test]
+fn progressive_playback_starts_before_download_completes_for_every_streamable_format() {
+    voice_player::set_silent(true);
+    let dir = ffmpeg_fixtures();
+    let config = ServerConfig::new();
+    config.rate.store(1_000_000, Ordering::SeqCst);
+    config.latency_ms.store(10, Ordering::SeqCst);
+    // (filename, has_audio, needs_range_for_early_start)
+    let cases: &[(&str, bool, bool)] = &[
+        ("faststart_h264_aac.mp4", true, false),
+        ("moov_end_h264_aac.mp4", true, true),
+        ("two_aac_tracks.mp4", true, false),
+        ("mp4_opus.mp4", true, false),
+        ("fragmented.mp4", true, false),
+        ("iphone_mov.mov", true, true),
+        ("webm_with_cues.webm", true, false),
+        ("webm_no_cues.webm", true, false),
+        ("no_sound.mp4", false, false),
+    ];
+    for &(name, _, _) in cases {
+        let bytes = std::fs::read(dir.join(name)).expect("read fixture");
+        config
+            .files
+            .lock()
+            .expect("files")
+            .insert(name.to_owned(), Arc::new(bytes));
+    }
+    let port = serve(Arc::clone(&config));
+    let mut run = 0usize;
+    for &(name, expect_audio, needs_range) in cases {
+        let modes: &[bool] = if needs_range { &[true] } else { &[true, false] };
+        for &use_range in modes {
+            run += 1;
+            config.ranges.store(use_range, Ordering::SeqCst);
+            let mut player = VodPlayer::new(
+                format!("prog:{run}:{name}:{use_range}"),
+                format!("http://127.0.0.1:{port}/{name}"),
+                None,
+            );
+            let engine = Arc::new(voice_player::Engine::start(true));
+            player.test_engine = Some(engine);
+            let began = Instant::now();
+            player.play(1.0, false);
+            let mut first_frame_before_done = false;
+            let mut play_started_before_done = false;
+            let mut audio_ready_before_done = !expect_audio;
+            while began.elapsed() < Duration::from_secs(10) {
+                let tick = player.tick();
+                if let LoadStatus::Failed(ref err) = tick.status {
+                    panic!("{name} (range={use_range}) failed: {err}");
+                }
+                let download_done = player
+                    .sync
+                    .shared
+                    .lock()
+                    .is_ok_and(|s| s.source.as_ref().is_some_and(|src| src.completed_at().is_some()));
+                if tick.frame.is_some() && !download_done {
+                    first_frame_before_done = true;
+                }
+                if tick.position > 0.05 && !download_done {
+                    play_started_before_done = true;
+                }
+                if tick.has_audio && !download_done {
+                    audio_ready_before_done = true;
+                }
+                if first_frame_before_done && play_started_before_done && audio_ready_before_done {
+                    break;
+                }
+                if download_done {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let timeline = player
+                .sync
+                .shared
+                .lock()
+                .map(|s| s.timeline)
+                .unwrap_or_default();
+            assert!(
+                first_frame_before_done,
+                "{name} (range={use_range}) did not decode first frame before download finished (timeline={timeline:?})"
+            );
+            assert!(
+                play_started_before_done,
+                "{name} (range={use_range}) did not start playing before download finished (timeline={timeline:?})"
+            );
+            assert!(
+                audio_ready_before_done,
+                "{name} (range={use_range}) audio was not ready before download finished (timeline={timeline:?})"
+            );
+            assert_ne!(timeline.audio_mode, "Whole", "{name} (range={use_range}) fell back to Whole audio");
+            assert_ne!(timeline.video_scan, "Scan::Whole", "{name} (range={use_range}) fell back to Scan::Whole");
+            assert_ne!(
+                timeline.video_scan,
+                "WebmStartFallbackWhole",
+                "{name} (range={use_range}) fell back to WebmStartFallbackWhole"
+            );
+            drop(player);
+        }
+    }
+}

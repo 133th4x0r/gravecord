@@ -287,7 +287,20 @@ pub fn decode_stream<R>(
 where
     R: std::io::Read + std::io::Seek + Send + Sync + 'static,
 {
-    decode_source(Box::new(Streamed { inner: reader, len }), sink)
+    decode_stream_track(reader, len, None, sink)
+}
+
+/// Like [`decode_stream`], selecting `track_id` when present (e.g. the first enabled audio track of a multi-track MP4).
+pub fn decode_stream_track<R>(
+    reader: R,
+    len: Option<u64>,
+    track_id: Option<u32>,
+    sink: impl FnMut(&[f32]) -> bool,
+) -> Result<(), &'static str>
+where
+    R: std::io::Read + std::io::Seek + Send + Sync + 'static,
+{
+    decode_source(Box::new(Streamed { inner: reader, len }), track_id, sink)
 }
 
 /// Read interleaved audio in file order. In particular, seeking to
@@ -297,14 +310,25 @@ pub fn decode_sequential<R: std::io::Read + Send + Sync + 'static>(
     reader: R,
     sink: impl FnMut(&[f32]) -> bool,
 ) -> Result<(), &'static str> {
+    decode_sequential_track(reader, None, sink)
+}
+
+/// Like [`decode_sequential`], selecting `track_id` when present.
+pub fn decode_sequential_track<R: std::io::Read + Send + Sync + 'static>(
+    reader: R,
+    track_id: Option<u32>,
+    sink: impl FnMut(&[f32]) -> bool,
+) -> Result<(), &'static str> {
     decode_source(
         Box::new(symphonia::core::io::ReadOnlySource::new(reader)),
+        track_id,
         sink,
     )
 }
 
 fn decode_source(
     source: Box<dyn symphonia::core::io::MediaSource>,
+    preferred_track: Option<u32>,
     mut sink: impl FnMut(&[f32]) -> bool,
 ) -> Result<(), &'static str> {
     let source = MediaSourceStream::new(
@@ -322,10 +346,19 @@ fn decode_source(
         )
         .map_err(|_| "Not a sound file")?;
     let mut format = probed.format;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+    let track = preferred_track
+        .and_then(|id| {
+            format
+                .tracks()
+                .iter()
+                .find(|track| track.id == id && track.codec_params.codec != CODEC_TYPE_NULL)
+        })
+        .or_else(|| {
+            format
+                .tracks()
+                .iter()
+                .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        })
         .ok_or("The file has no audio track")?;
     let track_id = track.id;
     let limit = ATTACHMENT_MAX_SECONDS * 48_000;

@@ -139,10 +139,11 @@ pub(crate) fn tail_range(place: MoovPlace, total: Option<usize>) -> Option<(usiz
 /// The sample index of a file, once it can be read.
 pub(crate) enum Index {
     /// The file's head as a small file of its own: its `ftyp` box, an empty `mdat` box when the media data comes
-    /// first, and its `moov` box. The file is `total` bytes; samples are read from the [`Source`] as they arrive.
-    Moov { header: Vec<u8>, total: usize },
-    /// Metadata before WebM's first cluster. Frames follow in file order.
-    Webm { header: Vec<u8>, total: usize },
+    /// first, and its `moov` box. The file is `total` bytes when known; samples are read from the [`Source`] as they
+    /// arrive.
+    Moov { header: Vec<u8>, total: Option<usize> },
+    /// Metadata before WebM/Matroska's first cluster. Frames follow in file order.
+    Webm { header: Vec<u8>, total: Option<usize> },
     /// The whole file, including containers that need a complete index.
     Whole(Arc<Vec<u8>>),
 }
@@ -234,25 +235,25 @@ impl State {
             // All of it is here: the track reads straight from the file.
             return whole();
         }
-        if let Some(total) = self.total
-            && let Some(end) = crate::video_container::webm_header_end(&self.front)
-        {
+        if let Some(end) = crate::video_container::webm_header_end(&self.front) {
             return Some(Ok(Index::Webm {
                 header: self.front[..end].to_vec(),
-                total,
+                total: self.total,
             }));
         }
 
         match moov_place(&self.front, self.total) {
             MoovPlace::At { offset, len } => {
-                let total = self.total.unwrap_or(self.front.len());
                 let media_first = top_boxes(&self.front, 0, self.total)
                     .iter()
                     .take_while(|top| top.offset < offset)
                     .any(|top| &top.kind == b"mdat");
                 if self.has(offset, len) {
                     let header = self.header(offset, len, media_first)?;
-                    return Some(Ok(Index::Moov { header, total }));
+                    return Some(Ok(Index::Moov {
+                        header,
+                        total: self.total,
+                    }));
                 }
                 whole()
             }
@@ -267,7 +268,7 @@ impl State {
                             && self.has(top.offset, len)
                         {
                             let header = self.header(top.offset, len, true)?;
-                            let total = self.total.unwrap_or(start + bytes.len());
+                            let total = self.total.or(Some(start + bytes.len()));
                             return Some(Ok(Index::Moov { header, total }));
                         }
                     }
@@ -708,7 +709,8 @@ pub(crate) fn fetch(url: &str, source: &Arc<Source>, max: usize) -> Result<(), S
     if url.is_empty() {
         return Err("empty video URL".to_owned());
     }
-    if !url.starts_with("https://") {
+    let local_test = cfg!(test) && url.starts_with("http://127.0.0.1:");
+    if !url.starts_with("https://") && !local_test {
         return Err("refusing non-HTTPS video URL".to_owned());
     }
     let runtime = runtime().ok_or("no HTTP runtime")?;
@@ -975,7 +977,7 @@ mod tests {
                 panic!("missing WebM header")
             };
             assert_eq!(header, &file[..end]);
-            assert_eq!(total, file.len());
+            assert_eq!(total, Some(file.len()));
             assert!(source.whole().is_none());
             // A cancelled seek can inspect playback state while a new packet is missing.
             let read = source.scan_front(
@@ -1026,7 +1028,7 @@ mod tests {
                 assert_eq!(header[..24], bytes[..24]);
                 assert_eq!(&header[24..32], &[0, 0, 0, 8, b'm', b'd', b'a', b't']);
                 assert_eq!(header[32..], bytes[moov_at..moov_at + moov_len]);
-                assert_eq!(total, bytes.len());
+                assert_eq!(total, Some(bytes.len()));
             }
             _ => panic!("the index is in the end piece"),
         }
