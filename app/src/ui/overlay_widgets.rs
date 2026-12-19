@@ -893,7 +893,7 @@ impl Root {
                 .cursor_pointer()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.overlay_toast_action(id, action, cx);
+                    this.overlay_toast_click(id, action, cx);
                     cx.stop_propagation();
                 }))
                 .child(label)
@@ -942,7 +942,7 @@ impl Root {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(toast.click, |this, action| {
                 this.on_click(cx.listener(move |this, _, _, cx| {
-                    this.overlay_toast_action(id, action, cx);
+                    this.overlay_toast_click(id, action, cx);
                     cx.stop_propagation();
                 }))
             })
@@ -1051,7 +1051,7 @@ impl Root {
                     .cursor_pointer()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.overlay_toast_action(id, ToastAction::Dismiss, cx);
+                        this.overlay_toast_click(id, ToastAction::Dismiss, cx);
                         cx.stop_propagation();
                     }))
                     .child(icon(
