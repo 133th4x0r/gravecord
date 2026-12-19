@@ -87,6 +87,7 @@ pub(super) fn layer(
             .inset_0()
             .bg(pose.dim(rgba(0x000000b8)))
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
             .pt(px(top_pad))
@@ -94,7 +95,15 @@ pub(super) fn layer(
                 close(this, window, cx);
                 cx.notify();
             }))
-            .child(div().posed(pose).child(modal)),
+            .child(
+                div()
+                    .max_h_full()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .posed(pose)
+                    .child(modal),
+            ),
     )
     .with_priority(1)
     .into_any_element()
@@ -461,7 +470,6 @@ impl Root {
             .into_iter()
             .cloned()
             .collect();
-        let none = upcoming.is_empty();
         let cards: Vec<AnyElement> = upcoming
             .iter()
             .enumerate()
@@ -595,57 +603,13 @@ impl Root {
                         .child("."),
                 )
             });
-        let modal = div()
-            .parity_with_border("events-modal", 1.)
-            .id("events-modal")
-            .occlude()
-            .w(px(604.))
-            .min_h(px(402.))
-            .max_h(px(802.))
-            .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(color("--border-subtle"))
-            .bg(color("--background-surface-high"))
-            .shadow(modal_shadow())
-            .child(header)
-            .child(
-                div()
-                    .parity("events-content")
-                    .flex_1()
-                    .min_h(px(344.))
-                    .pl(px(24.))
-                    // `content__KoJTP contentScrollbarGutter`: 16px end padding beside the `thin` 8px gutter.
-                    .pr(px(24.))
-                    .pt(px(8.))
-                    .pb(px(16.))
-                    .flex()
-                    .flex_col()
-                    .when(none, |this| this.child(empty))
-                    .when(!none, |this| {
-                        this.child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .mr(px(-24.))
-                                .child(
-                                    div()
-                                        .id("events-scroll")
-                                        .size_full()
-                                        .pr(px(24.))
-                                        .overflow_y_scroll()
-                                        .track_scroll(&scroll)
-                                        .child(
-                                            div().flex().flex_col().gap(px(16.)).children(cards),
-                                        ),
-                                )
-                                // `content__KoJTP contentScrollbarGutter__KoJTP` (`516521.Ch`, `thin_tqapBM`).
-                                .child(super::scrollbar::thin_vertical(scroll)),
-                        )
-                    }),
-            );
+        let modal = events_modal_shell(
+            self.viewport.1,
+            header.into_any_element(),
+            empty.into_any_element(),
+            cards,
+            scroll,
+        );
         layer(
             "events-layer",
             0.,
@@ -654,6 +618,95 @@ impl Root {
             cx,
         )
     }
+}
+
+/// Vertical budget for the Events modal (`root__KoJTP` `max-height: 100%` + `medium__KoJTP`
+/// `max-height: 800px` + 2px border inside `layer_C_WHpX` `padding-block: var(--space-24)`).
+/// Returns `(modal_max_h, modal_min_h, scroll_max_h)`.
+fn events_modal_heights(viewport_h: f32) -> (f32, f32, f32) {
+    let available = if viewport_h > 0. {
+        (viewport_h - 48.).max(120.)
+    } else {
+        802.
+    };
+    let max_h = available.min(802.);
+    let min_h = 402.0_f32.min(max_h);
+    // 2px modal border + 56px header = 58px; `.content_JG2DGL` top/bottom padding sits inside the scroller.
+    let scroll_max_h = (max_h - 58.).max(60.);
+    (max_h, min_h, scroll_max_h)
+}
+
+fn events_modal_shell(
+    viewport_h: f32,
+    header: AnyElement,
+    empty: AnyElement,
+    cards: Vec<AnyElement>,
+    scroll: gpui::ScrollHandle,
+) -> gpui::Stateful<gpui::Div> {
+    let none = cards.is_empty();
+    let (max_h, min_h, scroll_max_h) = events_modal_heights(viewport_h);
+    div()
+        .parity_with_border("events-modal", 1.)
+        .id("events-modal")
+        .occlude()
+        .w(px(604.))
+        .min_h(px(min_h))
+        .max_h(px(max_h))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(color("--border-subtle"))
+        .bg(color("--background-surface-high"))
+        .shadow(modal_shadow())
+        .child(header)
+        .child(
+            div()
+                .parity("events-content")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_hidden()
+                .pl(px(24.))
+                // `content__KoJTP contentScrollbarGutter`: 16px end padding beside the `thin` 8px gutter.
+                .pr(px(24.))
+                .flex()
+                .flex_col()
+                .when(none, |this| this.pt(px(8.)).pb(px(16.)).child(empty))
+                .when(!none, |this| {
+                    this.child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .flex()
+                            .flex_col()
+                            .mr(px(-24.))
+                            .child(
+                                div()
+                                    .id("events-scroll")
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .max_h(px(scroll_max_h))
+                                    .pr(px(24.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll)
+                                    .child(
+                                        div()
+                                            .pt(px(8.))
+                                            .pb(px(16.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(16.))
+                                            .children(cards),
+                                    ),
+                            )
+                            // `content__KoJTP contentScrollbarGutter__KoJTP` (`516521.Ch`, `thin_tqapBM`).
+                            .child(super::scrollbar::thin_vertical(scroll)),
+                    )
+                }),
+        )
 }
 
 /// A form label: 16/20 medium with the red star of a required field.
@@ -676,4 +729,111 @@ pub(super) fn field_label(text: impl Into<SharedString>, required: bool) -> gpui
                     .child("*"),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, Pixels, Render, size};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct EventsModalHarness {
+        viewport_h: f32,
+        card_count: usize,
+        scroll: gpui::ScrollHandle,
+        header_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        modal_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for EventsModalHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let header_bounds = self.header_bounds.clone();
+            let modal_bounds = self.modal_bounds.clone();
+            let header = div()
+                .flex_none()
+                .h(px(56.))
+                .child(gpui::canvas(
+                    move |bounds, _, _| {
+                        *header_bounds.borrow_mut() = Some(bounds);
+                    },
+                    |_, _, _, _| {},
+                ))
+                .into_any_element();
+            let cards: Vec<AnyElement> = (0..self.card_count)
+                .map(|_| div().w(px(554.)).h(px(210.)).flex_none().into_any_element())
+                .collect();
+            let modal = events_modal_shell(
+                self.viewport_h,
+                header,
+                div().h(px(300.)).into_any_element(),
+                cards,
+                self.scroll.clone(),
+            )
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        *modal_bounds.borrow_mut() = Some(bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(div().max_h_full().min_h(px(0.)).flex().flex_col().child(modal))
+        }
+    }
+
+    #[gpui::test]
+    fn events_modal_caps_to_viewport_and_scrolls_many_events(cx: &mut gpui::TestAppContext) {
+        let viewport_h = 700.;
+        let scroll = gpui::ScrollHandle::new();
+        let header_bounds = Rc::new(RefCell::new(None));
+        let modal_bounds = Rc::new(RefCell::new(None));
+        let window = cx.open_window(size(px(900.), px(viewport_h)), |_, _| EventsModalHarness {
+            viewport_h,
+            card_count: 6,
+            scroll: scroll.clone(),
+            header_bounds: header_bounds.clone(),
+            modal_bounds: modal_bounds.clone(),
+        });
+        cx.run_until_parked();
+        window.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+
+        let modal = modal_bounds.borrow().expect("modal laid out");
+        let header = header_bounds.borrow().expect("header laid out");
+        let (expected_max_h, _, _) = events_modal_heights(viewport_h);
+        assert!(
+            f32::from(modal.size.height) <= expected_max_h + 0.5,
+            "modal height {:?} exceeded cap {expected_max_h}",
+            modal.size.height
+        );
+        assert!(
+            f32::from(modal.top()) >= 23. && f32::from(modal.bottom()) <= viewport_h - 23.,
+            "modal {modal:?} overflowed {viewport_h}px viewport"
+        );
+        assert!(
+            f32::from(header.top()) >= 0. && f32::from(header.bottom()) <= viewport_h,
+            "header {header:?} pushed off screen"
+        );
+        assert!(
+            scroll.max_offset().y > px(400.),
+            "events list must scroll; max_offset={:?}",
+            scroll.max_offset()
+        );
+    }
+
+    #[test]
+    fn events_modal_heights_match_medium_modal_and_viewport_inset() {
+        assert_eq!(events_modal_heights(1080.), (802., 402., 744.));
+        assert_eq!(events_modal_heights(700.), (652., 402., 594.));
+        assert_eq!(events_modal_heights(400.), (352., 352., 294.));
+    }
 }
