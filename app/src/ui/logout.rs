@@ -49,12 +49,8 @@ impl Root {
         self.soundboard_stop();
         self.dmc.incoming = false;
         self.dmc.outgoing = false;
-        if let Some(handle) = self
-            .checkpoint_2026
-            .as_ref()
-            .and_then(|state| state.bgm_handle.as_ref())
-        {
-            handle.stop();
+        if let Some(state) = self.checkpoint_2026.as_mut() {
+            state.stop_audio();
         }
         self.checkpoint_2026 = None;
         self.checkpoint_fetching = false;
