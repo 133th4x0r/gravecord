@@ -32,8 +32,6 @@ pub(super) const EVENT_KEY: &str = "coded-event:";
 /// The key of a `/gifts/<code>` place's resolve (`resolveGiftCode(code, true, true)` of the app router, module
 /// 596339).
 pub(super) const GIFT_ROUTE_KEY: &str = "gift-route-resolve:";
-/// The key of an event cover picture.
-const EVENT_COVER_KEY: &str = "coded-event-cover:";
 /// The key of an application public summary (`GET /applications/{app}/public?with_guild=false`).
 pub(super) const APP_KEY: &str = "coded-app:";
 /// The key of a user profile fetch (`GET /users/{uid}/profile`).
@@ -541,13 +539,14 @@ impl Root {
                     {
                         self.event_fetch_counts(guild, event);
                     }
+                    self.request_event_cover(event, 1024);
                     if self
                         .stores
                         .scheduled_events
                         .get_guild_scheduled_event(event)
                         .is_some()
                     {
-                        self.request_event_cover(event);
+                        self.request_event_cover(event, 1024);
                         continue;
                     }
                     let key = format!("{EVENT_KEY}{guild}:{event}");
@@ -575,6 +574,7 @@ impl Root {
                     {
                         self.event_fetch_counts(guild, event);
                     }
+                    self.request_event_cover(event, 1024);
                 }
                 Kind::AppDirectoryProfile
                 | Kind::AppDirectoryStorefront
@@ -693,7 +693,7 @@ impl Root {
                     &serde_json::json!({"guildScheduledEvent": body}),
                 );
                 if let Some(event) = snowflake(&body["id"]) {
-                    self.request_event_cover(event);
+                    self.request_event_cover(event, 1024);
                 }
             }
             let parts: Vec<Id> = rest
@@ -746,27 +746,6 @@ impl Root {
             return true;
         }
         false
-    }
-
-    fn request_event_cover(&mut self, event: Id) {
-        let Some(found) = self
-            .stores
-            .scheduled_events
-            .get_guild_scheduled_event(event)
-        else {
-            return;
-        };
-        let Some(image) = found.image.clone() else {
-            return;
-        };
-        let key = format!("{EVENT_COVER_KEY}{event}");
-        if self.coded_links.asked.insert(key.clone()) {
-            // Module 691012: `https://{CDN_HOST}/guild-events/{id}/{image}?size=1024`.
-            self.request_image(
-                key,
-                format!("https://cdn.discordapp.com/guild-events/{event}/{image}?size=1024"),
-            );
-        }
     }
 
     /// Module 697794 `Y` for the coded links whose click opens a place of this client that no route of the web
@@ -1147,27 +1126,20 @@ impl Root {
             }
             cx.notify();
         }));
-        let cover = self
-            .images
-            .get(&format!("{EVENT_COVER_KEY}{event_id}"))
-            .cloned()
-            .map(|picture| {
-                // `.banner_tDgX5x` over `.container_S6aeAs`: 164px, cover, out to the frame's edges.
-                div()
-                    .mt(px(-16.))
-                    .mx(px(-16.))
-                    .mb(px(16.))
-                    .h(px(164.))
-                    .rounded_t(px(4.))
-                    .overflow_hidden()
-                    .child(
-                        img(picture)
-                            .w_full()
-                            .h(px(164.))
-                            .rounded_t(px(4.))
-                            .object_fit(ObjectFit::Cover),
-                    )
-            });
+        let cover = self.event_cover_image(&event, 1024).map(|picture| {
+            // `.banner_tDgX5x` over `.container_S6aeAs` (modules 427080 + 850183): 164px, cover, flush to the frame's top edges.
+            div()
+                .w_full()
+                .h(px(164.))
+                .overflow_hidden()
+                .flex_none()
+                .child(
+                    img(picture)
+                        .w_full()
+                        .h(px(164.))
+                        .object_fit(ObjectFit::Cover),
+                )
+        });
         // `L` of module 557582: the status, then (pushed right) the creator's 20px avatar and the interested count
         // (`rsvpCount_dUw4ZS`: 20px, 8px in, 12px corners on `--background-base-lowest`).
         let status_line = div()
@@ -1215,15 +1187,16 @@ impl Root {
             .child(event.name.clone());
         let description = event
             .description
-            .clone()
+            .as_deref()
             .filter(|text| !text.is_empty())
             .map(|text| {
+                // `descriptionText_414Hsw` + `truncate_414Hsw` (modules 773955 + 813754):
+                // markdown at 14/18 clamped to 4 lines (72px) on cards.
                 div()
                     .mt(px(8.))
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .text_color(color("--text-default"))
-                    .child(text)
+                    .max_h(px(72.))
+                    .overflow_hidden()
+                    .child(self.embed_text(text, (event_id, 900_000)))
             });
         // `U`: the server's icon, its name (body-sm/medium) and where the event is (body-xs/normal, 4px below).
         // `U` reads the server and the channel the card was given: an invite's own when the account is not in that
@@ -1296,9 +1269,19 @@ impl Root {
             .children(footer_guild)
             .child(button);
         let open = member;
-        frame()
+        div()
             .id(SharedString::from(format!("coded-event-{event_id}")))
             .parity_with_border("coded-event", 1.)
+            .w_full()
+            .max_w(px(432.))
+            .min_w(px(160.))
+            .rounded(px(RADIUS_SM))
+            .overflow_hidden()
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .bg(color("--background-surface-high"))
+            .flex()
+            .flex_col()
             .when(open, |this| {
                 this.cursor_pointer()
                     .hover(|style| style.bg(color("--background-mod-normal")))
@@ -1307,10 +1290,16 @@ impl Root {
                     }))
             })
             .children(cover)
-            .child(status_line)
-            .child(name)
-            .children(description)
-            .child(footer)
+            .child(
+                div()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .child(status_line)
+                    .child(name)
+                    .children(description)
+                    .child(footer),
+            )
             .into_any_element()
     }
 

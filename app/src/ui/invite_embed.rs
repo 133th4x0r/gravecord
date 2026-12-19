@@ -797,12 +797,13 @@ impl Root {
                 "FETCH_GUILD_EVENT",
                 &serde_json::json!({ "guildScheduledEvent": event }),
             );
-            // The card's interested count (module 826383).
+            // The card's interested count (module 826383) and cover image (module 691012).
             if let Some(guild) = guild
                 && self.coded_link_ask(format!("coded-event-counts:{event_id}"))
             {
                 self.event_fetch_counts(guild, event_id);
             }
+            self.request_event_cover(event_id, 1024);
         }
         // `INVITE_RESOLVE_SUCCESS` (module 837011): persist `body["profile"]` into the shared `guildprof:{id}` cache.
         if body["profile"].is_object()

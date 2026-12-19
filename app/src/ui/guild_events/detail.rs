@@ -8,7 +8,7 @@ use super::list::{Detail, Size, Tab, event_status, interested_sentence, status_r
 use crate::parity::Parity;
 use chrono::NaiveDateTime;
 use dc_state::{Id, scheduled_events::ScheduledEvent};
-use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, ObjectFit, StyledImage, div, prelude::*, px};
 
 /// `er(4, ...)` of module 893110: occurrences come four at a time.
 const SERIES_PAGE: usize = 4;
@@ -34,6 +34,7 @@ impl Root {
         }
         self.event_fetch_counts(guild, event);
         self.event_fetch_users(guild, event);
+        self.request_event_cover(event, 2048);
         cx.notify();
     }
 
@@ -297,15 +298,12 @@ impl Root {
                     .children(
                         event
                             .description
-                            .clone()
+                            .as_deref()
                             .filter(|text| !text.is_empty())
                             .map(|text| {
                                 div()
                                     .mt(px(16.))
-                                    .text_size(px(14.))
-                                    .line_height(px(18.))
-                                    .text_color(color("--text-default"))
-                                    .child(text)
+                                    .child(self.embed_text(text, (event.id, 920_000)))
                             }),
                     ),
             )
@@ -645,6 +643,25 @@ impl Root {
                     .child(self.event_share_or_copy_button("event-detail-copy", &event, Size::Md, cx))
                     .child(self.interested_button("event-detail-interested", &event, Size::Md, cx)),
             );
+        let banner_h = (self.viewport.1 * 0.30).clamp(100., 240.);
+        let cover = self.event_cover_image(&event, 2048).map(|picture| {
+            // `.banner_7pDS2B` (module 237519 + 895a870e.css): clamp(100px, 30vh, 240px), 8px corners.
+            div()
+                .mt(px(8.))
+                .mx(px(24.))
+                .h(px(banner_h))
+                .rounded(px(8.))
+                .overflow_hidden()
+                .flex_none()
+                .child(
+                    gpui::img(picture)
+                        .w_full()
+                        .h(px(banner_h))
+                        .object_fit(ObjectFit::Cover),
+                )
+        });
+        let panel_max_h =
+            (self.viewport.1 - 300. - if cover.is_some() { banner_h + 8. } else { 0. }).max(160.);
         let modal = div()
             .parity_with_border("event-detail-modal", 1.)
             .id("event-detail-modal")
@@ -662,6 +679,7 @@ impl Root {
             .bg(color("--background-surface-high"))
             .shadow(modal_shadow_large())
             .child(header)
+            .children(cover)
             .child(
                 div().mt(px(16.)).mb(px(8.)).px(px(24.)).child(
                     div()
@@ -678,7 +696,7 @@ impl Root {
                                         .id("event-detail-panel")
                                         .w_full()
                                         .pr(px(24.))
-                                        .max_h(px((self.viewport.1 - 300.).max(200.)))
+                                        .max_h(px(panel_max_h))
                                         .overflow_y_scroll()
                                         .track_scroll(&detail.panel_scroll)
                                         .child(panel),

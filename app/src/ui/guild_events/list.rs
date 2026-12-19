@@ -17,7 +17,8 @@ use dc_state::{
     },
 };
 use gpui::{
-    AnyElement, Context, ElementId, FontWeight, IntoElement, Stateful, div, img, prelude::*, px,
+    AnyElement, Context, ElementId, FontWeight, IntoElement, ObjectFit, Stateful, StyledImage, div,
+    img, prelude::*, px,
 };
 use serde_json::Value;
 
@@ -1028,7 +1029,10 @@ impl Root {
             .id(("event-card", id))
             .w(px(554.))
             .flex_none()
+            .flex()
+            .flex_col()
             .rounded(px(8.))
+            .overflow_hidden()
             .border_1()
             .border_color(if joined_this_event {
                 color("--status-positive-background")
@@ -1042,6 +1046,20 @@ impl Root {
         if first {
             card = card.parity_with_border("events-card", 1.);
         }
+        let cover = self.event_cover_image(event, 2048).map(|picture| {
+            // `.thumbnail_dUw4ZS` (module 557582 + 886631.css): 120px cover image flush to the card top.
+            div()
+                .w_full()
+                .h(px(120.))
+                .overflow_hidden()
+                .flex_none()
+                .child(
+                    img(picture)
+                        .w_full()
+                        .h(px(120.))
+                        .object_fit(ObjectFit::Cover),
+                )
+        });
         let mut status_line = div()
             .flex()
             .items_center()
@@ -1266,53 +1284,53 @@ impl Root {
                     .child(self.event_share_or_copy_button("event-card-copy", event, Size::Sm, cx))
                     .child(self.interested_button("event-card-interested", event, Size::Sm, cx)),
             );
-        card.child(
-            div()
-                .p(px(16.))
-                .flex()
-                .flex_col()
-                .child(status_line)
-                .child(
-                    div()
-                        .mt(px(12.))
-                        .child(
-                            div()
-                                .h(px(24.))
-                                .truncate()
-                                .text_size(px(20.))
-                                .line_height(px(24.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-strong"))
-                                .child(event.name.clone()),
-                        )
-                        .children(
-                            event
-                                .description
-                                .clone()
-                                .filter(|text| !text.is_empty())
-                                .map(|text| {
-                                    div()
-                                        .mt(px(8.))
-                                        .line_clamp(2)
-                                        .text_ellipsis()
-                                        .text_size(px(14.))
-                                        .line_height(px(18.))
-                                        .text_color(color("--text-default"))
-                                        .child(text)
-                                }),
-                        ),
-                )
-                .children(speakers_grid)
-                .child(
-                    div()
-                        .mt(px(16.))
-                        .mx(px(-16.))
-                        .h(px(1.))
-                        .bg(color("--border-subtle")),
-                )
-                .child(footer),
-        )
-        .into_any_element()
+        card.children(cover)
+            .child(
+                div()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .child(status_line)
+                    .child(
+                        div()
+                            .mt(px(12.))
+                            .child(
+                                div()
+                                    .h(px(24.))
+                                    .truncate()
+                                    .text_size(px(20.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight(500.))
+                                    .text_color(color("--text-strong"))
+                                    .child(event.name.clone()),
+                            )
+                            .children(
+                                event
+                                    .description
+                                    .as_deref()
+                                    .filter(|text| !text.is_empty())
+                                    .map(|text| {
+                                        // `descriptionText_414Hsw` + `truncate_414Hsw` (modules 773955 + 813754):
+                                        // markdown at 14/18 clamped to 4 lines (72px) on cards.
+                                        div()
+                                            .mt(px(8.))
+                                            .max_h(px(72.))
+                                            .overflow_hidden()
+                                            .child(self.embed_text(text, (id, 910_000)))
+                                    }),
+                            ),
+                    )
+                    .children(speakers_grid)
+                    .child(
+                        div()
+                            .mt(px(16.))
+                            .mx(px(-16.))
+                            .h(px(1.))
+                            .bg(color("--border-subtle")),
+                    )
+                    .child(footer),
+            )
+            .into_any_element()
     }
 }
 

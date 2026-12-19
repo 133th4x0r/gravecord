@@ -27,6 +27,16 @@ use gpui::{
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+/// Cache key for an event cover image, scoped by image hash so updates refetch cleanly.
+pub(super) fn event_cover_key(event: Id, image: &str) -> String {
+    format!("event-cover:{event}:{image}")
+}
+
+/// Official CDN cover URL (`691012.js`): `https://{CDN_HOST}/guild-events/{id}/{image}?size={size}`.
+pub(super) fn event_cover_url(event: Id, image: &str, size: u32) -> String {
+    format!("https://cdn.discordapp.com/guild-events/{event}/{image}?size={size}")
+}
+
 /// `canManageGuildEvent` for the rest of the app (Disconnect Actions, module 984624).
 pub(super) fn can_manage_event(
     guild: &dc_state::Guild,
@@ -251,6 +261,39 @@ impl Root {
             .map(|open| (open.guild, open.detail.as_ref().map(|detail| detail.event)))
     }
 
+    /// Requests the cover image of a known scheduled event if present.
+    pub(super) fn request_event_cover(&mut self, event: Id, size: u32) {
+        let Some(image) = self
+            .stores
+            .scheduled_events
+            .get_guild_scheduled_event(event)
+            .and_then(|found| found.image.as_deref())
+            .filter(|image| !image.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let key = event_cover_key(event, &image);
+        if self.images.get(&key).is_none() {
+            self.request_image(key, event_cover_url(event, &image, size));
+        }
+    }
+
+    /// Returns the cached cover image for `event`, queueing an on-demand fetch if not loaded yet.
+    pub(super) fn event_cover_image(
+        &self,
+        event: &ScheduledEvent,
+        size: u32,
+    ) -> Option<std::sync::Arc<gpui::Image>> {
+        let image = event.image.as_deref().filter(|image| !image.is_empty())?;
+        let key = event_cover_key(event.id, image);
+        let picture = self.images.get(&key).cloned();
+        if picture.is_none() {
+            self.images.want(key, event_cover_url(event.id, image, size));
+        }
+        picture
+    }
+
     pub(super) fn open_guild_events(&mut self, cx: &mut Context<Self>) {
         let Some(guild) = self.guild else {
             return;
@@ -265,6 +308,16 @@ impl Root {
             asked: HashSet::new(),
             scroll: gpui::ScrollHandle::new(),
         });
+        let known: Vec<Id> = self
+            .stores
+            .scheduled_events
+            .upcoming(guild)
+            .iter()
+            .map(|event| event.id)
+            .collect();
+        for id in known {
+            self.request_event_cover(id, 2048);
+        }
         let _ = self.requests.send(Request::Fetch {
             key: format!("{LIST_KEY}{guild}"),
             route: format!("/guilds/{guild}/scheduled-events"),
@@ -347,6 +400,9 @@ impl Root {
                     .collect();
                 self.event_fetch_details(guild, &events);
                 self.event_prepare_users(guild, &events);
+                for &id in &events {
+                    self.request_event_cover(id, 2048);
+                }
             }
             cx.notify();
             // The sidebar keeps its own copy of the answer of its key.
@@ -835,5 +891,112 @@ mod tests {
         assert_eq!(events_modal_heights(1080.), (802., 402., 744.));
         assert_eq!(events_modal_heights(700.), (652., 402., 594.));
         assert_eq!(events_modal_heights(400.), (352., 352., 294.));
+    }
+
+    #[test]
+    fn event_cover_url_and_key_match_module_691012() {
+        assert_eq!(
+            event_cover_url(12345, "abc987", 1024),
+            "https://cdn.discordapp.com/guild-events/12345/abc987?size=1024"
+        );
+        assert_eq!(
+            event_cover_url(12345, "abc987", 2048),
+            "https://cdn.discordapp.com/guild-events/12345/abc987?size=2048"
+        );
+        assert_ne!(
+            event_cover_key(12345, "oldhash"),
+            event_cover_key(12345, "newhash")
+        );
+    }
+
+    #[gpui::test]
+    fn invite_and_events_modal_request_cover_images(cx: &mut gpui::TestAppContext) {
+        let (requests, mut queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let cx = cx.add_empty_window();
+        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
+
+        // Invite carrying a scheduled event with a cover image must request its cover image.
+        root.update(cx, |root, _| {
+            root.fetched.insert(
+                "invite:evcode".to_owned(),
+                json!({
+                    "code": "evcode",
+                    "guild": {"id": "100", "name": "Test Guild"},
+                    "guild_scheduled_event": {
+                        "id": "777",
+                        "guild_id": "100",
+                        "name": "Movie Night",
+                        "description": "## Lineup\n**Starts** at 8pm",
+                        "scheduled_start_time": "2099-01-01T20:00:00Z",
+                        "status": 1,
+                        "entity_type": 3,
+                        "image": "coverhash1"
+                    }
+                }),
+            );
+            root.invite_fetched("invite:evcode");
+        });
+        let sent: Vec<Request> = std::iter::from_fn(|| queue.try_recv()).collect();
+        assert!(
+            sent.iter().any(|req| matches!(
+                req,
+                Request::Image { key, url }
+                    if key == &event_cover_key(777, "coverhash1")
+                        && url == "https://cdn.discordapp.com/guild-events/777/coverhash1?size=1024"
+            )),
+            "invite_fetched did not request event cover image"
+        );
+
+        // Opening the Events modal must request cover images for upcoming events at size 2048.
+        root.update(cx, |root, cx| {
+            root.stores.scheduled_events.dispatch(
+                "FETCH_GUILD_EVENTS_FOR_GUILD",
+                &json!({
+                    "guild_id": "200",
+                    "guild_scheduled_events": [{
+                        "id": "888",
+                        "guild_id": "200",
+                        "name": "Launch Party",
+                        "description": "See [details](https://example.com)",
+                        "scheduled_start_time": "2099-06-01T18:00:00Z",
+                        "status": 1,
+                        "entity_type": 3,
+                        "image": "modalhash2"
+                    }]
+                }),
+            );
+            root.guild = Some(200);
+            root.open_guild_events(cx);
+        });
+        let sent: Vec<Request> = std::iter::from_fn(|| queue.try_recv()).collect();
+        assert!(
+            sent.iter().any(|req| matches!(
+                req,
+                Request::Image { key, url }
+                    if key == &event_cover_key(888, "modalhash2")
+                        && url == "https://cdn.discordapp.com/guild-events/888/modalhash2?size=2048"
+            )),
+            "open_guild_events did not request event cover image"
+        );
+
+        // Draw-path fallback via event_cover_image queues an on-demand want when uncached.
+        root.update(cx, |root, _| {
+            let event = root
+                .stores
+                .scheduled_events
+                .get_guild_scheduled_event(888)
+                .unwrap()
+                .clone();
+            assert!(root.event_cover_image(&event, 2048).is_none());
+            let wants = root.images.take_wants();
+            assert_eq!(
+                wants,
+                vec![(
+                    event_cover_key(888, "modalhash2"),
+                    event_cover_url(888, "modalhash2", 2048)
+                )]
+            );
+        });
     }
 }
