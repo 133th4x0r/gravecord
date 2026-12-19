@@ -9,7 +9,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// What the server serves and how.
@@ -390,84 +390,119 @@ fn progressive_playback_matrix() {
     }
 }
 
-/// Generates all progressive-playback test fixtures with `ffmpeg` once per test process in a temp folder.
+/// The progressive-playback test fixtures, made with `ffmpeg` in one temp folder that every test run shares: a file
+/// already there is used as it is, so only the first run makes them.
 pub(crate) fn ffmpeg_fixtures() -> &'static PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("gravecord-vod-fixtures-{}", std::process::id()));
+        // The number goes up when the fixtures change, so a folder of older ones is not used.
+        let dir = std::env::temp_dir().join("gravecord-vod-fixtures-1");
         std::fs::create_dir_all(&dir).expect("create fixture temp dir");
-        let run = |args: &[&str]| {
+        // Written under a name of this process's own and moved into place, so a run beside this one never reads half
+        // a file.
+        let make = |name: &str, write: &dyn Fn(&Path)| {
+            let path = dir.join(name);
+            if path.exists() {
+                return;
+            }
+            let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+            let part = dir.join(format!("{stem}.{}.part.{ext}", std::process::id()));
+            write(&part);
+            if std::fs::rename(&part, &path).is_err() {
+                let _ = std::fs::remove_file(&part);
+                assert!(path.exists(), "fixture {name} not moved into place");
+            }
+        };
+        let ffmpeg = |args: &[&str], out: &Path| {
             let status = std::process::Command::new("ffmpeg")
                 .args(["-y", "-hide_banner", "-loglevel", "error"])
                 .args(args)
+                .arg(out)
                 .status()
                 .expect("ffmpeg must be installed to generate VOD test fixtures");
             assert!(status.success(), "ffmpeg failed for args {args:?}");
         };
-        let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
-        let fast = p("faststart_h264_aac.mp4");
-        run(&[
-            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
-            "-c:v", "libx264", "-preset", "ultrafast",
-            "-b:v", "3000k", "-minrate", "3000k", "-maxrate", "3000k", "-bufsize", "1500k",
-            "-pix_fmt", "yuv420p", "-g", "30",
-            "-c:a", "aac", "-b:a", "128k",
-            "-movflags", "+faststart",
-            &fast,
-        ]);
-        run(&["-i", &fast, "-c", "copy", &p("moov_end_h264_aac.mp4")]);
-        run(&[
-            "-i", &fast,
-            "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=6",
-            "-map", "0:v:0", "-map", "0:a:0", "-map", "1:a:0",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
-            "-movflags", "+faststart",
-            &p("two_aac_tracks.mp4"),
-        ]);
-        run(&[
-            "-i", &fast,
-            "-c:v", "copy", "-c:a", "libopus", "-b:a", "128k", "-strict", "-2",
-            "-movflags", "+faststart",
-            &p("mp4_opus.mp4"),
-        ]);
-        run(&[
-            "-i", &fast,
-            "-c", "copy",
-            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
-            &p("fragmented.mp4"),
-        ]);
-        run(&["-i", &fast, "-c", "copy", "-f", "mov", &p("iphone_mov.mov")]);
-        run(&[
-            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
-            "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
-            "-b:v", "3000k", "-minrate", "2500k", "-maxrate", "3500k", "-g", "30",
-            "-c:a", "libopus", "-b:a", "128k",
-            &p("webm_with_cues.webm"),
-        ]);
+        let fast = dir.join("faststart_h264_aac.mp4").to_string_lossy().into_owned();
+        make("faststart_h264_aac.mp4", &|out| {
+            ffmpeg(
+                &[
+                    "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+                    "-c:v", "libx264", "-preset", "ultrafast",
+                    "-b:v", "3000k", "-minrate", "3000k", "-maxrate", "3000k", "-bufsize", "1500k",
+                    "-pix_fmt", "yuv420p", "-g", "30",
+                    "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart",
+                ],
+                out,
+            );
+        });
+        make("moov_end_h264_aac.mp4", &|out| ffmpeg(&["-i", &fast, "-c", "copy"], out));
+        make("two_aac_tracks.mp4", &|out| {
+            ffmpeg(
+                &[
+                    "-i", &fast,
+                    "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=6",
+                    "-map", "0:v:0", "-map", "0:a:0", "-map", "1:a:0",
+                    "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                    "-movflags", "+faststart",
+                ],
+                out,
+            );
+        });
+        make("mp4_opus.mp4", &|out| {
+            ffmpeg(
+                &[
+                    "-i", &fast,
+                    "-c:v", "copy", "-c:a", "libopus", "-b:a", "128k", "-strict", "-2",
+                    "-movflags", "+faststart",
+                ],
+                out,
+            );
+        });
+        make("fragmented.mp4", &|out| {
+            ffmpeg(
+                &[
+                    "-i", &fast,
+                    "-c", "copy",
+                    "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+                ],
+                out,
+            );
+        });
+        make("iphone_mov.mov", &|out| ffmpeg(&["-i", &fast, "-c", "copy", "-f", "mov"], out));
+        make("webm_with_cues.webm", &|out| {
+            ffmpeg(
+                &[
+                    "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+                    "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+                    "-b:v", "3000k", "-minrate", "2500k", "-maxrate", "3500k", "-g", "30",
+                    "-c:a", "libopus", "-b:a", "128k",
+                ],
+                out,
+            );
+        });
         // Streamed WebM without cues or header duration (piped to stdout).
-        let webm_no_cues = std::process::Command::new("ffmpeg")
-            .args([
-                "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
-                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
-                "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
-                "-b:v", "3000k", "-minrate", "2500k", "-maxrate", "3500k", "-g", "30",
-                "-c:a", "libopus", "-b:a", "128k",
-                "-f", "webm", "pipe:1",
-            ])
-            .output()
-            .expect("ffmpeg webm pipe");
-        assert!(webm_no_cues.status.success(), "ffmpeg webm_no_cues failed");
-        std::fs::write(dir.join("webm_no_cues.webm"), &webm_no_cues.stdout)
-            .expect("write webm_no_cues");
-        run(&[
-            "-i", &fast,
-            "-c:v", "copy", "-an",
-            "-movflags", "+faststart",
-            &p("no_sound.mp4"),
-        ]);
+        make("webm_no_cues.webm", &|out| {
+            let piped = std::process::Command::new("ffmpeg")
+                .args([
+                    "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+                    "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+                    "-b:v", "3000k", "-minrate", "2500k", "-maxrate", "3500k", "-g", "30",
+                    "-c:a", "libopus", "-b:a", "128k",
+                    "-f", "webm", "pipe:1",
+                ])
+                .output()
+                .expect("ffmpeg webm pipe");
+            assert!(piped.status.success(), "ffmpeg webm_no_cues failed");
+            std::fs::write(out, &piped.stdout).expect("write webm_no_cues");
+        });
+        make("no_sound.mp4", &|out| {
+            ffmpeg(&["-i", &fast, "-c:v", "copy", "-an", "-movflags", "+faststart"], out);
+        });
         dir
     })
 }
@@ -843,4 +878,230 @@ fn buffered_bar_follows_downloaded_bytes_across_all_streamable_formats() {
         engine.stop();
         drop(player);
     }
+}
+
+/// Serves the fixture `name` alone from a new local server, as configured; its URL.
+fn serve_fixture(name: &str, config: &Arc<ServerConfig>) -> (String, usize) {
+    let bytes = std::fs::read(ffmpeg_fixtures().join(name)).expect("read fixture");
+    let len = bytes.len();
+    config
+        .files
+        .lock()
+        .expect("files")
+        .insert(name.to_owned(), Arc::new(bytes));
+    let port = serve(Arc::clone(config));
+    (format!("http://127.0.0.1:{port}/{name}"), len)
+}
+
+fn download_complete(player: &VodPlayer) -> bool {
+    player.sync.shared.lock().is_ok_and(|shared| {
+        shared
+            .source
+            .as_ref()
+            .is_some_and(|source| source.completed_at().is_some())
+    })
+}
+
+#[test]
+fn fragmented_mp4_sound_decodes_from_the_fragments_already_in() {
+    voice_player::set_silent(true);
+    let config = ServerConfig::new();
+    let (url, len) = serve_fixture("fragmented.mp4", &config);
+    // The download stops at three fifths of the file.
+    config.pause_after.store(len as u64 * 3 / 5, Ordering::SeqCst);
+    let mut player = VodPlayer::new("video:fmp4-sound", url, None);
+    player.start_load();
+    let began = Instant::now();
+    let mut decoded = 0.0;
+    while began.elapsed() < Duration::from_secs(8) && decoded < 2.0 {
+        let tick = player.tick();
+        if let LoadStatus::Failed(ref err) = tick.status {
+            panic!("fragmented.mp4 failed: {err}");
+        }
+        decoded = player
+            .sync
+            .shared
+            .lock()
+            .ok()
+            .and_then(|shared| shared.audio.as_ref().map(|clip| clip.seconds()))
+            .unwrap_or(0.0);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        decoded >= 2.0,
+        "only {decoded} s of sound decoded from the fragments in"
+    );
+    assert!(!download_complete(&player));
+    let timeline = player.sync.shared.lock().map(|s| s.timeline).unwrap();
+    assert_eq!(timeline.audio_mode, "Fragments");
+    drop(player);
+}
+
+#[test]
+fn streams_without_a_length_in_their_header_play_on_past_the_download_edge() {
+    voice_player::set_silent(true);
+    for name in ["fragmented.mp4", "webm_no_cues.webm"] {
+        let config = ServerConfig::new();
+        config.rate.store(2_000_000, Ordering::SeqCst);
+        let (url, len) = serve_fixture(name, &config);
+        config.pause_after.store(len as u64 * 2 / 5, Ordering::SeqCst);
+        let engine = Arc::new(voice_player::Engine::start(true));
+        let mut player = VodPlayer::new(format!("video:no-length:{name}"), url, None);
+        player.test_engine = Some(Arc::clone(&engine));
+        player.play(1.0, false);
+        // Up to the paused download's edge and a second past it, the length is unknown or the whole file's, and the
+        // video does not end.
+        let began = Instant::now();
+        let mut edge: Option<Instant> = None;
+        while began.elapsed() < Duration::from_secs(10)
+            && edge.is_none_or(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            let tick = player.tick();
+            if let LoadStatus::Failed(ref err) = tick.status {
+                panic!("{name} failed: {err}");
+            }
+            assert!(!tick.ended, "{name} ended at {} while downloading", tick.position);
+            assert!(
+                tick.duration.is_none_or(|secs| (secs - 6.0).abs() < 0.3),
+                "{name} has a length of {:?} while downloading",
+                tick.duration
+            );
+            if tick.buffering {
+                edge.get_or_insert_with(Instant::now);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(edge.is_some(), "{name} did not wait at the download's edge");
+        let edge_position = player.tick().position;
+        // The rest comes in: it plays on past the edge, to the end of the whole file.
+        config.pause_after.store(0, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut ended = None;
+        while Instant::now() < deadline {
+            let tick = player.tick();
+            if tick.ended {
+                ended = Some(tick);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ended = ended.unwrap_or_else(|| panic!("{name} did not end"));
+        assert!(
+            ended.position > edge_position + 1.0,
+            "{name} ended at {} from the edge at {edge_position}",
+            ended.position
+        );
+        assert!(
+            ended.duration.is_some_and(|secs| (secs - 6.0).abs() < 0.3),
+            "{name} ended with a length of {:?}",
+            ended.duration
+        );
+        engine.stop();
+        drop(player);
+    }
+}
+
+#[test]
+fn a_gap_left_by_a_range_seek_downloads_first_once_playback_reaches_it() {
+    voice_player::set_silent(true);
+    let config = ServerConfig::new();
+    // 200 KB/s: the end of the file after a seek to 4.5 s takes about three seconds.
+    config.rate.store(200_000, Ordering::SeqCst);
+    let (url, total) = serve_fixture("faststart_h264_aac.mp4", &config);
+    let engine = Arc::new(voice_player::Engine::start(true));
+    let mut player = VodPlayer::new("video:test-gap-first", url, None);
+    player.test_engine = Some(Arc::clone(&engine));
+    player.play(1.0, false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && player.tick().frame.is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    player.seek(4.5);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut landed = false;
+    while Instant::now() < deadline && !landed {
+        let tick = player.tick();
+        landed = !player.frame_stale && tick.frame.is_some() && tick.position >= 4.4;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(landed, "the seek to 4.5 s did not land");
+    let source = player
+        .sync
+        .shared
+        .lock()
+        .unwrap()
+        .source
+        .clone()
+        .expect("source");
+    let ranges = source.downloaded_ranges();
+    assert!(ranges.len() >= 2, "the seek did not use a range: {ranges:?}");
+    let gap = (ranges[0].1, ranges[1].0);
+    // Back to the start, and on into the gap while the end of the file still downloads.
+    player.seek(0.0);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut end_in_when_asked = None;
+    while Instant::now() < deadline {
+        let tick = player.tick();
+        if let LoadStatus::Failed(ref err) = tick.status {
+            panic!("gap test failed: {err}");
+        }
+        let asked = config.ranges_seen.lock().unwrap().iter().any(|range| {
+            range
+                .strip_prefix("bytes=")
+                .and_then(|spec| spec.split('-').next())
+                .and_then(|start| start.parse::<usize>().ok())
+                .is_some_and(|start| start >= gap.0 && start < gap.1)
+        });
+        if asked {
+            end_in_when_asked = Some(
+                source
+                    .downloaded_ranges()
+                    .last()
+                    .is_some_and(|&(_, end)| end >= total),
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        end_in_when_asked,
+        Some(false),
+        "the gap was not asked for before the end of the file was in (gap {gap:?})"
+    );
+    engine.stop();
+    drop(player);
+}
+
+#[test]
+fn a_range_answered_with_the_whole_file_goes_on_downloading_in_order() {
+    voice_player::set_silent(true);
+    let config = ServerConfig::new();
+    config.rate.store(300_000, Ordering::SeqCst);
+    let (url, _) = serve_fixture("faststart_h264_aac.mp4", &config);
+    let engine = Arc::new(voice_player::Engine::start(true));
+    let mut player = VodPlayer::new("video:test-range-refused", url, None);
+    player.test_engine = Some(Arc::clone(&engine));
+    player.play(1.0, false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && player.tick().frame.is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // From here on the server answers every request with the whole file.
+    config.ranges.store(false, Ordering::SeqCst);
+    config.rate.store(3_000_000, Ordering::SeqCst);
+    player.seek(4.5);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut landed = false;
+    while Instant::now() < deadline && !(landed && download_complete(&player)) {
+        let tick = player.tick();
+        if let LoadStatus::Failed(ref err) = tick.status {
+            panic!("a refused range failed the video: {err}");
+        }
+        landed |= !player.frame_stale && tick.frame.is_some() && tick.position >= 4.4;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(landed, "the seek did not land");
+    assert!(download_complete(&player), "the download did not finish in order");
+    engine.stop();
+    drop(player);
 }

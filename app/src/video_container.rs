@@ -722,6 +722,67 @@ fn select_mp4_video<'a>(moov: &'a [u8]) -> Result<SelectedMp4Video<'a>, Containe
     })
 }
 
+/// Where a fragment scan puts the samples of its track, in file order.
+pub(crate) trait FragmentSamples {
+    fn count(&self) -> usize;
+    fn push(
+        &mut self,
+        offset: usize,
+        size: usize,
+        pts_100ns: i64,
+        duration_100ns: i64,
+        is_sync: bool,
+    );
+    /// The last `added` samples came from one fragment; `out_of_order` when one of them is presented before the one
+    /// decoded ahead of it.
+    fn fragment_done(&mut self, _added: usize, _out_of_order: bool) {}
+}
+
+impl FragmentSamples for VideoTrack<'_> {
+    fn count(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn push(
+        &mut self,
+        offset: usize,
+        size: usize,
+        pts_100ns: i64,
+        duration_100ns: i64,
+        is_sync: bool,
+    ) {
+        self.total_100ns = self
+            .total_100ns
+            .max(pts_100ns.saturating_add(duration_100ns));
+        self.located.push((offset, size));
+        self.samples.push(VodSample {
+            index: self.samples.len(),
+            pts_100ns,
+            duration_100ns,
+            is_sync,
+        });
+    }
+
+    fn fragment_done(&mut self, added: usize, out_of_order: bool) {
+        if out_of_order {
+            self.reorder_depth = self
+                .reorder_depth
+                .max(trailing_reorder_depth(&self.samples, added));
+        }
+    }
+}
+
+/// A sound track's samples: where each lies in the file.
+impl FragmentSamples for Vec<(usize, usize)> {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn push(&mut self, offset: usize, size: usize, _: i64, _: i64, _: bool) {
+        self.push((offset, size));
+    }
+}
+
 /// Progressive fragment scanner for fragmented MP4 (`moov` with `mvex`, followed by `moof`/`mdat` pairs).
 pub(crate) struct Fmp4Stream {
     at: usize,
@@ -731,6 +792,8 @@ pub(crate) struct Fmp4Stream {
     trex: TrexDefaults,
     next_dts: u64,
     base_pts: Option<i128>,
+    /// The presentation time of the last sample indexed, to tell a reordered fragment.
+    last_pts: Option<i64>,
     fallback: bool,
 }
 
@@ -756,6 +819,7 @@ impl Fmp4Stream {
             trex,
             next_dts: 0,
             base_pts: None,
+            last_pts: None,
             fallback: false,
         };
         let track = VideoTrack {
@@ -773,7 +837,32 @@ impl Fmp4Stream {
         Some((stream, track))
     }
 
-    pub(crate) fn scan(&mut self, track: &mut VideoTrack<'_>, front: &[u8]) -> Scan {
+    /// Scans the fragments of the track at `trak_index` (0-based, in `moov` order) of a fragmented MP4 whose `ftyp` and
+    /// `moov` are `header`: a sound track read from the fragments as they arrive.
+    pub(crate) fn for_trak(header: &[u8], total: Option<usize>, trak_index: usize) -> Option<Self> {
+        let moov = child(header, b"moov")?;
+        child(moov, b"mvex")?;
+        let trak = boxes(moov)
+            .into_iter()
+            .filter(|entry| &entry.kind == b"trak")
+            .nth(trak_index)?;
+        let track_id = child(trak.payload, b"tkhd").and_then(tkhd_track_id)?;
+        let mdhd = path(trak.payload, &[b"mdia", b"mdhd"])?;
+        let scale = mp4_timescale(mdhd).filter(|&s| s > 0)?;
+        Some(Self {
+            at: 0,
+            total,
+            track_id,
+            scale,
+            trex: trex_defaults(moov, track_id),
+            next_dts: 0,
+            base_pts: None,
+            last_pts: None,
+            fallback: false,
+        })
+    }
+
+    pub(crate) fn scan(&mut self, track: &mut impl FragmentSamples, front: &[u8]) -> Scan {
         if self.fallback {
             return Scan::Whole;
         }
@@ -849,7 +938,7 @@ impl Fmp4Stream {
 
     fn parse_moof(
         &mut self,
-        track: &mut VideoTrack<'_>,
+        track: &mut impl FragmentSamples,
         moof: &[u8],
         moof_offset: usize,
         file_limit: usize,
@@ -905,13 +994,13 @@ impl Fmp4Stream {
             };
             is_first_traf = false;
 
-            let is_video = track_id == self.track_id;
+            let ours = track_id == self.track_id;
             let tfdt = child(traf.payload, b"tfdt").and_then(|tfdt| match tfdt.first()? {
                 0 => be32(tfdt.get(4..)?).map(u64::from),
                 1 => be64(tfdt.get(4..)?),
                 _ => None,
             });
-            let mut dts = if is_video {
+            let mut dts = if ours {
                 tfdt.unwrap_or(self.next_dts)
             } else {
                 0
@@ -990,8 +1079,8 @@ impl Fmp4Stream {
                     };
                     if let Ok(offset) = usize::try_from(sample_pos)
                         && offset.checked_add(size).is_some_and(|end| end <= file_limit)
-                        && is_video
-                        && track.samples.len() + pending.len() < 200_000
+                        && ours
+                        && track.count() + pending.len() < 200_000
                     {
                         let is_sync = if flags == 0 {
                             idx == 0
@@ -1002,7 +1091,7 @@ impl Fmp4Stream {
                         pending.push((offset, size, pts, dur, is_sync));
                     }
                     sample_pos += size as i128;
-                    if is_video {
+                    if ours {
                         dts = dts.saturating_add(u64::from(dur));
                     }
                 }
@@ -1011,7 +1100,7 @@ impl Fmp4Stream {
             if let Ok(end) = usize::try_from(trun_cursor) {
                 prev_traf_end = end;
             }
-            if !is_video || pending.is_empty() {
+            if !ours || pending.is_empty() {
                 continue;
             }
             self.next_dts = dts;
@@ -1024,30 +1113,19 @@ impl Fmp4Stream {
                     .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
             };
             let mut out_of_order = false;
+            let added = pending.len();
             for (offset, size, pts, dur, is_sync) in pending {
                 let rel = pts - base_pts;
                 let pts_100ns = to_100ns(rel);
                 let end_100ns = to_100ns(rel + i128::from(dur));
                 let duration_100ns = end_100ns.saturating_sub(pts_100ns).max(1);
-                if let Some(prev) = track.samples.last()
-                    && pts_100ns < prev.pts_100ns
-                {
+                if self.last_pts.is_some_and(|last| pts_100ns < last) {
                     out_of_order = true;
                 }
-                track.total_100ns = track
-                    .total_100ns
-                    .max(pts_100ns.saturating_add(duration_100ns));
-                track.located.push((offset, size));
-                track.samples.push(VodSample {
-                    index: track.samples.len(),
-                    pts_100ns,
-                    duration_100ns,
-                    is_sync,
-                });
+                self.last_pts = Some(pts_100ns);
+                track.push(offset, size, pts_100ns, duration_100ns, is_sync);
             }
-            if out_of_order {
-                track.reorder_depth = compute_reorder_depth(&track.samples);
-            }
+            track.fragment_done(added, out_of_order);
         }
     }
 }
@@ -1266,7 +1344,10 @@ fn mp4_vod_timing(
     Some((samples_out, max_end_100ns.max(1), reorder_depth))
 }
 
+/// The deepest a decoder has to hold pictures back: decode order against presentation order, capped at 16.
 fn compute_reorder_depth(samples: &[VodSample]) -> usize {
+    #[cfg(test)]
+    REORDER_WORK.with(|work| work.set(work.get() + samples.len()));
     let mut display_order: Vec<usize> = (0..samples.len()).collect();
     display_order.sort_by_key(|&idx| (samples[idx].pts_100ns, idx));
     let mut reorder_depth = 0usize;
@@ -1275,7 +1356,25 @@ fn compute_reorder_depth(samples: &[VodSample]) -> usize {
             reorder_depth = reorder_depth.max(display_idx.abs_diff(decode_idx));
         }
     }
-    reorder_depth.min(16)
+    reorder_depth.min(MAX_REORDER_DEPTH)
+}
+
+const MAX_REORDER_DEPTH: usize = 16;
+
+/// [`compute_reorder_depth`] of the samples a growing index just added, with the ones before them that can still
+/// reorder with them: the work per addition stays the same however long the stream is. The complete index is measured
+/// whole once it is finished.
+fn trailing_reorder_depth(samples: &[VodSample], added: usize) -> usize {
+    let start = samples
+        .len()
+        .saturating_sub(added.saturating_add(2 * MAX_REORDER_DEPTH));
+    compute_reorder_depth(&samples[start..])
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Samples [`compute_reorder_depth`] sorted on this thread, for the tests that bound the indexing work.
+    static REORDER_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 // ---- WebM / Matroska (EBML) demuxer ----
@@ -1786,8 +1885,11 @@ impl WebmStream {
                     if let Some((block, sync, duration)) =
                         video_block(&el, self.track, self.scale_ns)
                     {
-                        if block.frames.is_empty()
-                            || track.samples.len() + block.frames.len() > 200_000
+                        // Laced frames share one timestamp, and a stream must open on a keyframe: both are left to
+                        // the complete reader.
+                        if block.frames.len() != 1
+                            || track.samples.len() >= 200_000
+                            || (self.base.is_none() && !sync)
                         {
                             return self.whole();
                         }
@@ -1802,29 +1904,28 @@ impl WebmStream {
                             return self.whole();
                         }
                         let pts = raw - base;
-                        for (i, frame) in block.frames.into_iter().enumerate() {
-                            let is_sync = (sync && i == 0) || track.samples.is_empty();
-                            if let Some(previous) = track.samples.last_mut() {
-                                if pts < previous.pts_100ns {
-                                    self.has_reorder = true;
-                                } else if pts > previous.pts_100ns && self.infer_previous {
-                                    previous.duration_100ns = pts - previous.pts_100ns;
-                                }
-                                track.total_100ns = track.total_100ns.max(
-                                    previous.pts_100ns.saturating_add(previous.duration_100ns),
-                                );
+                        if let Some(previous) = track.samples.last_mut() {
+                            if pts < previous.pts_100ns {
+                                self.has_reorder = true;
+                            } else if pts > previous.pts_100ns && self.infer_previous {
+                                previous.duration_100ns = pts - previous.pts_100ns;
                             }
-                            self.infer_previous = duration.is_none();
-                            track.located.push(frame);
-                            track.samples.push(VodSample {
-                                index: track.samples.len(),
-                                pts_100ns: pts,
-                                duration_100ns: duration.unwrap_or(self.default_duration),
-                                is_sync,
-                            });
+                            track.total_100ns = track.total_100ns.max(
+                                previous.pts_100ns.saturating_add(previous.duration_100ns),
+                            );
                         }
+                        self.infer_previous = duration.is_none();
+                        track.located.push(block.frames[0]);
+                        track.samples.push(VodSample {
+                            index: track.samples.len(),
+                            pts_100ns: pts,
+                            duration_100ns: duration.unwrap_or(self.default_duration),
+                            is_sync: sync,
+                        });
                         if self.has_reorder {
-                            track.reorder_depth = compute_reorder_depth(&track.samples);
+                            track.reorder_depth = track
+                                .reorder_depth
+                                .max(trailing_reorder_depth(&track.samples, 1));
                         }
                     }
                 }
@@ -2242,6 +2343,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn streaming_webm_leaves_laced_blocks_and_a_delta_frame_first_to_the_whole_file() {
+        let file = include_bytes!("../../tests/fixtures/vp9_clip.webm");
+        let boundary = webm_header_end(file).unwrap();
+        let (at, _) = VideoTrack::read(file).unwrap().sample_location(0).unwrap();
+        // The first block's flags sit right before its frame.
+        let mut laced = file.to_vec();
+        laced[at - 1] |= 0x02; // Xiph lacing
+        laced[at] = 1; // two frames
+        laced[at + 1] = 1; // the first of them one byte long
+        let mut delta = file.to_vec();
+        delta[at - 1] &= !0x80;
+        for (name, bytes) in [("laced", laced), ("delta first", delta)] {
+            let (mut stream, mut track) =
+                WebmStream::start(&bytes[..boundary], Some(bytes.len())).unwrap();
+            let mut state = Scan::More;
+            while state == Scan::More {
+                state = stream.scan(&mut track, &bytes);
+            }
+            assert_eq!(state, Scan::Whole, "{name}");
+            assert!(track.samples.is_empty() && stream.fell_back(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_growing_index_measures_reordering_over_its_latest_samples_only() {
+        let file = include_bytes!("../../tests/fixtures/vp9_clip.webm");
+        let boundary = webm_header_end(file).unwrap();
+        let (_, mut track) = WebmStream::start(&file[..boundary], Some(file.len())).unwrap();
+        // I P B B: each picture after the first of four is presented out of its decode order.
+        let fragment = 30;
+        let count = 30_000;
+        REORDER_WORK.with(|work| work.set(0));
+        while track.count() < count {
+            for n in track.count()..track.count() + fragment {
+                let pts = (n / 4 * 4 + [0, 3, 1, 2][n % 4]) as i64 * 333_333;
+                track.push(n, 1, pts, 333_333, n % 30 == 0);
+            }
+            track.fragment_done(fragment, true);
+        }
+        let work = REORDER_WORK.with(std::cell::Cell::get);
+        // Each fragment sorts itself and the samples it can reorder with, never the whole index again.
+        assert!(
+            work <= count / fragment * (fragment + 2 * MAX_REORDER_DEPTH),
+            "sorted {work} samples for {count}"
+        );
+        assert_eq!(track.reorder_depth, compute_reorder_depth(&track.samples));
     }
 
     #[test]

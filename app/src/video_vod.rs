@@ -39,6 +39,10 @@ const AUDIO_JOIN_AHEAD_SECS: f64 = 0.08;
 /// Seconds of playable media required past the playhead before automatically resuming after a mid-playback buffer
 /// stall (unless the download completes or reaches the end of the file sooner).
 const REBUFFER_RESUME_SECS: f64 = 3.0;
+/// How long playback waits at its start for a sound that is still decoding before the picture goes on without it.
+const SOUND_START_HOLD: Duration = Duration::from_millis(500);
+/// How often a growing stream's buffered-bar index is built again from the samples found so far.
+const INDEX_REBUILD: Duration = Duration::from_millis(250);
 
 /// Whether `clip` can start playing right now at `position` without wrapping to 0 or stalling on missing samples.
 fn audio_ready_at(clip: &Clip, position: f64) -> bool {
@@ -358,6 +362,24 @@ impl<'a> Presentation<'a> {
     }
 }
 
+/// Puts the samples from `from` on into `order`, the presentation order [`Presentation::new`] gives `samples`, which
+/// it held for the ones before. A new sample lands near the end, so each costs a search and a short move, not a
+/// sort of every sample.
+fn extend_order(order: &mut Vec<usize>, samples: &[VodSample], from: usize) {
+    let key = |i: usize| (samples[i].pts_100ns, i);
+    for i in from..samples.len() {
+        if order.is_empty() {
+            if i == 0 || samples[i - 1].pts_100ns <= samples[i].pts_100ns {
+                continue;
+            }
+            // The first sample out of order: the ones before it were in order.
+            order.extend(0..i);
+        }
+        let at = order.partition_point(|&j| key(j) < key(i));
+        order.insert(at, i);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct BufferEntry {
     prefix_end: usize,
@@ -425,20 +447,28 @@ impl BufferIndex {
         merged
     }
 
-    /// Playable buffered end from `position` given disjoint downloaded byte intervals `ranges`.
-    fn end_for_ranges(&self, position: f64, ranges: &[(usize, usize)]) -> f64 {
-        let spans = self.ranges_for(ranges);
-        if let Some(&(_, end)) = spans
-            .iter()
-            .find(|&&(start, end)| position >= start - 0.05 && position <= end + 0.05)
-        {
-            return end;
-        }
-        spans
-            .first()
-            .filter(|&&(start, _)| start <= 0.05)
-            .map_or(0.0, |&(_, end)| end)
+}
+
+/// Playable buffered end from `position`, given the playable spans [`BufferIndex::ranges_for`] gave.
+fn spans_end(spans: &[(f64, f64)], position: f64) -> f64 {
+    if let Some(&(_, end)) = spans
+        .iter()
+        .find(|&&(start, end)| position >= start - 0.05 && position <= end + 0.05)
+    {
+        return end;
     }
+    spans
+        .first()
+        .filter(|&&(start, _)| start <= 0.05)
+        .map_or(0.0, |&(_, end)| end)
+}
+
+/// [`BufferIndex::ranges_for`] of a ranged download, worked out again only when more bytes came in or the index
+/// changed.
+struct SpanCache {
+    received: usize,
+    index: std::sync::Weak<BufferIndex>,
+    spans: Vec<(f64, f64)>,
 }
 
 struct WorkerShared {
@@ -446,7 +476,10 @@ struct WorkerShared {
     timeline: LoadTimeline,
     /// The file the worker plays, as it arrives.
     source: Option<Arc<Source>>,
-    buffer_index: BufferIndex,
+    /// Playable time of the bytes in, while the file downloads; emptied once it is in and the duration is known.
+    buffer_index: Arc<BufferIndex>,
+    /// The worker is waiting for bytes of the file that have not arrived (not just decoding).
+    waiting_for_bytes: bool,
     /// True while a growing stream index (WebM / fragmented MP4) is still scanning newly downloaded bytes.
     growing_index: bool,
     /// Prefix bytes scanned into `buffer_index` so far for a growing stream.
@@ -465,6 +498,8 @@ struct WorkerShared {
     dimensions: Option<(u32, u32)>,
     duration_secs: Option<f64>,
     audio: Option<Arc<Clip>>,
+    /// The file has a sound track, so a sound is on its way until `audio_done`.
+    audio_expected: bool,
     audio_done: bool,
     /// What "Stats for Nerds" shows of the file, read once its bytes are in.
     media: Option<Arc<MediaInfo>>,
@@ -492,7 +527,8 @@ impl WorkerShared {
             status: LoadStatus::Idle,
             timeline: LoadTimeline::default(),
             source: None,
-            buffer_index: BufferIndex::default(),
+            buffer_index: Arc::default(),
+            waiting_for_bytes: false,
             growing_index: false,
             scanned_bytes: 0,
             preloaded,
@@ -507,6 +543,7 @@ impl WorkerShared {
             dimensions: None,
             duration_secs: None,
             audio: None,
+            audio_expected: false,
             audio_done: false,
             media: None,
             decoded_frames: 0,
@@ -594,8 +631,12 @@ pub(crate) struct VodPlayer {
     stalled: bool,
     /// True when the current stall was caused while audio was active, so audio should also rebuffer before resuming.
     stalled_with_audio: bool,
-    /// When the current buffering / initial-load wait began (for the spinner fade-in).
+    /// When the current stall began (for the spinner fade-in).
     buffering_since: Option<Instant>,
+    /// When the clock first waited at the start for a sound still decoding; it waits [`SOUND_START_HOLD`] at most.
+    sound_hold_since: Option<Instant>,
+    /// The buffered time spans of a ranged download, as of the bytes received when they were worked out.
+    spans: Option<SpanCache>,
     ended: bool,
     position_secs: f64,
     volume: f32,
@@ -646,6 +687,8 @@ impl VodPlayer {
             stalled: false,
             stalled_with_audio: false,
             buffering_since: None,
+            sound_hold_since: None,
+            spans: None,
             ended: false,
             position_secs: 0.0,
             volume: 1.0,
@@ -729,6 +772,8 @@ impl VodPlayer {
         }
         self.started = true;
         self.suspended = false;
+        self.sound_hold_since = None;
+        self.spans = None;
         let sync = self.sync.clone();
         let url = self.url.clone();
         let key = self.key.clone();
@@ -806,7 +851,7 @@ impl VodPlayer {
         if !self.playing {
             return false;
         }
-        if self.stalled || self.current_picture().is_none() {
+        if self.stalled {
             return true;
         }
         let clock = match self.clock_anchor {
@@ -860,13 +905,12 @@ impl VodPlayer {
         }
         let mut retired = Vec::new();
         let mut retired_surfaces = Vec::new();
+        let woken;
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut preserved = match self.sync.shared.lock() {
             Ok(mut shared) => {
                 shared.shutdown = true;
-                if let Some(source) = &shared.source {
-                    source.wake();
-                }
+                woken = shared.source.clone();
                 shared.clear_ring();
                 retired.append(&mut shared.retired);
                 for surface in shared.retired_surfaces.drain(..) {
@@ -881,7 +925,8 @@ impl VodPlayer {
                     status,
                     timeline: LoadTimeline::default(),
                     source: None,
-                    buffer_index: BufferIndex::default(),
+                    buffer_index: Arc::default(),
+                    waiting_for_bytes: false,
                     growing_index: false,
                     scanned_bytes: 0,
                     preloaded: shared.preloaded.clone(),
@@ -896,6 +941,7 @@ impl VodPlayer {
                     dimensions: shared.dimensions,
                     duration_secs: shared.duration_secs,
                     audio: None,
+                    audio_expected: false,
                     audio_done: false,
                     media: shared.media.clone(),
                     decoded_frames: shared.decoded_frames,
@@ -915,6 +961,9 @@ impl VodPlayer {
             }
             Err(_) => return (false, retired, retired_surfaces),
         };
+        if let Some(source) = woken {
+            source.wake();
+        }
         #[cfg(windows)]
         {
             let tracked_surface = preserved.nv12_surface;
@@ -1224,15 +1273,17 @@ impl VodPlayer {
             }
         }
         self.av.reset();
-        if let Ok(mut shared) = self.sync.shared.lock() {
+        let woken = self.sync.shared.lock().ok().and_then(|mut shared| {
             shared.seek_generation = shared.seek_generation.wrapping_add(1);
             self.active_seek_generation = shared.seek_generation;
             shared.pending_seek_secs = Some(clamped);
             shared.late_before = None;
             shared.clear_ring();
-            if let Some(source) = &shared.source {
-                source.wake();
-            }
+            shared.source.clone()
+        });
+        // A read waiting for bytes from before the seek gives up now.
+        if let Some(source) = woken {
+            source.wake();
         }
         // The picture from before the seek stays until the first one after it is decoded.
         self.frame_stale = self.current_frame.is_some();
@@ -1342,6 +1393,7 @@ impl VodPlayer {
             seek_gen,
             pending_seek,
             forced_clock,
+            (growing_index, waiting_for_bytes, sound_pending),
         ) = match self.sync.shared.lock() {
             Ok(mut shared) => {
                 retired.append(&mut shared.retired);
@@ -1362,6 +1414,13 @@ impl VodPlayer {
                     .source
                     .as_ref()
                     .is_none_or(|source| source.completed_at().is_some());
+                if download_complete
+                    && shared.duration_secs.is_some()
+                    && !shared.buffer_index.0.is_empty()
+                {
+                    // The whole file is in and its length known: the buffered bar is full without the index.
+                    shared.buffer_index = Arc::default();
+                }
                 let sparse_lookup = shared
                     .source
                     .as_ref()
@@ -1396,6 +1455,11 @@ impl VodPlayer {
                     shared.seek_generation,
                     shared.pending_seek_secs.is_some(),
                     forced,
+                    (
+                        shared.growing_index && !download_complete,
+                        shared.waiting_for_bytes,
+                        shared.audio_expected && !shared.audio_done && shared.audio.is_none(),
+                    ),
                 )
             }
             Err(_) => {
@@ -1423,9 +1487,21 @@ impl VodPlayer {
         };
 
         let buffered_ranges = if let Some((source, buffer_index)) = sparse_lookup {
-            let ranges = source.downloaded_ranges();
-            buffered_end = buffer_index.end_for_ranges(self.position_secs, &ranges);
-            buffer_index.ranges_for(&ranges)
+            let received = source.progress().0;
+            let current = self.spans.as_ref().is_some_and(|cache| {
+                cache.received == received
+                    && std::ptr::eq(cache.index.as_ptr(), Arc::as_ptr(&buffer_index))
+            });
+            if !current {
+                self.spans = Some(SpanCache {
+                    received,
+                    index: Arc::downgrade(&buffer_index),
+                    spans: buffer_index.ranges_for(&source.downloaded_ranges()),
+                });
+            }
+            let spans = self.spans.as_ref().map_or(&[][..], |cache| &cache.spans);
+            buffered_end = spans_end(spans, self.position_secs);
+            spans.to_vec()
         } else if buffered_end > 0.0 {
             vec![(0.0, buffered_end)]
         } else {
@@ -1536,7 +1612,9 @@ impl VodPlayer {
                         }
                     } else if engine_status.ended {
                         let clip_end = audio_clip.as_ref().map_or(0.0, |clip| clip.seconds());
-                        if duration.is_none_or(|dur| dur <= clip_end + SEEK_END_EPSILON) {
+                        if !growing_index
+                            && duration.is_none_or(|dur| dur <= clip_end + SEEK_END_EPSILON)
+                        {
                             self.position_secs = duration.unwrap_or(clip_end);
                             self.playing = false;
                             self.ended = true;
@@ -1566,8 +1644,16 @@ impl VodPlayer {
                 }
             }
         } else if self.playing {
-            if !matches!(status, LoadStatus::Ready) {
-                // Still loading: nothing plays yet, so time stands still until the first picture is ready.
+            let hold_for_sound = sound_pending
+                && matches!(status, LoadStatus::Ready)
+                && self
+                    .sound_hold_since
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    < SOUND_START_HOLD;
+            if !matches!(status, LoadStatus::Ready) || hold_for_sound {
+                // Still loading: nothing plays yet, so time stands still until the first picture is ready. The sound
+                // still decoding holds it a moment more, so the start is not played silent.
                 self.clock_base_secs = self.position_secs;
                 self.clock_anchor = Some(Instant::now());
             } else if let Some(anchor) = self.clock_anchor {
@@ -1595,7 +1681,10 @@ impl VodPlayer {
             && !eof_decoded
             && matches!(status, LoadStatus::Ready)
         {
+            // Only bytes still to come stop the picture: a decoder behind its pictures with the bytes in drops late
+            // pictures and keeps up with the sound instead.
             let video_starved = ring_empty
+                && waiting_for_bytes
                 && self.current_picture().is_some_and(|cur| {
                     self.position_secs >= cur.pts_secs + cur.duration_secs - 0.005
                 });
@@ -1625,9 +1714,11 @@ impl VodPlayer {
             self.position_secs = forced;
         }
 
+        // A stream still being indexed can run past a duration measured from part of it.
         if let Some(dur) = duration
             && dur > 0.0
             && self.position_secs >= dur
+            && !growing_index
         {
             self.position_secs = dur;
             if self.playing {
@@ -1716,9 +1807,8 @@ impl VodPlayer {
             self.update_start_span(has_audio, &status);
         }
 
-        let buffering = self.playing
-            && !matches!(status, LoadStatus::Failed(_))
-            && (self.stalled || (self.current_picture().is_none() && !eof_decoded));
+        // The spinner is for a stall in playback only; a start or a seek keeps its last picture without it.
+        let buffering = self.playing && !matches!(status, LoadStatus::Failed(_)) && self.stalled;
         if buffering {
             self.buffering_since.get_or_insert_with(Instant::now);
         } else {
@@ -1824,11 +1914,10 @@ impl VodPlayer {
                 VodFrame::Nv12(nv12) => push_unique_surface(&mut surfaces, nv12.surface),
             }
         }
+        let mut woken = None;
         if let Ok(mut shared) = self.sync.shared.lock() {
             shared.shutdown = true;
-            if let Some(source) = &shared.source {
-                source.wake();
-            }
+            woken = shared.source.clone();
             shared.clear_ring();
             images.append(&mut shared.retired);
             for surface in shared.retired_surfaces.drain(..) {
@@ -1842,6 +1931,9 @@ impl VodPlayer {
                 shared.used_shared_nv12 = false;
             }
         }
+        if let Some(source) = woken {
+            source.wake();
+        }
         self.sync.wake.notify_all();
         (images, surfaces)
     }
@@ -1854,12 +1946,13 @@ impl VodPlayer {
 
 impl Drop for VodPlayer {
     fn drop(&mut self) {
-        if let Ok(mut shared) = self.sync.shared.lock() {
+        let woken = self.sync.shared.lock().ok().and_then(|mut shared| {
             shared.shutdown = true;
-            if let Some(source) = &shared.source {
-                source.wake();
-            }
             shared.clear_ring();
+            shared.source.clone()
+        });
+        if let Some(source) = woken {
+            source.wake();
         }
         self.sync.wake.notify_all();
         if self.audio_started {
@@ -1943,6 +2036,20 @@ fn first_enabled_sound_track(header: &[u8]) -> Option<u32> {
     first_any
 }
 
+/// The duration known when the decoder opens: the index's, or the sound's once all of it is decoded. A sound still
+/// decoding only tells how far its decoding got.
+fn ready_duration(video_secs: f64, audio: Option<&Clip>) -> Option<f64> {
+    let audio_secs = audio
+        .filter(|clip| clip.is_complete())
+        .map(Clip::seconds)
+        .filter(|secs| *secs > 0.0);
+    if video_secs > 0.0 {
+        Some(audio_secs.map_or(video_secs, |secs| video_secs.max(secs)))
+    } else {
+        audio_secs
+    }
+}
+
 /// Gives the decoded sound to the player.
 fn publish_sound(sync: &SyncState, clip: &Arc<Clip>) {
     if let Ok(mut shared) = sync.shared.lock()
@@ -1957,10 +2064,14 @@ enum AudioRead {
     Whole,
     Indexed,
     Sequential,
+    /// A fragmented MP4's sound track at this `trak` index, read from the fragments as they arrive (`header` is the
+    /// file's `ftyp` and `moov`).
+    Fragments { header: Vec<u8>, track: u32 },
 }
 
 /// Decode the sound independently. Indexed MP4 audio can use the MP4 tail.
-/// For WebM and fragmented MP4, read forward sequentially so opening audio never waits on the file's end.
+/// For WebM, read forward sequentially so opening audio never waits on the file's end; for fragmented MP4, read each
+/// fragment's sound where it lies.
 fn decode_sound(
     source: Arc<Source>,
     mode: AudioRead,
@@ -1978,8 +2089,7 @@ fn decode_sound(
         let (clip, writer) = Clip::growing(capacity);
         let clip = Arc::new(clip);
         let mut published = false;
-        let reader = video_source::Reader::new(Arc::clone(&source), Arc::new(stopped.clone()));
-        let scanned = source.demux_len().map(|len| len as u64);
+        let mut followed = true;
         let write = |samples: &[f32]| {
             writer.push(samples);
             if !published && writer.len() >= SOUND_HEAD_SAMPLES {
@@ -1988,16 +2098,26 @@ fn decode_sound(
             }
             !stopped()
         };
-        let decoded = if matches!(mode, AudioRead::Sequential) {
-            dc_voice::sound::decode_sequential_track(reader, preferred_track, write)
-        } else {
-            dc_voice::sound::decode_stream_track(reader, scanned, preferred_track, write)
+        let reader = || video_source::Reader::new(Arc::clone(&source), Arc::new(stopped.clone()));
+        let decoded = match mode {
+            AudioRead::Sequential => {
+                dc_voice::sound::decode_sequential_track(reader(), preferred_track, write)
+            }
+            AudioRead::Fragments { header, track } => {
+                let (result, all) = decode_fragments(&source, header, track, &stopped, write);
+                followed = all;
+                result
+            }
+            AudioRead::Indexed | AudioRead::Whole => {
+                let scanned = source.demux_len().map(|len| len as u64);
+                dc_voice::sound::decode_stream_track(reader(), scanned, preferred_track, write)
+            }
         };
         writer.finish();
         if let Err(error) = decoded {
             debug!("VOD streamed sound stopped: {error}");
         }
-        if !writer.is_empty() {
+        if !writer.is_empty() && followed {
             if !published {
                 publish_sound(&sync, &clip);
             }
@@ -2021,13 +2141,65 @@ fn decode_sound(
     if let Ok(mut shared) = sync.shared.lock()
         && !shared.shutdown
     {
-        if let Some(clip_secs) = shared.audio.as_ref().map(|clip| clip.seconds())
-            && let Some(duration) = shared.duration_secs
+        // All of the sound is decoded: its length is the file's when the index has none yet.
+        if let Some(clip_secs) = shared
+            .audio
+            .as_ref()
+            .filter(|clip| clip.is_complete())
+            .map(|clip| clip.seconds())
+            .filter(|secs| *secs > 0.0)
         {
-            shared.duration_secs = Some(duration.max(clip_secs));
+            shared.duration_secs =
+                Some(shared.duration_secs.map_or(clip_secs, |d| d.max(clip_secs)));
         }
         shared.audio_done = true;
     }
+}
+
+/// The sound of a fragmented MP4 as its fragments arrive: each fragment's sound samples are indexed once its `moof` is
+/// in, and read where they lie. Also says whether the fragments could be followed to the end; when not, the whole file
+/// is needed.
+fn decode_fragments(
+    source: &Source,
+    header: Vec<u8>,
+    track: u32,
+    stopped: &dyn Fn() -> bool,
+    write: impl FnMut(&[f32]) -> bool,
+) -> (Result<(), &'static str>, bool) {
+    let Some(mut stream) = Fmp4Stream::for_trak(&header, source.total(), track as usize) else {
+        return (Err("no fragmented sound track"), false);
+    };
+    let mut located: Vec<(usize, usize)> = Vec::new();
+    let mut read = 0usize;
+    let mut indexed_all = false;
+    let mut followed = true;
+    let next = || loop {
+        if let Some(&(offset, len)) = located.get(read) {
+            read += 1;
+            return source.read(offset, len, stopped, <[u8]>::to_vec).ok();
+        }
+        if indexed_all {
+            return None;
+        }
+        let scanned = source.scan_front(stopped, |front, done| {
+            match stream.scan(&mut located, front) {
+                Scan::CaughtUp if done => Some(Scan::Finished),
+                Scan::CaughtUp => (located.len() > read).then_some(Scan::CaughtUp),
+                other => Some(other),
+            }
+        });
+        match scanned {
+            Ok(Scan::Finished) => indexed_all = true,
+            Ok(Scan::Whole) => {
+                followed = false;
+                return None;
+            }
+            Ok(Scan::More | Scan::CaughtUp) => {}
+            Err(_) => return None,
+        }
+    };
+    let result = dc_voice::sound::decode_mp4_track_packets(header, track, next, write);
+    (result, followed)
 }
 
 enum StreamIndex {
@@ -2063,6 +2235,22 @@ impl StreamIndex {
     }
 }
 
+/// The cancel check of a worker read that waits for bytes: the player shut down or a newer seek came. Being asked
+/// means the bytes are missing, so it marks the worker as waiting for them, which a stall in playback needs.
+fn waiting_cancel(sync: &SyncState, generation: u64) -> bool {
+    sync.shared.lock().map_or(true, |mut shared| {
+        shared.waiting_for_bytes = true;
+        shared.shutdown || shared.seek_generation != generation
+    })
+}
+
+/// The worker's read that waited for bytes has them, or gave up.
+fn done_waiting(sync: &SyncState) {
+    if let Ok(mut shared) = sync.shared.lock() {
+        shared.waiting_for_bytes = false;
+    }
+}
+
 /// Extend only to complete blocks/fragments. For WebM, keep at least one extra timestamp
 /// for inferring the preceding frame's duration. A pending seek needs pictures beyond its
 /// target. Never hold the source and player locks at the same time. Cancellation supersedes
@@ -2077,9 +2265,7 @@ fn read_stream(
 ) -> Result<bool, ReadError> {
     let extra = usize::from(stream.needs_lookahead_sample());
     loop {
-        if cancel() {
-            return Err(ReadError::Cancelled);
-        }
+        // `cancel` is asked only while the bytes wanted are missing.
         let state = source.scan_front(cancel, |front, done| match stream.scan(track, front) {
             Scan::Whole => done.then_some(Scan::Whole),
             Scan::Finished => Some(Scan::Finished),
@@ -2197,7 +2383,13 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         None
     };
     let audio_mode = if is_fmp4 {
-        AudioRead::Sequential
+        match preferred_audio_track {
+            Some(track) => AudioRead::Fragments {
+                header: header.clone(),
+                track,
+            },
+            None => AudioRead::Whole,
+        }
     } else if growing.is_some() {
         if !header.is_empty() {
             codec.video_bitrate = codec
@@ -2229,10 +2421,12 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     AudioRead::Whole => "Whole",
                     AudioRead::Indexed => "Indexed",
                     AudioRead::Sequential => "Sequential",
+                    AudioRead::Fragments { .. } => "Fragments",
                 }
             };
         }
         shared.media = Some(Arc::new(MediaInfo { codec, file_size }));
+        shared.audio_expected = audio_expected;
         if let Some(bytes) = &whole {
             shared.live_bytes = Arc::downgrade(bytes);
         }
@@ -2311,14 +2505,19 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             let (offset, len) = track
                 .sample_location(index)
                 .ok_or_else(|| ReadError::Failed("sample not found".to_owned()))?;
+            // Called only while the bytes are missing: the first time, the download goes there next.
+            let waited = std::cell::Cell::new(false);
             let cancel = || {
-                sync.shared.lock().map_or(true, |shared| {
-                    shared.shutdown || shared.seek_generation != generation
-                })
+                if !waited.replace(true) {
+                    source.prioritize_missing(offset, len);
+                }
+                waiting_cancel(&sync, generation)
             };
-            source
-                .read(offset, len, &cancel, |raw| track.unit_from(index, raw))?
-                .map_err(ReadError::Failed)
+            let read = source.read(offset, len, &cancel, |raw| track.unit_from(index, raw));
+            if waited.get() {
+                done_waiting(&sync);
+            }
+            read?.map_err(ReadError::Failed)
         };
     let (samples, total_100ns, reorder_depth) = track.vod_timing();
     let transform = track.transform();
@@ -2374,11 +2573,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
     let video_secs = (total_100ns as f64) / 10_000_000.0;
     let mut active_reorder = reorder_depth;
     if let Ok(mut shared) = sync.shared.lock() {
-        let duration_secs = match shared.audio.as_ref().map(|clip| clip.seconds()) {
-            Some(audio_secs) if video_secs > 0.0 => Some(video_secs.max(audio_secs)),
-            Some(audio_secs) if audio_secs > 0.0 => Some(audio_secs),
-            _ => (video_secs > 0.0).then_some(video_secs),
-        };
+        let duration_secs = ready_duration(video_secs, shared.audio.as_deref());
         shared.dimensions = display_dimensions;
         shared.duration_secs = duration_secs;
         shared.loaded_at = Some(Instant::now());
@@ -2387,11 +2582,14 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
 
     let timing = Presentation::new(samples);
     if source.completed_at().is_none() {
-        let index = timing.buffer_index(total_100ns, |i| track.sample_location(i));
+        let index = Arc::new(timing.buffer_index(total_100ns, |i| track.sample_location(i)));
         if let Ok(mut shared) = sync.shared.lock() {
             shared.buffer_index = index;
         }
     }
+    let mut index_built = Instant::now();
+    // Samples were indexed since the buffered bar's index was last built.
+    let mut index_pending = false;
 
     let mut order = timing.order.into_owned();
     let mut indexed_samples = samples.len();
@@ -2413,16 +2611,28 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 Ok(guard) => guard,
                 Err(_) => return,
             };
+            // An index left to build wakes the worker when it is due, even when no more bytes come.
+            let index_due = index_pending.then(|| index_built + INDEX_REBUILD);
             while !shared.shutdown
                 && shared.pending_seek_secs.is_none()
                 && (shared.eof_decoded || shared.ring.len() >= RING_CAPACITY)
                 && !(growing_stream.is_some()
                     && (source.completed_at().is_some()
                         || source.progress().0 > last_scanned_bytes))
+                && index_due.is_none_or(|due| Instant::now() < due)
             {
-                shared = match sync.wake.wait(shared) {
-                    Ok(guard) => guard,
-                    Err(_) => return,
+                shared = match index_due {
+                    Some(due) => match sync
+                        .wake
+                        .wait_timeout(shared, due.saturating_duration_since(Instant::now()))
+                    {
+                        Ok((guard, _)) => guard,
+                        Err(_) => return,
+                    },
+                    None => match sync.wake.wait(shared) {
+                        Ok(guard) => guard,
+                        Err(_) => return,
+                    },
                 };
             }
             (
@@ -2440,12 +2650,17 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         if let Some(stream) = growing_stream.as_mut() {
             let need_frame = seek_req.is_some() || (!eof_done && ring_len < RING_CAPACITY);
             let scanned = if need_frame {
+                let waited = std::cell::Cell::new(false);
                 let cancel = || {
-                    sync.shared
-                        .lock()
-                        .map_or(true, |s| s.shutdown || s.seek_generation != active_gen)
+                    waited.set(true);
+                    waiting_cancel(&sync, active_gen)
                 };
-                read_stream(&source, stream, &mut track, decode_idx, seek_req, &cancel)
+                let scanned =
+                    read_stream(&source, stream, &mut track, decode_idx, seek_req, &cancel);
+                if waited.get() {
+                    done_waiting(&sync);
+                }
+                scanned
             } else {
                 // Decode ring is full, but more bytes arrived: scan them non-blockingly so the buffered bar stays
                 // accurate even while paused or downloading faster than real time.
@@ -2515,7 +2730,13 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                         active_reorder = depth;
                         decoder.set_reorder(depth);
                     }
-                    let buf_index = pres.buffer_index(total, |i| track.sample_location(i));
+                    // With the whole file in, the buffered bar is full without an index.
+                    let buf_index = if source.completed_at().is_some() {
+                        Arc::default()
+                    } else {
+                        Arc::new(pres.buffer_index(total, |i| track.sample_location(i)))
+                    };
+                    index_pending = false;
                     if let Ok(mut shared) = sync.shared.lock() {
                         shared.growing_index = false;
                         shared.buffer_index = buf_index;
@@ -2530,26 +2751,36 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 Ok(false) => {
                     last_scanned_bytes = last_scanned_bytes.max(source.progress().0);
                     let (samples, total, depth) = track.vod_timing();
+                    if depth != active_reorder {
+                        active_reorder = depth;
+                        decoder.set_reorder(depth);
+                    }
                     if samples.len() != indexed_samples {
+                        extend_order(&mut order, samples, indexed_samples);
                         indexed_samples = samples.len();
-                        if depth != active_reorder {
-                            active_reorder = depth;
-                            decoder.set_reorder(depth);
-                        }
-                        let pres = Presentation::new(samples);
-                        order = pres.order.to_vec();
-                        let span = if samples.is_empty() {
-                            total
-                        } else {
-                            let last = pres.sample(samples.len() - 1);
-                            total.max(last.pts_100ns.saturating_add(last.duration_100ns))
-                        };
-                        let buf_index = pres.buffer_index(span, |i| track.sample_location(i));
-                        if let Ok(mut shared) = sync.shared.lock() {
+                        index_pending = true;
+                    }
+                    // The buffered bar's index goes over every sample: it is built again at most every
+                    // `INDEX_REBUILD`, so indexing a long stream does not cost more with each block.
+                    let buf_index = (index_pending
+                        && index_built.elapsed() >= INDEX_REBUILD)
+                        .then(|| {
+                            index_pending = false;
+                            index_built = Instant::now();
+                            let pres = Presentation {
+                                samples,
+                                order: std::borrow::Cow::Borrowed(&order),
+                            };
+                            let span = samples.len().checked_sub(1).map_or(total, |last| {
+                                let last = pres.sample(last);
+                                total.max(last.pts_100ns.saturating_add(last.duration_100ns))
+                            });
+                            Arc::new(pres.buffer_index(span, |i| track.sample_location(i)))
+                        });
+                    if let Ok(mut shared) = sync.shared.lock() {
+                        if let Some(buf_index) = buf_index {
                             shared.buffer_index = buf_index;
-                            shared.scanned_bytes = last_scanned_bytes;
                         }
-                    } else if let Ok(mut shared) = sync.shared.lock() {
                         shared.scanned_bytes = last_scanned_bytes;
                     }
                 }
@@ -3152,7 +3383,7 @@ mod tests {
             vec![(0.0, 1.0), (3.0, 3.5)]
         );
         assert_eq!(index.ranges_for(&[(20, 95)]), vec![(1.0, 3.0)]);
-        assert_eq!(index.end_for_ranges(3.2, &[(0, 20), (95, 100)]), 3.5);
+        assert_eq!(spans_end(&index.ranges_for(&[(0, 20), (95, 100)]), 3.2), 3.5);
         assert_eq!(timing.frame_duration(10_010_000), 1.0);
         assert_eq!(timing.frame_duration(29_999_999), 0.5);
         assert_eq!(timing.frame_duration(i64::MAX), 0.5);
@@ -3225,6 +3456,204 @@ mod tests {
         assert_eq!(player.tick().position, 0.0);
         player.play(1.0, false);
         assert!(!player.audio_started);
+    }
+
+    fn test_frame(pts_secs: f64, duration_secs: f64) -> DecodedFrame {
+        DecodedFrame {
+            pts_secs,
+            duration_secs,
+            frame: VodFrame::Image(Arc::new(
+                RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(2, 2))]).transient(),
+            )),
+        }
+    }
+
+    #[test]
+    fn a_decoder_behind_with_the_bytes_in_keeps_the_sound_playing() {
+        voice_player::set_silent(true);
+        let engine = Arc::new(voice_player::Engine::start(true));
+        let mut player = VodPlayer::new("video:slow-decoder", "", None);
+        player.started = true;
+        player.test_engine = Some(Arc::clone(&engine));
+        {
+            let mut shared = player.sync.shared.lock().unwrap();
+            shared.status = LoadStatus::Ready;
+            shared.duration_secs = Some(10.);
+            shared.source = Some(Source::pending());
+            shared.ring.push_back(test_frame(0., 0.05));
+            shared.audio = Some(Arc::new(Clip::from_samples(vec![0.; 48_000 * 10])));
+            shared.audio_done = true;
+        }
+        player.play(1., false);
+        // The sound starts and plays on past the only picture decoded so far.
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(5) {
+            let tick = player.tick();
+            assert!(
+                !tick.buffering,
+                "stalled at {} with the bytes in",
+                tick.position
+            );
+            if player.audio_started && player.engine_asked.is_none() && tick.position > 0.2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            player.audio_started && player.position_secs > 0.2,
+            "the sound did not play on"
+        );
+        assert!(engine.status().playing);
+        // Bytes the worker waits for do stop it.
+        player.sync.shared.lock().unwrap().waiting_for_bytes = true;
+        let tick = player.tick();
+        assert!(tick.buffering && player.stalled);
+        assert!(!player.audio_started);
+        engine.stop();
+    }
+
+    #[test]
+    fn play_waits_a_moment_at_the_start_for_a_sound_still_decoding() {
+        let mut player = VodPlayer::new("video:sound-pending", "", None);
+        player.started = true;
+        player.test_engine = Some(Arc::new(voice_player::Engine::start(true)));
+        {
+            let mut shared = player.sync.shared.lock().unwrap();
+            shared.status = LoadStatus::Ready;
+            shared.duration_secs = Some(5.);
+            shared.audio_expected = true;
+            for i in 0..30 {
+                shared
+                    .ring
+                    .push_back(test_frame(f64::from(i) / 30., 1. / 30.));
+            }
+        }
+        player.play(1., false);
+        player.tick();
+        // The file has a sound, still decoding: the picture waits for it at the start.
+        player.clock_anchor = Some(Instant::now() - Duration::from_millis(300));
+        assert_eq!(player.tick().position, 0.);
+        // Not for long: past the wait it goes on without it.
+        player.sound_hold_since = Some(Instant::now() - SOUND_START_HOLD);
+        player.clock_anchor = Some(Instant::now() - Duration::from_millis(300));
+        let tick = player.tick();
+        assert!(
+            tick.position >= 0.29 && tick.position < 0.4,
+            "{}",
+            tick.position
+        );
+    }
+
+    #[test]
+    fn the_spinner_shows_only_while_playback_is_stalled() {
+        let mut player = VodPlayer::new("video:spinner", "", None);
+        player.started = true;
+        player.test_engine = Some(Arc::new(voice_player::Engine::start(true)));
+        {
+            let mut shared = player.sync.shared.lock().unwrap();
+            shared.status = LoadStatus::Ready;
+            shared.duration_secs = Some(5.);
+            shared.source = Some(Source::pending());
+        }
+        // Played before its first picture is decoded: it waits without a spinner, and asks no redraw of its own.
+        player.play(1., false);
+        let tick = player.tick();
+        assert!(tick.playing && tick.frame.is_none() && !tick.buffering);
+        assert!(!player.frame_due());
+        // A seek keeps its last picture without one too.
+        player
+            .sync
+            .shared
+            .lock()
+            .unwrap()
+            .ring
+            .push_back(test_frame(0., 0.05));
+        player.tick();
+        player.seek(2.);
+        assert!(!player.tick().buffering);
+        // At the downloaded edge it shows.
+        {
+            let mut shared = player.sync.shared.lock().unwrap();
+            shared.pending_seek_secs = None;
+            shared.ring.push_back(test_frame(2., 0.05));
+            shared.waiting_for_bytes = true;
+        }
+        player.tick();
+        player.clock_anchor = Some(Instant::now() - Duration::from_millis(200));
+        let stalled = player.tick();
+        assert!(stalled.buffering && stalled.buffering_since.is_some());
+        assert!(player.frame_due());
+    }
+
+    #[test]
+    fn a_stream_still_being_indexed_plays_past_the_length_known_so_far() {
+        let mut player = VodPlayer::new("video:growing-end", "", None);
+        player.started = true;
+        {
+            let mut shared = player.sync.shared.lock().unwrap();
+            shared.status = LoadStatus::Ready;
+            shared.duration_secs = Some(1.);
+            shared.source = Some(Source::pending());
+            shared.growing_index = true;
+            for i in 0..60 {
+                shared
+                    .ring
+                    .push_back(test_frame(f64::from(i) / 30., 1. / 30.));
+            }
+        }
+        player.play(1., false);
+        player.tick();
+        player.clock_anchor = Some(Instant::now() - Duration::from_millis(1500));
+        let tick = player.tick();
+        assert!(
+            tick.playing && !tick.ended && tick.position > 1.2,
+            "ended at {} of a stream still being indexed",
+            tick.position
+        );
+        // Indexed to its end, its length is where it ends.
+        player.sync.shared.lock().unwrap().growing_index = false;
+        let tick = player.tick();
+        assert!(tick.ended && tick.position == 1.);
+    }
+
+    #[test]
+    fn ready_length_counts_only_a_sound_decoded_to_its_end() {
+        let (growing, writer) = Clip::growing(48_000 * 6);
+        writer.push(&vec![0.; 48_000]);
+        assert_eq!(ready_duration(0., Some(&growing)), None);
+        assert_eq!(ready_duration(4., Some(&growing)), Some(4.));
+        writer.push(&vec![0.; 48_000 * 5]);
+        writer.finish();
+        assert_eq!(ready_duration(0., Some(&growing)), Some(6.));
+        assert_eq!(ready_duration(4., Some(&growing)), Some(6.));
+        assert_eq!(ready_duration(0., None), None);
+    }
+
+    #[test]
+    fn presentation_order_grows_with_the_samples_as_a_full_sort_gives_it() {
+        // In order at first, then B-frames presented two samples out of decode order.
+        let pts = |n: usize| {
+            if n < 8 {
+                n
+            } else {
+                n / 4 * 4 + [0, 3, 1, 2][n % 4]
+            }
+        };
+        let samples: Vec<VodSample> = (0..600)
+            .map(|n| VodSample {
+                index: n,
+                pts_100ns: pts(n) as i64 * 1_000,
+                duration_100ns: 1_000,
+                is_sync: n % 30 == 0,
+            })
+            .collect();
+        let mut order = Vec::new();
+        let mut from = 0;
+        for end in (1..=samples.len()).filter(|end| end % 7 == 0 || *end == samples.len()) {
+            extend_order(&mut order, &samples[..end], from);
+            from = end;
+            assert_eq!(order, Presentation::new(&samples[..end]).order.to_vec(), "{end}");
+        }
     }
 
     #[test]
