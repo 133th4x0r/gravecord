@@ -23,8 +23,8 @@ use super::checkpoint_data::{
     AUDIO_STINGER_O, AUDIO_STINGER_R, AUDIO_STINGER_T, AUDIO_STINGER_Y, AURAS, BASES, CARD_TEXTURE_KEY, CARD_TEXTURE_URL,
     COACHMARK_GRAPHIC_KEY, COACHMARK_GRAPHIC_URL, DISMISS_INTRO, DISMISS_RELAUNCH, EXP_CARDS,
     EXP_INTRO, EXP_MAIN, FACES, GAME_TIME_APNG_URL, GAME_TIME_STATIC_URL, GLOBE_APNG_URL,
-    GLOBE_STATIC_URL, HATS, LAB_TEX_BASE_SHADOW_URL, LAB_TEX_BG_URL, LAB_TEX_FG_LEFT_URL,
-    LAB_TEX_FG_RIGHT_URL, LAB_TEX_MG_BOTTOM_URL, LAB_TEX_MG_LIGHT_URL, LAB_TEX_MG_TOP_URL,
+    GLOBE_STATIC_URL, HATS, LAB_TEX_BASE_SHADOW_URL, LAB_TEX_BG_URL, LAB_TEX_MG_BOTTOM_URL,
+    LAB_TEX_MG_LIGHT_URL, LAB_TEX_MG_TOP_URL,
     LAB_TEX_SKY_URL, MESSAGES_APNG_URL, MESSAGES_STATIC_URL, OUTFITS, Rarity, SHOES, TraitOption,
     V2025_ASSET_BG_KEY, V2025_ASSET_BG_URL, VOICE_BG_APNG_URL, VOICE_BG_STATIC_URL, WEARABLES,
     cp_fmt, cp_str, palette_for_id, palette_id_for_base, v2025_persona, wearable_behind_body,
@@ -303,7 +303,8 @@ fn wordmark_shapes() -> &'static std::sync::Mutex<std::collections::HashMap<&'st
     SHAPES.get_or_init(Default::default)
 }
 
-static WORDMARKS_FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WORDMARKS_ATTEMPTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The outline of an SVG's paths (moves and lines; a curve contributes its end point).
 fn parse_wordmark(svg: &[u8]) -> Option<WordmarkShape> {
@@ -354,48 +355,55 @@ fn parse_wordmark(svg: &[u8]) -> Option<WordmarkShape> {
     })
 }
 
-/// Fetches both wordmark masks once per run, off the UI thread (no account involved), and redraws when they land.
-fn ensure_wordmarks_loaded(cx: &mut gpui::App) {
-    use std::sync::atomic::Ordering;
-    if crate::storage::is_capture_run() || std::env::var_os("GRAVECORD_INERT").is_some() {
-        return;
+fn fetch_wordmarks_blocking() -> Option<Vec<(&'static str, Arc<WordmarkShape>)>> {
+    let client = dc_http::Client::new(
+        dc_proto::secrets::Token::new(""),
+        dc_proto::identity::Identity::new(),
+    )
+    .ok()?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let mut shapes = Vec::new();
+    for hash in [WORDMARK_FULL, WORDMARK_SHORT] {
+        let url = format!("{}/assets/{hash}.svg", dc_proto::pin::WEBAPP_ORIGIN);
+        let bytes = rt.block_on(client.fetch_public(&url)).ok()?;
+        shapes.push((hash, Arc::new(parse_wordmark(&bytes)?)));
     }
-    if WORDMARKS_FETCHING.swap(true, Ordering::AcqRel) {
+    Some(shapes)
+}
+
+fn ensure_wordmarks_loaded_with<F>(
+    attempted: &'static std::sync::atomic::AtomicBool,
+    fetch: F,
+    cx: &mut gpui::App,
+) where
+    F: FnOnce() -> Option<Vec<(&'static str, Arc<WordmarkShape>)>> + Send + 'static,
+{
+    use std::sync::atomic::Ordering;
+    if attempted.swap(true, Ordering::AcqRel) {
         return;
     }
     cx.spawn(async move |cx| {
-        let loaded = cx
-            .background_executor()
-            .spawn(async move {
-                let client = dc_http::Client::new(
-                    dc_proto::secrets::Token::new(""),
-                    dc_proto::identity::Identity::new(),
-                )
-                .ok()?;
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .ok()?;
-                let mut shapes = Vec::new();
-                for hash in [WORDMARK_FULL, WORDMARK_SHORT] {
-                    let url = format!("{}/assets/{hash}.svg", dc_proto::pin::WEBAPP_ORIGIN);
-                    let bytes = rt.block_on(client.fetch_public(&url)).ok()?;
-                    shapes.push((hash, Arc::new(parse_wordmark(&bytes)?)));
-                }
-                Some(shapes)
-            })
-            .await;
-        match loaded {
-            Some(shapes) => {
-                if let Ok(mut known) = wordmark_shapes().lock() {
-                    known.extend(shapes);
-                }
-                cx.update(|cx| cx.refresh_windows());
+        let loaded = cx.background_executor().spawn(async move { fetch() }).await;
+        if let Some(shapes) = loaded {
+            if let Ok(mut known) = wordmark_shapes().lock() {
+                known.extend(shapes);
             }
-            None => WORDMARKS_FETCHING.store(false, Ordering::Release),
+            cx.update(|cx| cx.refresh_windows());
         }
     })
     .detach();
+}
+
+/// Fetches both wordmark masks at most once per run, off the UI thread (no account involved), and redraws when
+/// they land. A failed attempt stays marked so later renders do not retry on every frame.
+fn ensure_wordmarks_loaded(cx: &mut gpui::App) {
+    if crate::storage::is_capture_run() || std::env::var_os("GRAVECORD_INERT").is_some() {
+        return;
+    }
+    ensure_wordmarks_loaded_with(&WORDMARKS_ATTEMPTED, fetch_wordmarks_blocking, cx);
 }
 
 /// The wordmark mask painted in `color`, stretched over its box (`mask-size:100% 100%`); nothing until it has loaded.
@@ -2722,11 +2730,30 @@ pub(crate) fn volume_icon(muted: bool, gain: f32) -> &'static str {
     }
 }
 
+const INTRO_FADE_DELAY_MS: f64 = 1800.0;
+const INTRO_FADE_DURATION_MS: f64 = 1000.0;
+
 /// Official intro fade (`fadeIn_ZjlY6O`): 1800 ms delay, then 1000 ms `cubic-bezier(.33,1,.68,1)`, which is
 /// the ease-out cubic curve.
 pub(crate) fn intro_fade(elapsed_ms: f64) -> f32 {
-    let t = ((elapsed_ms - 1800.0) / 1000.0).clamp(0.0, 1.0) as f32;
+    let t = ((elapsed_ms - INTRO_FADE_DELAY_MS) / INTRO_FADE_DURATION_MS).clamp(0.0, 1.0) as f32;
     1.0 - (1.0 - t).powi(3)
+}
+
+/// Next frame timestamp for the intro fade: waits directly until `enter + 1800 ms` during the delay, steps at
+/// 60 Hz while fading, and returns `None` once shown or under reduced/frozen motion.
+pub(crate) fn intro_fade_next_frame_ms(slide_enter_ms: f64, now_ms: f64, still: bool) -> Option<f64> {
+    if still {
+        return None;
+    }
+    let elapsed = now_ms - slide_enter_ms;
+    if elapsed < INTRO_FADE_DELAY_MS {
+        Some(slide_enter_ms + INTRO_FADE_DELAY_MS)
+    } else if elapsed < INTRO_FADE_DELAY_MS + INTRO_FADE_DURATION_MS {
+        Some(now_ms + 16.0)
+    } else {
+        None
+    }
 }
 
 /// `.screen_Y-_cgw` inline padding: `clamp(16px, 4vw, 32px)`.
@@ -3432,8 +3459,6 @@ impl Root {
                 ("cp-lab:mg-light", LAB_TEX_MG_LIGHT_URL),
                 ("cp-lab:mg-bottom", LAB_TEX_MG_BOTTOM_URL),
                 ("cp-lab:mg-top", LAB_TEX_MG_TOP_URL),
-                ("cp-lab:fg-left", LAB_TEX_FG_LEFT_URL),
-                ("cp-lab:fg-right", LAB_TEX_FG_RIGHT_URL),
                 ("cp-lab:shadow", LAB_TEX_BASE_SHADOW_URL),
             ] {
                 wanted.push((k.to_owned(), u.to_owned()));
@@ -4199,9 +4224,13 @@ impl Root {
             .is_some_and(|c| c.batch == Some(batch));
         if any_failed {
             if picker_of_batch
-                && let Some(c) = self.forward.as_mut().and_then(|f| f.checkpoint.as_mut())
+                && let Some(forward) = self.forward.as_mut()
+                && let Some(c) = forward.checkpoint.as_mut()
             {
                 c.batch = None;
+                let note_editor = forward.note.clone();
+                let saved = c.submitted_note.take();
+                super::forward::restore_submitted_note(&note_editor, saved.as_deref(), cx);
             }
             self.put_critical_toast(dc_intl::t("iufib1").to_owned(), cx);
         } else {
@@ -6428,8 +6457,10 @@ impl Root {
             .flatten();
         let still = motion::reduced() || motion::is_frozen();
         let shown = if still { 1.0 } else { intro_fade(now_ms - cp.slide_enter_ms) };
-        if shown < 1.0 && motion::window_visible() {
-            motion::keep_animating_here_from(now_ms + 16.0);
+        if let Some(next_ms) = intro_fade_next_frame_ms(cp.slide_enter_ms, now_ms, still)
+            && motion::window_visible()
+        {
+            motion::keep_animating_here_from(next_ms);
         }
         let (vw, _) = self.viewport;
         let inner_w = vw - 2. * screen_inline_padding(vw);
@@ -8176,6 +8207,7 @@ impl Root {
                         card_type,
                         label: card_label.clone(),
                         batch: None,
+                        submitted_note: None,
                     },
                     window,
                     cx,
@@ -9968,5 +10000,70 @@ mod tests {
         missing.sort();
         missing.dedup();
         assert!(missing.is_empty(), "no text for {missing:?}");
+    }
+
+    #[test]
+    fn wordmark_fetch_attempts_at_most_once_after_failure() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        static ATTEMPTED: AtomicBool = AtomicBool::new(false);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let app = gpui::TestAppContext::single();
+        for _ in 0..3 {
+            let counter = Arc::clone(&attempts);
+            app.update(|cx| {
+                ensure_wordmarks_loaded_with(
+                    &ATTEMPTED,
+                    move || {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        None
+                    },
+                    cx,
+                );
+            });
+            app.run_until_parked();
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn intro_fade_schedules_first_frame_at_delay_end() {
+        assert_eq!(intro_fade_next_frame_ms(1000.0, 1000.0, false), Some(2800.0));
+        assert_eq!(intro_fade_next_frame_ms(1000.0, 2200.0, false), Some(2800.0));
+        assert_eq!(intro_fade_next_frame_ms(1000.0, 2800.0, false), Some(2816.0));
+        assert_eq!(intro_fade_next_frame_ms(1000.0, 3200.0, false), Some(3216.0));
+        assert_eq!(intro_fade_next_frame_ms(1000.0, 3800.0, false), None);
+        assert_eq!(intro_fade_next_frame_ms(1000.0, 1000.0, true), None);
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn lab_asset_requests_omit_unused_foreground_textures() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx);
+                    root.avatar_wants.borrow_mut().clear();
+                    root.goto_checkpoint_slide(CheckpointSlide::Introduction, cx);
+                    root.goto_checkpoint_slide(CheckpointSlide::VoiceFace, cx);
+                    let image_keys: Vec<String> = root
+                        .avatar_wants
+                        .borrow()
+                        .iter()
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    assert!(image_keys.iter().any(|k| k == "cp-lab:sky"));
+                    assert!(!image_keys.iter().any(|k| k == "cp-lab:fg-left"));
+                    assert!(!image_keys.iter().any(|k| k == "cp-lab:fg-right"));
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

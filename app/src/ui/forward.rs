@@ -262,6 +262,8 @@ pub(crate) struct ShareCheckpoint {
     pub label: String,
     /// The share batch this picker started; while it is `Root::checkpoint_share_batch` the picker is sending.
     pub batch: Option<u64>,
+    /// Submitted note text kept while a batch is in flight so a failed send restores it if the editor cleared.
+    pub submitted_note: Option<String>,
 }
 
 pub(crate) struct Forward {
@@ -310,6 +312,21 @@ fn note_editor(cx: &mut Context<Editor>) -> Editor {
     let mut editor = Editor::new(editor_style(), cx);
     editor.set_max_height(px(88. - 2. * NOTE_PADDING));
     editor
+}
+
+/// Restores a note cleared by `EditorEvent::Submit` when a send does not close the forward modal.
+pub(super) fn restore_submitted_note(
+    editor: &Entity<Editor>,
+    submitted: Option<&str>,
+    cx: &mut Context<Root>,
+) {
+    if let Some(submitted) = submitted.filter(|s| !s.is_empty()) {
+        editor.update(cx, |ed, _| {
+            if ed.text().is_empty() {
+                ed.set_text(submitted);
+            }
+        });
+    }
 }
 
 impl Root {
@@ -835,14 +852,9 @@ impl Root {
         let Some(forward) = self.forward.take() else {
             return;
         };
+        let submitted_note = note.clone();
         if forward.selected.is_empty() {
-            if let Some(submitted) = note.filter(|s| !s.is_empty()) {
-                forward.note.update(cx, |ed, _| {
-                    if ed.text().is_empty() {
-                        ed.set_text(&submitted);
-                    }
-                });
-            }
+            restore_submitted_note(&forward.note, submitted_note.as_deref(), cx);
             self.forward = Some(forward);
             return;
         }
@@ -932,6 +944,7 @@ impl Root {
             // (`handle_checkpoint_share_reply`), then closes only when all of them succeeded.
             let mut forward = forward;
             if self.checkpoint_share_sending(&forward) {
+                restore_submitted_note(&forward.note, submitted_note.as_deref(), cx);
                 self.forward = Some(forward);
                 return;
             }
@@ -939,6 +952,7 @@ impl Root {
             let card_type = forward.checkpoint.as_ref().map(|c| c.card_type);
             if let (Some(card_type), Some(cp_share)) = (card_type, forward.checkpoint.as_mut()) {
                 cp_share.batch = Some(batch);
+                cp_share.submitted_note = submitted_note.clone();
                 for destination in &forward.selected {
                     let _ = self
                         .requests
@@ -955,6 +969,7 @@ impl Root {
                     failed: false,
                 });
             }
+            restore_submitted_note(&forward.note, submitted_note.as_deref(), cx);
             self.forward = Some(forward);
             cx.notify();
             return;
@@ -2862,6 +2877,7 @@ mod tests {
                             card_type: CheckpointCardType::Default,
                             label: String::new(),
                             batch: None,
+                            submitted_note: None,
                         },
                         window,
                         cx,
@@ -2922,6 +2938,75 @@ mod tests {
                     }
                     assert!(root.forward.is_none());
                     assert!(root.app_toast.as_ref().is_some_and(|t| t.success && !t.critical));
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn checkpoint_share_restores_note_while_sending_and_after_failure() {
+        use super::super::checkpoint::CheckpointCardType;
+        use crate::net::Request;
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::super::Root::new(requests, updates, cx));
+                root.update_in(cx, |root, window, cx| {
+                    root.open_share_checkpoint(
+                        ShareCheckpoint {
+                            card_type: CheckpointCardType::Default,
+                            label: String::new(),
+                            batch: None,
+                            submitted_note: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    let _ = std::iter::from_fn(|| queue.try_recv()).count();
+                    root.forward.as_mut().unwrap().selected = vec![Destination::Channel(11)];
+
+                    // Simulates Enter submit: editor cleared itself and passed the text to `send_forward`.
+                    root.send_forward(Some("my recap note".to_owned()), cx);
+                    assert_eq!(
+                        root.forward.as_ref().unwrap().note.read(cx).text(),
+                        "my recap note"
+                    );
+                    let key = match queue.try_recv() {
+                        Some(Request::Rest { key: Some(key), .. }) => key,
+                        _ => panic!("expected share REST request"),
+                    };
+
+                    // Enter again while the batch is in flight: editor cleared before calling `send_forward`,
+                    // and the early return must restore the submitted text instead of losing it.
+                    root.forward.as_ref().unwrap().note.update(cx, |ed, _| ed.set_text(""));
+                    root.send_forward(Some("edited while sending".to_owned()), cx);
+                    assert_eq!(
+                        root.forward.as_ref().unwrap().note.read(cx).text(),
+                        "edited while sending"
+                    );
+                    assert!(queue.try_recv().is_none());
+
+                    // Even if the editor was empty when the batch fails, the submitted note is restored so
+                    // retrying keeps the note.
+                    root.forward.as_ref().unwrap().note.update(cx, |ed, _| ed.set_text(""));
+                    assert!(root.handle_checkpoint_response(&key, &json!({ "_error": "500" }), cx));
+                    assert!(root.forward.is_some());
+                    assert_eq!(
+                        root.forward.as_ref().unwrap().note.read(cx).text(),
+                        "my recap note"
+                    );
+                    root.send_forward(None, cx);
+                    assert!(matches!(
+                        queue.try_recv(),
+                        Some(Request::Rest { body: Some(b), .. }) if b["content"] == "my recap note"
+                    ));
                 });
             })
             .unwrap()

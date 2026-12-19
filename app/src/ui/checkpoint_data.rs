@@ -38,8 +38,6 @@ pub(crate) const LAB_TEX_BG_URL: &str = "https://cdn.discordapp.com/assets/conte
 pub(crate) const LAB_TEX_MG_LIGHT_URL: &str = "https://cdn.discordapp.com/assets/content/75888ea5b13919a455db725d7c7bff432de103b8b856333bf6293d916f42ab5e.webp";
 pub(crate) const LAB_TEX_MG_BOTTOM_URL: &str = "https://cdn.discordapp.com/assets/content/90c46b4aaf2be6f4539860ac7aef8b6d60ab0c4dbb42acb3755b78452a9dfa69.webp";
 pub(crate) const LAB_TEX_MG_TOP_URL: &str = "https://cdn.discordapp.com/assets/content/ab91ef672e2676d9757f5a5fa465363d66024cff0c0dd9bb75cd6b355ba33d9e.webp";
-pub(crate) const LAB_TEX_FG_LEFT_URL: &str = "https://cdn.discordapp.com/assets/content/14b81d95ca0227535c38194f3961b6e0fb8df4d1fdbcad9133262605938e6c2a.webp";
-pub(crate) const LAB_TEX_FG_RIGHT_URL: &str = "https://cdn.discordapp.com/assets/content/c3b2c54e6d95d021851397aa1e6014d19759e4a13d0dfe604c912a4b030ff203.webp";
 pub(crate) const LAB_TEX_BASE_SHADOW_URL: &str = "https://cdn.discordapp.com/assets/content/ed8b72ee7b21e3fdfd09054e873dd9989a77d12902e5bed116dd1e5bc39b3658.webp";
 
 /// Official Checkpoint 2026 audio (`323692.js`). The six route stingers are `L=[N,T,R,O,M,y]`, each played
