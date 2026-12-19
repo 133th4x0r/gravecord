@@ -1079,6 +1079,85 @@ fn a_send_during_the_landing_on_the_new_line_leaves_the_list_at_its_bottom() {
     });
 }
 
+#[test]
+fn a_send_to_a_list_cut_off_from_the_present_keeps_the_place() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        scroll_up(&root, cx, 30);
+        let place = root.update(cx, |root, cx| {
+            // The list shows an older page, without the newest message (module 755364 `hasMoreAfter`).
+            root.stores.windows.get_mut(&DM).unwrap().has_more_after = true;
+            let place = root.scroll_anchor().map(|(id, _)| id);
+            assert!(place.is_some());
+            root.start_local_send(DM, "hello".into(), Vec::new(), None, Vec::new());
+            cx.notify();
+            place
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(!root.is_at_bottom());
+            assert_eq!(root.scroll_anchor().map(|(id, _)| id), place);
+        });
+    });
+}
+
+#[test]
+fn a_clip_send_that_ends_or_fails_keeps_a_scrolled_up_list_in_place() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        scroll_up(&root, cx, 30);
+        let clip = || crate::net::Upload {
+            path: "clip.mp4".into(),
+            ..Default::default()
+        };
+        let (place, sent, failed) = root.update(cx, |root, cx| {
+            let place = root.scroll_anchor().map(|(id, _)| id);
+            assert!(place.is_some());
+            let sent = root.start_prepared_send(DM, String::new(), vec![clip()], None);
+            let failed = root.start_prepared_send(DM, String::new(), vec![clip()], None);
+            cx.notify();
+            (place, sent.unwrap(), failed.unwrap())
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            assert_eq!(root.scroll_anchor().map(|(id, _)| id), place);
+            root.finish_prepared_send(sent, vec![clip()], cx);
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            assert!(!root.is_at_bottom());
+            assert_eq!(root.scroll_anchor().map(|(id, _)| id), place);
+            root.abort_prepared_send(failed, cx);
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(!root.is_at_bottom());
+            assert_eq!(root.scroll_anchor().map(|(id, _)| id), place);
+        });
+    });
+}
+
+#[test]
+fn a_send_reads_up_to_a_newer_message_than_the_clock_that_the_panel_lacks() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        open_thread_side(&root, cx, 30);
+        root.update(cx, |root, _| {
+            // The thread's newest message is an hour ahead of this machine's clock, and its panel does not hold it.
+            let now = chrono::Utc::now().timestamp_millis() as u64;
+            let ahead = dc_state::read_state::snowflake_at(now + 3_600_000);
+            root.stores.windows.get_mut(&THREAD).unwrap().has_more_after = true;
+            root.stores.read_states.latest.insert(THREAD, ahead);
+            assert!(root.stores.is_unread(THREAD));
+            root.start_local_send(THREAD, "hello".into(), Vec::new(), None, Vec::new());
+            assert!(root.stores.read_states.acked(THREAD, 0) > ahead);
+            assert!(!root.stores.is_unread(THREAD));
+        });
+    });
+}
+
 const FORUM: Id = 40;
 const POST: Id = 800;
 const VOICE: Id = 50;
@@ -1262,6 +1341,67 @@ fn a_thread_panel_off_the_screen_is_read_neither_by_focus_nor_by_escape() {
             assert_eq!(acks(&mut queue, THREAD), Vec::<Id>::new());
             root.escape_chain(window, cx);
             assert_eq!(root.stores.read_states.acked(THREAD, 0), LAST - 5);
+        });
+    });
+}
+
+#[test]
+fn escape_takes_a_thread_panel_cut_off_from_its_newest_messages_to_the_present() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        open_thread_side(&root, cx, 100);
+        root.update(cx, |root, cx| {
+            // Scrolled up past its ceiling, the panel's window stopped short of the present.
+            let side = root.side_view(SideKind::Thread).unwrap();
+            side.list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: gpui::px(0.),
+            });
+            root.stores.windows.get_mut(&THREAD).unwrap().has_more_after = true;
+            cx.notify();
+        });
+        run_frames(cx);
+        let spec = root.update_in(cx, |root, window, cx| {
+            drain(&mut queue);
+            assert!(root.escape_chain(window, cx));
+            assert!(root.side_view(SideKind::Thread).is_some());
+            cx.notify();
+            // Module 92960 `b(c)`: `jumpToPresent` for the thread while it `hasMoreAfter`.
+            drain(&mut queue)
+                .into_iter()
+                .find_map(|request| match request {
+                    Request::FetchMessages { spec }
+                        if spec.channel == THREAD
+                            && spec.jump.as_ref().is_some_and(|jump| jump.present) =>
+                    {
+                        Some(spec)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            root.update(
+                Update::MessagesLoaded {
+                    spec,
+                    page: page_to(THREAD, LAST + 200, 50),
+                },
+                cx,
+            );
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert!(!root.stores.windows[&THREAD].has_more_after);
+            let side = root.side_view(SideKind::Thread).unwrap();
+            let messages = &root.stores.messages[&THREAD];
+            let newest = side.rows.iter().rev().find_map(|row| match row {
+                Row::Message { index, .. } => messages.get(*index).map(|message| message.id),
+                _ => None,
+            });
+            assert_eq!(newest, Some(LAST + 200));
+            assert!(list_at_bottom(&side.list));
         });
     });
 }

@@ -599,7 +599,16 @@ impl Root {
             .find(|known| known.id == channel)
             .map(|known| known.last_message_id)
             .unwrap_or(0);
-        let channel_latest_id = msg_latest.max(guild_latest).max(dm_latest);
+        // The newest message the read state knows of, which a window cut off from the present lacks: the local ack
+        // below reaches it even with this machine's clock behind.
+        let read_latest = self
+            .stores
+            .read_states
+            .latest
+            .get(&channel)
+            .copied()
+            .unwrap_or(0);
+        let channel_latest_id = msg_latest.max(guild_latest).max(dm_latest).max(read_latest);
         let id = self.send_ui.next_local_id(nonce_id, channel_latest_id);
         let now = match max_ts {
             Some(ts) => ts.max(chrono::Utc::now()),

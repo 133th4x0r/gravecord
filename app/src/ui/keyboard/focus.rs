@@ -94,6 +94,8 @@ pub(super) struct EscapeState {
     pub unread: bool,
     /// The thread open beside the chat is unread (`b(c)` of module 92960 for the `VIEW_CHANNEL` sidebar).
     pub side_unread: bool,
+    /// The thread open beside the chat is cut off from its newest messages (`hasMoreAfter` of `b(c)`).
+    pub side_has_more_after: bool,
     pub at_bottom: bool,
     pub voice_chat_open: bool,
 }
@@ -112,6 +114,8 @@ pub(super) struct EscapeEffects {
     pub mark_read: bool,
     /// The thread beside the chat is acked too.
     pub mark_side_read: bool,
+    /// The thread beside the chat goes back to its newest messages.
+    pub side_jump_to_present: bool,
     /// `CHANNEL_LOCAL_ACK` (module 334738 `fb`): the last stage takes the NEW line away, read or not.
     pub clear_line: bool,
     pub scroll_to_present: bool,
@@ -144,13 +148,15 @@ pub(super) fn escape_effects(state: EscapeState) -> EscapeEffects {
         effects.close_sidebar = true;
     } else {
         effects.jump_to_present = state.has_more_after;
+        effects.side_jump_to_present = state.side_has_more_after;
         effects.mark_read = state.unread;
         effects.mark_side_read = state.side_unread;
         effects.clear_line = true;
         // `b(a)` for the chat, `b(c)` for the thread beside it: either acting keeps the panel open, and only the
         // chat's keeps its voice chat open.
         let chat_acted = effects.jump_to_present || effects.mark_read;
-        if chat_acted || effects.mark_side_read || !state.sidebar_open {
+        let side_acted = effects.side_jump_to_present || effects.mark_side_read;
+        if chat_acted || side_acted || !state.sidebar_open {
             if !chat_acted && state.at_bottom && state.voice_chat_open {
                 effects.close_voice_chat = true;
             } else {
@@ -1102,6 +1108,14 @@ impl Root {
                 .thread_side
                 .as_ref()
                 .is_some_and(|side| side.drawn && self.stores.is_unread(side.channel)),
+            side_has_more_after: self.thread_side.as_ref().is_some_and(|side| {
+                side.drawn
+                    && self
+                        .stores
+                        .windows
+                        .get(&side.channel)
+                        .is_some_and(|window| window.has_more_after)
+            }),
             at_bottom: self.list.is_scrolled_to_end().unwrap_or(true),
             voice_chat_open: self.voice_chat_docked(),
         }
@@ -1149,6 +1163,9 @@ impl Root {
         }
         if effects.mark_side_read {
             self.mark_side_thread_read(cx);
+        }
+        if effects.side_jump_to_present {
+            self.side_thread_to_present();
         }
         if effects.clear_line {
             self.clear_new_line();

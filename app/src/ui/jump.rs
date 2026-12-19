@@ -727,6 +727,11 @@ impl Root {
         let Some(channel) = self.channel else {
             return;
         };
+        self.jump_channel_to_present(channel, limit);
+    }
+
+    /// `jumpToPresent(channel, limit)` for any channel's window, the open one or one shown beside the chat.
+    pub(super) fn jump_channel_to_present(&mut self, channel: Id, limit: u32) {
         super::unread::set_window_detached(channel, false);
         self.better_backreading_clear_channel(channel);
         let spec = FetchSpec {

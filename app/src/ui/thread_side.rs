@@ -786,6 +786,18 @@ impl Root {
         cx.notify();
     }
 
+    /// Escape takes the thread beside the chat back to its newest messages when its window is cut off from them
+    /// (module 92960 `b(c)`: `jumpToPresent(c, 30)`), the panel at its bottom.
+    pub(super) fn side_thread_to_present(&mut self) {
+        let Some(side) = self.thread_side.as_ref() else {
+            return;
+        };
+        let channel = side.channel;
+        side.list.scroll_to_end();
+        // The same page as the chat's own Escape (`jump_to_present_with`).
+        self.jump_channel_to_present(channel, dc_state::message_window::INITIAL_PAGE);
+    }
+
     pub(super) fn close_thread_side(&mut self, cx: &mut Context<Self>) {
         self.thread_side = None;
         self.clear_edit_autocomplete();
