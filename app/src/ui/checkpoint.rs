@@ -2081,8 +2081,192 @@ fn squad_layer_enter(layer: SquadLayer) -> (f64, f64) {
     }
 }
 
-/// When the squad screens next change after a route change at `enter_ms`: 60 Hz while a layer fades, one wake-up at
-/// the end of a wait (the transition hold, when the avatars switch, and the enter delay), `None` once settled.
+/// The `rT` scene timelines in `squad.riv` run at 60 fps, and each Enter and Exit is 60 frames long.
+const SQUAD_MOVE_MS: f64 = 1000.;
+/// The Exit timelines hold the group's opacity at 1 and key it to 0 on their last frame (59).
+const SQUAD_EXIT_HIDDEN_MS: f64 = 59. * 1000. / 60.;
+/// "3Friends 01 Enter" and "Sidekick Enter" scale the group from 0.5 to 1 with this cubic.
+const SQUAD_ENTER_EASE: Ease = Ease::Bezier(0.257_435_6, 0., 0.102_118_6, 1.);
+/// The Exit timelines scale the group from 1 to 2.5 with this cubic.
+const SQUAD_EXIT_EASE: Ease = Ease::Bezier(0.8, 0., 0.97, 0.61);
+/// The Enter timelines slow "Looping Rotation Slow" from speed 30 to 1 with these cubics (trio, pair).
+const SQUAD_TRIO_SPIN_EASE: Ease = Ease::Bezier(0.26, 0., 0.1, 1.);
+const SQUAD_PAIR_SPIN_EASE: Ease = Ease::Bezier(0.206_418_7, 0., 0.175_429_7, 1.);
+const SQUAD_ENTER_SPEED: f64 = 30.;
+/// The Exit timelines raise the loop speed linearly from 1: to 30 for the trio, to 20 for the pair.
+const SQUAD_TRIO_EXIT_SPEED: f64 = 30.;
+const SQUAD_PAIR_EXIT_SPEED: f64 = 20.;
+/// "Looping Rotation Slow": the group turns once in 1200 frames (20 s at speed 1) while each avatar turns back by
+/// as much, so the avatars stay upright. The pair's group starts the loop at -5π/4.
+const SQUAD_LOOP_S: f64 = 20.;
+const SQUAD_PAIR_LOOP_START: f64 = -3.926_990_7;
+/// "Friends Entry" shows each avatar on a hold key: Avatar01, Avatar02 and Avatar03 of the trio on frames 3, 18 and
+/// 31; the pair's Avatar04 (the sidekick) on frame 27 and Avatar05 on frame 3.
+const SQUAD_TRIO_SHOWS_MS: [f64; 3] = [50., 300., 31. * 1000. / 60.];
+const SQUAD_PAIR_SHOWS_MS: [f64; 2] = [450., 50.];
+
+/// A step of the `rT` state machine in `squad.riv` that moves the avatars.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SquadMove {
+    /// "3Friends 01 Enter": the trio grows from half its size while its loop slows from 30 to 1.
+    TrioEnter,
+    /// "3Friends 01 Exit", mixed in over its whole second from the trio at rest.
+    TrioExit,
+    /// "Sidekick Enter".
+    PairEnter,
+    /// "Sidekick Exit", mixed in over its whole second from the pair at rest (the way back to the squad).
+    PairExit,
+    /// "Sidekick Exit" at once (`sidekick_leave`).
+    PairLeave,
+}
+
+/// The avatars' group in the `rT` scene: the trio or the pair, its scale and opacity, its turn in radians, and how
+/// far "Friends Entry" has run in ms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SquadPose {
+    pair: bool,
+    scale: f64,
+    opacity: f64,
+    angle: f64,
+    entry_ms: f64,
+}
+
+/// The steps the `rT` state machine takes after a route change, as (start ms, step). `AnimationState` 2 mixes the
+/// trio out and 3, once `rw` is over, enters the pair; 1 from the pair mixes the pair out and enters the trio once
+/// that is over; 4 on `sidekick_leave` sends the pair out at once; 5 on the way back to squad_transition mixes the
+/// trio out. Reduced motion and the step back to the sidekick move nothing.
+fn squad_moves(
+    prev: CheckpointSlide,
+    slide: CheckpointSlide,
+    reduced: bool,
+) -> [Option<(f64, SquadMove)>; 2] {
+    use CheckpointSlide as S;
+    if reduced {
+        return [None, None];
+    }
+    let hold = squad_transition_ms(prev, slide, reduced);
+    match (prev, slide) {
+        (S::Squad, S::Sidekick) => [Some((0., SquadMove::TrioExit)), Some((hold, SquadMove::PairEnter))],
+        (S::Sidekick, S::Squad) => [Some((0., SquadMove::PairExit)), Some((hold, SquadMove::TrioEnter))],
+        (S::Sidekick, S::SidekickLeave) => [Some((0., SquadMove::PairLeave)), None],
+        (S::Squad, S::SquadTransition) => [Some((0., SquadMove::TrioExit)), None],
+        (_, S::Squad) => [Some((0., SquadMove::TrioEnter)), None],
+        _ => [None, None],
+    }
+}
+
+/// How many seconds "Looping Rotation Slow" has run `ms` into an Enter timeline: the integral of its speed, which
+/// eases from 30 down to 1 (Simpson's rule over 32 steps).
+fn squad_enter_loop_s(pair: bool, ms: f64) -> f64 {
+    const STEPS: u32 = 32;
+    let ease = if pair { SQUAD_PAIR_SPIN_EASE } else { SQUAD_TRIO_SPIN_EASE };
+    let end = (ms / SQUAD_MOVE_MS).clamp(0., 1.);
+    let speed = |u: f64| SQUAD_ENTER_SPEED - (SQUAD_ENTER_SPEED - 1.) * ease.apply(u);
+    let step = end / f64::from(STEPS);
+    let sum: f64 = (0..=STEPS)
+        .map(|i| {
+            let weight = if i == 0 || i == STEPS {
+                1.
+            } else if i % 2 == 1 {
+                4.
+            } else {
+                2.
+            };
+            weight * speed(f64::from(i) * step)
+        })
+        .sum();
+    sum * step / 3. * SQUAD_MOVE_MS / 1000.
+}
+
+/// The group's turn after its loop ran `loop_s` seconds.
+fn squad_angle(pair: bool, loop_s: f64) -> f64 {
+    let start = if pair { SQUAD_PAIR_LOOP_START } else { 0. };
+    start + std::f64::consts::TAU * loop_s / SQUAD_LOOP_S
+}
+
+/// The group at rest: where its Enter left it, or where the loop starts under reduced motion (the REDUCED states
+/// never play it).
+fn squad_rest(pair: bool, reduced: bool) -> SquadPose {
+    let loop_s = if reduced { 0. } else { squad_enter_loop_s(pair, SQUAD_MOVE_MS) };
+    SquadPose {
+        pair,
+        scale: 1.,
+        opacity: 1.,
+        angle: squad_angle(pair, loop_s),
+        entry_ms: SQUAD_MOVE_MS,
+    }
+}
+
+/// The group `ms` into `step`. A mixed Exit weighs the rest pose by `1 - u` and the Exit's keys by `u` over the
+/// whole timeline, so its loop speed runs `1 + (top - 1)·u²`; `sidekick_leave` plays the Exit alone, `1 + (top - 1)·u`.
+fn squad_move_pose(step: SquadMove, ms: f64) -> SquadPose {
+    let u = (ms / SQUAD_MOVE_MS).clamp(0., 1.);
+    let hidden = ms >= SQUAD_EXIT_HIDDEN_MS;
+    match step {
+        SquadMove::TrioEnter | SquadMove::PairEnter => {
+            let pair = step == SquadMove::PairEnter;
+            if ms >= SQUAD_MOVE_MS {
+                return squad_rest(pair, false);
+            }
+            SquadPose {
+                pair,
+                scale: 0.5 + 0.5 * SQUAD_ENTER_EASE.apply(u),
+                opacity: 1.,
+                angle: squad_angle(pair, squad_enter_loop_s(pair, ms)),
+                entry_ms: ms,
+            }
+        }
+        SquadMove::TrioExit | SquadMove::PairExit => {
+            let pair = step == SquadMove::PairExit;
+            let top = if pair { SQUAD_PAIR_EXIT_SPEED } else { SQUAD_TRIO_EXIT_SPEED };
+            let loop_s = squad_enter_loop_s(pair, SQUAD_MOVE_MS) + u + (top - 1.) * u.powi(3) / 3.;
+            SquadPose {
+                pair,
+                scale: 1. + 1.5 * u * SQUAD_EXIT_EASE.apply(u),
+                opacity: if hidden { 1. - u } else { 1. },
+                angle: squad_angle(pair, loop_s),
+                entry_ms: SQUAD_MOVE_MS,
+            }
+        }
+        SquadMove::PairLeave => {
+            let loop_s =
+                squad_enter_loop_s(true, SQUAD_MOVE_MS) + u + (SQUAD_PAIR_EXIT_SPEED - 1.) * u * u / 2.;
+            SquadPose {
+                pair: true,
+                scale: 1. + 1.5 * SQUAD_EXIT_EASE.apply(u),
+                opacity: if hidden { 0. } else { 1. },
+                angle: squad_angle(true, loop_s),
+                entry_ms: SQUAD_MOVE_MS,
+            }
+        }
+    }
+}
+
+/// The avatars' group `elapsed_ms` after a route change: the latest step that started, or the group of the route
+/// at rest. `None` where the scene shows no avatars (squad_transition and the other routes).
+fn squad_pose(
+    prev: CheckpointSlide,
+    slide: CheckpointSlide,
+    elapsed_ms: f64,
+    reduced: bool,
+) -> Option<SquadPose> {
+    let started = squad_moves(prev, slide, reduced)
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|(start, _)| *start <= elapsed_ms);
+    if let Some((start, step)) = started {
+        return Some(squad_move_pose(step, elapsed_ms - start));
+    }
+    match slide {
+        CheckpointSlide::Squad => Some(squad_rest(false, reduced)),
+        CheckpointSlide::Sidekick | CheckpointSlide::SidekickLeave => Some(squad_rest(true, reduced)),
+        _ => None,
+    }
+}
+
+/// When the squad screens next change after a route change at `enter_ms`: 60 Hz while the avatars move or a text
+/// layer fades, one wake-up at the start of the next of those, `None` once all of it is over.
 fn squad_next_frame_ms(
     prev: CheckpointSlide,
     slide: CheckpointSlide,
@@ -2090,24 +2274,30 @@ fn squad_next_frame_ms(
     now_ms: f64,
     reduced: bool,
 ) -> Option<f64> {
-    let (Some(layer), Some(before)) = (squad_layer(slide), squad_layer(prev)) else {
-        return None;
-    };
-    if layer == before || reduced {
-        return None;
-    }
     let elapsed = now_ms - enter_ms;
-    let hold = squad_transition_ms(prev, slide, reduced);
-    let (delay, duration) = squad_layer_enter(layer);
-    if elapsed < SQUAD_LAYER_LEAVE_MS || (hold + delay..hold + delay + duration).contains(&elapsed) {
-        Some(now_ms + 16.)
-    } else if elapsed < hold {
-        Some(enter_ms + hold)
-    } else if elapsed < hold + delay {
-        Some(enter_ms + hold + delay)
-    } else {
-        None
+    let mut spans: Vec<(f64, f64)> = squad_moves(prev, slide, reduced)
+        .into_iter()
+        .flatten()
+        .map(|(start, _)| (start, start + SQUAD_MOVE_MS))
+        .collect();
+    if let (Some(layer), Some(before)) = (squad_layer(slide), squad_layer(prev))
+        && layer != before
+        && !reduced
+    {
+        let hold = squad_transition_ms(prev, slide, reduced);
+        let (delay, duration) = squad_layer_enter(layer);
+        spans.push((0., SQUAD_LAYER_LEAVE_MS));
+        spans.push((hold + delay, hold + delay + duration));
     }
+    if spans.iter().any(|(from, to)| (*from..*to).contains(&elapsed)) {
+        return Some(now_ms + 16.);
+    }
+    spans
+        .iter()
+        .map(|(from, _)| *from)
+        .filter(|from| *from > elapsed)
+        .min_by(f64::total_cmp)
+        .map(|from| enter_ms + from)
 }
 
 /// `ed` opacities `elapsed_ms` after a route change, as (the current layer, the layer it replaced), with the
@@ -2136,48 +2326,52 @@ fn squad_layer_opacity(
     )
 }
 
-/// Whether the scene stands as the sidekick pair (`showsSidekickPair`): on the sidekick routes once the
-/// squad-to-sidekick transition is over, on the squad while the way back runs. `None`: no avatars
-/// (squad_transition and the other routes).
-fn squad_shows_pair(
-    prev: CheckpointSlide,
-    slide: CheckpointSlide,
-    elapsed_ms: f64,
-    reduced: bool,
-) -> Option<bool> {
-    let moving = elapsed_ms < squad_transition_ms(prev, slide, reduced);
-    match slide {
-        CheckpointSlide::Squad => Some(moving),
-        CheckpointSlide::Sidekick | CheckpointSlide::SidekickLeave => Some(!moving),
-        _ => None,
-    }
+/// An avatar of the `rT` scene: the user, its centre in its artboard (units, origin at the centre), its name tag
+/// (`iK.tx`, uppercase; none for the current user) and when "Friends Entry" shows it.
+#[derive(Clone, Debug)]
+struct SquadAvatar {
+    user: dc_state::User,
+    at: (f32, f32),
+    tag: Option<String>,
+    shows_ms: f64,
 }
 
-/// The users the `rT` scene binds, with their centres in artboard units and their name tags (`iK.tx`, uppercase):
-/// the sidekick, `users[1]` and `users[0]` on the squad (`twoFriends`, fewer than two users, hides `users[1]`);
-/// the sidekick and the current user, who has no tag, as the pair.
-fn squad_avatars(
-    stats: &CheckpointStats,
-    me: Option<&dc_state::User>,
-    pair: bool,
-) -> Vec<(dc_state::User, (f32, f32), Option<String>)> {
+/// The users the `rT` scene binds, bottom first as the artboards draw them: `users[0]`, `users[1]` and the sidekick
+/// on the squad (`twoFriends`, fewer than two users, hides `users[1]`); the sidekick and the current user, who has
+/// no tag, as the pair.
+fn squad_avatars(stats: &CheckpointStats, me: Option<&dc_state::User>, pair: bool) -> Vec<SquadAvatar> {
     let sidekick = stats.sidekick.as_ref().map(|sk| &sk.user);
-    let tagged = |person: &CheckpointPerson, at: (f32, f32)| {
-        Some((person.as_user()?, at, Some(person.display_name().to_uppercase())))
+    let tagged = |person: &CheckpointPerson, at: (f32, f32), shows_ms: f64| {
+        Some(SquadAvatar {
+            user: person.as_user()?,
+            at,
+            tag: Some(person.display_name().to_uppercase()),
+            shows_ms,
+        })
     };
     if pair {
+        let me = me.map(|me| SquadAvatar {
+            user: me.clone(),
+            at: SQUAD_PAIR_AT[1],
+            tag: None,
+            shows_ms: SQUAD_PAIR_SHOWS_MS[1],
+        });
         return sidekick
-            .and_then(|person| tagged(person, SQUAD_PAIR_AT[0]))
+            .and_then(|person| tagged(person, SQUAD_PAIR_AT[0], SQUAD_PAIR_SHOWS_MS[0]))
             .into_iter()
-            .chain(me.map(|me| (me.clone(), SQUAD_PAIR_AT[1], None)))
+            .chain(me)
             .collect();
     }
     let squad = &stats.squad;
     let trio = [sidekick, squad.get(1), squad.first()];
-    trio.into_iter()
+    let mut list: Vec<SquadAvatar> = trio
+        .into_iter()
         .zip(SQUAD_TRIO_AT)
-        .filter_map(|(person, at)| tagged(person?, at))
-        .collect()
+        .zip(SQUAD_TRIO_SHOWS_MS)
+        .filter_map(|((person, at), shows_ms)| tagged(person?, at, shows_ms))
+        .collect();
+    list.reverse();
+    list
 }
 
 /// Official `323692.js` `eu`: the stingers a route change plays, as `(url, delay ms)`. `k` is a route
@@ -3458,6 +3652,21 @@ fn corner_frame(primary_rgba: u32, active: bool) -> impl FnOnce(gpui::Stateful<g
             .child(div().absolute().bottom(px(-2.)).right(px(-2.)).w(px(12.)).h(px(2.)).bg(c))
             .child(div().absolute().bottom(px(-2.)).right(px(-2.)).w(px(2.)).h(px(12.)).bg(c))
     }
+}
+
+/// The counts of the earned line for a tab: the options other than None that the stats or Nitro unlock, and all
+/// of them.
+fn lab_earned_counts(
+    tab: TraitTab,
+    opts: &[&TraitOption],
+    stats: &CheckpointStats,
+    has_nitro: bool,
+) -> (usize, usize) {
+    let real = || opts.iter().filter(|o| o.id != 0);
+    let earned = real()
+        .filter(|o| trait_status(tab, o, stats, has_nitro) == TraitStatus::Unlocked)
+        .count();
+    (earned, real().count())
 }
 
 /// The earned line over the trait tiles in runs, `true` on the `countHook` part ("3/8").
@@ -7979,11 +8188,13 @@ impl Root {
             .into_any_element()
     }
 
-    /// The avatars of the `rT` Rive scene, drawn as elements at the static layout of its artboards: the trio of
-    /// "Friends 01 Rotation" on the squad, the "Sidekick" pair on the sidekick routes. Each is a 120-unit circle at
-    /// scale 1.25 with a black 2-unit stroke over the primary fill (`rC`) and a 70% black copy 10 units down and
-    /// right; the name tag (`Username` artboard, 18-unit uppercase name on the primary fill) starts 27 units right
-    /// and 35 down from the centre. The current user has no tag.
+    /// The avatars of the `rT` Rive scene, drawn as elements where the scene's timelines put them: the trio of
+    /// "Friends 01 Rotation" on the squad, the "Sidekick" pair on the sidekick routes, each group turned, scaled and
+    /// faded as a whole and each avatar shown once "Friends Entry" reaches it. Each is a 120-unit circle at scale
+    /// 1.25 with a black 2-unit stroke over the primary fill (`rC`) and a 70% black copy 10 units down and right;
+    /// the name tag (`Username` artboard, 18-unit uppercase name on the primary fill) starts 27 units right and 35
+    /// down from the centre. The avatars turn back against their group, so they and their tags stay upright. The
+    /// current user has no tag.
     fn render_squad_avatars(
         &self,
         cp: &CheckpointState,
@@ -7991,20 +8202,30 @@ impl Root {
         reduced: bool,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
-        let pair = squad_shows_pair(cp.route_before, cp.slide, elapsed_ms, reduced)?;
-        let avatars = squad_avatars(&cp.stats, self.stores.current_user.as_ref(), pair);
+        let me = self.stores.current_user.as_ref();
+        // The scene binds every avatar when it mounts, so the pair's are loaded before the pair enters.
+        for pair in [false, true] {
+            for avatar in squad_avatars(&cp.stats, me, pair) {
+                let (key, url) = super::avatar_source_at(&avatar.user, SQUAD_AVATAR_PX);
+                if self.images.get(&key).is_none() {
+                    self.want_image(key, url, cx);
+                }
+            }
+        }
+        let pose = squad_pose(cp.route_before, cp.slide, elapsed_ms, reduced).filter(|pose| pose.opacity > 0.)?;
+        let avatars = squad_avatars(&cp.stats, me, pose.pair);
         let (vw, vh) = (self.viewport.0, self.viewport.1);
         let fit = (vw / SQUAD_ARTBOARD.0).min(vh / SQUAD_ARTBOARD.1);
-        let unit = SQUAD_AVATAR_SCALE * fit;
+        let scale = pose.scale as f32 * fit;
+        let unit = SQUAD_AVATAR_SCALE * scale;
         let side = SQUAD_AVATAR_UNITS * unit;
+        let (sin, cos) = (pose.angle as f32).sin_cos();
         let primary = CYAN_PRIMARY;
-        let layer = div().absolute().inset_0().children(avatars.into_iter().map(|(user, at, label)| {
-            let (key, url) = super::avatar_source_at(&user, SQUAD_AVATAR_PX);
-            let picture = self.images.get(&key).cloned();
-            if picture.is_none() {
-                self.want_image(key, url, cx);
-            }
-            let centre = (vw / 2. + at.0 * fit, vh / 2. + at.1 * fit);
+        let shown = avatars.into_iter().filter(|avatar| pose.entry_ms >= avatar.shows_ms);
+        let layer = div().absolute().inset_0().opacity(pose.opacity as f32).children(shown.map(|avatar| {
+            let picture = self.images.get(&super::avatar_source_at(&avatar.user, SQUAD_AVATAR_PX).0).cloned();
+            let (x, y) = avatar.at;
+            let centre = (vw / 2. + (cos * x - sin * y) * scale, vh / 2. + (sin * x + cos * y) * scale);
             div()
                 .absolute()
                 .left(px(centre.0 - side / 2.))
@@ -8036,7 +8257,7 @@ impl Root {
                         .border(px(2. * unit))
                         .border_color(rgba(0x000000ff)),
                 )
-                .children(label.map(|label| {
+                .children(avatar.tag.map(|label| {
                     div()
                         .absolute()
                         .left(px(side / 2. + 27. * unit))
@@ -8230,13 +8451,7 @@ impl Root {
         let opts = options_for_tab(active_tab, cp.traits.outfit);
         let selected_id = cp.traits.get(active_tab);
 
-        let earned_count = opts
-            .iter()
-            .filter(|o| {
-                o.id != 0 && trait_status(active_tab, o, &cp.stats, cp.has_nitro) == TraitStatus::Unlocked
-            })
-            .count();
-        let total_count = opts.iter().filter(|o| o.id != 0).count();
+        let (earned_count, total_count) = lab_earned_counts(active_tab, &opts, &cp.stats, cp.has_nitro);
 
         let focused_opt = cp
             .hovered_trait_id
@@ -9932,17 +10147,33 @@ mod tests {
         assert_ne!(checkpoint_card_id(1, "c1"), checkpoint_card_id(1, "c2"));
     }
 
-    /// The earned line keeps the "3/8" count apart for its mono bold primary style, and locked tiles show their
-    /// picture at 30% saturation.
+    /// The earned line counts the face options `trait_status` unlocks (Default always, Common with any voice
+    /// percentile, Rare, Epic and Ultra from 70, 80 and 95, Nitro with Nitro) and keeps the count apart for its
+    /// mono bold primary style. Locked tiles show their picture at 30% saturation.
     #[test]
     fn lab_earned_count_and_locked_tile_saturation_follow_the_official_css() {
-        let runs = earned_header_runs(TraitTab::Face, 3, 8);
+        let faces = options_for_tab(TraitTab::Face, 0);
+        let counts = |stats: &CheckpointStats, nitro| lab_earned_counts(TraitTab::Face, &faces, stats, nitro);
+        let mut stats = CheckpointStats::default();
+        assert_eq!(counts(&stats, false), (5, 15));
+        assert_eq!(counts(&stats, true), (7, 15));
+        stats.has_personal = true;
+        stats.voice_minutes = 30;
+        assert_eq!(counts(&stats, false), (7, 15));
+        stats.voice_percentile = Some(75.);
+        assert_eq!(counts(&stats, false), (9, 15));
+        stats.voice_percentile = Some(96.);
+        assert_eq!(counts(&stats, false), (13, 15));
+        assert_eq!(counts(&stats, true), (15, 15));
+
+        let (earned, total) = counts(&stats, false);
+        let runs = earned_header_runs(TraitTab::Face, earned, total);
         let counts: Vec<&str> = runs
             .iter()
             .filter(|(_, count)| *count)
             .map(|(text, _)| text.as_str())
             .collect();
-        assert_eq!(counts, ["3/8"]);
+        assert_eq!(counts, ["13/15"]);
         assert!(runs.iter().any(|(text, count)| !count && !text.is_empty()));
         assert_eq!(tile_picture_layers(true), &[(true, 1.), (false, 0.3)]);
         assert_eq!(tile_picture_layers(false), &[(false, 1.)]);
@@ -11406,38 +11637,176 @@ mod tests {
         ] {
             assert_eq!(squad_layer_opacity(prev, next, 0., reduced), (1., 0.), "{prev:?} -> {next:?}");
         }
-        // The trio stands until the way to the sidekick is over, the pair until the way back is.
-        assert_eq!(squad_shows_pair(S::Squad, S::Sidekick, 1099., false), Some(false));
-        assert_eq!(squad_shows_pair(S::Squad, S::Sidekick, 1100., false), Some(true));
-        assert_eq!(squad_shows_pair(S::Sidekick, S::Squad, 999., false), Some(true));
-        assert_eq!(squad_shows_pair(S::Sidekick, S::Squad, 1000., false), Some(false));
-        assert_eq!(squad_shows_pair(S::Squad, S::Sidekick, 0., true), Some(true));
-        assert_eq!(squad_shows_pair(S::Sidekick, S::SidekickLeave, 0., false), Some(true));
-        assert_eq!(squad_shows_pair(S::Squad, S::SquadTransition, 0., false), None);
+        // The trio leaves until the way to the sidekick is over, the pair until the way back is.
+        let pair = |prev, next, ms, reduced| squad_pose(prev, next, ms, reduced).map(|pose| pose.pair);
+        assert_eq!(pair(S::Squad, S::Sidekick, 1099., false), Some(false));
+        assert_eq!(pair(S::Squad, S::Sidekick, 1100., false), Some(true));
+        assert_eq!(pair(S::Sidekick, S::Squad, 999., false), Some(true));
+        assert_eq!(pair(S::Sidekick, S::Squad, 1000., false), Some(false));
+        assert_eq!(pair(S::Squad, S::Sidekick, 0., true), Some(true));
+        assert_eq!(pair(S::Sidekick, S::SidekickLeave, 0., false), Some(true));
+        assert_eq!(pair(S::Squad, S::SquadTransition, 0., false), Some(false));
+        assert_eq!(pair(S::Squad, S::SquadTransition, 0., true), None);
+        assert_eq!(pair(S::GameTimeAura, S::SquadTransition, 0., false), None);
     }
 
-    /// The squad screens ask for frames while a layer fades and wake once at the end of each wait (the hold, when
-    /// the avatars switch, and the enter delay), so the change shows without a backdrop drawing frames.
+    /// The groups follow the `squad.riv` timelines: the Enter grows the group from half size over a second while
+    /// "Friends Entry" shows the avatars one by one and the loop spins down from speed 30; the Exit grows it to 2.5
+    /// and drops it on its last frame; `sidekick_leave` plays the pair's Exit alone. The group rests where its Enter
+    /// left it, and at the loop start under reduced motion and on the step back to the sidekick from the rest.
     #[test]
-    fn squad_screens_schedule_frames_through_the_hold_and_fades() {
+    fn squad_scene_follows_the_riv_timelines() {
+        use CheckpointSlide as S;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        let pose = |prev, next, ms| squad_pose(prev, next, ms, false).unwrap();
+        let rest_trio = squad_rest(false, false);
+        let rest_pair = squad_rest(true, false);
+        // The loop runs ~9.93 s (trio) and ~10.12 s (pair) of its 20 s turn while the Enter slows it.
+        assert!(near(squad_enter_loop_s(false, SQUAD_MOVE_MS), 9.932));
+        assert!(near(squad_enter_loop_s(true, SQUAD_MOVE_MS), 10.122));
+        assert!(near(rest_trio.angle, std::f64::consts::TAU * 9.932 / 20.));
+        assert!(near(squad_rest(false, true).angle, 0.));
+        assert!(near(squad_rest(true, true).angle, SQUAD_PAIR_LOOP_START));
+
+        // Squad from squad_transition: the trio grows in and the avatars show on frames 3, 18 and 31.
+        let start = pose(S::SquadTransition, S::Squad, 0.);
+        assert!(!start.pair && near(start.scale, 0.5) && near(start.angle, 0.) && near(start.opacity, 1.));
+        let mid = pose(S::SquadTransition, S::Squad, 400.);
+        assert!(mid.scale > 0.5 && mid.scale < 1. && mid.angle > 0. && mid.angle < rest_trio.angle);
+        assert!(near(mid.entry_ms, 400.));
+        let shown = |pose: SquadPose| SQUAD_TRIO_SHOWS_MS.iter().filter(|ms| pose.entry_ms >= **ms).count();
+        assert_eq!(shown(pose(S::SquadTransition, S::Squad, 49.)), 0);
+        assert_eq!(shown(pose(S::SquadTransition, S::Squad, 300.)), 2);
+        assert_eq!(shown(mid), 2);
+        assert_eq!(shown(pose(S::SquadTransition, S::Squad, 517.)), 3);
+        assert_eq!(pose(S::SquadTransition, S::Squad, 1000.), rest_trio);
+        assert_eq!(pose(S::SquadTransition, S::Squad, 5000.), rest_trio);
+
+        // Squad to sidekick: the trio grows and turns away, hidden on frame 59; the pair enters after `rw`.
+        let leaving = pose(S::Squad, S::Sidekick, 600.);
+        assert!(!leaving.pair && leaving.scale > 1. && leaving.scale < 2.5 && near(leaving.opacity, 1.));
+        assert!(leaving.angle > rest_trio.angle);
+        assert!(pose(S::Squad, S::Sidekick, 990.).opacity < 0.02);
+        assert!(near(pose(S::Squad, S::Sidekick, 1050.).opacity, 0.));
+        assert!(near(pose(S::Squad, S::Sidekick, 1000.).scale, 2.5));
+        let entering = pose(S::Squad, S::Sidekick, 1100.);
+        assert!(entering.pair && near(entering.scale, 0.5) && near(entering.angle, SQUAD_PAIR_LOOP_START));
+        assert_eq!(pose(S::Squad, S::Sidekick, 2100.), rest_pair);
+
+        // Back to the squad: the pair leaves over 1000 ms, then the trio enters.
+        assert!(pose(S::Sidekick, S::Squad, 500.).pair);
+        let back = pose(S::Sidekick, S::Squad, 1000.);
+        assert!(!back.pair && near(back.scale, 0.5));
+
+        // sidekick_leave: the Exit alone, hidden on its last frame.
+        let gone = pose(S::Sidekick, S::SidekickLeave, 500.);
+        assert!(gone.pair && gone.scale > 1. && near(gone.opacity, 1.) && gone.angle > rest_pair.angle);
+        assert!(near(pose(S::Sidekick, S::SidekickLeave, 990.).opacity, 0.));
+
+        // The step back to the sidekick and reduced motion show the group at rest at once.
+        assert_eq!(pose(S::SidekickLeave, S::Sidekick, 0.), rest_pair);
+        assert_eq!(squad_pose(S::Squad, S::Sidekick, 0., true), Some(squad_rest(true, true)));
+        assert_eq!(squad_pose(S::SquadTransition, S::Squad, 0., true), Some(squad_rest(false, true)));
+    }
+
+    /// The squad screens ask for 60 Hz frames while the avatars move or a layer fades and wake once at the start of
+    /// the next of those (the pair's Enter after the hold), and ask for nothing once all of it is over.
+    #[test]
+    fn squad_screens_schedule_frames_through_the_moves_and_fades() {
         use CheckpointSlide as S;
         let next = |prev, slide, now| squad_next_frame_ms(prev, slide, 1000., now, false);
         assert_eq!(next(S::Squad, S::Sidekick, 1000.), Some(1016.), "the squad header fades out");
-        assert_eq!(next(S::Squad, S::Sidekick, 1125.), Some(2100.), "the pair stands at the end of the hold");
-        assert_eq!(next(S::Squad, S::Sidekick, 2100.), Some(2800.), "the details wait for their delay");
-        assert_eq!(next(S::Squad, S::Sidekick, 2800.), Some(2816.));
-        assert_eq!(next(S::Squad, S::Sidekick, 2975.), None);
-        assert_eq!(next(S::SquadTransition, S::Squad, 1125.), Some(1175.));
-        assert_eq!(next(S::SquadTransition, S::Squad, 1175.), Some(1191.));
-        assert_eq!(next(S::SquadTransition, S::Squad, 1350.), None);
-        assert_eq!(next(S::Sidekick, S::SidekickLeave, 1000.), None);
+        assert_eq!(next(S::Squad, S::Sidekick, 1125.), Some(1141.), "the trio leaves through the hold");
+        assert_eq!(next(S::Squad, S::Sidekick, 1999.), Some(2015.));
+        assert_eq!(next(S::Squad, S::Sidekick, 2000.), Some(2100.), "the pair enters at the end of the hold");
+        assert_eq!(next(S::Squad, S::Sidekick, 2100.), Some(2116.));
+        assert_eq!(next(S::Squad, S::Sidekick, 2900.), Some(2916.), "the pair and the details move together");
+        assert_eq!(next(S::Squad, S::Sidekick, 3100.), None);
+        assert_eq!(next(S::Sidekick, S::Squad, 1500.), Some(1516.), "the pair leaves");
+        assert_eq!(next(S::Sidekick, S::Squad, 2500.), Some(2516.), "the trio enters");
+        assert_eq!(next(S::Sidekick, S::Squad, 3000.), None);
+        assert_eq!(next(S::SquadTransition, S::Squad, 1125.), Some(1141.));
+        assert_eq!(next(S::SquadTransition, S::Squad, 1999.), Some(2015.));
+        assert_eq!(next(S::SquadTransition, S::Squad, 2000.), None);
+        assert_eq!(next(S::Sidekick, S::SidekickLeave, 1000.), Some(1016.), "the pair leaves on sidekick_leave");
+        assert_eq!(next(S::Sidekick, S::SidekickLeave, 1999.), Some(2015.));
+        assert_eq!(next(S::Sidekick, S::SidekickLeave, 2000.), None);
+        assert_eq!(next(S::SidekickLeave, S::Sidekick, 1000.), None, "the step back moves nothing");
         assert_eq!(next(S::GameTimeAura, S::SquadTransition, 1000.), None);
         assert_eq!(squad_next_frame_ms(S::Squad, S::Sidekick, 1000., 1000., true), None);
+        assert_eq!(squad_next_frame_ms(S::Sidekick, S::SidekickLeave, 1000., 1000., true), None);
     }
 
-    /// The scene binds the sidekick, `users[1]` and `users[0]` with uppercase tags on the squad, the sidekick and the
-    /// current user (untagged) as the pair, and leaves Avatar02 out with fewer than two users. The avatar hash comes
-    /// through to the 160px CDN address.
+    /// Draws the open Checkpoint once on the live clock, `elapsed_ms` into the route `slide` reached from `prev`
+    /// (opened, its content and backdrop shown a minute before), and counts the frames that draw asked for.
+    #[cfg(feature = "capture")]
+    fn frames_asked_after(
+        root: &gpui::Entity<Root>,
+        cx: &mut gpui::VisualTestContext,
+        prev: CheckpointSlide,
+        slide: CheckpointSlide,
+        elapsed_ms: f64,
+    ) -> u64 {
+        // The test window draws as the update ends, so the count starts before it.
+        let before = motion::frames_requested();
+        root.update(cx, |root, cx| {
+            let now = motion::now();
+            let cp = root.checkpoint_2026.as_mut().expect("Checkpoint is open");
+            cp.route_before = prev;
+            cp.slide = slide;
+            cp.slide_enter_ms = now - elapsed_ms;
+            cp.content_enter_ms = now - 60_000.;
+            cp.opened_at_ms = now - 60_000.;
+            cp.bg_video_shown_ms = now - 60_000.;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        motion::frames_requested() - before
+    }
+
+    /// The draws of the squad routes ask for frames while the avatars move (the trio's Enter, the way to the
+    /// sidekick and its hold, `sidekick_leave`) and for none once they settled; the intro asks for its first frame
+    /// during its delay. None of them would ask if the draw stopped scheduling its frames.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn checkpoint_draws_ask_for_frames_through_the_waits() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                use CheckpointSlide as S;
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                cx.simulate_resize(gpui::size(px(1280.), px(720.)));
+                root.update(cx, |root, cx| root.open_checkpoint_with_body(&realistic_checkpoint_fixture(), cx));
+                cx.run_until_parked();
+                for (prev, slide) in [
+                    (S::SquadTransition, S::Squad),
+                    (S::Squad, S::Sidekick),
+                    (S::Sidekick, S::SidekickLeave),
+                ] {
+                    assert!(frames_asked_after(&root, cx, prev, slide, 500.) > 0, "{prev:?} -> {slide:?} moves");
+                    assert_eq!(frames_asked_after(&root, cx, prev, slide, 5000.), 0, "{prev:?} -> {slide:?} rests");
+                }
+                assert!(
+                    frames_asked_after(&root, cx, S::Squad, S::Sidekick, 1050.) > 0,
+                    "the hold wakes for the pair's Enter"
+                );
+                assert!(
+                    frames_asked_after(&root, cx, S::Home, S::Introduction, 500.) > 0,
+                    "the intro wakes at the end of its delay"
+                );
+                assert_eq!(frames_asked_after(&root, cx, S::Home, S::Introduction, 5000.), 0);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The scene binds `users[0]`, `users[1]` and the sidekick with uppercase tags on the squad, the sidekick and the
+    /// current user (untagged) as the pair, bottom first, and leaves Avatar02 out with fewer than two users. The
+    /// avatar hash comes through to the 160px CDN address.
     #[test]
     fn squad_scene_binds_the_official_avatars_and_tags() {
         let mut stats = CheckpointStats::from_response(&realistic_checkpoint_fixture());
@@ -11446,28 +11815,31 @@ mod tests {
             username: "me".to_owned(),
             ..dc_state::User::default()
         };
-        let summary = |list: Vec<(dc_state::User, (f32, f32), Option<String>)>| {
+        let summary = |list: Vec<SquadAvatar>| {
             list.into_iter()
-                .map(|(user, at, tag)| (user.id, at, tag))
+                .map(|avatar| (avatar.user.id, avatar.at, avatar.tag, avatar.shows_ms))
                 .collect::<Vec<_>>()
         };
         let tag = |name: &str| Some(name.to_owned());
         assert_eq!(
             summary(squad_avatars(&stats, Some(&me), false)),
             vec![
-                (3001, SQUAD_TRIO_AT[0], tag("NOVA")),
-                (3002, SQUAD_TRIO_AT[1], tag("KESTREL")),
-                (3001, SQUAD_TRIO_AT[2], tag("NOVA")),
+                (3001, SQUAD_TRIO_AT[2], tag("NOVA"), SQUAD_TRIO_SHOWS_MS[2]),
+                (3002, SQUAD_TRIO_AT[1], tag("KESTREL"), SQUAD_TRIO_SHOWS_MS[1]),
+                (3001, SQUAD_TRIO_AT[0], tag("NOVA"), SQUAD_TRIO_SHOWS_MS[0]),
             ]
         );
         assert_eq!(
             summary(squad_avatars(&stats, Some(&me), true)),
-            vec![(3001, (-400., 0.), tag("NOVA")), (42, (400., 0.), None)]
+            vec![(3001, (-400., 0.), tag("NOVA"), 450.), (42, (400., 0.), None, 50.)]
         );
         stats.squad.truncate(1);
         assert_eq!(
             summary(squad_avatars(&stats, None, false)),
-            vec![(3001, SQUAD_TRIO_AT[0], tag("NOVA")), (3001, SQUAD_TRIO_AT[2], tag("NOVA"))]
+            vec![
+                (3001, SQUAD_TRIO_AT[2], tag("NOVA"), SQUAD_TRIO_SHOWS_MS[2]),
+                (3001, SQUAD_TRIO_AT[0], tag("NOVA"), SQUAD_TRIO_SHOWS_MS[0]),
+            ]
         );
 
         let person = parse_person(&json!({ "id": "5", "username": "x", "avatar": "abc", "discriminator": "0" }));
@@ -11553,9 +11925,9 @@ mod tests {
             .unwrap();
     }
 
-    /// The squad and pair avatars are asked for at 160px, the pair and the sidekick details only once the
-    /// squad-to-sidekick transition is over. The sidekick box has the gift button beside Send; pressing it sends
-    /// nothing and leaves the route and the box as they were.
+    /// Every avatar the scene binds, the pair's too, is asked for at 160px when the squad shows; the sidekick
+    /// details wait for the squad-to-sidekick transition. The sidekick box has the gift button beside Send;
+    /// pressing it sends nothing and leaves the route and the box as they were.
     #[cfg(feature = "capture")]
     #[test]
     fn sidekick_gift_button_sends_nothing_and_avatars_are_requested() {
@@ -11581,18 +11953,17 @@ mod tests {
                     root.goto_checkpoint_slide(CheckpointSlide::Squad, cx);
                 });
                 cx.run_until_parked();
+                let mine = "avatar:42:mine@160".to_owned();
                 root.update(cx, |root, cx| {
                     assert!(asked_for(root, &"avatar:3001:side1@160".to_owned()));
+                    assert!(asked_for(root, &mine), "the pair's avatars load with the scene");
                     root.goto_checkpoint_slide(CheckpointSlide::Sidekick, cx);
                 });
                 cx.run_until_parked();
-                let mine = "avatar:42:mine@160".to_owned();
-                root.update(cx, |root, _| assert!(!asked_for(root, &mine), "the trio stands during the transition"));
                 assert!(cx.debug_bounds("cp26-sidekick-gift").is_none(), "the details wait for the transition");
                 motion::freeze(Some(1975.));
                 root.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
-                root.update(cx, |root, _| assert!(asked_for(root, &mine)));
                 while queue.try_recv().is_some() {}
                 let gift = cx.debug_bounds("cp26-sidekick-gift").expect("the gift button is drawn");
                 cx.simulate_click(gift.center(), gpui::Modifiers::none());
