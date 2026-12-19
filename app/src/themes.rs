@@ -2443,7 +2443,7 @@ mod tests {
         let css = format!(
             r#"@font-face {{ font-family: 'EmbeddedIcons'; src: url({font_url}) format('truetype'); }}
 @font-face {{ font-family: 'EmbeddedBroken'; src: url("{bad_url}"); }}
-body {{ background-image: url("{png_url}"); }}"#
+.bg_Fd0FEH {{ background-image: url("{png_url}"); }}"#
         );
         let font_path = cached_font_path(&font_url).unwrap();
         let png_path = cached_bg_path(&png_url).unwrap();
