@@ -10625,7 +10625,7 @@ impl Root {
                     .w(px(1.))
                     // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`,
                     // `calc(var(--custom-app-top-bar-height) - var(--space-12))` tall.
-                    .h(px(top_bar_height() - 12.))
+                    .h(px((top_bar_height() - 12.).max(0.)))
                     .mr(px(8.))
                     .bg(color("--border-subtle")),
             )
@@ -25205,6 +25205,11 @@ mod tests {
         assert_eq!(
             measure(".theme-dark { --custom-app-top-bar-height: calc(24px + var(--space-sm)); }"),
             36.
+        );
+        // midnight and system24 outside the chat, where their bar is the gap between the panels.
+        assert_eq!(
+            measure("body { --top-bar-height: 12px; --custom-app-top-bar-height: var(--top-bar-height); }"),
+            12.
         );
     }
 

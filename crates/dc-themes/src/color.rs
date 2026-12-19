@@ -379,6 +379,9 @@ fn parse_hex(hex: &str) -> Option<u32> {
 }
 
 fn parse_rgb_func(inner: &str) -> Option<u32> {
+    if let Some(relative) = strip_from(inner) {
+        return parse_relative(relative, RelativeSpace::Rgb);
+    }
     let (channels, alpha) = split_channels_and_alpha(inner)?;
     if channels.len() != 3 {
         return None;
@@ -394,6 +397,9 @@ fn parse_rgb_func(inner: &str) -> Option<u32> {
 }
 
 fn parse_hsl_func(inner: &str) -> Option<u32> {
+    if let Some(relative) = strip_from(inner) {
+        return parse_relative(relative, RelativeSpace::Hsl);
+    }
     let (channels, alpha) = split_channels_and_alpha(inner)?;
     if channels.len() != 3 {
         return None;
@@ -416,6 +422,122 @@ fn parse_hsl_func(inner: &str) -> Option<u32> {
     .clamp(0.0, 1.0);
     let [r, g, b] = hsl_to_rgb(h, s, l);
     Some(pack_rgba(r, g, b, alpha))
+}
+
+/// What follows `from` in a relative colour (`hsl(from <color> h s l / alpha)`).
+fn strip_from(inner: &str) -> Option<&str> {
+    let inner = inner.trim_start();
+    let keyword = inner.get(..5)?;
+    (keyword.eq_ignore_ascii_case("from ")).then(|| &inner[5..])
+}
+
+#[derive(Clone, Copy)]
+enum RelativeSpace {
+    Rgb,
+    Hsl,
+}
+
+/// CSS Color 5 relative syntax: the origin colour's channels are named by keywords (`r g b` from 0 to 255, `h` in
+/// degrees, `s l` from 0 to 100, `alpha` from 0 to 1) that the new channels and `calc()` may use.
+fn parse_relative(rest: &str, space: RelativeSpace) -> Option<u32> {
+    let mut parts = split_top_level(rest, '/');
+    let alpha_expr = if parts.len() == 2 { parts.pop() } else { None };
+    if parts.len() != 1 {
+        return None;
+    }
+    let tokens = split_ws_top_level(parts[0]);
+    let [origin, c1, c2, c3] = tokens.as_slice() else {
+        return None;
+    };
+    let [r, g, b, a] = unpack_rgba(parse_color(origin)?);
+    let keywords: Vec<(&str, f32)> = match space {
+        RelativeSpace::Rgb => vec![("r", r * 255.), ("g", g * 255.), ("b", b * 255.), ("alpha", a)],
+        RelativeSpace::Hsl => {
+            let [h, s, l] = rgb_to_hsl(r, g, b);
+            vec![("h", h), ("s", s * 100.), ("l", l * 100.), ("alpha", a)]
+        }
+    };
+    let channel = |expr: &str| eval_numeric(&substitute_channels(expr, &keywords));
+    let alpha = match alpha_expr {
+        Some(expr) => {
+            let (v, pct) = channel(expr)?;
+            (if pct { v / 100. } else { v }).clamp(0., 1.)
+        }
+        None => a,
+    };
+    let (v1, p1) = channel(c1)?;
+    let (v2, p2) = channel(c2)?;
+    let (v3, p3) = channel(c3)?;
+    match space {
+        RelativeSpace::Rgb => {
+            let rgb = |v: f32, pct: bool| (if pct { v / 100. } else { v / 255. }).clamp(0., 1.);
+            Some(pack_rgba(rgb(v1, p1), rgb(v2, p2), rgb(v3, p3), alpha))
+        }
+        RelativeSpace::Hsl => {
+            let [r, g, b] = hsl_to_rgb(
+                v1.rem_euclid(360.) / 360.,
+                (v2 / 100.).clamp(0., 1.),
+                (v3 / 100.).clamp(0., 1.),
+            );
+            Some(pack_rgba(r, g, b, alpha))
+        }
+    }
+}
+
+/// `expr` with each channel keyword replaced by its value; other words (`calc`, units) are kept.
+fn substitute_channels(expr: &str, keywords: &[(&str, f32)]) -> String {
+    let mut out = String::with_capacity(expr.len());
+    let mut chars = expr.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !ch.is_ascii_alphabetic() {
+            out.push(ch);
+            // A unit after a number (`10deg`) is part of the number, not a keyword.
+            if ch.is_ascii_digit() || ch == '.' {
+                while let Some(&(_, next)) = chars.peek() {
+                    if !next.is_ascii_alphanumeric() && next != '.' && next != '%' {
+                        break;
+                    }
+                    out.push(next);
+                    chars.next();
+                }
+            }
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(idx, next)) = chars.peek() {
+            if !next.is_ascii_alphanumeric() && next != '-' {
+                break;
+            }
+            end = idx + next.len_utf8();
+            chars.next();
+        }
+        let word = &expr[start..end];
+        match keywords.iter().find(|(name, _)| word.eq_ignore_ascii_case(name)) {
+            Some((_, value)) => out.push_str(&value.to_string()),
+            None => out.push_str(word),
+        }
+    }
+    out
+}
+
+/// sRGB channels from 0 to 1 as hue in degrees, saturation and lightness from 0 to 1.
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> [f32; 3] {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.;
+    let d = max - min;
+    if d <= f32::EPSILON {
+        return [0., 0., l];
+    }
+    let s = if l > 0.5 { d / (2. - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6. } else { 0. }
+    } else if max == g {
+        (b - r) / d + 2.
+    } else {
+        (r - g) / d + 4.
+    };
+    [h * 60., s, l]
 }
 
 fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
@@ -755,5 +877,18 @@ mod tests {
         // color-mix in oklab with transparent
         let translucent = parse_color("color-mix(in oklab, #ffffff 20%, transparent)").unwrap();
         assert_eq!(translucent & 0xff, 51);
+    }
+
+    #[test]
+    fn relative_colours_read_the_origin_channels() {
+        // ClearVision's text and accent tokens.
+        assert_eq!(parse_color("hsl(from #2780e6 h calc(1 * s) l/alpha)"), Some(0x2780_e6ff));
+        assert_eq!(parse_color("hsl(from #fbfbfb h calc(1 * s) l/alpha)"), Some(0xfbfb_fbff));
+        assert_eq!(parse_color("hsl(from #2780e6 h s l / 0.25)"), Some(0x2780_e640));
+        assert_eq!(parse_color("hsl(from hsl(0 0% 40%) h s calc(l * 0.5))"), Some(0x3333_33ff));
+        assert_eq!(parse_color("hsl(from #ff0000 calc(h + 120) s l)"), Some(0x00ff_00ff));
+        assert_eq!(parse_color("rgb(from #102030 r g b / .35 )"), Some(0x1020_3059));
+        assert_eq!(parse_color("rgb(from #102030 b g r)"), Some(0x3020_10ff));
+        assert_eq!(parse_color("hsl(from nothing h s l)"), None);
     }
 }

@@ -313,8 +313,8 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let radii = derive_radii(&resolved_vars, &resolved_panel_props, universal_radius);
     let panel_labels = derive_panel_labels(&extra_labels, &resolved_vars, base_theme);
     let surfaces = derive_surfaces(&resolved_panel_props);
-    // Only a theme's own value: `resolved_vars` also holds the defaults its `var()`s read. Kept within a range where
-    // the window buttons stay usable.
+    // Only a theme's own value: `resolved_vars` also holds the defaults its `var()`s read. Official takes any length,
+    // midnight and system24 give 12px; a negative one is dropped and the height kept below 96px.
     let top_bar = "--custom-app-top-bar-height";
     let top_bar_height = raw_vars
         .contains_key(top_bar)
@@ -322,7 +322,8 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         .flatten()
         .map(String::as_str)
         .and_then(eval_length)
-        .map(|height| height.clamp(16., 64.));
+        .filter(|height| *height >= 0.)
+        .map(|height| height.min(96.));
 
     let custom_vars_count = resolved_vars.len();
     let resolved_tokens = tokens.len();
@@ -2495,6 +2496,11 @@ body {
         let height = |css: &str| compile_stylesheets(&[css], Theme::Darker).top_bar_height;
         // T1.
         assert_eq!(height(":root { --custom-app-top-bar-height: 28px; }"), Some(28.));
+        // midnight and system24, through their own variable.
+        assert_eq!(
+            height("body { --top-bar-height: 12px; --custom-app-top-bar-height: var(--top-bar-height); }"),
+            Some(12.)
+        );
         // Discord Mica, over the official 12px `--space-sm`.
         assert_eq!(
             height(".theme-dark { --custom-app-top-bar-height: calc(24px + var(--space-sm)); }"),
