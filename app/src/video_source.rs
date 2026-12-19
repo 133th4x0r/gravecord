@@ -670,6 +670,14 @@ impl Source {
         })
     }
 
+    /// Non-blocking inspection of the currently downloaded contiguous prefix (for updating the buffered-bar index
+    /// while the decode ring is full without waiting on the network).
+    pub(crate) fn scan_front_now<T>(&self, inspect: impl FnOnce(&[u8], bool) -> T) -> Option<T> {
+        let state = self.state.lock().ok()?;
+        let prefix = &state.front[..state.prefix_len()];
+        Some(inspect(prefix, state.complete))
+    }
+
     /// Runs `read` on the file's bytes `offset..offset + len` once they are in.
     pub(crate) fn read<T>(
         &self,

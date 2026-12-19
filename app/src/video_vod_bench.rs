@@ -750,3 +750,97 @@ fn forward_seek_past_download_edge_requests_ranged_bytes_without_waiting_for_mid
     engine.stop();
     drop(player);
 }
+
+#[test]
+fn buffered_bar_follows_downloaded_bytes_across_all_streamable_formats() {
+    voice_player::set_silent(true);
+    let dir = ffmpeg_fixtures();
+    let config = ServerConfig::new();
+    config.ranges.store(true, Ordering::SeqCst);
+    config.rate.store(1_000_000, Ordering::SeqCst);
+    config.latency_ms.store(10, Ordering::SeqCst);
+    let cases = [
+        "faststart_h264_aac.mp4",
+        "moov_end_h264_aac.mp4",
+        "two_aac_tracks.mp4",
+        "mp4_opus.mp4",
+        "fragmented.mp4",
+        "iphone_mov.mov",
+        "webm_with_cues.webm",
+        "webm_no_cues.webm",
+        "no_sound.mp4",
+    ];
+    for name in cases {
+        let bytes = std::fs::read(dir.join(name)).expect("read fixture");
+        config
+            .files
+            .lock()
+            .expect("files")
+            .insert(name.to_owned(), Arc::new(bytes));
+    }
+    let port = serve(Arc::clone(&config));
+    for (idx, name) in cases.iter().enumerate() {
+        let mut player = VodPlayer::new(
+            format!("buf:{idx}:{name}"),
+            format!("http://127.0.0.1:{port}/{name}"),
+            None,
+        );
+        let engine = Arc::new(voice_player::Engine::start(true));
+        player.test_engine = Some(Arc::clone(&engine));
+        // Load paused so ring fills and stays full while bytes continue arriving.
+        player.start_load();
+        let began = Instant::now();
+        let mut saw_partial = false;
+        let mut max_partial = 0.0f64;
+        let mut final_buffered = 0.0f64;
+        let mut final_duration = 0.0f64;
+        let mut prev = 0.0f64;
+        while began.elapsed() < Duration::from_secs(12) {
+            let tick = player.tick();
+            if let LoadStatus::Failed(ref err) = tick.status {
+                panic!("{name} failed: {err}");
+            }
+            assert!(
+                tick.buffered_end + 1e-6 >= prev,
+                "{name} buffered_end went backwards: {prev} -> {}",
+                tick.buffered_end
+            );
+            prev = tick.buffered_end;
+            let (download_done, frac) = player
+                .sync
+                .shared
+                .lock()
+                .ok()
+                .and_then(|s| {
+                    let src = s.source.as_ref()?;
+                    Some((src.completed_at().is_some(), src.progress().1))
+                })
+                .unwrap_or((false, None));
+            if !download_done && frac.is_some_and(|f| f > 0.25 && f < 0.85) && tick.buffered_end > 0.5
+            {
+                saw_partial = true;
+                max_partial = max_partial.max(tick.buffered_end);
+            }
+            if download_done && tick.duration.is_some_and(|d| d > 5.0) {
+                final_buffered = tick.buffered_end;
+                final_duration = tick.duration.unwrap_or(0.0);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            saw_partial,
+            "{name}: buffered_end did not advance while download was partial (max_partial={max_partial})"
+        );
+        assert!(
+            max_partial < final_duration - 0.3,
+            "{name}: partial buffered_end ({max_partial}) prematurely reported full duration ({final_duration})"
+        );
+        assert!(
+            (final_buffered - final_duration).abs() < 0.25,
+            "{name}: final buffered_end ({final_buffered}) did not reach duration ({final_duration})"
+        );
+        engine.stop();
+        drop(player);
+    }
+}

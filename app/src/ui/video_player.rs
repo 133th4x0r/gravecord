@@ -160,6 +160,7 @@ impl Entry {
         self.tick.duration.filter(|d| *d > 0.0)
     }
 
+    #[cfg(test)]
     fn buffered_fraction(&self) -> f32 {
         if !self.tick.show_buffer || self.tick.buffered_end < BUFFER_MIN_SECONDS {
             return 0.0;
@@ -167,6 +168,42 @@ impl Entry {
         self.effective_duration().map_or(0.0, |duration| {
             (self.tick.buffered_end / duration).clamp(0.0, 1.0) as f32
         })
+    }
+
+    /// Buffered `(start_fraction, width_fraction)` segments for `mediaBar` (module 153440 `handleBuffer`: skips
+    /// ranges shorter than [`BUFFER_MIN_SECONDS`] and waits for `show_buffer`).
+    fn buffered_segments(&self) -> Vec<(f32, f32)> {
+        if !self.tick.show_buffer {
+            return Vec::new();
+        }
+        let Some(duration) = self.effective_duration() else {
+            return Vec::new();
+        };
+        if self.tick.buffered_ranges.is_empty() {
+            if self.tick.buffered_end < BUFFER_MIN_SECONDS {
+                return Vec::new();
+            }
+            let width = (self.tick.buffered_end / duration).clamp(0.0, 1.0) as f32;
+            return if width > 0.0 {
+                vec![(0.0, width)]
+            } else {
+                Vec::new()
+            };
+        }
+        self.tick
+            .buffered_ranges
+            .iter()
+            .filter_map(|&(start, end)| {
+                let start = start.clamp(0.0, duration);
+                let end = end.clamp(start, duration);
+                if end - start < BUFFER_MIN_SECONDS {
+                    return None;
+                }
+                let s = (start / duration) as f32;
+                let w = ((end - start) / duration).clamp(0.0, 1.0 - f64::from(s)) as f32;
+                (w > 0.0).then_some((s, w))
+            })
+            .collect()
     }
 
     fn awaiting_picture(&self) -> bool {
@@ -1555,7 +1592,7 @@ impl Root {
             let entry = hub_mut.ensure_entry(&key, &spec.src, spec.aspect_size, spec.auto_play);
             let dims = entry.display_dimensions();
             let dur = entry.effective_duration();
-            let buffered = entry.buffered_fraction();
+            let buffered = entry.buffered_segments();
             let transfer = entry
                 .tick
                 .download
@@ -2061,7 +2098,7 @@ impl Root {
                     preview: scrub_hover.unwrap_or(0.0),
                     // `mediaBarPreview_s1cr3c` shows under `.mediaBarInteraction:hover` only, not while dragging.
                     preview_shown: over && !dragging,
-                    buffered: tick_buffered,
+                    buffered_ranges: tick_buffered,
                     bubble_text,
                     bubble_at,
                 });
@@ -3542,6 +3579,12 @@ mod tests {
         assert_eq!(entry.buffered_fraction(), 0.5);
         entry.tick.buffered_end = 0.95;
         assert_eq!(entry.buffered_fraction(), 0.0);
+        // Disjoint range-seek spans draw only downloaded intervals >= BUFFER_MIN_SECONDS.
+        entry.tick.buffered_ranges = vec![(0.0, 0.5), (4.0, 6.0)];
+        assert_eq!(entry.buffered_segments(), vec![(0.5, 0.25)]);
+        entry.tick.buffered_ranges = vec![(0.0, 2.0), (4.0, 6.0)];
+        assert_eq!(entry.buffered_segments(), vec![(0.0, 0.25), (0.5, 0.25)]);
+        entry.tick.buffered_ranges.clear();
         let past = now + Duration::from_secs(8);
         let entry = hub.entries.get("slow").unwrap();
         assert!(hub.controls_visible("slow", entry, false, past));

@@ -171,8 +171,8 @@ pub(super) struct MediaBarLook {
     pub preview: f32,
     /// The preview shows (`opacity: .3` while the bar is hovered).
     pub preview_shown: bool,
-    /// The fraction of the track buffered from the start, 0 to 1.
-    pub buffered: f32,
+    /// The buffered spans `(start_fraction, width_fraction)` of the track (`buffers` in module 122641).
+    pub buffered_ranges: Vec<(f32, f32)>,
     pub bubble_text: String,
     /// Where the time bubble stands, 0 to 1: the pointer, or the progress while dragging.
     pub bubble_at: f32,
@@ -187,20 +187,20 @@ pub(super) fn media_bar_parts(look: MediaBarLook) -> (gpui::Div, gpui::Div, gpui
         fraction,
         preview,
         preview_shown,
-        buffered,
+        buffered_ranges,
         bubble_text,
         bubble_at,
     } = look;
     let mut rail = color("--primary-300");
     rail.a *= 0.3;
     // A segment of the rail with its caps: `fakeEdges_s1cr3c` puts 3 px round ends outside both sides.
-    let segment = |width: f32, tone: gpui::Rgba, alpha: f32| {
+    let segment_at = |start: f32, width: f32, tone: gpui::Rgba, alpha: f32| {
         let mut tone = tone;
         tone.a *= alpha;
         div()
             .absolute()
             .top_0()
-            .left_0()
+            .left(relative(start))
             .h_full()
             .w(relative(width))
             .bg(tone)
@@ -225,6 +225,7 @@ pub(super) fn media_bar_parts(look: MediaBarLook) -> (gpui::Div, gpui::Div, gpui
                     .bg(tone),
             )
     };
+    let segment = |width: f32, tone: gpui::Rgba, alpha: f32| segment_at(0.0, width, tone, alpha);
     let mut track = div()
         .relative()
         .flex_1()
@@ -250,8 +251,12 @@ pub(super) fn media_bar_parts(look: MediaBarLook) -> (gpui::Div, gpui::Div, gpui
                 .rounded_r(px(3.))
                 .bg(rail),
         );
-    if buffered > 0. {
-        track = track.child(segment(buffered.min(1.), color("--white"), 0.3));
+    for (start, width) in buffered_ranges {
+        let start = start.clamp(0.0, 1.0);
+        let width = width.clamp(0.0, 1.0 - start);
+        if width > 0.0 {
+            track = track.child(segment_at(start, width, color("--white"), 0.3));
+        }
     }
     track = track
         .child(segment(
@@ -809,7 +814,11 @@ impl Root {
             fraction,
             preview,
             preview_shown: show,
-            buffered: if buffered { 1. } else { 0. },
+            buffered_ranges: if buffered {
+                vec![(0.0, 1.0)]
+            } else {
+                Vec::new()
+            },
             bubble_text,
             bubble_at: preview,
         });

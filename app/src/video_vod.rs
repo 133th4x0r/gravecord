@@ -212,8 +212,10 @@ pub(crate) struct TickResult {
     pub buffering_since: Option<Instant>,
     pub ended: bool,
     pub position: f64,
-    /// Last timestamp backed by a contiguous range of video samples.
+    /// Last timestamp backed by a contiguous range of video samples at the playhead.
     pub buffered_end: f64,
+    /// Playable `(start_secs, end_secs)` intervals backed by the bytes currently downloaded.
+    pub buffered_ranges: Vec<(f64, f64)>,
     pub show_buffer: bool,
     /// File progress before the first picture. Separate from playable time.
     pub download: Option<f32>,
@@ -299,15 +301,23 @@ impl<'a> Presentation<'a> {
         duration: i64,
         location: impl Fn(usize) -> Option<(usize, usize)>,
     ) -> BufferIndex {
-        let step = (duration / 16_384).max(2_500_000);
+        // Keep per-sample accuracy up to 16,384 samples (~9 min at 30 fps) so growing fragmented streams never lose
+        // a previously-emitted sample boundary when the next fragment's header arrives before its media bytes.
+        let step = if self.samples.len() <= 16_384 {
+            0
+        } else {
+            (duration / 16_384).max(2_500_000)
+        };
         let mut next = step;
         let mut cursor = 0;
         let mut required = 0;
         let mut bucket_start = usize::MAX;
         let mut bucket_end = 0usize;
+        let mut bucket_start_secs: Option<f64> = None;
         let mut entries = Vec::new();
         for i in 0..self.samples.len() {
             let sample = self.sample(i);
+            let mut covered = false;
             while cursor <= sample.index {
                 let Some((offset, size)) = location(cursor) else {
                     return BufferIndex(entries);
@@ -317,20 +327,30 @@ impl<'a> Presentation<'a> {
                 bucket_start = bucket_start.min(offset);
                 bucket_end = bucket_end.max(sample_end);
                 cursor += 1;
+                covered = true;
             }
+            if !covered && let Some((offset, size)) = location(sample.index) {
+                bucket_start = bucket_start.min(offset);
+                bucket_end = bucket_end.max(offset.saturating_add(size));
+            }
+            bucket_start_secs.get_or_insert((sample.pts_100ns.max(0) as f64) / 10_000_000.0);
             let end = sample
                 .pts_100ns
                 .saturating_add(sample.duration_100ns)
                 .min(duration);
-            if end >= next || i + 1 == self.samples.len() {
+            let next_is_sync = i + 1 < self.samples.len() && self.sample(i + 1).is_sync;
+            if end >= next || i + 1 == self.samples.len() || next_is_sync {
+                let end_secs = (end.max(0) as f64) / 10_000_000.0;
                 entries.push(BufferEntry {
                     prefix_end: required,
                     span_start: bucket_start.min(bucket_end),
                     span_end: bucket_end,
-                    end_secs: (end.max(0) as f64) / 10_000_000.0,
+                    start_secs: bucket_start_secs.unwrap_or(end_secs).min(end_secs),
+                    end_secs,
                 });
                 bucket_start = usize::MAX;
                 bucket_end = 0;
+                bucket_start_secs = None;
                 next = end.saturating_add(step);
             }
         }
@@ -343,6 +363,7 @@ struct BufferEntry {
     prefix_end: usize,
     span_start: usize,
     span_end: usize,
+    start_secs: f64,
     end_secs: f64,
 }
 
@@ -356,34 +377,67 @@ impl BufferIndex {
         if n == 0 { 0.0 } else { self.0[n - 1].end_secs }
     }
 
-    /// Playable buffered end from `position` given disjoint downloaded byte intervals `ranges`.
-    fn end_for_ranges(&self, position: f64, ranges: &[(usize, usize)]) -> f64 {
+    /// Playable `(start_secs, end_secs)` spans backed by the downloaded byte intervals `ranges`.
+    fn ranges_for(&self, ranges: &[(usize, usize)]) -> Vec<(f64, f64)> {
         if self.0.is_empty() || ranges.is_empty() {
-            return 0.0;
+            return Vec::new();
         }
-        if ranges.len() == 1 && ranges[0].0 == 0 {
-            return self.end(ranges[0].1);
-        }
-        let start_idx = self.0.partition_point(|entry| entry.end_secs < position);
-        if let Some(first) = self.0.get(start_idx)
-            && let Some(&(rs, re)) = ranges
-                .iter()
-                .find(|&&(s, e)| s <= first.span_start && first.span_end <= e)
-        {
-            let mut covered = first.end_secs;
-            for entry in &self.0[start_idx + 1..] {
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for &(rs, re) in ranges {
+            if rs == 0 {
+                let end = self.end(re);
+                if end > 0.0 {
+                    out.push((0.0, end));
+                }
+                continue;
+            }
+            let mut run: Option<(f64, f64)> = None;
+            for entry in &self.0 {
                 if entry.span_start >= rs && entry.span_end <= re {
-                    covered = entry.end_secs;
-                } else {
-                    break;
+                    match &mut run {
+                        Some((_, end)) => *end = end.max(entry.end_secs),
+                        None => run = Some((entry.start_secs, entry.end_secs)),
+                    }
+                } else if let Some(span) = run.take()
+                    && span.1 > span.0
+                {
+                    out.push(span);
                 }
             }
-            return covered;
+            if let Some(span) = run
+                && span.1 > span.0
+            {
+                out.push(span);
+            }
         }
-        ranges
+        // Merge overlapping or touching time intervals.
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::with_capacity(out.len());
+        for (start, end) in out {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1 + 0.05
+            {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        merged
+    }
+
+    /// Playable buffered end from `position` given disjoint downloaded byte intervals `ranges`.
+    fn end_for_ranges(&self, position: f64, ranges: &[(usize, usize)]) -> f64 {
+        let spans = self.ranges_for(ranges);
+        if let Some(&(_, end)) = spans
+            .iter()
+            .find(|&&(start, end)| position >= start - 0.05 && position <= end + 0.05)
+        {
+            return end;
+        }
+        spans
             .first()
-            .filter(|(s, _)| *s == 0)
-            .map_or(0.0, |&(_, e)| self.end(e))
+            .filter(|&&(start, _)| start <= 0.05)
+            .map_or(0.0, |&(_, end)| end)
     }
 }
 
@@ -393,6 +447,10 @@ struct WorkerShared {
     /// The file the worker plays, as it arrives.
     source: Option<Arc<Source>>,
     buffer_index: BufferIndex,
+    /// True while a growing stream index (WebM / fragmented MP4) is still scanning newly downloaded bytes.
+    growing_index: bool,
+    /// Prefix bytes scanned into `buffer_index` so far for a growing stream.
+    scanned_bytes: usize,
     preloaded: Option<Arc<Vec<u8>>>,
     /// Weak reference to the worker's downloaded file buffer so another player for the same URL (e.g. Lightbox)
     /// can reuse the bytes without re-downloading or extending their lifetime.
@@ -435,6 +493,8 @@ impl WorkerShared {
             timeline: LoadTimeline::default(),
             source: None,
             buffer_index: BufferIndex::default(),
+            growing_index: false,
+            scanned_bytes: 0,
             preloaded,
             live_bytes: std::sync::Weak::new(),
             adapter_luid: None,
@@ -471,7 +531,8 @@ impl WorkerShared {
             return (None, 0.0);
         };
         if source.completed_at().is_some() {
-            return (None, self.duration_secs.unwrap_or_default());
+            let indexed = self.buffer_index.end(source.progress().0);
+            return (None, self.duration_secs.unwrap_or_default().max(indexed));
         }
         let (received, fraction) = source.progress();
         (fraction, self.buffer_index.end(received))
@@ -821,6 +882,8 @@ impl VodPlayer {
                     timeline: LoadTimeline::default(),
                     source: None,
                     buffer_index: BufferIndex::default(),
+                    growing_index: false,
+                    scanned_bytes: 0,
                     preloaded: shared.preloaded.clone(),
                     live_bytes: std::sync::Weak::new(),
                     adapter_luid: shared.adapter_luid,
@@ -1270,6 +1333,7 @@ impl VodPlayer {
             loaded_at,
             (download, mut buffered_end),
             sparse_lookup,
+            scan_needed,
             download_complete,
             ring_empty,
             eof_decoded,
@@ -1303,6 +1367,11 @@ impl VodPlayer {
                     .as_ref()
                     .filter(|source| !download_complete && source.is_sparse())
                     .map(|source| (Arc::clone(source), shared.buffer_index.clone()));
+                let scan_needed = shared.growing_index
+                    && shared.source.as_ref().is_some_and(|source| {
+                        source.completed_at().is_some()
+                            || source.progress().0 > shared.scanned_bytes
+                    });
                 (
                     shared.status.clone(),
                     shared.dimensions,
@@ -1312,6 +1381,7 @@ impl VodPlayer {
                     shared.loaded_at,
                     shared.progress(),
                     sparse_lookup,
+                    scan_needed,
                     download_complete,
                     shared.ring.is_empty(),
                     shared.eof_decoded,
@@ -1344,6 +1414,7 @@ impl VodPlayer {
                     ended: false,
                     position: self.position_secs,
                     buffered_end: 0.0,
+                    buffered_ranges: Vec::new(),
                     show_buffer: false,
                     download: None,
                     needs_redraw: false,
@@ -1351,10 +1422,15 @@ impl VodPlayer {
             }
         };
 
-        if let Some((source, buffer_index)) = sparse_lookup {
+        let buffered_ranges = if let Some((source, buffer_index)) = sparse_lookup {
             let ranges = source.downloaded_ranges();
             buffered_end = buffer_index.end_for_ranges(self.position_secs, &ranges);
-        }
+            buffer_index.ranges_for(&ranges)
+        } else if buffered_end > 0.0 {
+            vec![(0.0, buffered_end)]
+        } else {
+            Vec::new()
+        };
 
         let can_join_audio = !self.audio_started
             && !self.stalled
@@ -1633,7 +1709,7 @@ impl VodPlayer {
                 wake_worker = !shared.eof_decoded && shared.ring.len() < RING_CAPACITY;
             }
         }
-        if wake_worker {
+        if wake_worker || scan_needed {
             self.sync.wake.notify_all();
         }
         if self.start_span.is_some() {
@@ -1671,6 +1747,7 @@ impl VodPlayer {
             ended: self.ended,
             position: self.position_secs,
             buffered_end,
+            buffered_ranges,
             show_buffer,
             download,
             needs_redraw,
@@ -2318,6 +2395,12 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
 
     let mut order = timing.order.into_owned();
     let mut indexed_samples = samples.len();
+    let mut last_scanned_bytes = 0usize;
+    if growing_stream.is_some()
+        && let Ok(mut shared) = sync.shared.lock()
+    {
+        shared.growing_index = true;
+    }
     let mut decode_idx = 0usize;
     // The presentation time of the last picture the decoder gave, since it last started from a keyframe: a seek
     // forward past it, within the same keyframe's reach, goes on decoding from here instead of starting over.
@@ -2333,6 +2416,9 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             while !shared.shutdown
                 && shared.pending_seek_secs.is_none()
                 && (shared.eof_decoded || shared.ring.len() >= RING_CAPACITY)
+                && !(growing_stream.is_some()
+                    && (source.completed_at().is_some()
+                        || source.progress().0 > last_scanned_bytes))
             {
                 shared = match sync.wake.wait(shared) {
                     Ok(guard) => guard,
@@ -2352,12 +2438,63 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         }
         let active_gen = seek_gen;
         if let Some(stream) = growing_stream.as_mut() {
-            let cancel = || {
-                sync.shared
-                    .lock()
-                    .map_or(true, |s| s.shutdown || s.seek_generation != active_gen)
+            let need_frame = seek_req.is_some() || (!eof_done && ring_len < RING_CAPACITY);
+            let scanned = if need_frame {
+                let cancel = || {
+                    sync.shared
+                        .lock()
+                        .map_or(true, |s| s.shutdown || s.seek_generation != active_gen)
+                };
+                read_stream(&source, stream, &mut track, decode_idx, seek_req, &cancel)
+            } else {
+                // Decode ring is full, but more bytes arrived: scan them non-blockingly so the buffered bar stays
+                // accurate even while paused or downloading faster than real time.
+                let mut finished = false;
+                let mut fell_whole = false;
+                let mut prefix_len = last_scanned_bytes;
+                let _ = source.scan_front_now(|front, done| {
+                    prefix_len = front.len();
+                    loop {
+                        match stream.scan(&mut track, front) {
+                            Scan::More => continue,
+                            Scan::Finished => {
+                                finished = true;
+                                break;
+                            }
+                            Scan::CaughtUp if done => {
+                                match stream.finish(&mut track, front) {
+                                    Scan::Finished => finished = true,
+                                    Scan::Whole => fell_whole = true,
+                                    _ => {}
+                                }
+                                break;
+                            }
+                            Scan::Whole if done => {
+                                fell_whole = true;
+                                break;
+                            }
+                            Scan::CaughtUp | Scan::Whole => break,
+                        }
+                    }
+                });
+                last_scanned_bytes = prefix_len;
+                if fell_whole {
+                    let cancel = || {
+                        sync.shared
+                            .lock()
+                            .map_or(true, |s| s.shutdown || s.seek_generation != active_gen)
+                    };
+                    source.whole_when_in(&cancel).and_then(|whole| {
+                        track = VideoTrack::read(&whole)
+                            .map_err(|e| ReadError::Failed(e.to_string()))?
+                            .into_index();
+                        Ok(true)
+                    })
+                } else {
+                    Ok(finished)
+                }
             };
-            match read_stream(&source, stream, &mut track, decode_idx, seek_req, &cancel) {
+            match scanned {
                 Err(ReadError::Cancelled) => continue,
                 Err(ReadError::Failed(reason)) => {
                     fail(&sync, reason);
@@ -2372,12 +2509,16 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     }
                     growing_stream = None;
                     let (samples, total, depth) = track.vod_timing();
-                    order = Presentation::new(samples).order.into_owned();
+                    let pres = Presentation::new(samples);
+                    order = pres.order.to_vec();
                     if depth != active_reorder {
                         active_reorder = depth;
                         decoder.set_reorder(depth);
                     }
+                    let buf_index = pres.buffer_index(total, |i| track.sample_location(i));
                     if let Ok(mut shared) = sync.shared.lock() {
+                        shared.growing_index = false;
+                        shared.buffer_index = buf_index;
                         shared.duration_secs = Some(
                             shared
                                 .duration_secs
@@ -2387,6 +2528,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     }
                 }
                 Ok(false) => {
+                    last_scanned_bytes = last_scanned_bytes.max(source.progress().0);
                     let (samples, total, depth) = track.vod_timing();
                     if samples.len() != indexed_samples {
                         indexed_samples = samples.len();
@@ -2396,13 +2538,19 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                         }
                         let pres = Presentation::new(samples);
                         order = pres.order.to_vec();
-                        let span = samples.last().map_or(total, |s| {
-                            total.max(s.pts_100ns.saturating_add(s.duration_100ns))
-                        });
+                        let span = if samples.is_empty() {
+                            total
+                        } else {
+                            let last = pres.sample(samples.len() - 1);
+                            total.max(last.pts_100ns.saturating_add(last.duration_100ns))
+                        };
                         let buf_index = pres.buffer_index(span, |i| track.sample_location(i));
                         if let Ok(mut shared) = sync.shared.lock() {
                             shared.buffer_index = buf_index;
+                            shared.scanned_bytes = last_scanned_bytes;
                         }
+                    } else if let Ok(mut shared) = sync.shared.lock() {
+                        shared.scanned_bytes = last_scanned_bytes;
                     }
                 }
             }
@@ -2999,6 +3147,12 @@ mod tests {
         assert_eq!(index.end(94), 1.0); // the reference packet alone cannot fill the gap
         assert_eq!(index.end(95), 3.0);
         assert_eq!(index.end(100), 3.5);
+        assert_eq!(
+            index.ranges_for(&[(0, 20), (95, 100)]),
+            vec![(0.0, 1.0), (3.0, 3.5)]
+        );
+        assert_eq!(index.ranges_for(&[(20, 95)]), vec![(1.0, 3.0)]);
+        assert_eq!(index.end_for_ranges(3.2, &[(0, 20), (95, 100)]), 3.5);
         assert_eq!(timing.frame_duration(10_010_000), 1.0);
         assert_eq!(timing.frame_duration(29_999_999), 0.5);
         assert_eq!(timing.frame_duration(i64::MAX), 0.5);
