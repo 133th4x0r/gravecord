@@ -17,6 +17,10 @@ enum Edit {
     Other,
 }
 
+/// The most undo steps kept: the official editor drops its oldest history entry past 250 (module 186306
+/// `insertEntry`).
+const UNDO_LIMIT: usize = 250;
+
 #[derive(Debug)]
 pub struct TextBuffer {
     text: String,
@@ -181,6 +185,9 @@ impl TextBuffer {
     /// Typing groups into one undo step until it crosses a word boundary or changes kind.
     fn record(&mut self, edit: Edit, starts_word: bool) {
         if self.last_edit != edit || edit == Edit::Other || starts_word {
+            if self.undo.len() >= UNDO_LIMIT {
+                self.undo.remove(0);
+            }
             self.undo.push(self.snapshot());
         }
         self.redo.clear();
@@ -444,6 +451,17 @@ impl TextBuffer {
         self.reversed = false;
         self.marked = None;
         self.last_edit = Edit::Other;
+    }
+
+    /// Empties the text as one edit: undo brings the text and the selection back, redo empties it again. A send clears
+    /// the official message box this way (module 84046 records the value before the clear as a history entry).
+    pub fn clear_as_edit(&mut self) {
+        self.marked = None;
+        if self.text.is_empty() {
+            return;
+        }
+        self.record(Edit::Other, false);
+        self.splice(0..self.text.len(), "");
     }
 
     pub fn clear(&mut self) {
@@ -735,6 +753,40 @@ mod tests {
         assert_eq!(buffer.offset_from_utf16(3), "a😀".len());
         assert_eq!(buffer.range_to_utf16(&(1.."a😀".len())), 1..3);
         assert_eq!(buffer.range_from_utf16(&(1..3)), 1.."a😀".len());
+    }
+
+    #[test]
+    fn a_clear_as_an_edit_is_undone_with_its_caret_and_redone() {
+        let mut buffer = typed("hello world");
+        buffer.set_caret(5);
+        buffer.clear_as_edit();
+        assert_eq!((buffer.text(), buffer.selection()), ("", 0..0));
+        buffer.undo();
+        assert_eq!((buffer.text(), buffer.selection()), ("hello world", 5..5));
+        buffer.redo();
+        assert_eq!(buffer.text(), "");
+        // The typing before the clear is still there behind it.
+        buffer.undo();
+        buffer.undo();
+        assert_eq!(buffer.text(), "hello");
+        // Clearing a field that is already empty (a send of files alone) adds no step.
+        buffer.clear_as_edit();
+        buffer.clear_as_edit();
+        buffer.undo();
+        assert_eq!(buffer.text(), "hello");
+    }
+
+    #[test]
+    fn the_undo_history_keeps_the_newest_250_steps() {
+        let mut buffer = TextBuffer::default();
+        for step in 0..300 {
+            buffer.insert(&format!("{step} "));
+        }
+        for _ in 0..300 {
+            buffer.undo();
+        }
+        let kept: String = (0..50).map(|step| format!("{step} ")).collect();
+        assert_eq!(buffer.text(), kept);
     }
 
     #[test]
