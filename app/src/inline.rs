@@ -731,7 +731,7 @@ impl Selection {
     }
 
     /// The text each line of a drawn block shows, pictures left out.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "capture"))]
     pub fn drawn_lines(&self, key: (u64, u32)) -> Option<Vec<String>> {
         let laid = self.blocks.get(&key)?.laid.as_ref()?.borrow();
         let mut lines = vec![String::new(); laid.lines];
