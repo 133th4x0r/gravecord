@@ -101,6 +101,8 @@ mod desktop_tabs;
 #[cfg(feature = "capture")]
 mod crawl_reset;
 mod create_channel;
+#[cfg(feature = "capture")]
+mod crowd_fixture;
 mod dangerous_link;
 #[cfg(windows)]
 pub(crate) mod render_health;
