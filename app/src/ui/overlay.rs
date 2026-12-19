@@ -522,6 +522,9 @@ pub(super) struct Overlay {
     pub(super) failed: bool,
     /// The chat experiment's variation as the harness sets it (`overlay chat <n>`).
     pub(super) chat_variant: Option<Option<i64>>,
+    /// A notification opened this channel in the Chat widget: its composer takes the keyboard on the next frame
+    /// (`TEXTAREA_FOCUS` in `requestAnimationFrame`).
+    pub(super) chat_focus: Option<Id>,
     /// The pointer in the window (logical px) at its last move: where a Settings menu opens.
     pub(super) pointer: (f32, f32),
     /// When drawing the overlay panicked (ms on the clock): the crash notice is up for ten seconds.
@@ -606,6 +609,7 @@ impl Default for Overlay {
             last_check: 0.,
             failed: false,
             chat_variant: None,
+            chat_focus: None,
             pointer: (0., 0.),
             wheel: None,
             wheel_played: None,
@@ -2996,16 +3000,26 @@ impl Root {
                     self.stop_ringing(channel, None);
                 }
             }
-            // Module 847181 `MESSAGE_CREATE` `onNotificationClick`: always ack up to the message; locked (unless in
-            // Limited Interaction) unlocks into the inline reply, unlocked jumps to the message and brings the main
-            // window to the front (`tX.Ay.focus`).
+            // Module 847181 `MESSAGE_CREATE` `onNotificationClick`: always ack up to the message. With the overlay chat
+            // the message opens there (`D$`), a locked overlay unlocks, the composer takes the keyboard and the toast
+            // goes. Without it, locked (unless in Limited Interaction) unlocks into the inline reply, unlocked jumps
+            // to the message and brings the main window to the front (`tX.Ay.focus`).
             (ToastAction::Click, ToastKind::Text) => {
                 if let (Some(channel), Some(message)) = (toast.channel, toast.message) {
                     self.ack_channel(channel, message);
                 }
                 let limited = self.overlay_current_method()
                     == Some(OverlayMethod::OutOfProcessLimitedInteraction);
-                if self.overlay.locked && !limited {
+                if self.overlay_chat_config().has_chat {
+                    if let Some(channel) = toast.channel {
+                        self.overlay_chat_select_at(channel, toast.message, cx);
+                        self.overlay.chat_focus = Some(channel);
+                    }
+                    if self.overlay.locked {
+                        self.overlay_toggle_lock(cx);
+                    }
+                    dismiss(self);
+                } else if self.overlay.locked && !limited {
                     self.overlay_toggle_lock(cx);
                 } else if let Some(channel) = toast.channel {
                     self.open_notification_message(channel, toast.message, cx);
@@ -3062,7 +3076,7 @@ impl Root {
                 dismiss(self);
             }
             Intent::OpenDm(user) => {
-                self.open_dm_with(user, cx);
+                self.open_dm_in_overlay_chat(user, cx);
                 if self.overlay.locked {
                     self.overlay_toggle_lock(cx);
                 }
@@ -3301,7 +3315,7 @@ pub(super) enum Intent {
         channel: Id,
         message: Id,
     },
-    /// The DM with the friend opens; a locked overlay unlocks.
+    /// The DM with the friend opens in the overlay's Chat widget; a locked overlay unlocks.
     OpenDm(Id),
     Unlock,
     Nothing,
@@ -4065,6 +4079,11 @@ impl Root {
         self.overlay.zone_bounds.borrow_mut().clear();
         self.overlay.video_keys.borrow_mut().clear();
         self.overlay_sync_reply(window, cx);
+        if let Some(channel) = self.overlay.chat_focus.take()
+            && self.channel == Some(channel)
+        {
+            self.focus_composer(window, cx);
+        }
         // Selecting a conversation can release held messages between frames,
         // even when there was no running timer in the focused stack.
         if self.overlay.tick_at.is_none() && !self.overlay.notices.is_empty() {

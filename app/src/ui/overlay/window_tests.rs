@@ -318,6 +318,157 @@ fn unlocked_text_notification_click_acks_jumps_and_focuses_main_window() {
 }
 
 #[test]
+fn with_the_overlay_chat_a_text_or_now_playing_click_opens_the_chat_widget() {
+    window_test(|app| {
+        let (requests, mut queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        let main = app.add_window(|_, _| MainBlank);
+        main.update(app, |_, window, _| {
+            super::super::memory_release::watch_window(&root, window);
+        })
+        .unwrap();
+        root.update(app, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{
+                        "id": "10",
+                        "name": "Guild",
+                        "owner_id": "1",
+                        "channels": [
+                            {"id": "99", "type": 0, "name": "other"},
+                            {"id": "100", "type": 0, "name": "general"}
+                        ]
+                    }],
+                    "users": [{"id": "2", "username": "alice"}],
+                    "private_channels": [
+                        {"id": "300", "type": 1, "recipients": [{"id": "2", "username": "alice"}]}
+                    ]
+                }),
+            );
+            root.select(10, Some(99));
+            root.overlay.chat_variant = Some(Some(1));
+            root.script_overlay(&["global", "on"], cx);
+            root.script_overlay(&["game", "on"], cx);
+            root.script_overlay(&["demo"], cx);
+            root.overlay.shown = Some((
+                dc_overlay::decision::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                true,
+            ));
+            root.overlay.locked = true;
+            let author = root.stores.users[&2].clone();
+            root.overlay_text_notice(
+                (100, Some(555)),
+                &author,
+                "alice".to_owned(),
+                "hello there".to_owned(),
+                None,
+                cx,
+            );
+            cx.notify();
+        });
+        let shown = root.clone();
+        let (_, overlay_cx) = app.add_window_view(|_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Host(shown)
+        });
+        overlay_cx.update(|window, _| window.activate_window());
+        overlay_cx.run_until_parked();
+        while queue.try_recv().is_some() {}
+
+        // A locked text click (module 847181 with `hasChat`): acked, the Chat widget opens the channel around the
+        // message, the overlay unlocks, the toast goes and the composer takes the keyboard; the main window stays
+        // behind the game.
+        let id = root.read_with(overlay_cx, |root, _| root.overlay.notices.entries()[0].id);
+        root.update(overlay_cx, |root, cx| {
+            root.overlay_toast_action(id, super::ToastAction::Click, cx);
+        });
+        overlay_cx.run_until_parked();
+        let mut requests_sent = Vec::new();
+        while let Some(request) = queue.try_recv() {
+            requests_sent.push(request);
+        }
+        root.read_with(overlay_cx, |root, _| {
+            assert_eq!(
+                root.stores.read_states.states.get(&100).map(|state| state.acked),
+                Some(555),
+                "the click acks the message"
+            );
+            assert_eq!(
+                root.overlay.text_chat.selected(),
+                Some(100),
+                "the Chat widget opens the message's channel"
+            );
+            assert!(root.overlay_layout().is_enabled(dc_overlay::layout::TEXT_CHAT));
+            assert!(!root.overlay.locked, "a locked click unlocks");
+            assert!(
+                !root.overlay.notices.entries().iter().any(|entry| entry.id == id),
+                "the toast goes"
+            );
+            assert_eq!(root.overlay.chat_focus, None, "the next frame takes the focus request");
+        });
+        assert!(
+            requests_sent.iter().any(|request| matches!(
+                request,
+                crate::net::Request::FetchMessages { spec }
+                    if spec.channel == 100
+                        && spec.jump.as_ref().is_some_and(|jump| jump.message_id == Some(555))
+            )),
+            "a channel not loaded yet loads around the message"
+        );
+        let focused = overlay_cx.update(|window, cx| {
+            gpui::Focusable::focus_handle(root.read(cx).composer.read(cx), cx).is_focused(window)
+        });
+        assert!(focused, "the composer takes the keyboard");
+        assert!(
+            !main
+                .update(overlay_cx, |_, window, _| window.is_window_active())
+                .unwrap(),
+            "the main window stays behind the game"
+        );
+
+        // A Now Playing click: the DM with the friend opens in the Chat widget, the overlay unlocks, the toast goes.
+        root.update(overlay_cx, |root, cx| {
+            root.overlay.locked = true;
+            root.overlay_now_playing_toast(2, "888", &serde_json::json!({"name": "Demo Game"}), true, cx);
+        });
+        let now_playing = root
+            .read_with(overlay_cx, |root, _| {
+                root.overlay
+                    .notices
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.content.kind == super::ToastKind::NowPlaying)
+                    .map(|entry| entry.id)
+            })
+            .expect("the Now Playing toast is listed");
+        root.update(overlay_cx, |root, cx| {
+            root.overlay_toast_action(now_playing, super::ToastAction::Click, cx);
+        });
+        overlay_cx.run_until_parked();
+        root.read_with(overlay_cx, |root, _| {
+            assert_eq!(
+                root.overlay.text_chat.selected(),
+                Some(300),
+                "the DM opens in the Chat widget"
+            );
+            assert!(!root.overlay.locked, "a locked click unlocks");
+            assert!(
+                !root.overlay.notices.entries().iter().any(|entry| entry.id == now_playing),
+                "the toast goes"
+            );
+        });
+    });
+}
+
+#[test]
 fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame() {
     window_test(|app| {
         let (requests, _queue) = request_channel();
