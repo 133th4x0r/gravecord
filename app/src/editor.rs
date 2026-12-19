@@ -1017,7 +1017,7 @@ impl Editor {
         self.keeps_text = on;
     }
 
-    /// A message box: a send empties it as one edit that undo reverts, as the official box does (module 84046 records
+    /// A message box: undo brings back the text a send emptied it of, as the official box does (module 822555 records
     /// the value before the clear in the editor's history). Other fields drop their history with the text.
     pub fn set_undoable_send(&mut self, on: bool) {
         self.undoable_send = on;
@@ -2787,11 +2787,18 @@ mod navigation_tests {
                 assert_eq!(editor.text(), "");
                 editor.on_key(&press("z", false), window, cx);
                 assert_eq!((editor.text(), editor.collapsed_caret()), ("hello", Some(5)));
+                // Redo shows the sent text again with the caret at its start, never the emptied box.
                 editor.on_key(&press("y", false), window, cx);
-                assert_eq!(editor.text(), "");
+                assert_eq!(
+                    (editor.text(), editor.collapsed_caret()),
+                    ("hello", Some(0))
+                );
                 editor.on_key(&press("z", false), window, cx);
                 editor.on_key(&press("z", true), window, cx);
-                assert_eq!(editor.text(), "");
+                assert_eq!(
+                    (editor.text(), editor.collapsed_caret()),
+                    ("hello", Some(0))
+                );
                 // Another field drops the text it submits with its history.
                 editor.set_undoable_send(false);
                 editor.insert("query", cx);

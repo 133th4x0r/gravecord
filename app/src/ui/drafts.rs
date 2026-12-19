@@ -652,14 +652,25 @@ mod window_tests {
                 });
                 cx.run_until_parked();
                 root.read_with(cx, |root, cx| assert_eq!(root.composer.read(cx).text(), ""));
-                // The sent text comes back with its caret, and redo empties the box again.
+                // The sent text comes back with its caret, and redo shows it again with the caret at its start.
                 assert_eq!(press(&root, cx, "ctrl-z"), ("hello".to_owned(), Some(5)));
-                assert_eq!(press(&root, cx, "ctrl-y").0, "");
+                assert_eq!(press(&root, cx, "ctrl-y"), ("hello".to_owned(), Some(0)));
+                assert_eq!(press(&root, cx, "ctrl-a backspace").0, "");
                 // Both boxes are empty, yet the next channel's box starts with no history.
                 open(&root, cx, BOB_DM);
                 assert_eq!(press(&root, cx, "ctrl-z").0, "");
                 open(&root, cx, ALICE_DM);
                 assert_eq!(press(&root, cx, "ctrl-z").0, "");
+                // A switch right after a send leaves the sent text behind too: what is typed next is undone to empty.
+                root.update(cx, |root, cx| {
+                    root.composer.update(cx, |editor, cx| {
+                        editor.insert("hey", cx);
+                        editor.submit(cx);
+                    });
+                });
+                cx.run_until_parked();
+                open(&root, cx, BOB_DM);
+                assert_eq!(press(&root, cx, "x ctrl-z").0, "");
                 app.update(|cx| cx.quit());
                 app.run_until_parked();
             })

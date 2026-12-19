@@ -30,6 +30,9 @@ pub struct TextBuffer {
     marked: Option<Range<usize>>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// After [`Self::clear_as_edit`]: the cleared text with the caret at its start, the step the empty field stands for
+    /// in the history until the next edit or undo. The empty field itself is never a step.
+    cleared: Option<Snapshot>,
     last_edit: Edit,
     max_utf16: Option<usize>,
     single_line: bool,
@@ -44,6 +47,7 @@ impl Default for TextBuffer {
             marked: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            cleared: None,
             last_edit: Edit::Other,
             max_utf16: None,
             single_line: false,
@@ -184,11 +188,12 @@ impl TextBuffer {
 
     /// Typing groups into one undo step until it crosses a word boundary or changes kind.
     fn record(&mut self, edit: Edit, starts_word: bool) {
+        let cleared = self.cleared.take();
         if self.last_edit != edit || edit == Edit::Other || starts_word {
             if self.undo.len() >= UNDO_LIMIT {
                 self.undo.remove(0);
             }
-            self.undo.push(self.snapshot());
+            self.undo.push(cleared.unwrap_or_else(|| self.snapshot()));
         }
         self.redo.clear();
         self.last_edit = edit;
@@ -433,7 +438,8 @@ impl TextBuffer {
 
     pub fn undo(&mut self) {
         if let Some(previous) = self.undo.pop() {
-            self.redo.push(self.snapshot());
+            let current = self.cleared.take().unwrap_or_else(|| self.snapshot());
+            self.redo.push(current);
             self.restore(previous);
         }
     }
@@ -453,14 +459,20 @@ impl TextBuffer {
         self.last_edit = Edit::Other;
     }
 
-    /// Empties the text as one edit: undo brings the text and the selection back, redo empties it again. A send clears
-    /// the official message box this way (module 84046 records the value before the clear as a history entry).
+    /// Empties the text as a send empties the official message box (module 822555 sets the value, recording the one
+    /// before it with the caret at the end of the new one): undo brings the text and the selection back, and redo, or
+    /// undo after typing in the emptied field, brings the text back with the caret at its start. The empty field is
+    /// never a step of the history.
     pub fn clear_as_edit(&mut self) {
         self.marked = None;
         if self.text.is_empty() {
             return;
         }
         self.record(Edit::Other, false);
+        self.cleared = Some(Snapshot {
+            text: self.text.clone(),
+            selection: 0..0,
+        });
         self.splice(0..self.text.len(), "");
     }
 
@@ -763,12 +775,23 @@ mod tests {
         assert_eq!((buffer.text(), buffer.selection()), ("", 0..0));
         buffer.undo();
         assert_eq!((buffer.text(), buffer.selection()), ("hello world", 5..5));
+        // Redo never empties the field: the text stays, with the caret at its start.
         buffer.redo();
-        assert_eq!(buffer.text(), "");
+        assert_eq!((buffer.text(), buffer.selection()), ("hello world", 0..0));
+        buffer.redo();
+        assert_eq!(buffer.text(), "hello world");
         // The typing before the clear is still there behind it.
         buffer.undo();
         buffer.undo();
         assert_eq!(buffer.text(), "hello");
+        // Typing in the emptied field, then undo, goes straight back to the cleared text.
+        let mut buffer = typed("hello");
+        buffer.clear_as_edit();
+        buffer.insert("x");
+        buffer.undo();
+        assert_eq!((buffer.text(), buffer.selection()), ("hello", 0..0));
+        buffer.undo();
+        assert_eq!((buffer.text(), buffer.selection()), ("hello", 5..5));
         // Clearing a field that is already empty (a send of files alone) adds no step.
         buffer.clear_as_edit();
         buffer.clear_as_edit();
