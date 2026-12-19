@@ -643,8 +643,9 @@ fn buffering_pauses_at_downloaded_edge_and_resumes_once_buffered_ahead() {
     let config = ServerConfig::new();
     config.ranges.store(true, Ordering::SeqCst);
     config.rate.store(4_000_000, Ordering::SeqCst);
-    // Stall after ~350 KiB (~0.9 s of a 3 Mbps 6 s clip).
-    config.pause_after.store(350_000, Ordering::SeqCst);
+    // Stall after ~600 KB (~1.5 s of a 3 Mbps 6 s clip): enough for a first picture from any decoder, the CPU
+    // one included, which holds back about 26 frames before its first.
+    config.pause_after.store(600_000, Ordering::SeqCst);
     config
         .files
         .lock()
@@ -661,7 +662,7 @@ fn buffering_pauses_at_downloaded_edge_and_resumes_once_buffered_ahead() {
     player.test_engine = Some(Arc::clone(&engine));
     player.play(1.0, false);
 
-    // 1. Playback starts while download is paused at 350 KiB, then hits the downloaded edge and enters buffering.
+    // 1. Playback starts while download is paused at 600 KB, then hits the downloaded edge and enters buffering.
     let mut started = false;
     let mut stalled_pos = None;
     let deadline = Instant::now() + Duration::from_secs(6);

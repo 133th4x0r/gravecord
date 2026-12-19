@@ -1662,16 +1662,20 @@ mod tests {
 
     #[test]
     fn a_read_asks_for_its_first_missing_byte() {
-        let bytes: Vec<u8> = (0..=255u8).cycle().take(1_000_000).collect();
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(2_000_000).collect();
         let source = Source::pending();
         assert!(source.front_head(&ranged_head(bytes.len()), bytes.len()));
         source.front_piece(&bytes[..100_000]);
-        source.prioritize(700_000);
-        assert_eq!(source.next_range(), Some((700_000, 999_999)));
-        assert!(source.range_piece(700_000, &bytes[700_000..800_000]));
-        // A sample across the end of the downloaded start: the download goes back for the rest of it.
-        source.prioritize_missing(99_000, 2_000);
-        assert_eq!(source.next_range(), Some((100_000, 699_999)));
+        source.prioritize(1_000_000);
+        assert_eq!(source.next_range(), Some((1_000_000, 1_999_999)));
+        assert!(source.range_piece(1_000_000, &bytes[1_000_000..1_100_000]));
+        source.prioritize(500_000);
+        assert_eq!(source.next_range(), Some((500_000, 999_999)));
+        assert!(source.range_piece(500_000, &bytes[500_000..600_000]));
+        // A sample across the end of what the first seek fetched: the download goes on from its first missing
+        // byte, not from its start (which is in) or the earliest gap.
+        source.prioritize_missing(1_099_000, 2_000);
+        assert_eq!(source.next_range(), Some((1_100_000, 1_999_999)));
         // One whose bytes are in asks for nothing.
         source.prioritize_missing(10_000, 2_000);
         assert_eq!(source.state.lock().unwrap().seek_target, None);
