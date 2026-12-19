@@ -48,37 +48,52 @@ pub(crate) fn ranges(text: &str) -> Vec<Range<usize>> {
 
 /// `run`, which covers all of `text`, cut so each of its emoji is a run of its own in the colour emoji family.
 pub(crate) fn split_run(text: &str, run: TextRun) -> Vec<TextRun> {
+    split_runs(text, vec![run])
+}
+
+/// `runs`, which cover all of `text` in order, cut at the edges of each emoji so the emoji's part of every run is in
+/// the colour emoji family.
+pub(crate) fn split_runs(text: &str, runs: Vec<TextRun>) -> Vec<TextRun> {
     let Some(family) = FAMILY else {
-        return vec![run];
+        return runs;
     };
     let emoji = ranges(text);
     if emoji.is_empty() {
-        return vec![run];
+        return runs;
     }
-    let mut runs = Vec::with_capacity(emoji.len() * 2 + 1);
-    let mut at = 0;
-    for range in emoji {
-        if at < range.start {
-            runs.push(TextRun {
-                len: range.start - at,
+    let mut split = Vec::with_capacity(runs.len() + emoji.len() * 2);
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let mut at = start;
+        for range in emoji
+            .iter()
+            .filter(|range| range.start < end && range.end > start)
+        {
+            let (from, to) = (range.start.max(start), range.end.min(end));
+            if at < from {
+                split.push(TextRun {
+                    len: from - at,
+                    ..run.clone()
+                });
+            }
+            let mut emoji_run = TextRun {
+                len: to - from,
                 ..run.clone()
+            };
+            emoji_run.font.family = SharedString::new_static(family);
+            split.push(emoji_run);
+            at = to;
+        }
+        if at < end {
+            split.push(TextRun {
+                len: end - at,
+                ..run
             });
         }
-        let mut emoji_run = TextRun {
-            len: range.len(),
-            ..run.clone()
-        };
-        emoji_run.font.family = SharedString::new_static(family);
-        runs.push(emoji_run);
-        at = range.end;
+        start = end;
     }
-    if at < text.len() {
-        runs.push(TextRun {
-            len: text.len() - at,
-            ..run
-        });
-    }
-    runs
+    split
 }
 
 /// `text` as a text element in the inherited style, its emoji in the colour emoji family.
@@ -106,7 +121,7 @@ pub(crate) fn text(text: impl Into<SharedString>) -> StyledText {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAMILY, ranges, split_run};
+    use super::{FAMILY, ranges, split_run, split_runs};
     use gpui::{TextRun, font, hsla};
 
     #[test]
@@ -147,5 +162,42 @@ mod tests {
         assert_eq!(shape, vec![(1, "gg sans"), (6, family), (5, "gg sans")]);
         assert!(runs.iter().all(|one| one.color == run.color));
         assert_eq!(split_run("general", run.clone()), vec![run]);
+    }
+
+    #[test]
+    fn runs_of_one_character_each_keep_their_colours() {
+        // A role gradient colours each character with a run of its own; the emoji's two runs both take the font.
+        let text = "a\u{2b06}\u{fe0f}b";
+        let runs: Vec<TextRun> = text
+            .chars()
+            .enumerate()
+            .map(|(index, character)| TextRun {
+                len: character.len_utf8(),
+                font: font("gg sans"),
+                color: hsla(index as f32 / 4., 1., 0.5, 1.),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            })
+            .collect();
+        let split = split_runs(text, runs.clone());
+        let Some(family) = FAMILY else {
+            assert_eq!(split, runs);
+            return;
+        };
+        let shape: Vec<(usize, &str)> = split
+            .iter()
+            .map(|run| (run.len, run.font.family.as_ref()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![(1, "gg sans"), (3, family), (3, family), (1, "gg sans")]
+        );
+        assert!(
+            split
+                .iter()
+                .zip(&runs)
+                .all(|(one, other)| one.color == other.color)
+        );
     }
 }

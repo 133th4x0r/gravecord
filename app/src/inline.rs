@@ -2765,12 +2765,16 @@ impl Element for Inline {
                 } else {
                     0.
                 };
-                let runs = crate::ui::role_gradient::runs_for(
+                // The emoji keep the font `shape` measured them in.
+                let runs = crate::emoji_font::split_runs(
                     text,
-                    &fragment.shaped,
-                    &run_for(piece, 0),
-                    colors,
-                    offset,
+                    crate::ui::role_gradient::runs_for(
+                        text,
+                        &fragment.shaped,
+                        &run_for(piece, 0),
+                        colors,
+                        offset,
+                    ),
                 );
                 Some(window.text_system().shape_line(
                     SharedString::from(text.to_owned()),
