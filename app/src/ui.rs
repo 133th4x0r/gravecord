@@ -2044,6 +2044,10 @@ pub struct Root {
     checkpoint_share_batch: Option<checkpoint::ShareBatch>,
     /// Decoded Checkpoint 2026 APNG loops keyed by `checkpoint::APNG_PREFIX`.
     checkpoint_apng: std::collections::HashMap<String, checkpoint::ApngAnim>,
+    /// Locked trait tiles' thumbnails with `saturate(.3)` applied, by thumbnail key; `None` while one is decoding.
+    checkpoint_dimmed_thumbs: std::collections::HashMap<String, Option<Arc<gpui::RenderImage>>>,
+    /// The emoji cube's face texture and the emoji key it was made from; `None` while it is decoding.
+    checkpoint_cube_face: Option<(String, Option<Arc<tiny_skia::Pixmap>>)>,
     /// Bumped by every visible memory-pressure release while Checkpoint is open: only the restore timer of the
     /// latest release asks for Checkpoint's loops and backdrop again.
     checkpoint_pressure_restore_gen: u64,
@@ -2952,6 +2956,8 @@ impl Root {
             checkpoint_sidekick_pending: None,
             checkpoint_share_batch: None,
             checkpoint_apng: std::collections::HashMap::new(),
+            checkpoint_dimmed_thumbs: std::collections::HashMap::new(),
+            checkpoint_cube_face: None,
             checkpoint_pressure_restore_gen: 0,
             checkpoint_pressure_critical: false,
             checkpoint_relaunch_coachmark: false,

@@ -2032,8 +2032,18 @@ const SQUAD_ARTBOARD: (f32, f32) = (1440., 1108.);
 /// Avatar centres in the scene's "Friends 01 Rotation" artboard (origin at its centre): Avatar01 (the sidekick),
 /// Avatar02 (`users[1]`) and Avatar03 (`users[0]`).
 const SQUAD_TRIO_AT: [(f32, f32); 3] = [(449.5, 63.), (-128.5, 307.), (-204.5, -283.)];
+/// "2Friends Entry" (fewer than two users) moves Avatar01 here and keeps Avatar02 hidden.
+const SQUAD_TWO_FRIENDS_AT: (f32, f32) = (334.5, 299.);
 /// Avatar centres in the scene's "Sidekick" artboard: Avatar04 (the sidekick) and Avatar05 (the current user).
 const SQUAD_PAIR_AT: [(f32, f32); 2] = [(-400., 0.), (400., 0.)];
+/// The pair's connector in "Sidekick", drawn under both avatars: a straight path from Avatar05's centre to just past
+/// Avatar04's, stroked 2 units wide with round caps in `ConnectorColor` (the primary, `rC`). "Friends Entry" moves
+/// its trim end from 0 to 1 over frames 3 to 27 with this cubic.
+const SQUAD_CONNECTOR_FROM: (f32, f32) = (400., 0.);
+const SQUAD_CONNECTOR_LEN: f32 = 800.885_4;
+const SQUAD_CONNECTOR_WIDTH: f32 = 2.;
+const SQUAD_CONNECTOR_TRIM_MS: (f64, f64) = (50., 450.);
+const SQUAD_CONNECTOR_EASE: Ease = Ease::Bezier(0.182_117, 0., 0.232_944_4, 1.);
 /// The nested "Avatar" artboards: 120 units wide, placed at scale 1.25.
 const SQUAD_AVATAR_SCALE: f32 = 1.25;
 const SQUAD_AVATAR_UNITS: f32 = 120.;
@@ -2326,6 +2336,16 @@ fn squad_layer_opacity(
     )
 }
 
+/// How much of the connector shows `entry_ms` into "Friends Entry": its trim end.
+fn squad_connector_trim(entry_ms: f64) -> f64 {
+    let (from, to) = SQUAD_CONNECTOR_TRIM_MS;
+    if entry_ms <= from {
+        0.
+    } else {
+        SQUAD_CONNECTOR_EASE.apply((entry_ms - from) / (to - from))
+    }
+}
+
 /// An avatar of the `rT` scene: the user, its centre in its artboard (units, origin at the centre), its name tag
 /// (`iK.tx`, uppercase; none for the current user) and when "Friends Entry" shows it.
 #[derive(Clone, Debug)]
@@ -2337,8 +2357,8 @@ struct SquadAvatar {
 }
 
 /// The users the `rT` scene binds, bottom first as the artboards draw them: `users[0]`, `users[1]` and the sidekick
-/// on the squad (`twoFriends`, fewer than two users, hides `users[1]`); the sidekick and the current user, who has
-/// no tag, as the pair.
+/// on the squad (`twoFriends`, fewer than two users, hides `users[1]` and moves the sidekick); the sidekick and the
+/// current user, who has no tag, as the pair.
 fn squad_avatars(stats: &CheckpointStats, me: Option<&dc_state::User>, pair: bool) -> Vec<SquadAvatar> {
     let sidekick = stats.sidekick.as_ref().map(|sk| &sk.user);
     let tagged = |person: &CheckpointPerson, at: (f32, f32), shows_ms: f64| {
@@ -2364,9 +2384,13 @@ fn squad_avatars(stats: &CheckpointStats, me: Option<&dc_state::User>, pair: boo
     }
     let squad = &stats.squad;
     let trio = [sidekick, squad.get(1), squad.first()];
+    let mut at = SQUAD_TRIO_AT;
+    if squad.len() < 2 {
+        at[0] = SQUAD_TWO_FRIENDS_AT;
+    }
     let mut list: Vec<SquadAvatar> = trio
         .into_iter()
-        .zip(SQUAD_TRIO_AT)
+        .zip(at)
         .zip(SQUAD_TRIO_SHOWS_MS)
         .filter_map(|((person, at), shows_ms)| tagged(person?, at, shows_ms))
         .collect();
@@ -3654,6 +3678,11 @@ fn corner_frame(primary_rgba: u32, active: bool) -> impl FnOnce(gpui::Stateful<g
     }
 }
 
+/// The gift button's accessible name (`ry`: `aria-label` `Ve9Ge6`, "Gift Nitro" in en-US).
+fn sidekick_gift_label() -> &'static str {
+    dc_intl::t("Ve9Ge6")
+}
+
 /// The counts of the earned line for a tab: the options other than None that the stats or Nitro unlock, and all
 /// of them.
 fn lab_earned_counts(
@@ -3686,14 +3715,28 @@ fn earned_header_runs(tab: TraitTab, earned: usize, total: usize) -> Vec<(String
         .collect()
 }
 
-/// A tile picture as (greyscale, opacity) layers: `filter: saturate(.3)` on locked and Nitro-locked tiles is the grey
-/// picture under the picture at 30% (the shader greys with the same luma weights as the CSS filter).
-fn tile_picture_layers(dimmed: bool) -> &'static [(bool, f32)] {
-    if dimmed {
-        &[(true, 1.), (false, 0.3)]
-    } else {
-        &[(false, 1.)]
+/// `filter: saturate(.3)` on locked and Nitro-locked tile pictures.
+const TILE_SATURATION: f32 = 0.3;
+
+/// CSS `saturate(s)` on one RGBA pixel: the Filter Effects matrix on its colour, its alpha as it was.
+fn saturate_pixel(pixel: &mut [u8; 4], s: f32) {
+    let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(f32::from);
+    let mix = |kr: f32, kg: f32, kb: f32| (kr * r + kg * g + kb * b).round().clamp(0., 255.) as u8;
+    let colour = [
+        mix(0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s),
+        mix(0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s),
+        mix(0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s),
+    ];
+    pixel[..3].copy_from_slice(&colour);
+}
+
+/// A locked tile's picture: the thumbnail with `saturate(.3)` applied, as a BGRA `RenderImage`.
+fn dimmed_tile_picture(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        saturate_pixel(pixel, TILE_SATURATION);
     }
+    Some(apng_render_image(rgba, None))
 }
 
 /// Distance of the eye from the cube centre in half-edges; the perspective divides by it.
@@ -3711,40 +3754,164 @@ fn cube_edge_width(face_px: f32) -> f32 {
     (face_px * 2. / 512.).max(1.)
 }
 
-/// Renders the interactive 3D-projected rotating Emoji Cube (`323692.js` `rc`). The faces are opaque black with
-/// primary edges; the emoji is drawn once over the cube centre, not mapped onto each face.
+/// Side of the cube's face texture. `rc` draws its face canvas at 512px; a face is never drawn much above 200
+/// device pixels here, so the texture is kept at half that.
+const CUBE_FACE_PX: u32 = 256;
+/// Each face is drawn as a 4x4 grid of affine-mapped cells, which follows the perspective `rc` gets from WebGL.
+const CUBE_FACE_GRID: usize = 4;
+
+/// The cube's corners, with x to the right, y down and z toward the eye.
+const CUBE_VERTS: [[f32; 3]; 8] = [
+    [-1.0, -1.0, -1.0],
+    [1.0, -1.0, -1.0],
+    [1.0, 1.0, -1.0],
+    [-1.0, 1.0, -1.0],
+    [-1.0, -1.0, 1.0],
+    [1.0, -1.0, 1.0],
+    [1.0, 1.0, 1.0],
+    [-1.0, 1.0, 1.0],
+];
+/// The cube's faces as corners of [`CUBE_VERTS`], each starting at the face texture's top left and turning clockwise
+/// as seen from outside the cube.
+const CUBE_FACES: [[usize; 4]; 6] = [
+    [4, 5, 6, 7], // front
+    [1, 0, 3, 2], // back
+    [0, 4, 7, 3], // left
+    [5, 1, 2, 6], // right
+    [7, 6, 2, 3], // bottom
+    [0, 1, 5, 4], // top
+];
+
+/// What a painted cube frame shows: the two angles, the frame's device size and the face texture. Holding the
+/// texture keeps a newer one from being taken for it.
+type CubeFrameKey = (u64, u64, u32, u32, Arc<tiny_skia::Pixmap>);
+
+thread_local! {
+    /// The cube frame painted last, painted again while nothing it shows changes. It is dropped from the atlas once
+    /// another frame replaces it, or when the cube leaves the screen.
+    static CUBE_FRAME: std::cell::RefCell<Option<(CubeFrameKey, Arc<RenderImage>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The `rc` face texture: a canvas filled black with the emoji drawn over all of it
+/// (`drawImage(d.current, 0, 0, s.width, s.height)`), from the emoji's SVG or raster bytes. Every pixel is opaque.
+fn cube_face_texture(bytes: &[u8]) -> Option<Arc<tiny_skia::Pixmap>> {
+    let side = CUBE_FACE_PX;
+    let data = if bytes.trim_ascii_start().starts_with(b"<") {
+        use resvg::{tiny_skia as skia, usvg};
+        let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+        let mut canvas = skia::Pixmap::new(side, side)?;
+        canvas.fill(skia::Color::BLACK);
+        let size = tree.size();
+        let scale = skia::Transform::from_scale(side as f32 / size.width(), side as f32 / size.height());
+        resvg::render(&tree, scale, &mut canvas.as_mut());
+        canvas.take()
+    } else {
+        let emoji = image::load_from_memory(bytes).ok()?.into_rgba8();
+        let emoji = image::imageops::resize(&emoji, side, side, image::imageops::FilterType::Triangle);
+        let mut data = emoji.into_raw();
+        // Over black: each colour keeps its alpha's share, and the pixel turns opaque.
+        for pixel in data.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+            pixel[3] = 255;
+        }
+        data
+    };
+    let face = tiny_skia::Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(side, side)?)?;
+    Some(Arc::new(face))
+}
+
+/// Fills a triangle of `target` with `texture` under the affine map that takes the texture points `uv` to the
+/// pixmap points `xy`.
+fn fill_textured_triangle(
+    target: &mut tiny_skia::Pixmap,
+    texture: &tiny_skia::Pixmap,
+    xy: [(f32, f32); 3],
+    uv: [(f32, f32); 3],
+) {
+    let [(u0, v0), (u1, v1), (u2, v2)] = uv;
+    let [(x0, y0), (x1, y1), (x2, y2)] = xy;
+    let (du1, dv1, du2, dv2) = (u1 - u0, v1 - v0, u2 - u0, v2 - v0);
+    let det = du1 * dv2 - du2 * dv1;
+    if det.abs() < 1e-6 {
+        return;
+    }
+    let (dx1, dy1, dx2, dy2) = (x1 - x0, y1 - y0, x2 - x0, y2 - y0);
+    let a = (dx1 * dv2 - dx2 * dv1) / det;
+    let c = (dx2 * du1 - dx1 * du2) / det;
+    let b = (dy1 * dv2 - dy2 * dv1) / det;
+    let d = (dy2 * du1 - dy1 * du2) / det;
+    let map = tiny_skia::Transform::from_row(a, b, c, d, x0 - a * u0 - c * v0, y0 - b * u0 - d * v0);
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(x0, y0);
+    path.line_to(x1, y1);
+    path.line_to(x2, y2);
+    path.close();
+    let Some(path) = path.finish() else {
+        return;
+    };
+    let shader = tiny_skia::Pattern::new(
+        texture.as_ref(),
+        tiny_skia::SpreadMode::Pad,
+        tiny_skia::FilterQuality::Bilinear,
+        1.,
+        map,
+    );
+    // Without anti-aliasing the cells meet without seams; the primary edges cover the face's outline.
+    let paint = tiny_skia::Paint {
+        shader,
+        anti_alias: false,
+        ..tiny_skia::Paint::default()
+    };
+    target.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+}
+
+/// Draws `texture` over a face: `at(s, t)` is the pixmap point of the face at the texture fractions (s, t), with
+/// (0, 0) the texture's top left. The face is cut into a grid whose cells are each mapped affinely.
+fn fill_textured_face(target: &mut tiny_skia::Pixmap, texture: &tiny_skia::Pixmap, at: impl Fn(f32, f32) -> (f32, f32)) {
+    let (w, h) = (texture.width() as f32, texture.height() as f32);
+    let steps = CUBE_FACE_GRID as f32;
+    for row in 0..CUBE_FACE_GRID {
+        for col in 0..CUBE_FACE_GRID {
+            let (s0, t0) = (col as f32 / steps, row as f32 / steps);
+            let (s1, t1) = ((col + 1) as f32 / steps, (row + 1) as f32 / steps);
+            let corners = [(s0, t0), (s1, t0), (s1, t1), (s0, t1)];
+            let xy = corners.map(|(s, t)| at(s, t));
+            let uv = corners.map(|(s, t)| (s * w, t * h));
+            fill_textured_triangle(target, texture, [xy[0], xy[1], xy[2]], [uv[0], uv[1], uv[2]]);
+            fill_textured_triangle(target, texture, [xy[0], xy[2], xy[3]], [uv[0], uv[2], uv[3]]);
+        }
+    }
+}
+
+/// Renders the interactive 3D-projected rotating Emoji Cube (`323692.js` `rc`): every face that turns toward the eye
+/// shows the face texture (the emoji over black) with primary edges. Until the texture is made the faces are black
+/// and the emoji is drawn once over the cube centre.
 fn emoji_cube_canvas(
     now_ms: f64,
     yaw_offset: f64,
     pitch_offset: f64,
     emoji_label: String,
     emoji_img: Option<ImageSource>,
+    face_texture: Option<Arc<tiny_skia::Pixmap>>,
     reduced: bool,
 ) -> AnyElement {
+    let textured = face_texture.is_some();
     let t_sec = if reduced { 0.0 } else { now_ms / 1000.0 };
     let rx = (t_sec * CUBE_ROT_X_DEG_PER_SEC).to_radians() + pitch_offset + 0.45;
     let ry = (t_sec * CUBE_ROT_Y_DEG_PER_SEC).to_radians() + yaw_offset + 0.65;
     let cube_canvas = canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
+        move |bounds, _, window, app| {
             let cx = f32::from(bounds.center().x);
             let cy = f32::from(bounds.center().y);
             let half = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.27;
             let (sx, cx_r) = (rx.sin() as f32, rx.cos() as f32);
             let (sy, cy_r) = (ry.sin() as f32, ry.cos() as f32);
-
-            let verts: [[f32; 3]; 8] = [
-                [-1.0, -1.0, -1.0],
-                [1.0, -1.0, -1.0],
-                [1.0, 1.0, -1.0],
-                [-1.0, 1.0, -1.0],
-                [-1.0, -1.0, 1.0],
-                [1.0, -1.0, 1.0],
-                [1.0, 1.0, 1.0],
-                [-1.0, 1.0, 1.0],
-            ];
-            let proj: [(f32, f32, f32); 8] = std::array::from_fn(|i| {
-                let [x0, y0, z0] = verts[i];
+            let project = |[x0, y0, z0]: [f32; 3]| {
                 // Rotate around Y then X
                 let x1 = x0 * cy_r + z0 * sy;
                 let z1 = -x0 * sy + z0 * cy_r;
@@ -3752,16 +3919,10 @@ fn emoji_cube_canvas(
                 let z2 = y0 * sx + z1 * cx_r;
                 let persp = CUBE_EYE_Z / (CUBE_EYE_Z - z2);
                 (cx + x1 * half * persp, cy + y2 * half * persp, z2)
-            });
+            };
 
-            let faces: [[usize; 4]; 6] = [
-                [4, 5, 6, 7], // front
-                [1, 0, 3, 2], // back
-                [0, 4, 7, 3], // left
-                [5, 1, 2, 6], // right
-                [3, 2, 6, 7], // bottom
-                [0, 1, 5, 4], // top
-            ];
+            let (verts, faces) = (CUBE_VERTS, CUBE_FACES);
+            let proj: [(f32, f32, f32); 8] = verts.map(project);
             let mut order: Vec<(usize, f32)> = faces
                 .iter()
                 .enumerate()
@@ -3772,11 +3933,55 @@ fn emoji_cube_canvas(
                 .collect();
             order.sort_by(|a, b| a.1.total_cmp(&b.1));
 
-            let edge = cube_edge_width(half * 2.);
-            for (idx, avg_z) in order {
-                if !cube_face_visible(avg_z) {
-                    continue;
+            let visible: Vec<usize> = order
+                .iter()
+                .filter(|(_, avg_z)| cube_face_visible(*avg_z))
+                .map(|(idx, _)| *idx)
+                .collect();
+            // The textured faces, drawn into a frame of the canvas at device pixels; each face's (s, t) point is the
+            // bilinear blend of its corners in space, projected as the corners are. No face shows the emoji mirrored
+            // (see `CUBE_FACES`).
+            if let Some(texture) = face_texture.as_ref() {
+                let scale = window.scale_factor();
+                let (w, h) = (
+                    ((f32::from(bounds.size.width) * scale).ceil() as u32).max(1),
+                    ((f32::from(bounds.size.height) * scale).ceil() as u32).max(1),
+                );
+                let key: CubeFrameKey = (rx.to_bits(), ry.to_bits(), w, h, texture.clone());
+                let same = CUBE_FRAME.with_borrow(|last| {
+                    last.as_ref()
+                        .filter(|((x, y, lw, lh, shown), _)| {
+                            (*x, *y, *lw, *lh) == (key.0, key.1, w, h) && Arc::ptr_eq(shown, texture)
+                        })
+                        .map(|(_, picture)| picture.clone())
+                });
+                if let Some(picture) = same {
+                    let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), picture, 0, false);
+                } else if let Some(mut frame) = tiny_skia::Pixmap::new(w, h) {
+                    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                    for &idx in &visible {
+                        let corners = faces[idx].map(|v| verts[v]);
+                        fill_textured_face(&mut frame, texture, |s, t| {
+                            let weights = [(1. - s) * (1. - t), s * (1. - t), s * t, (1. - s) * t];
+                            let point: [f32; 3] = std::array::from_fn(|axis| {
+                                (0..4).map(|k| weights[k] * corners[k][axis]).sum()
+                            });
+                            let (x, y, _) = project(point);
+                            ((x - ox) * scale, (y - oy) * scale)
+                        });
+                    }
+                    if let Some(rgba) = image::RgbaImage::from_raw(w, h, frame.take()) {
+                        let picture = apng_render_image(rgba, None);
+                        let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), picture.clone(), 0, false);
+                        if let Some((_, previous)) = CUBE_FRAME.with(|last| last.replace(Some((key, picture)))) {
+                            app.drop_image(previous, Some(&mut *window));
+                        }
+                    }
                 }
+            }
+
+            let edge = cube_edge_width(half * 2.);
+            for idx in visible {
                 let f = faces[idx];
                 let pts = [
                     point(px(proj[f[0]].0), px(proj[f[0]].1)),
@@ -3784,14 +3989,16 @@ fn emoji_cube_canvas(
                     point(px(proj[f[2]].0), px(proj[f[2]].1)),
                     point(px(proj[f[3]].0), px(proj[f[3]].1)),
                 ];
-                let mut fp = PathBuilder::fill();
-                fp.move_to(pts[0]);
-                fp.line_to(pts[1]);
-                fp.line_to(pts[2]);
-                fp.line_to(pts[3]);
-                fp.close();
-                if let Ok(path) = fp.build() {
-                    window.paint_path(path, rgba(0x000000ff));
+                if !textured {
+                    let mut fp = PathBuilder::fill();
+                    fp.move_to(pts[0]);
+                    fp.line_to(pts[1]);
+                    fp.line_to(pts[2]);
+                    fp.line_to(pts[3]);
+                    fp.close();
+                    if let Ok(path) = fp.build() {
+                        window.paint_path(path, rgba(0x000000ff));
+                    }
                 }
 
                 let mut sp = PathBuilder::stroke(px(edge));
@@ -3817,7 +4024,8 @@ fn emoji_cube_canvas(
         .items_center()
         .justify_center()
         .child(cube_canvas)
-        .child(
+        .when(!textured, |d| {
+            d.child(
             div()
                 .flex()
                 .items_center()
@@ -3835,7 +4043,8 @@ fn emoji_cube_canvas(
                             .child(emoji_label),
                     )
                 }),
-        )
+            )
+        })
         .into_any_element()
 }
 
@@ -4033,17 +4242,35 @@ impl Root {
     /// Releases all decoded Checkpoint APNG frames, drops their GPU textures, and clears their
     /// `requested` entries so reopening Checkpoint can fetch them again.
     pub(crate) fn release_checkpoint_apng(&mut self, cx: &mut Context<Self>) {
+        let cube = self.release_checkpoint_cube();
+        let dimmed = self
+            .checkpoint_dimmed_thumbs
+            .drain()
+            .filter_map(|(_, picture)| picture)
+            .chain(cube);
         let images: Vec<_> = self
             .checkpoint_apng
             .drain()
             .flat_map(|(_, anim)| anim.into_images())
+            .chain(dimmed)
             .collect();
         self.requested.retain(|k| !k.starts_with(APNG_PREFIX));
         drop_checkpoint_images(images, cx);
     }
 
+    /// Lets the emoji cube's face texture and last frame go, returning the frame for the atlas to drop.
+    fn release_checkpoint_cube(&mut self) -> Option<Arc<RenderImage>> {
+        self.checkpoint_cube_face = None;
+        CUBE_FRAME.with(std::cell::RefCell::take).map(|(_, picture)| picture)
+    }
+
     /// Evicts decoded Checkpoint APNG animations that are not painted on the current slide.
     fn evict_unused_checkpoint_apng(&mut self, cx: &mut Context<Self>) {
+        if self.checkpoint_2026.as_ref().is_some_and(|cp| cp.slide != CheckpointSlide::EmojiStats)
+            && let Some(frame) = self.release_checkpoint_cube()
+        {
+            drop_checkpoint_images(vec![frame], cx);
+        }
         let keep = self.active_checkpoint_apng_keys();
         let removed_keys: Vec<String> = self
             .checkpoint_apng
@@ -4063,6 +4290,61 @@ impl Root {
             self.requested.remove(&k);
         }
         drop_checkpoint_images(retired, cx);
+    }
+
+    /// Makes the emoji cube's face texture for the emoji under `key` off the UI thread.
+    fn prepare_cube_face(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.checkpoint_2026.is_none() || self.checkpoint_cube_face.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let Some(emoji) = self.images.get(&key).cloned() else {
+            return;
+        };
+        self.checkpoint_cube_face = Some((key.clone(), None));
+        cx.spawn(async move |this, cx| {
+            let face = cx
+                .background_executor()
+                .spawn(async move { cube_face_texture(emoji.bytes()) })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if let Some((k, slot @ None)) = root.checkpoint_cube_face.as_mut()
+                    && *k == key
+                    && face.is_some()
+                {
+                    *slot = face;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Makes the `saturate(.3)` copy of a locked tile's thumbnail off the UI thread.
+    fn dim_checkpoint_thumb(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.checkpoint_2026.is_none() || self.checkpoint_dimmed_thumbs.contains_key(&key) {
+            return;
+        }
+        let Some(thumb) = self.images.get(&key).cloned() else {
+            return;
+        };
+        self.checkpoint_dimmed_thumbs.insert(key.clone(), None);
+        cx.spawn(async move |this, cx| {
+            let dimmed = cx
+                .background_executor()
+                .spawn(async move { dimmed_tile_picture(thumb.bytes()) })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                let open = root.checkpoint_2026.is_some();
+                match (root.checkpoint_dimmed_thumbs.get_mut(&key), dimmed) {
+                    (Some(slot @ None), Some(picture)) if open => {
+                        *slot = Some(picture);
+                        cx.notify();
+                    }
+                    (_, picture) => drop_checkpoint_images(picture.into_iter().collect(), cx),
+                }
+            });
+        })
+        .detach();
     }
 
     /// Receives raw bytes for a Checkpoint 2026 APNG asset and decodes it off the UI thread.
@@ -4876,6 +5158,19 @@ impl Root {
         }
     }
 
+    /// `ry` gift button: Send a Gift with the sidekick as the recipient. It only opens the gift flow, which sends
+    /// nothing until a gift is bought there.
+    fn open_sidekick_gift(&mut self, cx: &mut Context<Self>) {
+        let sidekick = self
+            .checkpoint_2026
+            .as_ref()
+            .and_then(|cp| cp.stats.sidekick.as_ref())
+            .and_then(|sk| sk.user.as_user());
+        if let Some(user) = sidekick {
+            self.open_gift_for(user.id, cx);
+        }
+    }
+
     /// Official keyboard handler (`323692.js` `aX`): ArrowLeft/ArrowRight (500ms throttle, skipped while typing).
     /// Escape is handled in `Root::close_top_overlay_modal`.
     pub(crate) fn checkpoint_key_down(
@@ -4883,7 +5178,8 @@ impl Root {
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.forward.is_some() {
+        // The forward modal and Send a Gift take the keys while they are open over Checkpoint.
+        if self.forward.is_some() || self.nitro.purchase.is_some() {
             return false;
         }
         let Some(cp) = self.checkpoint_2026.as_mut() else {
@@ -7728,6 +8024,22 @@ impl Root {
             .filter(|e| e.id.is_none())
             .map(|e| e.name.clone())
             .unwrap_or_default();
+        // The cube's face texture for the active emoji, made once its picture is here.
+        let face_key = active.map(checkpoint_emoji_key);
+        let face_texture = self
+            .checkpoint_cube_face
+            .as_ref()
+            .filter(|(key, _)| Some(key) == face_key.as_ref())
+            .and_then(|(_, face)| face.clone());
+        if let Some(key) = face_key
+            && self.checkpoint_cube_face.as_ref().is_none_or(|(k, _)| *k != key)
+            && self.images.get(&key).is_some()
+        {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |root, cx| root.prepare_cube_face(key, cx));
+            });
+        }
 
         let primary = CYAN_PRIMARY;
         let (number, text) = if personal {
@@ -7784,6 +8096,7 @@ impl Root {
                 cp.cube_pitch_offset,
                 active_unicode,
                 active_img,
+                face_texture,
                 motion::reduced(),
             ));
 
@@ -8189,8 +8502,8 @@ impl Root {
     }
 
     /// The avatars of the `rT` Rive scene, drawn as elements where the scene's timelines put them: the trio of
-    /// "Friends 01 Rotation" on the squad, the "Sidekick" pair on the sidekick routes, each group turned, scaled and
-    /// faded as a whole and each avatar shown once "Friends Entry" reaches it. Each is a 120-unit circle at scale
+    /// "Friends 01 Rotation" on the squad, the "Sidekick" pair and its connector on the sidekick routes, each group
+    /// turned, scaled and faded as a whole and each avatar shown once "Friends Entry" reaches it. Each is a 120-unit circle at scale
     /// 1.25 with a black 2-unit stroke over the primary fill (`rC`) and a 70% black copy 10 units down and right;
     /// the name tag (`Username` artboard, 18-unit uppercase name on the primary fill) starts 27 units right and 35
     /// down from the centre. The avatars turn back against their group, so they and their tags stay upright. The
@@ -8220,12 +8533,41 @@ impl Root {
         let unit = SQUAD_AVATAR_SCALE * scale;
         let side = SQUAD_AVATAR_UNITS * unit;
         let (sin, cos) = (pose.angle as f32).sin_cos();
+        let place = move |(x, y): (f32, f32)| (vw / 2. + (cos * x - sin * y) * scale, vh / 2. + (sin * x + cos * y) * scale);
         let primary = CYAN_PRIMARY;
+        let trim = if pose.pair { squad_connector_trim(pose.entry_ms) as f32 } else { 0. };
+        let connector = (trim > 0.).then(|| {
+            let (from_x, from_y) = SQUAD_CONNECTOR_FROM;
+            let ends = [place((from_x, from_y)), place((from_x - SQUAD_CONNECTOR_LEN * trim, from_y))];
+            let width = SQUAD_CONNECTOR_WIDTH * scale;
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let at = |(x, y): (f32, f32)| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+                    let mut line = PathBuilder::stroke(px(width));
+                    line.move_to(at(ends[0]));
+                    line.line_to(at(ends[1]));
+                    if let Ok(path) = line.build() {
+                        window.paint_path(path, rgba(primary));
+                    }
+                    // Round caps: a disc of the stroke's width at each end.
+                    let radius = px(width / 2.);
+                    for end in ends.map(at) {
+                        let disc = gpui::Bounds::new(
+                            point(end.x - radius, end.y - radius),
+                            gpui::size(radius * 2., radius * 2.),
+                        );
+                        window.paint_quad(gpui::fill(disc, rgba(primary)).corner_radii(radius));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
         let shown = avatars.into_iter().filter(|avatar| pose.entry_ms >= avatar.shows_ms);
-        let layer = div().absolute().inset_0().opacity(pose.opacity as f32).children(shown.map(|avatar| {
+        let layer = div().absolute().inset_0().opacity(pose.opacity as f32).children(connector).children(shown.map(|avatar| {
             let picture = self.images.get(&super::avatar_source_at(&avatar.user, SQUAD_AVATAR_PX).0).cloned();
-            let (x, y) = avatar.at;
-            let centre = (vw / 2. + (cos * x - sin * y) * scale, vh / 2. + (sin * x + cos * y) * scale);
+            let centre = place(avatar.at);
             div()
                 .absolute()
                 .left(px(centre.0 - side / 2.))
@@ -8398,16 +8740,19 @@ impl Root {
                         .flex()
                         .justify_end()
                         .gap(px(12.))
-                        // `ry` GiftIcon button: the official one opens the gift modal for the sidekick; here it
-                        // takes the click and sends nothing.
+                        // `ry` GiftIcon button: Send a Gift for the sidekick (`rg.A` with `giftRecipient`).
                         .child(
                             div()
                                 .id("cp26-sidekick-gift")
                                 .debug_selector(|| "cp26-sidekick-gift".into())
+                                .aria_label(SharedString::from(sidekick_gift_label()))
                                 .flex()
                                 .cursor_pointer()
                                 .child(icon("gift", 20., rgba(primary)))
-                                .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation())),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_sidekick_gift(cx);
+                                    cx.stop_propagation();
+                                })),
                         )
                         .child(
                             div()
@@ -8567,7 +8912,20 @@ impl Root {
                         .map(|o| o.outfit_group == opt.outfit_group)
                         .unwrap_or(false));
             let dimmed = matches!(status, TraitStatus::Locked | TraitStatus::NitroLocked);
-            let thumb = self.images.get(&thumb_key(kind, opt.id)).cloned();
+            let tile_key = thumb_key(kind, opt.id);
+            let thumb = self.images.get(&tile_key).cloned();
+            // A locked tile draws its `saturate(.3)` copy, made once the thumbnail is here; greyed until then.
+            let dimmed_copy = dimmed.then(|| self.checkpoint_dimmed_thumbs.get(&tile_key).cloned());
+            if let Some(None) = dimmed_copy
+                && thumb.is_some()
+            {
+                let this = cx.weak_entity();
+                let key = tile_key.clone();
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |root, cx| root.dim_checkpoint_thumb(key, cx));
+                });
+            }
+            let dimmed_copy = dimmed_copy.flatten().flatten();
             let opt_id = opt.id;
 
             let badge: Option<AnyElement> = if !active_tab.shows_rarity_badge() {
@@ -8624,21 +8982,19 @@ impl Root {
                 .justify_center()
                 .p(px(4.))
                 .when_some(thumb, |d, im| {
-                    d.children(tile_picture_layers(dimmed).iter().map(|&(grey, opacity)| {
+                    let (picture, grey) = match dimmed_copy {
+                        Some(copy) => (ImageSource::Render(copy), false),
+                        None => (ImageSource::from(im), dimmed),
+                    };
+                    d.child(
                         div()
                             .absolute()
                             .top(px(4.))
                             .left(px(4.))
                             .right(px(4.))
                             .bottom(px(4.))
-                            .opacity(opacity)
-                            .child(
-                                img(im.clone())
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain)
-                                    .grayscale(grey),
-                            )
-                    }))
+                            .child(img(picture).size_full().object_fit(ObjectFit::Contain).grayscale(grey)),
+                    )
                 })
                 .when(self.images.get(&thumb_key(kind, opt.id)).is_none(), |d| {
                     d.child(
@@ -10149,7 +10505,7 @@ mod tests {
 
     /// The earned line counts the face options `trait_status` unlocks (Default always, Common with any voice
     /// percentile, Rare, Epic and Ultra from 70, 80 and 95, Nitro with Nitro) and keeps the count apart for its
-    /// mono bold primary style. Locked tiles show their picture at 30% saturation.
+    /// mono bold primary style. Locked tiles show their picture at 30% saturation with its alpha untouched.
     #[test]
     fn lab_earned_count_and_locked_tile_saturation_follow_the_official_css() {
         let faces = options_for_tab(TraitTab::Face, 0);
@@ -10175,8 +10531,23 @@ mod tests {
             .collect();
         assert_eq!(counts, ["13/15"]);
         assert!(runs.iter().any(|(text, count)| !count && !text.is_empty()));
-        assert_eq!(tile_picture_layers(true), &[(true, 1.), (false, 0.3)]);
-        assert_eq!(tile_picture_layers(false), &[(false, 1.)]);
+
+        // `saturate(.3)` keeps every pixel's alpha, a semi-transparent edge's too, and moves its colour 70% of the
+        // way to its luma; a grey pixel stays as it is.
+        let mut edge = [200, 40, 40, 128];
+        saturate_pixel(&mut edge, TILE_SATURATION);
+        assert_eq!(edge, [112, 64, 64, 128]);
+        let mut grey = [90, 90, 90, 255];
+        saturate_pixel(&mut grey, TILE_SATURATION);
+        assert_eq!(grey, [90, 90, 90, 255]);
+        let mut png = Vec::new();
+        let source = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([200, 40, 40, if x == 0 { 255 } else { 77 }]));
+        source
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let picture = dimmed_tile_picture(&png).expect("the thumbnail decodes");
+        let bgra = picture.as_bytes(0).unwrap();
+        assert_eq!(bgra, [64, 64, 112, 255, 64, 64, 112, 77]);
     }
 
     /// The cube culls the faces turned away from the eye and edges its opaque faces at 2/512 of a face (`rc`).
@@ -10190,6 +10561,73 @@ mod tests {
         assert!(cube_face_visible(0.3));
         assert_eq!(cube_edge_width(512.), 2.);
         assert_eq!(cube_edge_width(140.), 1.);
+    }
+
+    /// Every face shows the emoji texture the right way round from outside the cube: the texture's right (corner 0
+    /// to 1) crossed with its down (corner 0 to 3) points out of the cube.
+    #[test]
+    fn emoji_cube_faces_show_the_texture_unmirrored_from_outside() {
+        for face in CUBE_FACES {
+            let [a, b, _, d] = face.map(|v| CUBE_VERTS[v]);
+            let right = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let down = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+            let normal = [
+                right[1] * down[2] - right[2] * down[1],
+                right[2] * down[0] - right[0] * down[2],
+                right[0] * down[1] - right[1] * down[0],
+            ];
+            let centre: [f32; 3] = std::array::from_fn(|axis| face.iter().map(|&v| CUBE_VERTS[v][axis]).sum::<f32>() / 4.);
+            let outward: f32 = (0..3).map(|axis| normal[axis] * centre[axis]).sum();
+            assert!(outward > 0., "face {face:?} shows the emoji mirrored");
+        }
+    }
+
+    /// The face texture is the emoji stretched over a black square (`drawImage(d.current, 0, 0, s.width,
+    /// s.height)` after a black fill), from SVG or raster bytes, and each face takes it corner to corner.
+    #[test]
+    fn emoji_cube_face_texture_covers_every_face() {
+        let side = CUBE_FACE_PX as usize;
+        let at = |face: &tiny_skia::Pixmap, x: usize, y: usize| {
+            let i = (y * face.width() as usize + x) * 4;
+            <[u8; 4]>::try_from(&face.data()[i..i + 4]).unwrap()
+        };
+        // A half-covered SVG: the red left half is stretched over the left of the face, the rest is black.
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="2" height="4" fill="#ff0000"/></svg>"##;
+        let face = cube_face_texture(svg).expect("the SVG emoji renders");
+        assert_eq!((face.width() as usize, face.height() as usize), (side, side));
+        assert_eq!(at(&face, 10, side / 2), [255, 0, 0, 255]);
+        assert_eq!(at(&face, side - 10, side / 2), [0, 0, 0, 255]);
+        // A half-transparent raster emoji is drawn over black, so the face stays opaque.
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 128]))
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let face = cube_face_texture(&png).expect("the PNG emoji decodes");
+        let [r, g, b, a] = at(&face, side / 2, side / 2);
+        assert_eq!((r, g, a), (0, 0, 255));
+        assert!(b.abs_diff(128) <= 1, "blue {b}");
+
+        // A 2x2 texture (red, green / blue, white) on a 20px face at (10, 10): each corner of the face shows its
+        // corner of the texture, and nothing is drawn outside the face.
+        let texture = tiny_skia::Pixmap::from_vec(
+            vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255],
+            tiny_skia::IntSize::from_wh(2, 2).unwrap(),
+        )
+        .unwrap();
+        let mut frame = tiny_skia::Pixmap::new(40, 40).unwrap();
+        fill_textured_face(&mut frame, &texture, |s, t| (10. + 20. * s, 10. + 20. * t));
+        assert_eq!(at(&frame, 12, 12), [255, 0, 0, 255]);
+        assert_eq!(at(&frame, 27, 12), [0, 255, 0, 255]);
+        assert_eq!(at(&frame, 12, 27), [0, 0, 255, 255]);
+        assert_eq!(at(&frame, 27, 27), [255, 255, 255, 255]);
+        assert_eq!(at(&frame, 5, 5), [0, 0, 0, 0]);
+        assert_eq!(at(&frame, 35, 20), [0, 0, 0, 0]);
+        // A face turned in space keeps the texture on its corners.
+        let mut frame = tiny_skia::Pixmap::new(40, 40).unwrap();
+        fill_textured_face(&mut frame, &texture, |s, t| (30. - 20. * t, 10. + 20. * s));
+        assert_eq!(at(&frame, 27, 12), [255, 0, 0, 255]);
+        assert_eq!(at(&frame, 27, 27), [0, 255, 0, 255]);
+        assert_eq!(at(&frame, 12, 12), [0, 0, 255, 255]);
     }
 
     /// Curves in the wordmark outline follow the curve instead of cutting straight to its end point.
@@ -11804,9 +12242,10 @@ mod tests {
             .unwrap();
     }
 
-    /// The scene binds `users[0]`, `users[1]` and the sidekick with uppercase tags on the squad, the sidekick and the
-    /// current user (untagged) as the pair, bottom first, and leaves Avatar02 out with fewer than two users. The
-    /// avatar hash comes through to the 160px CDN address.
+    /// The scene binds `users[0]`, `users[1]` and the sidekick with uppercase tags on the squad at the `squad.riv`
+    /// centres, the sidekick and the current user (untagged) as the pair, bottom first. With fewer than two users the
+    /// "2Friends Entry" layout leaves Avatar02 out and moves the sidekick. The avatar hash comes through to the 160px
+    /// CDN address.
     #[test]
     fn squad_scene_binds_the_official_avatars_and_tags() {
         let mut stats = CheckpointStats::from_response(&realistic_checkpoint_fixture());
@@ -11815,6 +12254,8 @@ mod tests {
             username: "me".to_owned(),
             ..dc_state::User::default()
         };
+        assert_eq!(SQUAD_ARTBOARD, (1440., 1108.));
+        assert_eq!(SQUAD_TRIO_AT, [(449.5, 63.), (-128.5, 307.), (-204.5, -283.)]);
         let summary = |list: Vec<SquadAvatar>| {
             list.into_iter()
                 .map(|avatar| (avatar.user.id, avatar.at, avatar.tag, avatar.shows_ms))
@@ -11838,7 +12279,7 @@ mod tests {
             summary(squad_avatars(&stats, None, false)),
             vec![
                 (3001, SQUAD_TRIO_AT[2], tag("NOVA"), SQUAD_TRIO_SHOWS_MS[2]),
-                (3001, SQUAD_TRIO_AT[0], tag("NOVA"), SQUAD_TRIO_SHOWS_MS[0]),
+                (3001, (334.5, 299.), tag("NOVA"), SQUAD_TRIO_SHOWS_MS[0]),
             ]
         );
 
@@ -11926,8 +12367,10 @@ mod tests {
     }
 
     /// Every avatar the scene binds, the pair's too, is asked for at 160px when the squad shows; the sidekick
-    /// details wait for the squad-to-sidekick transition. The sidekick box has the gift button beside Send;
-    /// pressing it sends nothing and leaves the route and the box as they were.
+    /// details wait for the squad-to-sidekick transition. The sidekick box has the gift button ("Gift Nitro")
+    /// beside Send; pressing it opens Send a Gift for the sidekick over Checkpoint, which only reads (plans,
+    /// billing, art) and sends nothing, and leaves the route and the box as they were. The arrows stay with the
+    /// gift flow while it is open.
     #[cfg(feature = "capture")]
     #[test]
     fn sidekick_gift_button_sends_nothing_and_avatars_are_requested() {
@@ -11965,16 +12408,41 @@ mod tests {
                 root.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
                 while queue.try_recv().is_some() {}
+                assert_eq!(sidekick_gift_label(), "Gift Nitro");
                 let gift = cx.debug_bounds("cp26-sidekick-gift").expect("the gift button is drawn");
                 cx.simulate_click(gift.center(), gpui::Modifiers::none());
                 cx.run_until_parked();
+                // The official user-offer fetch is a POST (`user_offer_request`); every Nitro and gift entry sends it.
+                let write = |request: &Request| match request {
+                    Request::Rest { route, .. } if route == "/users/@me/billing/user-offer" => None,
+                    Request::Rest { method, route, .. }
+                    | Request::RestWithCaptcha { method, route, .. }
+                    | Request::RestWithContext { method, route, .. } => {
+                        (*method != reqwest::Method::GET).then(|| format!("{method} {route}"))
+                    }
+                    Request::Send { channel, .. }
+                    | Request::SendLocal { channel, .. }
+                    | Request::SendVoice { channel, .. } => Some(format!("a message to {channel}")),
+                    Request::RestForm { route, .. } => Some(route.clone()),
+                    _ => None,
+                };
                 while let Some(request) = queue.try_recv() {
-                    assert!(!matches!(request, Request::Rest { .. }), "the gift button sends nothing");
+                    assert_eq!(write(&request), None, "the gift button sends nothing");
                 }
-                root.update(cx, |root, _| {
+                root.update(cx, |root, cx| {
+                    let purchase = root.nitro.purchase.as_ref().expect("Send a Gift opens");
+                    assert!(purchase.gift && purchase.recipient && purchase.direct_gift);
+                    assert_eq!(purchase.recipient_user, Some(3001));
                     let cp = root.checkpoint_2026.as_ref().unwrap();
                     assert_eq!(cp.slide, CheckpointSlide::Sidekick);
                     assert!(!cp.sidekick_editing && !cp.sidekick_dm_sending);
+                    let right = KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("right").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    assert!(!root.checkpoint_key_down(&right, cx));
+                    assert_eq!(root.checkpoint_2026.as_ref().unwrap().slide, CheckpointSlide::Sidekick);
                 });
                 motion::freeze(None);
             })
