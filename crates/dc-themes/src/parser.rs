@@ -1445,10 +1445,21 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
 }
 
 /// `<box> svg`, `<box> path` or `<box> svg path`, the box one of [`icon_box_of_class`] or the account panel's
-/// `button.button_Y-8oZW .lottieIcon_69Onuk`: the icon panel, how many trailing segments it takes and their
-/// specificity.
+/// `button.button_Y-8oZW .lottieIcon_69Onuk`, or a box that passes its own `color` down (`IconTints::box_color`): the
+/// icon panel, how many trailing segments it takes and their specificity.
 fn icon_selector(segments: &[&str]) -> Option<(Panel, usize, u16)> {
     let (&last, mut rest) = segments.split_last()?;
+    // A bare `.button_Y-8oZW` loses to official's `button.button_Y-8oZW` (718878); a scope before it makes up for that.
+    let own = match last {
+        ".clickable_fErCLM" => Some((IconBox::TitleBarButton, 10)),
+        ".button_hfM7yP" => Some((IconBox::ComposerButton, 10)),
+        "button.button_Y-8oZW" | "span.button_Y-8oZW" => Some((IconBox::AccountButton, 11)),
+        ".button_Y-8oZW" if !rest.is_empty() => Some((IconBox::AccountButton, 10)),
+        _ => None,
+    };
+    if let Some((icon_box, specificity)) = own {
+        return Some((Panel::Icon(icon_box, IconPart::Box), 1, specificity));
+    }
     let part = match last {
         "svg" => IconPart::Svg,
         "path" => IconPart::Path,
@@ -3772,6 +3783,35 @@ body {
         assert_eq!(icons(".container-2cd8Mz .iconWrapper_ybUK7Z path { color: #ff0000; }").header_bar, None);
         assert_eq!(icons(".lottieIcon_69Onuk svg path { fill: #ff0000; }").account_button, None);
         assert_eq!(IconTints::default(), icons(""));
+    }
+
+    #[test]
+    fn a_box_passes_its_own_colour_to_its_icons_at_rest() {
+        let icons = |css: &str| compile_stylesheets(&[css], Theme::Darker).icons;
+        // Dark+: the title bar's inbox and help, the composer's buttons and the account panel's.
+        let dark_plus = icons(
+            ":root { --darkplus-sec: #bb86fc; }
+            .clickable_fErCLM { color: var(--darkplus-sec); }
+            .button_hfM7yP { color: var(--darkplus-sec); }
+            button.button_Y-8oZW { color: var(--darkplus-sec); }",
+        );
+        let purple = Some(0xbb86_fcff);
+        for icon_box in [IconBox::TitleBarButton, IconBox::ComposerButton, IconBox::AccountButton] {
+            assert_eq!(dark_plus.box_color(icon_box), purple, "{icon_box:?}");
+            // The box's colour is no icon colour of its own: hover and selected keep official's.
+            assert_eq!(dark_plus.get(icon_box), None, "{icon_box:?}");
+        }
+        // A hovered or selected box is not the box at rest.
+        let hovered = icons(".clickable_fErCLM:hover { color: #ff0000; } .clickable_fErCLM.selected_fErCLM { color: #ff0000; }");
+        assert_eq!(hovered.box_color(IconBox::TitleBarButton), None);
+        // A bare `.button_Y-8oZW` loses to official's `button.button_Y-8oZW`; a theme scope before it wins.
+        assert_eq!(icons(".button_Y-8oZW { color: #ff0000; }").box_color(IconBox::AccountButton), None);
+        let scoped = icons(".theme-dark .button_Y-8oZW { color: #ff0000; }");
+        assert_eq!(scoped.box_color(IconBox::AccountButton), Some(0xff00_00ff));
+        // The svg's own colour is a tint in every state.
+        let svg = icons(".clickable_fErCLM svg { color: #00ff00; }");
+        assert_eq!(svg.get(IconBox::TitleBarButton), Some(0x00ff_00ff));
+        assert_eq!(svg.box_color(IconBox::TitleBarButton), None);
     }
 
     #[test]

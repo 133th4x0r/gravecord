@@ -615,6 +615,17 @@ pub(crate) fn theme_icon_tint(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba
     crate::themes::active_icon_tints(theme()).get(icon_box).map(gpui::rgba)
 }
 
+/// The colour the active CSS theme gives `icon_box` itself, which its icons take while the box is not hovered, pressed
+/// or selected (`dc_themes::IconTints::box_color`).
+pub(crate) fn theme_icon_box_color(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_icon_tints(theme()).box_color(icon_box).map(gpui::rgba)
+}
+
 /// `.sidebarList_pog62O` (795186): the list's start and, unless a notice sits above it, top border in `token`, with
 /// the 12px top-start corner, or the fill, border and corner the theme gives the list.
 pub(crate) fn sidebar_list_edge(top: bool, token: &str) -> gpui::Div {
@@ -13136,8 +13147,10 @@ impl Root {
                 color("--icon-voice-muted")
             } else if open {
                 color("--interactive-text-hover")
-            } else {
+            } else if has_panel_nameplate {
                 panel_icon_tint
+            } else {
+                theme_icon_box_color(dc_themes::IconBox::AccountButton).unwrap_or(panel_icon_tint)
             };
             audio_look(div().id(probe), muted, parent, open, true)
                 .relative()
@@ -19245,7 +19258,10 @@ impl Root {
                 // `.button_hfM7yP:not(.noHover_hfM7yP):hover`: 8px corners, `--interactive-background-selected` and the
                 // hovered text colour over `.2s`; `.buttonWrapper_hfM7yP:hover` and `:active` the active text colour.
                 .rounded(px(theme_radii().sm_or(8.)))
-                .text_color(color("--interactive-text-default"))
+                .text_color(
+                    theme_icon_box_color(dc_themes::IconBox::ComposerButton)
+                        .unwrap_or_else(|| color("--interactive-text-default")),
+                )
                 .hover(|style| {
                     style
                         .text_color(color("--interactive-text-active"))
@@ -19275,13 +19291,14 @@ impl Root {
                            size: f32,
                            cx: &mut Context<Self>| {
             // Gift, GIF, sticker and apps are icons of `.buttonWrapper_hfM7yP`, as is the attach "+" (`tool_sized`).
-            let tint = theme_icon_tint(dc_themes::IconBox::ComposerButton).unwrap_or(color(
+            let tint = theme_icon_tint(dc_themes::IconBox::ComposerButton).unwrap_or_else(|| {
                 if lottie_icon::hovered(lottie_id) {
-                    "--interactive-text-active"
+                    color("--interactive-text-active")
                 } else {
-                    "--interactive-text-default"
-                },
-            ));
+                    theme_icon_box_color(dc_themes::IconBox::ComposerButton)
+                        .unwrap_or_else(|| color("--interactive-text-default"))
+                }
+            });
             self.header_stop(div().id(name), name, cx)
                 .size(px(32.))
                 .flex_none()
@@ -23649,6 +23666,8 @@ const PICKER_REACTION_OFFSET: f32 = picker::PICKER_WIDTH + 8.;
 /// the titlebar's drag area (`trailing_3zSH5d`: `-webkit-app-region: no-drag`).
 fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Stateful<gpui::Div> {
     let group = SharedString::from(format!("bar-{id}"));
+    let tint = theme_icon_tint(dc_themes::IconBox::TitleBarButton);
+    let rest = tint.or_else(|| theme_icon_box_color(dc_themes::IconBox::TitleBarButton));
     div()
         .id(id)
         .group(group.clone())
@@ -23665,12 +23684,12 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
                 .id(SharedString::from(format!("{id}-icon")))
                 .size(px(18.))
                 .flex_none()
-                .text_color(color(if selected {
-                    "--interactive-icon-active"
+                .text_color(if selected {
+                    tint.unwrap_or_else(|| color("--interactive-icon-active"))
                 } else {
-                    "--icon-muted"
-                }))
-                .when(!selected, |icon| {
+                    rest.unwrap_or_else(|| color("--icon-muted"))
+                })
+                .when(!selected && tint.is_none(), |icon| {
                     icon.group_hover(group.clone(), |style| {
                         style.text_color(color("--interactive-icon-hover"))
                     })
@@ -25760,7 +25779,7 @@ mod tests {
 
     #[cfg(feature = "capture")]
     #[test]
-    fn the_attach_plus_takes_the_colour_a_theme_gives_the_composer_button_svg() {
+    fn the_attach_plus_takes_the_colour_a_theme_gives_the_composer_button_or_its_svg() {
         use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
 
         struct Host {
@@ -25813,6 +25832,9 @@ mod tests {
             ":root { --darkplus-sec: #bb86fc; } .buttonWrapper_hfM7yP svg { color: var(--darkplus-sec); }",
         );
         assert!(near(tinted, [187. / 255., 134. / 255., 252. / 255., 1.]), "{tinted:?}");
+        // `.button_hfM7yP { color }` reaches it at rest.
+        let boxed = plus(".button_hfM7yP { color: #bb86fc; }");
+        assert!(near(boxed, [187. / 255., 134. / 255., 252. / 255., 1.]), "{boxed:?}");
         let stock = plus(".attachButtonPlus_7TM4SO { fill: #bb86fc; }");
         let text = super::color("--interactive-text-default");
         assert!(near(stock, [text.r, text.g, text.b, text.a]), "{stock:?}");
