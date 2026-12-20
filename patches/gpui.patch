@@ -4768,7 +4768,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..b86601f 100644
+index 4e2e1a7..72b62a4 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -6040,7 +6040,7 @@ index 4e2e1a7..b86601f 100644
          &mut self,
          opacity: Option<f32>,
          f: impl FnOnce(&mut Self) -> R,
-@@ -4742,48 +5520,240 @@ impl Window {
+@@ -4742,48 +5520,256 @@ impl Window {
          }
      }
  
@@ -6116,9 +6116,9 @@ index 4e2e1a7..b86601f 100644
 +    /// This method should only be called as part of the paint phase of element drawing.
 +    /// Paints everything `f` paints scaled by `scale` about `origin` (a point in the current paint space), the way
 +    /// a CSS `transform: scale()` does. Every paint call made inside honours it: quads, shadows, paths, underlines,
-+    /// strikethroughs, images, SVGs, glyphs (rasterized at the scaled size, so text stays sharp) and content
-+    /// masks. Layout and hit testing are not affected. Scopes nest by composing their transforms. Only call it
-+    /// during the paint phase.
++    /// strikethroughs, images, SVGs, glyphs (rasterized at the scaled size rounded to 1/64, so text stays sharp)
++    /// and content masks. Layout and hit testing are not affected. Scopes nest by composing their transforms. Only
++    /// call it during the paint phase.
 +    pub fn with_paint_scale<R>(
 +        &mut self,
 +        scale: f32,
@@ -6247,6 +6247,22 @@ index 4e2e1a7..b86601f 100644
 +        self.paint_scale_stack.last().map_or(1., |t| t.scale)
 +    }
 +
++    /// Steps per unit of paint scale that glyphs are rasterized at. Each frame of a scale transition has its own
++    /// scale; rounded to 1/64, the frames share a few rasters instead of each adding one per glyph to the atlas, and
++    /// a glyph is at most 1/128 off the size it is placed at.
++    const GLYPH_PAINT_SCALE_STEPS: f32 = 64.;
++
++    /// The scale factor glyphs are rasterized at: the window's, times the paint scale rounded to
++    /// [`Self::GLYPH_PAINT_SCALE_STEPS`]. Outside a paint scale it is the window's exactly.
++    fn glyph_raster_scale_factor(&self) -> f32 {
++        let scale = self.paint_scale_factor();
++        if scale == 1. {
++            return self.scale_factor();
++        }
++        let steps = Self::GLYPH_PAINT_SCALE_STEPS;
++        self.scale_factor() * (scale * steps).round().max(1.) / steps
++    }
++
 +    #[inline]
 +    fn paint_scale_point(&self, point: Point<Pixels>) -> Point<Pixels> {
 +        match self.paint_scale_stack.last() {
@@ -6317,7 +6333,7 @@ index 4e2e1a7..b86601f 100644
          let clipped_bounds = bounds.intersect(&content_mask.bounds);
          if !clipped_bounds.is_empty() {
              self.next_frame
-@@ -4816,9 +5786,12 @@ impl Window {
+@@ -4816,9 +5802,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -6330,7 +6346,7 @@ index 4e2e1a7..b86601f 100644
              if shadow.inset {
                  continue;
              }
-@@ -4838,6 +5811,55 @@ impl Window {
+@@ -4838,6 +5827,55 @@ impl Window {
          }
      }
  
@@ -6386,7 +6402,7 @@ index 4e2e1a7..b86601f 100644
      /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
      /// be called after the element's background so the shadow layers on top of the fill.
      /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.
-@@ -4852,9 +5874,12 @@ impl Window {
+@@ -4852,9 +5890,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -6399,7 +6415,7 @@ index 4e2e1a7..b86601f 100644
              if !shadow.inset {
                  continue;
              }
-@@ -4935,6 +5960,12 @@ impl Window {
+@@ -4935,6 +5976,12 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let opacity = self.element_opacity();
@@ -6412,7 +6428,7 @@ index 4e2e1a7..b86601f 100644
          let snapped_bounds = self.snap_bounds(quad.bounds);
          let snapped_border_widths = self.snap_border_widths(quad.border_widths);
          let quad = Quad {
-@@ -5009,6 +6040,11 @@ impl Window {
+@@ -5009,6 +6056,11 @@ impl Window {
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          path.content_mask = content_mask;
@@ -6424,7 +6440,7 @@ index 4e2e1a7..b86601f 100644
          let color: Background = color.into();
          path.color = color.opacity(opacity);
          self.next_frame
-@@ -5042,7 +6078,10 @@ impl Window {
+@@ -5042,7 +6094,10 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -6436,7 +6452,7 @@ index 4e2e1a7..b86601f 100644
          let bounds = Bounds {
              origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
              size: size(self.snap_stroke(width), self.snap_stroke(height)),
-@@ -5054,7 +6093,7 @@ impl Window {
+@@ -5054,7 +6109,7 @@ impl Window {
              pad: 0,
              bounds,
              content_mask: self.snapped_content_mask(),
@@ -6445,17 +6461,17 @@ index 4e2e1a7..b86601f 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +6119,9 @@ impl Window {
+@@ -5080,6 +6135,9 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
 +        let origin = self.paint_scale_point(origin);
-+        // The glyph is rasterized at the scaled size: the scale goes into the raster's scale factor.
-+        let raster_scale_factor = scale_factor * self.paint_scale_factor();
++        // The glyph is rasterized at the scaled size: the scale, rounded, goes into the raster's scale factor.
++        let raster_scale_factor = self.glyph_raster_scale_factor();
          let glyph_origin = origin.scale(scale_factor);
  
          let quantized_origin = Point::new(
-@@ -5100,7 +6142,7 @@ impl Window {
+@@ -5100,7 +6158,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant,
@@ -6464,16 +6480,16 @@ index 4e2e1a7..b86601f 100644
              is_emoji: false,
              subpixel_rendering,
              dilation,
-@@ -5183,6 +6225,8 @@ impl Window {
+@@ -5183,6 +6241,8 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
 +        let origin = self.paint_scale_point(origin);
-+        let raster_scale_factor = scale_factor * self.paint_scale_factor();
++        let raster_scale_factor = self.glyph_raster_scale_factor();
          let glyph_origin = origin.scale(scale_factor);
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5190,7 +6234,7 @@ impl Window {
+@@ -5190,7 +6250,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -6482,7 +6498,7 @@ index 4e2e1a7..b86601f 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5242,7 +6286,7 @@ impl Window {
+@@ -5242,7 +6302,7 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -6491,7 +6507,7 @@ index 4e2e1a7..b86601f 100644
  
          let params = RenderSvgParams {
              path,
-@@ -5311,6 +6355,9 @@ impl Window {
+@@ -5311,6 +6371,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -6501,7 +6517,7 @@ index 4e2e1a7..b86601f 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6366,75 @@ impl Window {
+@@ -5319,23 +6382,75 @@ impl Window {
              return Ok(());
          }
  
@@ -6586,7 +6602,7 @@ index 4e2e1a7..b86601f 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6510,7 @@ impl Window {
+@@ -5411,7 +6526,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -6595,7 +6611,7 @@ index 4e2e1a7..b86601f 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6520,187 @@ impl Window {
+@@ -5421,15 +6536,187 @@ impl Window {
          });
      }
  
@@ -6783,7 +6799,7 @@ index 4e2e1a7..b86601f 100644
          }
  
          Ok(())
-@@ -5444,6 +6715,7 @@ impl Window {
+@@ -5444,6 +6731,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -6791,7 +6807,7 @@ index 4e2e1a7..b86601f 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6797,7 @@ impl Window {
+@@ -5525,6 +6813,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -6799,7 +6815,7 @@ index 4e2e1a7..b86601f 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5665,6 +6938,11 @@ impl Window {
+@@ -5665,6 +6954,11 @@ impl Window {
          }
      }
  
@@ -6811,7 +6827,7 @@ index 4e2e1a7..b86601f 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +7142,7 @@ impl Window {
+@@ -5864,6 +7158,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -6819,7 +6835,7 @@ index 4e2e1a7..b86601f 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -5874,6 +7153,9 @@ impl Window {
+@@ -5874,6 +7169,9 @@ impl Window {
          self.last_input_modality = match &event {
              PlatformInput::KeyDown(_) => InputModality::Keyboard,
              PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
@@ -6829,7 +6845,7 @@ index 4e2e1a7..b86601f 100644
              PlatformInput::Touch(_) => InputModality::Touch,
              _ => self.last_input_modality,
          };
-@@ -6918,6 +8200,13 @@ impl Window {
+@@ -6918,6 +8216,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -6843,7 +6859,7 @@ index 4e2e1a7..b86601f 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8214,31 @@ impl Window {
+@@ -6925,14 +8230,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -6875,7 +6891,7 @@ index 4e2e1a7..b86601f 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8463,21 @@ impl Window {
+@@ -7157,6 +8479,21 @@ impl Window {
          }
      }
  
@@ -6897,7 +6913,7 @@ index 4e2e1a7..b86601f 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -8979,6 +10300,30 @@ mod tests {
+@@ -8979,6 +10316,30 @@ mod tests {
          );
      }
  
@@ -6928,7 +6944,7 @@ index 4e2e1a7..b86601f 100644
      /// A frame request that arrives while next-frame callbacks are pending
      /// must never strand them: either the frame runs them, or (when the
      /// inactive-window frame-rate throttle defers the frame) the waker fires
-@@ -10517,6 +11862,69 @@ mod tests {
+@@ -10517,6 +11878,69 @@ mod tests {
      }
  }
  
@@ -6998,7 +7014,7 @@ index 4e2e1a7..b86601f 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +12085,121 @@ mod inspector_tests {
+@@ -10677,4 +12101,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
