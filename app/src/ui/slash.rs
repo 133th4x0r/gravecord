@@ -6,13 +6,14 @@
 //! `design/dom/channel/autocomplete-slash-darker-cozy.json` and `apps-launcher-darker-cozy.json`.
 
 use super::motion::Transitions as _;
+use super::tooltip::{Body, Side, Tip};
 use super::{Root, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use dc_state::{Channel, ChannelKind, Id, permissions};
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, Pixels,
-    ScrollHandle, Window, div, img, prelude::*, px, relative,
+    ScrollHandle, SharedString, Window, div, img, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -2146,8 +2147,9 @@ impl Root {
         }
     }
 
-    /// An application's icon in the rail (module 213404): a circle (`AVATAR_DEFAULT`), the squircle while marked.
-    fn rail_icon(&self, command: &Cmd, marked: bool) -> AnyElement {
+    /// An application's icon in the rail (module 213404): a circle (`AVATAR_DEFAULT`), the squircle while marked or
+    /// under the pointer (the `group` of its rail item).
+    fn rail_icon(&self, command: &Cmd, marked: bool, group: SharedString) -> AnyElement {
         let picture = command.icon.as_ref().and_then(|hash| {
             self.images
                 .get(&format!("app-icon:{}:{hash}", command.app_id))
@@ -2156,10 +2158,11 @@ impl Root {
         let Some(picture) = picture else {
             return self.command_icon(command, 32.);
         };
-        let corner = if marked { 32. * SQUIRCLE_CORNER } else { 16. };
+        let squircle = px(32. * SQUIRCLE_CORNER);
         img(picture)
             .size(px(32.))
-            .rounded(px(corner))
+            .rounded(if marked { squircle } else { px(16.) })
+            .group_hover(group, |style| style.rounded(squircle))
             .flex_none()
             .into_any_element()
     }
@@ -2182,27 +2185,35 @@ impl Root {
                 Some(filter) => *filter == app,
                 None => section == active,
             };
+            let group = SharedString::from(format!("slash-rail-{section}"));
+            let item = div()
+                .id(("slash-rail", section))
+                .debug_selector(move || format!("slash-rail-{section}"))
+                .group(group.clone())
+                .size(px(32.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .rule(super::motion::Rule::SlashRail)
+                .when(marked, |item| item.bg(color("--background-base-low")))
+                .when(!marked, |item| {
+                    item.hover(|style| style.bg(color("--interactive-background-hover")))
+                })
+                .child(
+                    div()
+                        .size_full()
+                        .when(marked, |icon| {
+                            icon.debug_selector(|| "slash-rail-marked".to_owned())
+                        })
+                        .child(self.rail_icon(command, marked, group)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.press_rail_section(&app, cx);
+                }));
+            // The application's name, to the right (`X.m` with `text: i.name, position: "right"`).
+            let tip = Tip::body(Body::Text(command.app_name.clone().into()), Side::Right);
             rail.push(
-                div()
-                    .id(("slash-rail", section))
-                    .debug_selector(move || format!("slash-rail-{section}"))
-                    .size(px(32.))
+                self.with_tip(format!("slash-rail-tip-{section}"), tip, item, cx)
                     .mb(px(8.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .rule(super::motion::Rule::SlashRail)
-                    .when(marked, |item| item.bg(color("--background-base-low")))
-                    .child(
-                        div()
-                            .size_full()
-                            .when(marked, |icon| {
-                                icon.debug_selector(|| "slash-rail-marked".to_owned())
-                            })
-                            .child(self.rail_icon(command, marked)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.press_rail_section(&app, cx);
-                    }))
                     .into_any_element(),
             );
         }
@@ -3738,6 +3749,24 @@ mod window_tests {
             });
             assert_ne!(in_view, Some(0));
             assert_eq!(marked_icon(cx), in_view);
+        });
+    }
+
+    /// Module 255397's rail puts each icon in a tooltip with its application's name, to the right, opened as the
+    /// pointer comes onto it.
+    #[test]
+    fn a_rail_icon_under_the_pointer_shows_its_application_name() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            let beta = cx.debug_bounds("slash-rail-1").unwrap();
+            cx.simulate_mouse_move(beta.center(), None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| {
+                let tip = root.tip.as_ref().expect("a tooltip is open");
+                assert_eq!(tip.key(), "slash-rail-tip-1");
+                assert_eq!(tip.text(), Some("Beta"));
+            });
         });
     }
 
