@@ -99,7 +99,8 @@ pub enum IconBox {
     HomeLink,
     /// `.actionButton_5GqXgh`: a Friends row action (message, more).
     FriendsAction,
-    /// `.buttonWrapper_hfM7yP`: a composer button (gift, GIF, sticker, emoji).
+    /// `.buttonWrapper_hfM7yP`: a composer button (attach, gift, GIF, sticker, emoji). Official fills the attach "+"
+    /// with `currentColor !important` (446860), so a theme's `fill` on `.attachButtonPlus_7TM4SO` does not reach it.
     ComposerButton,
     /// `button.button_Y-8oZW .lottieIcon_69Onuk`: an account panel button (mute, deafen, settings) (484555).
     AccountButton,

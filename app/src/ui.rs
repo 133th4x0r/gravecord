@@ -19253,10 +19253,19 @@ impl Root {
                 })
                 .rule(motion::Rule::ComposerButton)
                 .child(
-                    svg()
-                        .path(format!("icons/{name}.svg"))
+                    div()
                         .size(px(size))
-                        .flex_none(),
+                        .flex_none()
+                        .when(name == "attach", |icon| icon.parity("composer-attach-icon"))
+                        .when_some(theme_icon_tint(dc_themes::IconBox::ComposerButton), |icon, tint| {
+                            icon.text_color(tint)
+                        })
+                        .child(
+                            svg()
+                                .path(format!("icons/{name}.svg"))
+                                .size(px(size))
+                                .flex_none(),
+                        ),
                 )
         };
         let tool = |name: &'static str, cx: &mut Context<Self>| tool_sized(name, 20., cx);
@@ -19265,7 +19274,7 @@ impl Root {
                            anim: lottie_icon::Anim,
                            size: f32,
                            cx: &mut Context<Self>| {
-            // Gift, GIF, sticker and apps are the icons of `.buttonWrapper_hfM7yP`; the attach button is not one.
+            // Gift, GIF, sticker and apps are icons of `.buttonWrapper_hfM7yP`, as is the attach "+" (`tool_sized`).
             let tint = theme_icon_tint(dc_themes::IconBox::ComposerButton).unwrap_or(color(
                 if lottie_icon::hovered(lottie_id) {
                     "--interactive-text-active"
@@ -25747,6 +25756,66 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_attach_plus_takes_the_colour_a_theme_gives_the_composer_button_svg() {
+        use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
+
+        struct Host {
+            root: Entity<super::Root>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let composer = self
+                    .root
+                    .update(cx, |root, cx| root.composer_bar(cx).into_any_element());
+                div().size_full().flex().flex_col().justify_end().child(composer)
+            }
+        }
+
+        let plus = |css: &'static str| {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let root = app.new(|cx| super::Root::new(requests, updates, cx));
+                    root.update(&mut app, |root, cx| {
+                        root.channel = Some(42);
+                        cx.notify();
+                    });
+                    crate::parity::clear();
+                    let shown = root.clone();
+                    let (_host, cx) = app.add_window_view(|_, cx| {
+                        cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                        Host { root: shown }
+                    });
+                    cx.run_until_parked();
+                    let plus = crate::parity::text_color("composer-attach-icon").expect("the attach button's plus");
+                    let _ = crate::parity::snapshot();
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                    plus
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let near = |got: [f32; 4], want: [f32; 4]| got.iter().zip(want).all(|(got, want)| (got - want).abs() < 0.01);
+        // Dark+: `.buttonWrapper_hfM7yP svg { color }` reaches the plus; its own `fill` loses to official's
+        // `.attachButton_7TM4SO .attachButtonPlus_7TM4SO { fill: currentColor !important }`.
+        let tinted = plus(
+            ":root { --darkplus-sec: #bb86fc; } .buttonWrapper_hfM7yP svg { color: var(--darkplus-sec); }",
+        );
+        assert!(near(tinted, [187. / 255., 134. / 255., 252. / 255., 1.]), "{tinted:?}");
+        let stock = plus(".attachButtonPlus_7TM4SO { fill: #bb86fc; }");
+        let text = super::color("--interactive-text-default");
+        assert!(near(stock, [text.r, text.g, text.b, text.a]), "{stock:?}");
     }
 
     /// The Family Center row's close button ends 24px inside the row: the link's `--space-16` end padding plus the
