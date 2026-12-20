@@ -44,6 +44,10 @@ pub(super) struct ModView {
     pub permission_search: Option<PermissionSearch>,
     /// The audit log answer, read once when it comes; none while it loads.
     pub audit: Option<AuditLog>,
+    /// The history search's answers that said the index is still being built (`query.attempts`).
+    pub history_attempts: u8,
+    /// The history search asked again after the wait.
+    pub history_retry: Option<gpui::Task<()>>,
 }
 
 impl ModView {
@@ -60,6 +64,8 @@ impl ModView {
             drawn: std::cell::Cell::new(false),
             permission_search: None,
             audit: None,
+            history_attempts: 0,
+            history_retry: None,
         }
     }
 }
@@ -106,6 +112,12 @@ fn audit_request(guild: Id, user: Id) -> Request {
         key: format!("{KEY_PREFIX}{guild}:{user}:audit"),
         route: format!("/guilds/{guild}/audit-logs?limit=50&target_id={user}"),
     }
+}
+
+/// A search answer of 202, the index still being built: the body has the wait and no `total_results`. The answer's
+/// status does not reach here, so its body tells it.
+fn still_indexing(body: &serde_json::Value) -> bool {
+    body.is_object() && body["fetch_failed"] != true && body.get("total_results").is_none()
 }
 
 /// `t6` of module 956972: whether `text` holds `query`, case aside.
@@ -645,6 +657,7 @@ impl Root {
             open.panel = Panel::Info;
             open.jump = None;
             open.permission_search = None;
+            open.history_retry = None;
         }
         cx.notify();
     }
@@ -740,6 +753,49 @@ impl Root {
         cx.notify();
     }
 
+    /// `MS.fetch` of module 177068 on a 202: the same search again after `retry-after` seconds (5 when there is no
+    /// wait), five times at most, while the page still shows; the history shows nothing meanwhile (`isSearching`).
+    /// The wait is read from the body's `retry_after`.
+    fn mod_view_history_indexing(
+        &mut self,
+        key: &str,
+        body: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.mod_view.as_mut() else {
+            return;
+        };
+        let Panel::History(kind) = open.panel else {
+            return;
+        };
+        let (guild, user, offset) = (open.guild, open.user, open.offset);
+        if key != Self::history_key(guild, user, kind, offset) {
+            return;
+        }
+        open.history_attempts += 1;
+        if open.history_attempts > 5 {
+            return;
+        }
+        let wait = body["retry_after"]
+            .as_f64()
+            .filter(|wait| *wait > 0.)
+            .unwrap_or(5.);
+        open.history_retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs_f64(wait))
+                .await;
+            let _ = this.update(cx, |this, _| {
+                let shown = this.mod_view.as_ref().is_some_and(|open| {
+                    (open.guild, open.user, open.panel, open.offset)
+                        == (guild, user, Panel::History(kind), offset)
+                });
+                if shown {
+                    this.request_mod_view_history(guild, user, kind, offset);
+                }
+            });
+        }));
+    }
+
     /// The Audit Log row (`onNavigate(AUDIT_LOG)`): `eF` mounts its own `el`, which starts loading with no entries
     /// and asks for them again.
     fn mod_view_open_audit_log(&mut self, cx: &mut Context<Self>) {
@@ -762,6 +818,8 @@ impl Root {
         open.offset = None;
         open.show_blocked = false;
         open.jump = None;
+        open.history_attempts = 0;
+        open.history_retry = None;
         open.history_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let (guild, user) = (open.guild, open.user);
         self.request_mod_view_history(guild, user, kind, None);
@@ -779,6 +837,8 @@ impl Root {
         let offset = Some((page.max(1) - 1) * super::search_pager::PAGE_SIZE);
         open.offset = offset;
         open.jump = None;
+        open.history_attempts = 0;
+        open.history_retry = None;
         let (guild, user) = (open.guild, open.user);
         self.request_mod_view_history(guild, user, kind, offset);
         cx.notify();
@@ -1024,6 +1084,11 @@ impl Root {
         body: serde_json::Value,
         cx: &mut Context<Self>,
     ) {
+        // A history search answered while the index is being built: no results yet, the search goes again.
+        if key.contains(":history:") && still_indexing(&body) {
+            self.mod_view_history_indexing(key, &body, cx);
+            return;
+        }
         // The audit log is read here, once per answer, and kept with the panel it is about.
         if key.ends_with(":audit") {
             if let Some(open) = self.mod_view.as_mut()
@@ -1194,6 +1259,10 @@ impl Root {
         };
         if body["ok"] != true {
             return 0;
+        }
+        // `DX` keeps no counts from an answer without `tabs` (a 202 while the index is built): they stay loading.
+        if !body["body"]["tabs"].is_object() {
+            return -1;
         }
         body["body"]["tabs"][what]["total_results"]
             .as_i64()
@@ -3191,6 +3260,86 @@ mod window_tests {
             cx.run_until_parked();
             click(cx, "mod-view-back");
             assert_eq!(panel(&root, cx), Some(Panel::Info));
+        });
+    }
+
+    #[test]
+    fn a_history_search_still_indexing_goes_again_after_the_wait_five_times_at_most() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            let wait = |cx: &mut VisualTestContext, ms: u64| {
+                cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+                cx.run_until_parked();
+            };
+            // The answer of a search while the index is built (202).
+            let indexing = json!({"message": "Index not yet available. Try again later",
+                "code": 110000, "documents_indexed": 0, "retry_after": 2});
+            let links = format!(
+                "/guilds/{GUILD}/messages/search?author_id={MEMBER}&has=link&include_nsfw=true"
+            );
+            root.update(cx, |root, cx| root.mod_view_open_history(Activity::Links, cx));
+            cx.run_until_parked();
+            assert_eq!(searched(&mut queue), std::slice::from_ref(&links));
+            let key = Root::history_key(GUILD, MEMBER, Activity::Links, None);
+            for attempt in 1..=6 {
+                root.update(cx, |root, cx| root.mod_view_fetched(&key, indexing.clone(), cx));
+                cx.run_until_parked();
+                wait(cx, 1999);
+                assert!(searched(&mut queue).is_empty(), "attempt {attempt} waits 2 s");
+                wait(cx, 1);
+                let again = searched(&mut queue);
+                if attempt <= 5 {
+                    assert_eq!(again, std::slice::from_ref(&links), "attempt {attempt}");
+                } else {
+                    assert!(again.is_empty(), "no sixth time");
+                }
+            }
+            assert!(
+                root.read_with(cx, |root, _| root.mod_view_history_body().is_none()),
+                "nothing shows while the index is built"
+            );
+            // Without a wait in the answer it is 5 s; a page turned meanwhile drops the old page's search.
+            root.update(cx, |root, cx| root.mod_view_open_history(Activity::Links, cx));
+            cx.run_until_parked();
+            drain(&mut queue);
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &key,
+                    json!({"code": 110000, "message": "Index not yet available"}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            wait(cx, 4999);
+            assert!(searched(&mut queue).is_empty());
+            wait(cx, 1);
+            assert_eq!(searched(&mut queue), std::slice::from_ref(&links));
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(&key, indexing.clone(), cx);
+                root.mod_view_page(2, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(searched(&mut queue), [format!("{links}&offset=25")]);
+            wait(cx, 2000);
+            assert!(searched(&mut queue).is_empty(), "page 1 is not asked for again");
+            // The answer that comes with results shows them.
+            let page = Root::history_key(GUILD, MEMBER, Activity::Links, Some(25));
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(&page, json!({"messages": [], "total_results": 30}), cx);
+            });
+            assert_eq!(root.read_with(cx, |root, _| root.mod_view_history_total()), 30);
+            // The counts of an answer without `tabs` stay loading.
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:counts"),
+                    json!({"ok": true, "status": 200, "body": indexing}),
+                    cx,
+                );
+            });
+            let count = root.read_with(cx, |root, _| {
+                root.mod_view_count(root.mod_view.as_ref().unwrap(), "messages")
+            });
+            assert_eq!(count, -1);
         });
     }
 
