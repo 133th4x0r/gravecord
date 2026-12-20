@@ -1,7 +1,7 @@
 //! What the app does when the channel, thread, DM or server it shows is deleted, or when access to it is lost. Each
 //! test names the official store it follows.
 
-use crate::net::{RequestQueue, Update, request_channel};
+use crate::net::{Request, RequestQueue, Update, request_channel};
 use crate::ui::Root;
 use dc_state::Id;
 use gpui::{AppContext, Entity, TestAppContext};
@@ -98,6 +98,12 @@ fn place(root: &Entity<Root>, app: &mut TestAppContext) -> (Option<Id>, Option<I
     root.read_with(app, |root, _| (root.guild, root.channel))
 }
 
+fn voice_states_sent(queue: &mut RequestQueue) -> usize {
+    std::iter::from_fn(|| queue.try_recv())
+        .filter(|request| matches!(request, Request::VoiceState { .. }))
+        .count()
+}
+
 /// Module 309010 `V`: the deleted channel in view is replaced (`bG`, history.replace) by the server's default channel,
 /// not by the channel visited before it.
 #[test]
@@ -184,6 +190,59 @@ fn back_onto_a_deleted_channel_opens_the_default_channel() {
         assert_eq!(place(&root, app), (Some(GUILD), Some(THIRD)));
         root.update(app, |root, cx| root.go_back(cx));
         assert_eq!(place(&root, app), (Some(GUILD), Some(GENERAL)));
+    });
+}
+
+/// RTCConnectionStore (module 495867 `k`) destroys the connection of a deleted channel; GatewayConnectionStore
+/// (225123) only resets its local state, so no voice state is sent.
+#[test]
+fn a_deleted_voice_channel_ends_the_call_here() {
+    run(|app| {
+        let (root, mut queue) = root(app);
+        root.update(app, |root, _| {
+            root.select(GUILD, Some(GENERAL));
+            root.fake_guild_call(GUILD, VOICE);
+        });
+        voice_states_sent(&mut queue);
+        gw(&root, app, "CHANNEL_DELETE", json!({"id": VOICE.to_string(),
+            "guild_id": GUILD.to_string(), "type": 2}));
+        root.read_with(app, |root, _| assert!(root.call.is_none()));
+        assert_eq!(voice_states_sent(&mut queue), 0);
+    });
+}
+
+/// The same for the call of a DM whose channel is deleted.
+#[test]
+fn a_deleted_dm_ends_its_call_here() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, cx| {
+            root.select_home(Some(DM));
+            root.fake_dm_call(DM, cx);
+        });
+        gw(&root, app, "CHANNEL_DELETE", json!({"id": DM.to_string(), "type": 1}));
+        root.read_with(app, |root, _| assert!(root.call.is_none()));
+    });
+}
+
+/// RTCConnectionStore (module 495867) `GUILD_DELETE`: the call of a server that goes away ends, an outage included;
+/// the outage keeps the server and the view (309010 returns early on `unavailable`).
+#[test]
+fn a_server_outage_ends_its_call_and_keeps_the_view() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            root.select(GUILD, Some(SECOND));
+            root.fake_guild_call(GUILD, VOICE);
+        });
+        gw(
+            &root,
+            app,
+            "GUILD_DELETE",
+            json!({"id": GUILD.to_string(), "unavailable": true}),
+        );
+        root.read_with(app, |root, _| assert!(root.call.is_none()));
+        assert_eq!(place(&root, app), (Some(GUILD), Some(SECOND)));
     });
 }
 

@@ -4281,6 +4281,11 @@ impl Root {
                     self.soundboard.guild_delete(guild);
                     // `MemberVerificationFormStore` (60175) forgets the server's form.
                     self.onboarding_prompts.verification_forms.remove(&guild);
+                    // RTCConnectionStore (495867) ends a call in the server, in an outage too; GatewayConnectionStore
+                    // (225123) only resets its own state, so no voice state is sent.
+                    if self.call.as_ref().is_some_and(|call| call.guild == guild) {
+                        self.end_voice(false, cx);
+                    }
                 }
                 if name == "GUILD_MEMBER_UPDATE" {
                     self.guide_member_updated(&data, cx);

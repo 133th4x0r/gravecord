@@ -1,5 +1,5 @@
-//! What leaves the screen with the channel, thread or DM it shows: SelectedChannelStore (module 309010 `V`) on
-//! `CHANNEL_DELETE` and `THREAD_DELETE`.
+//! What leaves the screen with the channel, thread or DM it shows: SelectedChannelStore (module 309010 `V`) and
+//! RTCConnectionStore (495867 `k`) on `CHANNEL_DELETE` and `THREAD_DELETE`.
 
 use super::Root;
 use dc_state::{DeletedChannel, Id};
@@ -30,6 +30,12 @@ impl Root {
     pub(super) fn channels_deleted(&mut self, deleted: &[DeletedChannel], cx: &mut Context<Self>) {
         if deleted.is_empty() {
             return;
+        }
+        let gone = |channel: Id| deleted.iter().any(|deleted| deleted.id == channel);
+        // RTCConnectionStore ends the call in it. GatewayConnectionStore (225123) only resets its own state: no voice
+        // state is sent.
+        if self.call.as_ref().is_some_and(|call| gone(call.channel)) {
+            self.end_voice(false, cx);
         }
         // SelectedChannelStore: a thread in view gives way to its parent, a channel to the server's default channel
         // and a DM to Friends (`/channels/@me`).
