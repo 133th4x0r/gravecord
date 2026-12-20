@@ -1,8 +1,8 @@
 //! Not in the pinned client: a sent message's gateway echo checks the gateway socket. When a send's REST answer
 //! has come and its `MESSAGE_CREATE` has not come 5 s later while the session is established, the socket may have
 //! stopped delivering without closing, which the heartbeat only notices up to ~82 s after the last acknowledgement.
-//! The gateway is then asked for an expedited heartbeat: unacknowledged within 5 s, the socket is closed and the
-//! session resumed. At most one in 30 s; nothing while the gateway is not established.
+//! The gateway is then asked to probe the socket with a heartbeat: when nothing at all is read from it within 5 s, the
+//! socket is closed and the session resumed. At most one in 30 s; nothing while the gateway is not established.
 
 use super::Root;
 use crate::net::Request;
@@ -14,7 +14,8 @@ use tracing::info;
 
 /// How long the echo may take after the REST answer.
 const ECHO_WAIT: Duration = Duration::from_secs(5);
-/// The expedited heartbeat's deadline, the one of `NetworkOnline` (module 225123).
+/// How long the probe waits for anything to be read, as long as the expedited heartbeat of `NetworkOnline` (module
+/// 225123) waits for its ACK.
 const EXPEDITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// At most one expedited heartbeat for late echoes in this long.
 const EXPEDITE_EVERY: Duration = Duration::from_secs(30);

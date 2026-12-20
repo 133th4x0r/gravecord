@@ -125,9 +125,10 @@ pub enum Command {
     SetToken(Token),
     /// The network came or went, the machine woke, the app became active.
     System(SystemEvent),
-    /// `expeditedHeartbeat(timeout, reason, false)` for a reason of the app's own (not in the pinned client): a
-    /// heartbeat now, and the socket is closed and resumed unless it is acknowledged within the timeout. Nothing
-    /// happens while the socket is not connected.
+    /// A probe of the app's own (not in the pinned client): a heartbeat now, and the socket is closed and resumed when
+    /// nothing at all is read from it within the timeout. Any frame counts, so a slow socket still delivering what it
+    /// queued is kept; the ack flag and the heartbeat timer are left alone. Nothing happens before the session is
+    /// established or while a probe is out.
     Expedite(Duration),
     Shutdown,
 }
@@ -239,8 +240,13 @@ impl QosState {
     }
 }
 
-/// Past this without a frame, the minute's line goes out at info level too.
-const LONG_GAP: Duration = Duration::from_secs(20);
+/// Past the heartbeat interval and this without a frame, the socket stalled: even an idle session reads an ACK
+/// every interval.
+const STALL_MARGIN: Duration = Duration::from_secs(10);
+/// The interval assumed before HELLO names one.
+const DEFAULT_INTERVAL: Duration = Duration::from_millis(41_250);
+/// A minute with no dispatch after one with at least this many: the socket kept going but nothing was delivered.
+const BUSY_MINUTE: u32 = 20;
 /// How often the gateway's counts are logged.
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -255,6 +261,10 @@ struct Pulse {
     heartbeat_sent: Option<Instant>,
     /// The QoS `active` of the last heartbeat sent.
     qos_active: Option<bool>,
+    /// The heartbeat interval HELLO named.
+    interval: Option<Duration>,
+    /// The dispatches of the minute before.
+    previous_dispatches: u32,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -273,6 +283,8 @@ struct MinuteCounts {
 struct MinuteReport {
     counts: MinuteCounts,
     qos_active: Option<bool>,
+    previous_dispatches: u32,
+    stall_after: Duration,
 }
 
 impl Pulse {
@@ -313,16 +325,25 @@ impl Pulse {
         if let Some(last) = self.last_frame {
             counts.longest_gap = counts.longest_gap.max(now.saturating_duration_since(last));
         }
+        let previous_dispatches = std::mem::replace(&mut self.previous_dispatches, counts.dispatches);
         MinuteReport {
             counts,
             qos_active: self.qos_active,
+            previous_dispatches,
+            stall_after: self.interval.unwrap_or(DEFAULT_INTERVAL) + STALL_MARGIN,
         }
     }
 }
 
 impl MinuteReport {
-    fn long_gap(&self) -> bool {
-        self.counts.longest_gap > LONG_GAP
+    /// Longer than a heartbeat interval without even an ACK.
+    fn stalled(&self) -> bool {
+        self.counts.longest_gap > self.stall_after
+    }
+
+    /// Nothing delivered right after a busy minute, while the socket kept answering.
+    fn held(&self) -> bool {
+        self.counts.dispatches == 0 && self.previous_dispatches >= BUSY_MINUTE && !self.stalled()
     }
 }
 
@@ -650,6 +671,10 @@ impl Session {
         let expedited = tokio::time::sleep_until(far);
         tokio::pin!(expedited);
         let mut expediting = false;
+        // The app's probe (`Command::Expedite`): its deadline, cleared by any frame read.
+        let probe = tokio::time::sleep_until(far);
+        tokio::pin!(probe);
+        let mut probing = false;
         let minute = tokio::time::sleep_until(self.minute_due);
         tokio::pin!(minute);
 
@@ -668,13 +693,23 @@ impl Session {
                         return Next::Reconnect;
                     }
                 }
+                () = &mut probe, if probing => {
+                    warn!("gateway read nothing after a probe heartbeat");
+                    let _ = close(&mut socket, CLOSE_RECONNECT).await;
+                    return Next::Reconnect;
+                }
                 () = &mut minute => {
                     let report = self.pulse.roll(Instant::now());
                     debug!("gateway minute: {report}");
-                    if report.long_gap() {
+                    if report.stalled() {
                         info!(
                             "gateway went {:.1} s without a frame ({report})",
                             report.counts.longest_gap.as_secs_f64()
+                        );
+                    } else if report.held() {
+                        info!(
+                            "gateway delivered no events after {} the minute before ({report})",
+                            report.previous_dispatches
                         );
                     }
                     self.minute_due = tokio::time::Instant::now() + MINUTE;
@@ -739,14 +774,13 @@ impl Session {
                         }
                     },
                     Some(Command::Expedite(timeout)) => {
-                        if hello_seen {
-                            debug!("gateway expedited heartbeat");
-                            acked = false;
+                        if self.established && !probing {
+                            debug!("gateway probe heartbeat");
                             if self.heartbeat(&mut socket).await.is_err() {
                                 return Next::Reconnect;
                             }
-                            expedited.as_mut().reset(tokio::time::Instant::now() + timeout);
-                            expediting = true;
+                            probe.as_mut().reset(tokio::time::Instant::now() + timeout);
+                            probing = true;
                         }
                     }
                     Some(Command::Send { op, data }) => {
@@ -761,6 +795,9 @@ impl Session {
                     }
                 },
                 frame = socket.next() => {
+                    if matches!(frame, Some(Ok(_))) {
+                        probing = false;
+                    }
                     let decoding = Instant::now();
                     let mut inflated = None;
                     let (payload, frame_bytes): (Value, usize) = match frame {
@@ -825,6 +862,7 @@ impl Session {
                             hello_seen = true;
                             let millis = payload["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250);
                             heartbeat_interval = Duration::from_millis(millis);
+                            self.pulse.interval = Some(heartbeat_interval);
                             let first = rand::rng().random_range(0..millis.max(1));
                             heartbeat.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(first));
                             acked = true;
@@ -886,7 +924,14 @@ impl Session {
                                 );
                             }
                             self.on_dispatch(&name, &data);
+                            let ready = name == "READY";
                             self.emit(Event::Dispatch { name, data });
+                            // `CONNECTION_OPEN` -> `handleUpdateTimeSpentSessionId` (modules 903063, 890662): a
+                            // heartbeat as the session is established, so a state reported before READY goes out now
+                            // and not a whole interval later. It leaves the ack flag and the timer alone.
+                            if ready && self.heartbeat(&mut socket).await.is_err() {
+                                return Next::Reconnect;
+                            }
                         }
                         _ => debug!("gateway op {} ignored", payload["op"]),
                     }
@@ -1114,9 +1159,18 @@ mod tests {
         Closed(u16),
     }
 
+    /// How the in-process gateway answers a heartbeat.
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Ack,
+        Nothing,
+        /// A dispatch and no ACK: a slow socket still delivering what it queued.
+        Dispatch,
+    }
+
     /// An in-process gateway on 127.0.0.1 with JSON text frames: HELLO, READY after IDENTIFY (its resume url is this
-    /// server too), and an ACK to each heartbeat when `acks`. Returns its url and what it saw.
-    async fn fake_gateway(acks: bool) -> (String, mpsc::UnboundedReceiver<Seen>) {
+    /// server too), and `reply` to each heartbeat. Returns its url and what it saw.
+    async fn fake_gateway(reply: Reply) -> (String, mpsc::UnboundedReceiver<Seen>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let (seen, seen_rx) = mpsc::unbounded_channel();
@@ -1141,8 +1195,13 @@ mod tests {
                             }
                             Some(40) => {
                                 let _ = seen.send(Seen::Heartbeat);
-                                if acks {
-                                    socket.send(text(json!({"op": 11}))).await.unwrap();
+                                let answer = match reply {
+                                    Reply::Ack => Some(json!({"op": 11})),
+                                    Reply::Nothing => None,
+                                    Reply::Dispatch => Some(json!({"op": 0, "s": 2, "t": "TYPING_START", "d": {}})),
+                                };
+                                if let Some(answer) = answer {
+                                    socket.send(text(answer)).await.unwrap();
                                 }
                             }
                             _ => {}
@@ -1157,6 +1216,13 @@ mod tests {
             }
         });
         (url, seen_rx)
+    }
+
+    /// What the gateway sees next, or a failure instead of a hang.
+    async fn next_seen(seen: &mut mpsc::UnboundedReceiver<Seen>) -> Option<Seen> {
+        tokio::time::timeout(Duration::from_secs(5), seen.recv())
+            .await
+            .expect("the gateway saw nothing within 5 s")
     }
 
     /// A session driving one socket to the fake gateway until READY. It never calls `run`, so nothing reconnects
@@ -1184,7 +1250,10 @@ mod tests {
                 .await
         });
         loop {
-            match events_rx.recv().await {
+            let event = tokio::time::timeout(Duration::from_secs(5), events_rx.recv())
+                .await
+                .expect("READY within 5 s");
+            match event {
                 Some(Event::Dispatch { name, .. }) if name == "READY" => break,
                 Some(_) => {}
                 None => panic!("the session ended before READY"),
@@ -1194,30 +1263,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_expedited_heartbeat_without_an_ack_closes_the_socket_to_resume() {
-        let (url, mut seen) = fake_gateway(false).await;
+    async fn ready_sends_a_heartbeat_at_once() {
+        let (url, mut seen) = fake_gateway(Reply::Ack).await;
         let (drive, commands) = ready_on(url).await;
-        commands
-            .send(Command::Expedite(Duration::from_millis(200)))
+        assert_eq!(next_seen(&mut seen).await, Some(Seen::Heartbeat));
+        commands.send(Command::Shutdown).unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), drive)
+            .await
+            .unwrap()
             .unwrap();
-        assert_eq!(seen.recv().await, Some(Seen::Heartbeat));
+        assert_eq!(next, Next::Stop);
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_reads_nothing_closes_the_socket_to_resume() {
+        let (url, mut seen) = fake_gateway(Reply::Nothing).await;
+        let (drive, commands) = ready_on(url).await;
+        // The heartbeat after READY.
+        assert_eq!(next_seen(&mut seen).await, Some(Seen::Heartbeat));
+        commands
+            .send(Command::Expedite(Duration::from_millis(500)))
+            .unwrap();
+        assert_eq!(next_seen(&mut seen).await, Some(Seen::Heartbeat));
         let next = tokio::time::timeout(Duration::from_secs(5), drive)
             .await
             .expect("the deadline closes the socket")
             .unwrap();
         assert_eq!(next, Next::Reconnect);
-        assert_eq!(seen.recv().await, Some(Seen::Closed(CLOSE_RECONNECT)));
+        assert_eq!(next_seen(&mut seen).await, Some(Seen::Closed(CLOSE_RECONNECT)));
     }
 
-    #[tokio::test]
-    async fn an_acknowledged_expedited_heartbeat_keeps_the_socket() {
-        let (url, mut seen) = fake_gateway(true).await;
+    /// The socket stays open past a probe's deadline when the probe heartbeat is answered with `reply`.
+    async fn a_probe_answered_with(reply: Reply) {
+        let (url, mut seen) = fake_gateway(reply).await;
         let (drive, commands) = ready_on(url).await;
+        assert_eq!(next_seen(&mut seen).await, Some(Seen::Heartbeat));
         commands
-            .send(Command::Expedite(Duration::from_millis(200)))
+            .send(Command::Expedite(Duration::from_millis(500)))
             .unwrap();
-        assert_eq!(seen.recv().await, Some(Seen::Heartbeat));
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(next_seen(&mut seen).await, Some(Seen::Heartbeat));
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
         assert!(!drive.is_finished(), "the socket stays open past the deadline");
         commands.send(Command::Shutdown).unwrap();
         let next = tokio::time::timeout(Duration::from_secs(5), drive)
@@ -1225,7 +1310,17 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(next, Next::Stop);
-        assert_eq!(seen.recv().await, Some(Seen::Closed(1000)));
+        assert_eq!(next_seen(&mut seen).await, Some(Seen::Closed(1000)));
+    }
+
+    #[tokio::test]
+    async fn an_acknowledged_probe_keeps_the_socket() {
+        a_probe_answered_with(Reply::Ack).await;
+    }
+
+    #[tokio::test]
+    async fn a_probe_on_a_socket_still_reading_keeps_it_without_an_ack() {
+        a_probe_answered_with(Reply::Dispatch).await;
     }
 
     #[test]
@@ -1249,7 +1344,8 @@ mod tests {
         assert_eq!(report.counts.frames, 4);
         assert_eq!(report.counts.dispatches, 2);
         assert_eq!(report.counts.longest_gap, Duration::from_secs(25));
-        assert!(report.long_gap());
+        // Under an interval and its margin: an idle session's ACKs come this far apart.
+        assert!(!report.stalled());
         assert_eq!(
             report.to_string(),
             "frames=4 dispatches=2 longest_gap=25.0s ack_rtt_max=150ms ack_rtt_avg=100ms heartbeat_late_max=30ms \
@@ -1259,6 +1355,8 @@ mod tests {
         let quiet = pulse.roll(at(112_150));
         assert_eq!(quiet.counts.frames, 0);
         assert_eq!(quiet.counts.longest_gap, Duration::from_secs(70));
+        assert!(quiet.stalled());
+        assert!(!quiet.held(), "a stall is not a held minute");
         assert_eq!(
             quiet.to_string(),
             "frames=0 dispatches=0 longest_gap=70.0s ack_rtt_max=0ms ack_rtt_avg=0ms heartbeat_late_max=0ms \
@@ -1270,16 +1368,58 @@ mod tests {
     fn a_silence_across_the_minute_is_measured_whole() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut pulse = Pulse::default();
+        let mut pulse = Pulse {
+            interval: Some(Duration::from_millis(41_250)),
+            ..Pulse::default()
+        };
         assert_eq!(pulse.roll(at(0)).qos_active, None);
         pulse.frame(at(0), false);
         let first = pulse.roll(at(18_000));
         assert_eq!(first.counts.longest_gap, Duration::from_secs(18));
-        assert!(!first.long_gap());
-        pulse.frame(at(35_000), true);
+        assert!(!first.stalled());
+        // ACKs an interval apart are not a stall.
+        pulse.frame(at(41_250), false);
         let second = pulse.roll(at(60_000));
-        assert_eq!(second.counts.longest_gap, Duration::from_secs(35));
-        assert!(second.long_gap());
+        assert_eq!(second.counts.longest_gap, Duration::from_millis(41_250));
+        assert!(!second.stalled());
+        // Nothing for 52 s across the next minute's start is.
+        pulse.frame(at(93_250), false);
+        let third = pulse.roll(at(120_000));
+        assert_eq!(third.counts.longest_gap, Duration::from_secs(52));
+        assert!(third.stalled());
+    }
+
+    #[test]
+    fn a_minute_without_events_after_a_busy_one_is_held() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut pulse = Pulse::default();
+        for n in 0..BUSY_MINUTE {
+            pulse.frame(at(u64::from(n) * 1_000), true);
+        }
+        pulse.frame(at(50_000), false);
+        assert!(!pulse.roll(at(60_000)).held());
+        // Only ACKs the next minute, none of them late: the socket answers but delivers nothing.
+        pulse.frame(at(80_000), false);
+        pulse.frame(at(110_000), false);
+        let held = pulse.roll(at(120_000));
+        assert!(!held.stalled());
+        assert_eq!(held.previous_dispatches, BUSY_MINUTE);
+        assert!(held.held());
+        // A quiet minute after a quiet one is just quiet.
+        pulse.frame(at(150_000), false);
+        assert!(!pulse.roll(at(180_000)).held());
+        // A quiet minute after a light one is not held either.
+        for n in 0..BUSY_MINUTE - 1 {
+            pulse.frame(at(180_000 + u64::from(n) * 1_000), true);
+        }
+        pulse.frame(at(230_000), false);
+        pulse.roll(at(240_000));
+        pulse.frame(at(260_000), false);
+        pulse.frame(at(290_000), false);
+        let light = pulse.roll(at(300_000));
+        assert!(!light.stalled());
+        assert!(!light.held());
     }
 
     #[test]

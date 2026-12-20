@@ -199,7 +199,7 @@ pub enum Request {
     System(dc_gateway::SystemEvent),
     /// The session's QoS state for the gateway's heartbeats (`handleActiveStateChange`, module 890662).
     Qos(dc_proto::qos::Qos),
-    /// An expedited heartbeat with this deadline: a sent message's echo is late (`ui::echo_watch`).
+    /// A probe heartbeat with this deadline for reading anything: a sent message's echo is late (`ui::echo_watch`).
     GatewayExpedite(std::time::Duration),
     /// Op 3 `PRESENCE_UPDATE` with the account's status and activities (`presenceUpdate` in module 868). Refused in
     /// a harness run (`games::presence_refused`).
