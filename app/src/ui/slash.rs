@@ -19,6 +19,7 @@ use gpui::{
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// `ApplicationCommandOptionType`.
 pub(in crate::ui) const SUB_COMMAND: u64 = 1;
@@ -35,6 +36,9 @@ pub(in crate::ui) const ATTACHMENT: u64 = 11;
 
 /// The id the official gives the built-in "application".
 const BUILT_IN_APP: &str = "-1";
+/// The picture of an application without an icon (asset 532406, the last choice of module 486020's
+/// `getApplicationIconURL`), under the web app's `/assets/`; also its key among the images.
+const DEFAULT_APP_ICON: &str = "aa9bb230adf0286f.png";
 /// Rows the list shows before it scrolls (`MAX_LIST_HEIGHT` 420 in the capture).
 const LIST_HEIGHT: f32 = 420.;
 /// The list's measures (module 962125 as module 255397 sets it up): `listPadding` top, `sectionHeaderHeight`,
@@ -1226,6 +1230,15 @@ impl Root {
         for command in &commands {
             self.request_command_icon(command);
         }
+        let iconless = commands
+            .iter()
+            .any(|command| command.icon.is_none() && command.app_id != BUILT_IN_APP);
+        if iconless {
+            self.request_image(
+                DEFAULT_APP_ICON.to_owned(),
+                format!("{}/assets/{DEFAULT_APP_ICON}", dc_proto::pin::WEBAPP_ORIGIN),
+            );
+        }
         if commands.is_empty() {
             self.slash.list = None;
             self.redraw_composer(cx);
@@ -2232,15 +2245,64 @@ impl Root {
         }
     }
 
-    /// An application's icon in the rail (module 213404): a circle (`AVATAR_DEFAULT`), the squircle while marked or
-    /// under the pointer (the `group` of its rail item).
+    /// The picture of an application (module 486020's `getApplicationIconURL`): its icon, else the default one; none
+    /// while it loads.
+    fn app_picture(&self, command: &Cmd) -> Option<Arc<gpui::Image>> {
+        let key = match &command.icon {
+            Some(hash) => format!("app-icon:{}:{hash}", command.app_id),
+            None => DEFAULT_APP_ICON.to_owned(),
+        };
+        self.images.get(&key).cloned()
+    }
+
+    /// The built-ins' icon (module 834968): the slash box in `--interactive-text-default`, `--interactive-text-hover`
+    /// under the pointer (the `group` of its rail item) and `--interactive-text-active` when marked
+    /// (`--primary-500` in the light theme).
+    fn built_in_icon(size: f32, marked: bool, group: Option<SharedString>) -> gpui::Svg {
+        let tint = match (marked, super::theme() == dc_tokens::Theme::Light) {
+            (true, true) => "--primary-500",
+            (true, false) => "--interactive-text-active",
+            (false, _) => "--interactive-text-default",
+        };
+        let slash_box = icon("slash_box", size, tint);
+        match group.filter(|_| !marked) {
+            Some(group) => slash_box.group_hover(group, |style| {
+                style.text_color(color("--interactive-text-hover"))
+            }),
+            None => slash_box,
+        }
+    }
+
+    /// A section's icon in the list's header, 16 px: the built-ins' box, else the application's picture, a circle.
+    fn header_icon(&self, command: &Cmd) -> AnyElement {
+        if command.app_id == BUILT_IN_APP {
+            return Self::built_in_icon(16., false, None).into_any_element();
+        }
+        match self.app_picture(command) {
+            Some(picture) => img(picture)
+                .size(px(16.))
+                .rounded(px(8.))
+                .flex_none()
+                .into_any_element(),
+            None => self.command_icon(command, 16.),
+        }
+    }
+
+    /// A section's icon in the rail (module 255397's `et.Rg`): the built-ins' box, 24 px in 4 px of padding; else the
+    /// application's picture (module 213404), a circle (`AVATAR_DEFAULT`), the squircle while marked or under the
+    /// pointer (the `group` of its rail item).
     fn rail_icon(&self, command: &Cmd, marked: bool, group: SharedString) -> AnyElement {
-        let picture = command.icon.as_ref().and_then(|hash| {
-            self.images
-                .get(&format!("app-icon:{}:{hash}", command.app_id))
-                .cloned()
-        });
-        let Some(picture) = picture else {
+        if command.app_id == BUILT_IN_APP {
+            return div()
+                .size(px(32.))
+                .p(px(4.))
+                .child(
+                    Self::built_in_icon(24., marked, Some(group))
+                        .debug_selector(|| "slash-rail-built-in".to_owned()),
+                )
+                .into_any_element();
+        }
+        let Some(picture) = self.app_picture(command) else {
             return self.command_icon(command, 32.);
         };
         let squircle = px(32. * SQUIRCLE_CORNER);
@@ -2328,7 +2390,7 @@ impl Root {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(self.command_icon(command, 16.))
+                        .child(self.header_icon(command))
                         .child(
                             div()
                                 .text_size(px(14.))
@@ -3994,6 +4056,29 @@ mod window_tests {
             let built_ins = cx.debug_bounds("slash-rail-12").expect("the built-ins' icon");
             let view = cx.debug_bounds("slash-rail-scroll").unwrap();
             assert!(built_ins.top() >= view.top() && built_ins.bottom() <= view.bottom());
+        });
+    }
+
+    /// Each section's icon is there from the start: the built-ins' slash box (module 834968), 24 px in 4 px of the
+    /// rail's 32 px item, and for an application without an icon the default picture (asset 532406 of module
+    /// 486020), asked for as the list opens.
+    #[test]
+    fn the_built_ins_show_their_box_and_applications_without_an_icon_the_default_one() {
+        run_on_big_stack(|cx| {
+            let (root, mut rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            let item = cx.debug_bounds("slash-rail-3").expect("the built-ins' item");
+            let slash_box = cx.debug_bounds("slash-rail-built-in").expect("their box");
+            assert_eq!(slash_box.size, gpui::size(px(24.), px(24.)));
+            assert_eq!(slash_box.origin, item.origin + gpui::point(px(4.), px(4.)));
+            let mut asked = Vec::new();
+            while let Some(request) = rx.try_recv() {
+                if let Request::Image { url, .. } = request {
+                    asked.push(url);
+                }
+            }
+            let default = format!("{}/assets/{DEFAULT_APP_ICON}", dc_proto::pin::WEBAPP_ORIGIN);
+            assert!(asked.contains(&default), "{asked:?}");
         });
     }
 
