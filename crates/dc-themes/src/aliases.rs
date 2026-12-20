@@ -8,8 +8,10 @@ use std::collections::HashMap;
 /// Only applied when the target modern token was NOT explicitly set by the theme itself.
 ///
 /// `--background-secondary-alt` and `--background-tertiary` do not feed `--background-base-lowest` or
-/// `--app-frame-background`: the official tokens (module 952007) never read them, so a theme that sets only the
-/// legacy names keeps the stock window fill under the server list and around the panels.
+/// `--app-frame-background`, nor `--background-secondary` `--background-base-lower` or
+/// `--channel-background-default`: the official tokens (module 952007) never read them, so a theme that sets only the
+/// legacy names keeps the stock window fill under the server list and around the panels, and the stock header bar,
+/// chat and settings fills.
 const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
     (
         "--background-primary",
@@ -20,14 +22,7 @@ const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
             "--bg-base-primary",
         ],
     ),
-    (
-        "--background-secondary",
-        &[
-            "--background-base-lower",
-            "--channel-background-default",
-            "--bg-base-secondary",
-        ],
-    ),
+    ("--background-secondary", &["--bg-base-secondary"]),
     ("--background-secondary-alt", &["--background-secondary-alt"]),
     ("--background-tertiary", &["--bg-base-tertiary"]),
     (
@@ -285,7 +280,7 @@ mod tests {
         expand_aliases(&mut map);
 
         assert_eq!(map.get("--background-base-low"), Some(&0x1e1e_2eff));
-        assert_eq!(map.get("--background-base-lower"), Some(&0x1818_25ff));
+        assert_eq!(map.get("--bg-base-secondary"), Some(&0x1818_25ff));
         assert_eq!(map.get("--chat-background-default"), Some(&0x1111_1bff));
         assert_eq!(map.get("--brand-500"), Some(&0xcba6_f7ff));
         assert!(map.contains_key("--control-primary-background-hover"));
@@ -302,5 +297,16 @@ mod tests {
         assert_eq!(map.get("--background-base-lowest"), None);
         assert_eq!(map.get("--app-frame-background"), None);
         assert_eq!(map.get("--bg-base-tertiary"), Some(&0x1619_21ff));
+    }
+
+    #[test]
+    fn legacy_secondary_leaves_the_header_and_channel_fill_alone() {
+        let mut map = HashMap::new();
+        map.insert("--background-secondary".to_owned(), 0x2f31_36ff);
+
+        expand_aliases(&mut map);
+
+        assert_eq!(map.get("--background-base-lower"), None);
+        assert_eq!(map.get("--channel-background-default"), None);
     }
 }
