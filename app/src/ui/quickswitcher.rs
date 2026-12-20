@@ -3713,7 +3713,11 @@ mod capture_tests {
             });
             cx.executor().advance_clock(Duration::from_millis(200));
             cx.run_until_parked();
-            assert!(!drain_requests(&mut queue).iter().any(|req| matches!(req, Request::GuildMembers { .. })));
+            assert!(
+                !drain_requests(&mut queue)
+                    .iter()
+                    .any(|req| matches!(req, Request::GuildMembers { .. }))
+            );
 
             // Global user mode with an uncached shared-guild user starts with 0 results and no selection,
             // sends Op 8 across joined guilds, and updates rows/selection/avatars on GUILD_MEMBERS_CHUNK.
@@ -3812,7 +3816,7 @@ mod capture_tests {
                         cx,
                     );
                     root.open_quick_switcher(window, cx);
-                    root.sync_switcher_query("Kestrel".to_owned(), cx);
+                    root.sync_switcher_query("@@Kestrel".to_owned(), cx);
                 });
             });
             let _ = drain_requests(&mut queue);
