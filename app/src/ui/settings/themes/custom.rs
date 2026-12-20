@@ -61,14 +61,12 @@ fn overridden(places: &[String]) -> Option<gpui::Div> {
     })
 }
 
-/// Stores a value picked with a click, and drops the property's text box so it comes back showing the new value.
+/// Stores a value picked with a click, and drops the property's text box so it comes back showing the new value. A
+/// value that can't be stored is named under the box.
 fn picked(file: &str, property: &str, value: Option<&str>) {
-    themes::set_theme_value(file, property, value);
-    UI_STATE.with(|s| {
-        let mut st = s.borrow_mut();
-        st.custom_fields.remove(property);
-        st.refused.remove(property);
-    });
+    let stored = themes::set_theme_value(file, property, value);
+    UI_STATE.with(|s| s.borrow_mut().custom_fields.remove(property));
+    note_refused(property, !stored);
 }
 
 fn note_refused(property: &str, refused: bool) {
@@ -601,3 +599,18 @@ impl Root {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picked value the theme's stylesheet can't take is named under its box, as a typed one is.
+    #[test]
+    fn a_refused_pick_is_named_under_its_box() {
+        let _guard = themes::TestQuickCssGuard::install("");
+        let property = "--refused-pick";
+        UI_STATE.with(|s| s.borrow_mut().refused.remove(property));
+        picked("refused-pick.theme.css", property, Some("red; color: blue"));
+        assert!(UI_STATE.with(|s| s.borrow().refused.contains(property)));
+        UI_STATE.with(|s| s.borrow_mut().refused.remove(property));
+    }
+}

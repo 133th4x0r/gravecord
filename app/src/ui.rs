@@ -1140,14 +1140,22 @@ pub(crate) fn color(name: &str) -> Rgba {
 /// The colour the active CSS theme declares for `name` itself (`themes::declared_color`), saturated as `color` draws
 /// it; none while theme overrides are suspended.
 fn theme_declared(name: &str) -> Option<Rgba> {
+    theme_declared_at(name, saturation())
+}
+
+/// [`theme_declared`] at the saturation `factor`.
+fn theme_declared_at(name: &str, factor: f32) -> Option<Rgba> {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    crate::themes::declared_color(name, theme()).map(with_saturation)
+    crate::themes::declared_color(name, theme()).map(|colour| saturated(colour, factor))
 }
 
 fn with_saturation(colour: Rgba) -> Rgba {
-    let factor = saturation();
+    saturated(colour, saturation())
+}
+
+fn saturated(colour: Rgba, factor: f32) -> Rgba {
     if factor < 1. {
         desaturated(colour, factor)
     } else {
@@ -26179,20 +26187,13 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let _guard = crate::themes::TestQuickCssGuard::install(":root { --chat-text-muted: #ff0000; }");
-        assert_eq!(super::theme_declared("--chat-text-muted"), Some(gpui::rgba(0xff00_00ff)));
-        // A window another test draws sets the saturation from its own setting at the start of every frame, so a
-        // colour counts only when the saturation was still 0 once it was read.
-        let grey = (0..1000).find_map(|_| {
-            super::set_saturation(0.);
-            let drawn = super::theme_declared("--chat-text-muted");
-            (super::saturation() == 0.).then_some(drawn)
-        });
-        super::set_saturation(1.);
-        let grey = grey.flatten().expect("the declared colour at saturation 0");
+        assert_eq!(super::theme_declared_at("--chat-text-muted", 1.), Some(gpui::rgba(0xff00_00ff)));
+        // The saturation as a value, not the setting other tests' windows set at the start of every frame.
+        let grey = super::theme_declared_at("--chat-text-muted", 0.).expect("the declared colour at saturation 0");
         assert!((grey.r - grey.g).abs() < 0.01 && (grey.g - grey.b).abs() < 0.01, "desaturated {grey:?}");
-        super::THEME_OVERRIDES_SUSPENDED.store(true, Ordering::Relaxed);
-        let suspended = super::theme_declared("--chat-text-muted");
-        super::THEME_OVERRIDES_SUSPENDED.store(false, Ordering::Relaxed);
+        let was = super::THEME_OVERRIDES_SUSPENDED.swap(true, Ordering::Relaxed);
+        let suspended = super::theme_declared_at("--chat-text-muted", 1.);
+        super::THEME_OVERRIDES_SUSPENDED.store(was, Ordering::Relaxed);
         assert_eq!(suspended, None, "suspended for the login screen");
     }
 

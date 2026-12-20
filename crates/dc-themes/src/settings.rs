@@ -1322,7 +1322,12 @@ pub fn write_number(number: f64, unit: &str) -> String {
 
 /// Text in a CSS string, with backslashes, quotes and line breaks escaped.
 pub fn quote_css_string(text: &str) -> String {
-    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"").replace("\r\n", "\n").replace('\n', "\\A ");
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace("\r\n", "\n")
+        .replace(['\r', '\x0c'], "\n")
+        .replace('\n', "\\A ");
     format!("\"{escaped}\"")
 }
 
@@ -1354,8 +1359,9 @@ pub fn read_css_url(value: &str) -> String {
     if link == BLANK_LINK { String::new() } else { link }
 }
 
-/// Whether a value can go in the user's stylesheet as one declaration: strings, brackets and comments all close,
-/// and no `;`, `{`, `}` or `!` outside them could end the rule or add one.
+/// Whether a value can go in the user's stylesheet as one declaration: strings, brackets, braces and comments all
+/// close in order, no string holds a line break, and no `;`, `{`, `}` or `!` outside brackets could end the rule or
+/// add one.
 pub fn is_safe_value(value: &str) -> bool {
     let value = value.trim();
     if value.is_empty() || value.len() > 4096 || value.contains("/*") || value.contains("*/") {
@@ -1370,7 +1376,7 @@ pub fn is_safe_value(value: &str) -> bool {
                     Some('\\') => {
                         chars.next();
                     }
-                    Some('\n') | None => return false,
+                    Some('\n' | '\r' | '\x0c') | None => return false,
                     Some(inner) if inner == c => break,
                     Some(_) => {}
                 }
@@ -1382,8 +1388,10 @@ pub fn is_safe_value(value: &str) -> bool {
             }
             '(' => stack.push(')'),
             '[' => stack.push(']'),
-            ')' | ']' if stack.pop() != Some(c) => return false,
-            ';' | '{' | '}' | '!' if stack.is_empty() => return false,
+            // A block inside a function is fine as long as it closes there; at the top a `{` would open a rule.
+            '{' if !stack.is_empty() => stack.push('}'),
+            ')' | ']' | '}' if stack.pop() != Some(c) => return false,
+            ';' | '{' | '!' if stack.is_empty() => return false,
             _ => {}
         }
     }
@@ -1590,9 +1598,18 @@ html { --glow: false !important; }
     #[test]
     fn values_that_could_end_their_rule_are_refused() {
         assert!(is_safe_value("url(\"a;b}\")") && is_safe_value("rgb(0 0 0)") && is_safe_value("'x'"));
+        assert!(is_safe_value("x({ a })"), "a block that closes inside the brackets");
         for bad in ["red; color: blue", "red }", "rgb(0 0 0", "'open", "red !important", "a /* b", ""] {
             assert!(!is_safe_value(bad), "{bad}");
         }
+        // A `{` the brackets close over opens a block that swallows the next declarations; a carriage return or form
+        // feed ends a string as a line feed does.
+        for bad in ["x({)", "x(a { b)", "x(})", "'a\rb'", "\"a\x0cb\""] {
+            assert!(!is_safe_value(bad), "{bad:?}");
+        }
+        assert_eq!(quote_css_string("a\rb\r\nc\x0cd"), "\"a\\A b\\A c\\A d\"");
+        let quoted = quote_css_string("line\rbreak");
+        assert!(is_safe_value(&quoted), "{quoted:?}");
     }
 
     /// Runs `test` on a thread with a 1 MiB stack, so recursing once per nesting level overflows it.

@@ -1597,10 +1597,12 @@ fn timestamp_panels(segments: &[&str], base_theme: Theme) -> Option<Vec<(Panel, 
         let bytes = seg.as_bytes();
         for (i, &b) in bytes.iter().enumerate() {
             match b {
-                b'#' => ids += 1,
-                b'.' | b'[' => classes += 1,
+                b'#' => ids = ids.saturating_add(1),
+                b'.' | b'[' => classes = classes.saturating_add(1),
                 // A pseudo-class such as `:root` or `:hover`; a pseudo-element's `::` adds nothing.
-                b':' if bytes.get(i + 1) != Some(&b':') && (i == 0 || bytes[i - 1] != b':') => classes += 1,
+                b':' if bytes.get(i + 1) != Some(&b':') && (i == 0 || bytes[i - 1] != b':') => {
+                    classes = classes.saturating_add(1);
+                }
                 _ => {}
             }
         }
@@ -1696,7 +1698,7 @@ fn match_body_before(selector_list: &str, base_theme: Theme) -> Option<u16> {
                 return None;
             }
             let scope = match_single_selector(host, base_theme)?;
-            (scope.bg_layers == BgLayer::Body.bit()).then_some(scope.specificity + has + 1)
+            (scope.bg_layers == BgLayer::Body.bit()).then_some(scope.specificity.saturating_add(has).saturating_add(1))
         })
         .max()
 }
@@ -4728,5 +4730,16 @@ body {
             assert_eq!(expand(&fallbacks), "");
             assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
         });
+    }
+
+    /// Absurd selectors saturate the specificity counters instead of overflowing them.
+    #[test]
+    fn specificity_saturates_on_absurd_selectors() {
+        let ids = "#app-mount".repeat(700);
+        let css = format!("{ids} body::before {{ background: red; }}");
+        compile_stylesheets(&[&css], Theme::Darker);
+        let classes = ":root".repeat(66_000);
+        let found = super::timestamp_panels(&[classes.as_str(), ".timestamp_2i8Bfm"], Theme::Darker);
+        assert!(found.is_some_and(|panels| panels.len() == 2 && panels.iter().all(|(_, s)| *s == u16::MAX)));
     }
 }

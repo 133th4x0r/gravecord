@@ -2374,6 +2374,7 @@ mod tests {
         let dir = themes_dir().expect("a themes folder");
         let filename = format!("values-{}.theme.css", std::process::id());
         let path = dir.join(&filename);
+        let _file = RemoveOnDrop(path.clone());
         let css = "@property --accent { syntax: '<color>'; inherits: true; initial-value: #112233; name: 'Accent'; }\n\
                    :root { --text-default: var(--accent); }\n\
                    :root {\n    --brand: #445566; /* the brand colour */\n}\n\
@@ -2404,7 +2405,6 @@ mod tests {
         assert_eq!(compiled(&[("--accent", "#ff0000")], quick).0, Some(0x0000_ffff), "QuickCSS still wins");
         assert_eq!(theme_value_sheet(css, None), None);
         assert_eq!(theme_value_sheet(css, Some(&BTreeMap::new())), None);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
