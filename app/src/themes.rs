@@ -1115,6 +1115,15 @@ pub fn active_frame(base_theme: Theme) -> dc_themes::ThemeFrame {
     ensure_compiled_locked(&mut rt, base_theme).frame
 }
 
+/// The card the active theme draws a message's text on (`.messageContent_2i8Bfm`, 738015).
+pub fn active_message_card(base_theme: Theme) -> Option<dc_themes::MessageCard> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).message_card
+}
+
 /// The icon colours the active CSS theme gives inside the boxes of [`dc_themes::IconBox`].
 pub fn active_icon_tints(base_theme: Theme) -> dc_themes::IconTints {
     if !ACTIVE.load(Ordering::Relaxed) {

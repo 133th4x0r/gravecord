@@ -60,6 +60,8 @@ pub(crate) enum Panel {
     Composer,
     /// `.scrollableContainer_2x8-Qn` (962953): the text area box inside the composer.
     ComposerInner,
+    /// `.messageContent_2i8Bfm` (738015): a message's text.
+    MessageContent,
     /// `.container_zrUwGA > .container_ybUK7Z`: the Friends page header (module 415017).
     FriendsHeader,
     /// `.peopleColumn_zrUwGA`: the Friends page list column (module 415017).
@@ -266,6 +268,7 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "scrollableContainer_2x8-Qn" | "themedBackground_2x8-Qn" | "scrollableContainer_2x8-Qn.themedBackground_2x8-Qn" => {
             Panel::ComposerInner
         }
+        "messageContent_2i8Bfm" => Panel::MessageContent,
         "peopleColumn_zrUwGA" => Panel::FriendsList,
         "nowPlayingColumn_zrUwGA" => Panel::FriendsActivity,
         "sidebar_cR4ic2" => Panel::SettingsSidebar,
@@ -301,6 +304,7 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "border-radius",
     "border-top-left-radius",
     "border-start-start-radius",
+    "max-width",
     "color",
     "background-color",
     "fill",
@@ -590,6 +594,42 @@ pub(crate) fn derive_frame(props: &HashMap<(Panel, String), String>) -> ThemeFra
         sidebar_list: frame_box(Panel::SidebarList),
         panels: frame_box(Panel::Panels),
     }
+}
+
+/// The card a theme draws a message's text on through `.messageContent_2i8Bfm` (738015), as Dark+ does: its fill,
+/// corners, padding and widest size. Official gives the text no box of its own, so only a fill makes one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MessageCard {
+    pub background: u32,
+    pub radius: f32,
+    /// Top, right, bottom and left.
+    pub padding: [f32; 4],
+    pub max_width: Option<f32>,
+}
+
+pub(crate) fn derive_message_card(props: &HashMap<(Panel, String), String>) -> Option<MessageCard> {
+    let get = |prop: &str| props.get(&(Panel::MessageContent, prop.to_owned())).map(String::as_str);
+    let first_length = |value: &str| {
+        split_top_level(value.trim(), ' ')
+            .first()
+            .copied()
+            .and_then(eval_length)
+    };
+    // A `background` shorthand without a colour leaves the text without a card, as a transparent fill does.
+    let background = get("background-color")
+        .map(crate::parser::shorthand_fill)
+        .filter(|fill| fill & 0xff != 0)?;
+    let radius = get("border-top-left-radius")
+        .or_else(|| get("border-start-start-radius"))
+        .or_else(|| get("border-radius"))
+        .and_then(first_length);
+    let side = |name: &str| get(name).and_then(first_length).unwrap_or(0.).clamp(0., 32.);
+    Some(MessageCard {
+        background,
+        radius: radius.unwrap_or(0.).clamp(0., 64.),
+        padding: [side("padding-top"), side("padding-right"), side("padding-bottom"), side("padding-left")],
+        max_width: get("max-width").and_then(first_length).filter(|width| *width > 0.),
+    })
 }
 
 /// Properties read from panel `::before`/`::after` rules for border labels.

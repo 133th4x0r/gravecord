@@ -5,8 +5,9 @@
 use crate::aliases::expand_aliases;
 use crate::color::{eval_numeric, parse_color, split_top_level, split_ws_top_level};
 use crate::layout::{
-    IconBox, IconPart, IconTints, LABEL_PROPS, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot, PanelLabels,
-    ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, derive_frame, derive_icon_tints, derive_layout, derive_radii,
+    IconBox, IconPart, IconTints, LABEL_PROPS, MessageCard, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot,
+    PanelLabels, ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, derive_frame, derive_icon_tints, derive_layout,
+    derive_message_card, derive_radii,
     icon_box_of_class,
     derive_surfaces,
     discord_length_default, eval_length, expand_box_shorthand, panel_of_class, parse_css_content,
@@ -137,6 +138,8 @@ pub struct ResolvedTheme {
     pub surfaces: ThemeSurfaces,
     /// Fill, corner and border of the server list, channel list and account panel from their class rules.
     pub frame: ThemeFrame,
+    /// The card a theme draws a message's text on, from its `.messageContent_2i8Bfm` rule.
+    pub message_card: Option<MessageCard>,
     /// Icon colours from `svg` and `path` rules inside the boxes of [`IconBox`].
     pub icons: IconTints,
     /// A theme can style the direct messages tile independently of the window.
@@ -367,6 +370,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let panel_labels = derive_panel_labels(&extra_labels, &resolved_vars, base_theme);
     let surfaces = derive_surfaces(&resolved_panel_props);
     let frame = derive_frame(&resolved_panel_props);
+    let message_card = derive_message_card(&resolved_panel_props);
     let icons = derive_icon_tints(&resolved_panel_props);
     // Only a theme's own value: `resolved_vars` also holds the defaults its `var()`s read. Official takes any length,
     // midnight and system24 give 12px; a negative one is dropped and the height kept below 96px.
@@ -399,6 +403,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         panel_labels,
         surfaces,
         frame,
+        message_card,
         icons,
         diagnostics: ThemeDiagnostics {
             total_rules: state.total_rules,
@@ -1075,6 +1080,7 @@ fn push_panel_decls(
                             | Panel::ChatContent
                             | Panel::Composer
                             | Panel::ComposerInner
+                            | Panel::MessageContent
                     )
                         && !side.to_ascii_lowercase().contains("url(")
                         && !side.to_ascii_lowercase().contains("gradient(");
@@ -1348,6 +1354,11 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
             (Panel::ComposerInner, 2)
         }
         [.., ".form_z_gUBg", ".channelTextArea_z_gUBg" | ".channelTextArea_2x8-Qn"] => (Panel::Composer, 2),
+        [
+            ..,
+            ".contents_2i8Bfm" | ".cozy_2i8Bfm" | ".wrapper_2i8Bfm" | ".message_SY_P2T",
+            ".messageContent_2i8Bfm",
+        ] => (Panel::MessageContent, 2),
         _ => return None,
     };
     Some(hover)
@@ -3997,6 +4008,26 @@ body {
             (none.channel_name_color, none.channel_name_selected_color, none.channel_name_hover_color),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn a_message_card_takes_the_fill_corners_and_padding_a_theme_gives_it() {
+        let card = |css: &str| compile_stylesheets(&[css], Theme::Darker).message_card;
+        let dark_plus = card(
+            ":root { --darkplus-bg2: #302f2f; }
+            .contents_2i8Bfm .messageContent_2i8Bfm, .container_YUQhib {
+                background-color: var(--darkplus-bg2); display: inline-block; max-width: 650px;
+                width: fit-content; margin: 0; padding: 8px; border-radius: 15px;
+            }",
+        );
+        assert_eq!(
+            dark_plus,
+            Some(crate::MessageCard { background: 0x302f_2fff, radius: 15., padding: [8.; 4], max_width: Some(650.) })
+        );
+        // No fill, a transparent one, or another list's text: no card.
+        assert_eq!(card(".messageContent_2i8Bfm { padding: 8px; border-radius: 15px; }"), None);
+        assert_eq!(card(".messageContent_2i8Bfm { background: transparent; }"), None);
+        assert_eq!(card(".searchResult_N3Anbl .messageContent_2i8Bfm { background: #ff0000; }"), None);
     }
 
     #[test]

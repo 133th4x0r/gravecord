@@ -641,6 +641,17 @@ fn theme_composer_fills() -> (Option<gpui::Rgba>, Option<gpui::Rgba>) {
     (outer, inner)
 }
 
+/// The card the active CSS theme draws a message's text on (`.messageContent_2i8Bfm`, 738015), when no colour theme
+/// draws the window.
+fn theme_message_card() -> Option<dc_themes::MessageCard> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_message_card(theme())
+}
+
 /// The colours the active CSS theme gives text it styles by class, such as a channel's name in the channel list,
 /// when no colour theme draws the window.
 fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
@@ -17642,16 +17653,32 @@ impl Root {
                                 self.compact_lead.set(None);
                                 self.failed_tint.set(false);
                                 self.official_text.set(None);
-                                this.children(earlier).child(
-                                    div()
-                                        .parity("message-text")
-                                        .when(
-                                            state == Some(send_state::SendState::Sending)
-                                                && !matches!(message.kind, 20 | 23),
-                                            |this| this.opacity(0.5),
+                                let text = div()
+                                    .parity("message-text")
+                                    .when(
+                                        state == Some(send_state::SendState::Sending)
+                                            && !matches!(message.kind, 20 | 23),
+                                        |this| this.opacity(0.5),
+                                    )
+                                    .child(content);
+                                // A theme's card (Dark+): the text on a box as wide as it needs, up to its widest.
+                                let text = match theme_message_card() {
+                                    Some(card) => div()
+                                        .flex()
+                                        .child(
+                                            text.min_w_0()
+                                                .when_some(card.max_width, |text, width| text.max_w(px(width)))
+                                                .bg(rgba(card.background))
+                                                .rounded(px(card.radius))
+                                                .pt(px(card.padding[0]))
+                                                .pr(px(card.padding[1]))
+                                                .pb(px(card.padding[2]))
+                                                .pl(px(card.padding[3])),
                                         )
-                                        .child(content),
-                                )
+                                        .into_any_element(),
+                                    None => text.into_any_element(),
+                                };
+                                this.children(earlier).child(text)
                             },
                         )
                         // Module 469759 draws AutoMod's notice inside the content's own block, before the
@@ -25871,6 +25898,33 @@ mod tests {
             colour.iter().zip([want.r, want.g, want.b, want.a]).all(|(a, b)| (a - b).abs() < 1.5 / 255.),
             "header timestamp {colour:?}"
         );
+    }
+
+    /// A theme's `.messageContent_2i8Bfm` fill puts a message's text on a card with its corners, as wide as the text
+    /// (Dark+).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_message_card_takes_the_fill_and_corners_a_theme_gives_it() {
+        let css = ".contents_2i8Bfm .messageContent_2i8Bfm {
+                background-color: #302f2f; max-width: 650px; padding: 8px; border-radius: 15px;
+            }";
+        let drawn = chat_with_messages(css, &["message-text"]);
+        let (_, bounds, quads) = &drawn[0];
+        let card = quads
+            .iter()
+            .rfind(|quad| !quad.background.is_transparent())
+            .expect("the card behind the text");
+        let fill = card.background.as_solid().map(gpui::Rgba::from).expect("a solid card");
+        let want = gpui::rgba(0x302f_2fff);
+        assert!(
+            [(fill.r, want.r), (fill.g, want.g), (fill.b, want.b), (fill.a, want.a)]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "card {fill:?}"
+        );
+        let scale = card.bounds.size.width.as_f32() / bounds[2];
+        assert!((card.corner_radii.top_left.as_f32() / scale - 15.).abs() < 0.5, "card corners {card:?}");
+        assert!(bounds[2] < 200., "a card as wide as a short text, not the chat: {bounds:?}");
     }
 
     /// The composer's box and the text area box inside it take the fills a theme gives `.channelTextArea_z_gUBg`
