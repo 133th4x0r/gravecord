@@ -49,7 +49,7 @@ fn unlocked_widgets_block_overlay_background_and_locked_passes_through() {
                 .unwrap(),
             );
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::new_widget_id);
+                layout.reset(&mut super::test_widget_ids());
                 true
             });
             root.script_overlay(&["global", "on"], cx);
@@ -352,7 +352,7 @@ fn with_the_overlay_chat_a_text_or_now_playing_click_opens_the_chat_widget() {
             root.overlay.chat_variant = Some(Some(1));
             // The default layout, whatever the tests running alongside left in the shared storage.
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::new_widget_id);
+                layout.reset(&mut super::test_widget_ids());
                 true
             });
             root.script_overlay(&["global", "on"], cx);
@@ -643,7 +643,7 @@ fn the_overlay_chat_composer_is_measured_apart_from_the_apps() {
             root.select(10, Some(100));
             root.overlay.chat_variant = Some(Some(1));
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::new_widget_id);
+                layout.reset(&mut super::test_widget_ids());
                 true
             });
             root.script_overlay(&["global", "on"], cx);
@@ -750,7 +750,7 @@ fn activity_widget_handles_custom_status_local_fallback_alt_id_and_empty_frame()
                 }),
             );
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::new_widget_id);
+                layout.reset(&mut super::test_widget_ids());
                 true
             });
             // Force chat experiment off so ACTIVITY is in the default layout.
@@ -961,7 +961,7 @@ fn text_notifications_stack_leave_and_press_as_module_57019_and_376113() {
                 }),
             );
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::new_widget_id);
+                layout.reset(&mut super::test_widget_ids());
                 true
             });
             root.overlay.locked = true;
@@ -1126,7 +1126,7 @@ fn under_reduced_motion_a_toast_click_draws_no_press() {
                 }),
             );
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::new_widget_id);
+                layout.reset(&mut super::test_widget_ids());
                 true
             });
             root.overlay.locked = true;
@@ -1263,7 +1263,7 @@ fn the_overlay_keeps_nothing_for_toasts_invites_and_games_that_are_gone() {
                 }),
             );
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::new_widget_id);
+                layout.reset(&mut super::test_widget_ids());
                 true
             });
             // The chat experiment off, so ACTIVITY is in the default layout.
@@ -1327,17 +1327,16 @@ fn the_overlay_keeps_nothing_for_toasts_invites_and_games_that_are_gone() {
             cx.notify();
         });
         cx.refresh().unwrap();
+        let invite = cx
+            .debug_bounds("overlay-invite-2")
+            .expect("the Activity widget draws the friend's invite button");
+        cx.simulate_click(invite.center(), Modifiers::none());
+        cx.run_until_parked();
         assert!(
-            cx.debug_bounds("overlay-invite-2").is_some(),
-            "the Activity widget draws the friend's invite button"
+            root.read_with(cx, |root, _| root.overlay.activity_invite_sent.contains_key(&2)),
+            "the click sends the invite"
         );
-        // Sent as the button's click does. A simulated click would race the tests running alongside, which write the
-        // shared layout with new widget ids between its press and its release.
-        root.update(cx, |root, cx| {
-            let now = root.overlay_now();
-            root.overlay.activity_invite_sent.insert(2, now);
-            cx.notify();
-        });
+        root.update(cx, |_, cx| cx.notify());
         cx.refresh().unwrap();
         assert!(
             root.read_with(cx, |root, _| root.overlay.activity_invite_sent.contains_key(&2)),
@@ -1387,7 +1386,7 @@ fn the_layout_is_read_again_only_after_the_storage_changes() {
         let root = app.new(|cx| Root::new(requests, updates, cx));
         root.update(app, |root, _| {
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::new_widget_id);
+                layout.reset(&mut super::test_widget_ids());
                 true
             });
             let store = dc_overlay::layout::STORE;

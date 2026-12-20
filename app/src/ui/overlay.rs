@@ -832,6 +832,17 @@ pub(super) fn new_widget_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Widget ids for a test's layout reset, the same on every reset: the tests share the stored layout, and a reset with
+/// new ids changed the element ids of the widgets a test running alongside was clicking.
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn test_widget_ids() -> impl FnMut() -> String {
+    let mut next = 0;
+    move || {
+        next += 1;
+        format!("test-widget-{next}")
+    }
+}
+
 // ----- the decision and the window -----
 
 impl Root {

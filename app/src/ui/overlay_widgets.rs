@@ -1956,7 +1956,7 @@ mod root_tests {
                 }),
             );
             root.overlay_change_layout(|layout| {
-                layout.reset(&mut super::super::overlay::new_widget_id);
+                layout.reset(&mut super::super::overlay::test_widget_ids());
                 true
             });
             root.overlay.locked = true;
