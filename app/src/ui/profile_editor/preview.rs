@@ -2950,4 +2950,49 @@ mod tests {
             assert!(!focused, "a disabled name field does not take focus");
         });
     }
+
+    /// A server whose members were never loaded opens the field empty; the profile reply's member brings the
+    /// nickname into it, so an edit starts from it instead of clearing it.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_profile_reply_fills_a_server_nickname_the_editor_did_not_know() {
+        with_editor_window(|root, mut vcx| {
+            root.update(&mut vcx, |root, cx| {
+                let nickname = dc_state::permissions::CHANGE_NICKNAME.to_string();
+                root.stores.dispatch(
+                    "GUILD_CREATE",
+                    &serde_json::json!({
+                        "id": "700", "name": "Server", "owner_id": "1", "channels": [], "members": [],
+                        "roles": [{"id": "700", "name": "@everyone", "position": 0, "permissions": nickname}],
+                    }),
+                );
+                root.profile_editor_select_guild(Some(700), cx);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            let name = |root: &gpui::Entity<crate::ui::Root>, vcx: &mut gpui::VisualTestContext| {
+                root.read_with(vcx, |root, cx| {
+                    let open = root.profile_editor.as_ref().unwrap();
+                    (
+                        open.name.read(cx).text().to_owned(),
+                        open.pending.nickname.clone(),
+                    )
+                })
+            };
+            assert_eq!(name(&root, &mut vcx), (String::new(), None));
+            root.update(&mut vcx, |root, cx| {
+                let user = serde_json::json!({"id": "42", "username": "tester"});
+                root.profile_editor_apply_profile(
+                    &serde_json::json!({
+                        "user": user,
+                        "guild_member": {"user": user, "nick": "Nick", "roles": []},
+                    }),
+                    false,
+                    cx,
+                );
+            });
+            vcx.run_until_parked();
+            assert_eq!(name(&root, &mut vcx), ("Nick".to_owned(), None));
+        });
+    }
 }

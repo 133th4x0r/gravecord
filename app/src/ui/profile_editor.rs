@@ -1055,8 +1055,24 @@ impl Root {
         }
         let guild = self.profile_editor.as_ref().and_then(|open| open.guild);
         if self.profile_editor_name_allowed(guild) == Some(true) {
-            name_ed.update(cx, |editor, _| editor.set_text(&preset.global_name));
-            self.profile_editor_set_name(&preset.global_name);
+            // A preset saved on a server with no nickname holds the global name the field used to show: it stays
+            // no nickname rather than pinning that name.
+            let name = match (guild, self.stores.current_user.as_ref()) {
+                (Some(guild), Some(me))
+                    if self
+                        .stores
+                        .members
+                        .get(guild, me.id)
+                        .and_then(|member| member.nick.as_deref())
+                        .is_none()
+                        && preset.global_name == me.display_name() =>
+                {
+                    String::new()
+                }
+                _ => preset.global_name.clone(),
+            };
+            name_ed.update(cx, |editor, _| editor.set_text(&name));
+            self.profile_editor_set_name(&name);
         }
         bio_ed.update(cx, |editor, _| editor.set_text(&preset.bio));
         pro_ed.update(cx, |editor, _| editor.set_text(&preset.pronouns));
@@ -1224,11 +1240,25 @@ impl Root {
                 }
             }
         }
+        // The member the reply brought holds the server nickname the field could not know when it opened (READY's
+        // own members never reach the member store).
+        let reply_nick = guild
+            .filter(|_| body["guild_member"].is_object())
+            .zip(self.stores.current_user.as_ref().map(|me| me.id))
+            .and_then(|(guild_id, me)| self.stores.members.get(guild_id, me))
+            .map(|member| member.nick.clone().unwrap_or_default());
         let now = super::profile_effects::wall_now_ms();
         let mut parsed = parse_saved_from_profile(body, main_cached.as_ref(), guild, now);
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
+        if let Some(nick) = reply_nick
+            && open.pending.nickname.is_none()
+            && !open.name_edit.editing()
+        {
+            let name_field = open.name.clone();
+            name_field.update(cx, |editor, _| editor.set_text(&nick));
+        }
         parsed.widgets = std::mem::take(&mut open.saved.widgets);
         open.saved = parsed;
         if let Some(widgets) = parsed_widgets {
