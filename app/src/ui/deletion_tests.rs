@@ -4,7 +4,7 @@
 use crate::net::{Request, RequestQueue, Update, request_channel};
 use crate::ui::Root;
 use dc_state::Id;
-use gpui::{AppContext, Entity, TestAppContext};
+use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, point, px};
 use serde_json::{Value, json};
 
 const ME: Id = 1;
@@ -76,6 +76,17 @@ fn root(app: &mut TestAppContext) -> (Entity<Root>, RequestQueue) {
         root.stores.dispatch("READY", &ready());
     });
     (root, queue)
+}
+
+fn windowed(app: &mut TestAppContext) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+    let (requests, queue) = request_channel();
+    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+    let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+    root.update(cx, |root, _| {
+        root.stores.drafts = dc_state::draft::DraftStore::initialize(None, None);
+        root.stores.dispatch("READY", &ready());
+    });
+    (root, queue, cx)
 }
 
 fn gw(root: &Entity<Root>, app: &mut impl AppContext, name: &str, data: Value) {
@@ -273,6 +284,179 @@ fn closing_a_dm_forgets_it_in_every_store_at_once() {
             assert!(root.stores.calls.get_call(DM).is_some());
             root.close_dm_with(DM, false, cx);
             assert!(root.stores.calls.get_call(DM).is_none());
+        });
+    });
+}
+
+/// ChannelSectionStore (module 799704) `THREAD_DELETE`: the sidebar showing the deleted thread closes.
+#[test]
+fn the_thread_beside_closes_when_its_thread_is_deleted() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, cx| {
+            root.select(GUILD, Some(SECOND));
+            root.open_thread_side(THREAD, cx);
+            assert!(root.thread_side.is_some());
+        });
+        gw(
+            &root,
+            app,
+            "THREAD_DELETE",
+            json!({"id": THREAD.to_string(), "guild_id": GUILD.to_string(),
+                "parent_id": SECOND.to_string(), "type": 11}),
+        );
+        root.read_with(app, |root, _| assert!(root.thread_side.is_none()));
+        assert_eq!(place(&root, app), (Some(GUILD), Some(SECOND)));
+    });
+}
+
+/// GuildSettingsStore (module 555337) `GUILD_DELETE`, outage included: the settings of the server close.
+#[test]
+fn server_settings_close_when_their_server_goes() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, cx| {
+            root.select(GUILD, Some(GENERAL));
+            root.open_server_settings(GUILD, cx);
+            assert!(root.server_settings.is_some());
+        });
+        gw(
+            &root,
+            app,
+            "GUILD_DELETE",
+            json!({"id": GUILD.to_string(), "unavailable": true}),
+        );
+        root.read_with(app, |root, _| assert!(root.server_settings.is_none()));
+    });
+}
+
+/// A removed server takes its channels, and the settings of one of them close: their layer has nothing left to show.
+/// An outage keeps the channels and the settings.
+#[test]
+fn channel_settings_close_when_their_server_goes() {
+    run(|app| {
+        let (root, _queue, cx) = windowed(app);
+        root.update_in(cx, |root, window, cx| {
+            root.select(GUILD, Some(SECOND));
+            root.open_channel_settings(THIRD, window, cx);
+        });
+        gw(
+            &root,
+            cx,
+            "GUILD_DELETE",
+            json!({"id": GUILD.to_string(), "unavailable": true}),
+        );
+        root.read_with(cx, |root, _| assert!(root.channel_settings.is_some()));
+        gw(&root, cx, "GUILD_DELETE", json!({"id": GUILD.to_string()}));
+        root.read_with(cx, |root, _| assert!(root.channel_settings.is_none()));
+    });
+}
+
+/// ChannelSettingsStore (module 863036) `CHANNEL_DELETE`: the settings of the deleted channel close.
+#[test]
+fn channel_settings_close_when_their_channel_is_deleted() {
+    run(|app| {
+        let (root, _queue, cx) = windowed(app);
+        root.update_in(cx, |root, window, cx| {
+            root.select(GUILD, Some(SECOND));
+            root.open_channel_settings(THIRD, window, cx);
+            assert!(root.channel_settings.is_some());
+        });
+        gw(&root, cx, "CHANNEL_DELETE", channel_delete(THIRD));
+        root.read_with(cx, |root, _| assert!(root.channel_settings.is_none()));
+    });
+}
+
+/// The reaction picker of a message lives in that message's row (module 891522): a deleted message takes it along.
+#[test]
+fn a_deleted_message_closes_its_reaction_picker() {
+    run(|app| {
+        let (root, _queue, cx) = windowed(app);
+        root.update_in(cx, |root, window, cx| {
+            root.select(GUILD, Some(SECOND));
+            root.open_picker(
+                super::picker::Target::Reaction {
+                    channel: SECOND,
+                    message: 900,
+                },
+                point(px(400.), px(300.)),
+                window,
+                cx,
+            );
+            assert!(root.picker.is_some());
+        });
+        gw(
+            &root,
+            cx,
+            "MESSAGE_DELETE",
+            json!({"id": "900", "channel_id": SECOND.to_string(), "guild_id": GUILD.to_string()}),
+        );
+        root.read_with(cx, |root, _| assert!(root.picker.is_none()));
+    });
+}
+
+/// PendingReplyStore (module 853145) is keyed by channel: the reply of the thread beside goes with its message.
+#[test]
+fn a_deleted_message_drops_the_reply_of_the_thread_beside() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, cx| {
+            root.select(GUILD, Some(SECOND));
+            root.open_thread_side(THREAD, cx);
+            let message = dc_state::Message::from_value(&json!({"id": "901",
+                "channel_id": THREAD.to_string(), "type": 0, "content": "hi", "flags": 0,
+                "timestamp": "2026-11-07T18:58:00.000000+00:00",
+                "author": {"id": OTHER.to_string(), "username": "other"}}))
+            .unwrap();
+            root.thread_side.as_mut().unwrap().draft.replying = Some(message);
+        });
+        gw(
+            &root,
+            app,
+            "MESSAGE_DELETE",
+            json!({"id": "901", "channel_id": THREAD.to_string(), "guild_id": GUILD.to_string()}),
+        );
+        root.read_with(app, |root, _| {
+            assert!(root.thread_side.as_ref().unwrap().draft.replying.is_none());
+        });
+    });
+}
+
+/// FavoriteManager (module 789105) on `CHANNEL_DELETE`: the channel leaves the favourites (794412 `z`).
+#[test]
+fn a_deleted_channel_leaves_the_favorites() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            assert!(root.stores.settings_loaded());
+            let mut favorites = root.stores.favorites();
+            favorites.add_channel(THIRD, Some(0));
+            root.stores.write_favorites(&favorites);
+            assert!(root.stores.favorites().is_favorite(THIRD));
+        });
+        gw(&root, app, "CHANNEL_DELETE", channel_delete(THIRD));
+        root.read_with(app, |root, _| {
+            assert!(!root.stores.favorites().is_favorite(THIRD));
+        });
+    });
+}
+
+/// RecentMentionsStore (module 849171 `H`): the mentions of a deleted channel leave the Mentions list.
+#[test]
+fn a_deleted_channel_leaves_the_mentions_list() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            root.fetched.insert(
+                super::inbox::MENTIONS_KEY.to_owned(),
+                json!([{"id": "920", "channel_id": THIRD.to_string()},
+                    {"id": "921", "channel_id": SECOND.to_string()}]),
+            );
+        });
+        gw(&root, app, "CHANNEL_DELETE", channel_delete(THIRD));
+        root.read_with(app, |root, _| {
+            let left = &root.fetched[super::inbox::MENTIONS_KEY];
+            assert_eq!(left, &json!([{"id": "921", "channel_id": SECOND.to_string()}]));
         });
     });
 }

@@ -3955,6 +3955,14 @@ impl Root {
                         cx.notify();
                     }
                 }
+                // A message's reaction picker belongs to its row (module 891522) and goes with it.
+                if let Some(picker) = self.picker.as_ref()
+                    && let picker::Target::Reaction { message, .. } = &picker.target
+                    && deletion::message_deleted(&name, &data, *message)
+                {
+                    self.picker = None;
+                    cx.notify();
+                }
                 // Not in the pinned client: the deleted row's ghost (`departure.rs`) holds the event while it runs.
                 if name == "MESSAGE_DELETE" && self.hold_message_delete(&data, cx) {
                     return;
@@ -4285,6 +4293,21 @@ impl Root {
                     // (225123) only resets its own state, so no voice state is sent.
                     if self.call.as_ref().is_some_and(|call| call.guild == guild) {
                         self.end_voice(false, cx);
+                    }
+                    // GuildSettingsStore (555337), in an outage too: the server's settings close.
+                    if self
+                        .server_settings
+                        .as_ref()
+                        .is_some_and(|open| open.guild == guild)
+                    {
+                        self.server_settings = None;
+                    }
+                    // The settings of a channel that went with its server close too: their layer has nothing to show
+                    // once no server holds the channel (`channel_settings_layer`). An outage keeps the channels.
+                    if let Some(open) = self.channel_settings.as_ref()
+                        && self.stores.guild_of_channel(open.channel).is_none()
+                    {
+                        self.channel_settings = None;
                     }
                 }
                 if name == "GUILD_MEMBER_UPDATE" {

@@ -1,9 +1,23 @@
-//! What leaves the screen with the channel, thread or DM it shows: SelectedChannelStore (module 309010 `V`) and
-//! RTCConnectionStore (495867 `k`) on `CHANNEL_DELETE` and `THREAD_DELETE`.
+//! What leaves the screen with the channel, thread or DM it shows: SelectedChannelStore (module 309010 `V`),
+//! RTCConnectionStore (495867 `k`), ChannelSectionStore (799704), ChannelSettingsStore (863036), FavoriteManager
+//! (789105) and RecentMentionsStore (849171 `H`) on `CHANNEL_DELETE` and `THREAD_DELETE`.
 
 use super::Root;
 use dc_state::{DeletedChannel, Id};
 use gpui::Context;
+use serde_json::Value;
+
+/// Whether a `MESSAGE_DELETE` or `MESSAGE_DELETE_BULK` takes message `id`.
+pub(super) fn message_deleted(event: &str, data: &Value, id: Id) -> bool {
+    let parse = |value: &Value| value.as_str().and_then(|value| value.parse::<Id>().ok());
+    match event {
+        "MESSAGE_DELETE" => parse(&data["id"]) == Some(id),
+        "MESSAGE_DELETE_BULK" => data["ids"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|value| parse(value) == Some(id))),
+        _ => false,
+    }
+}
 
 impl Root {
     /// Opens `channel` of `guild`, or Home with `channel` when `guild` is None, in place of the route in view (`bG` of
@@ -37,6 +51,19 @@ impl Root {
         if self.call.as_ref().is_some_and(|call| gone(call.channel)) {
             self.end_voice(false, cx);
         }
+        // ChannelSectionStore: the thread beside closes. ChannelSettingsStore: the channel's settings close.
+        if self.thread_side.as_ref().is_some_and(|side| gone(side.channel)) {
+            self.thread_side = None;
+        }
+        if self
+            .channel_settings
+            .as_ref()
+            .is_some_and(|open| gone(open.channel))
+        {
+            self.channel_settings = None;
+        }
+        self.forget_deleted_favorites(deleted);
+        self.mentions_of_deleted_channels(deleted, cx);
         // SelectedChannelStore: a thread in view gives way to its parent, a channel to the server's default channel
         // and a DM to Friends (`/channels/@me`).
         let open = self
