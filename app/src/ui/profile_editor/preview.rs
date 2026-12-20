@@ -3003,4 +3003,29 @@ mod tests {
             assert_eq!(name(&root, &mut vcx), ("Nick".to_owned(), None));
         });
     }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_decoration_tile_stays_hovered_with_the_pointer_on_its_remove_button() {
+        with_editor_window(|root, mut vcx| {
+            root.update(&mut vcx, |root, cx| {
+                if let Some(me) = root.stores.current_user.as_mut() {
+                    me.avatar_decoration = dc_state::collectibles::AvatarDecoration::from_value(
+                        &serde_json::json!({"asset": "a_test", "sku_id": "1"}),
+                    )
+                    .map(Box::new);
+                }
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            let button = vcx
+                .debug_bounds("profile-editor-decoration-delete-button")
+                .expect("the decoration's remove button is drawn");
+            vcx.simulate_mouse_move(button.center(), None, gpui::Modifiers::none());
+            vcx.run_until_parked();
+            root.read_with(&vcx, |root, _| {
+                assert!(root.avatar_hovered("profile-editor-tile-decoration"));
+            });
+        });
+    }
 }
