@@ -1137,6 +1137,15 @@ pub(crate) fn color(name: &str) -> Rgba {
     with_saturation(colour)
 }
 
+/// The colour the active CSS theme declares for `name` itself (`themes::declared_color`), saturated as `color` draws
+/// it; none while theme overrides are suspended.
+fn theme_declared(name: &str) -> Option<Rgba> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    crate::themes::declared_color(name, theme()).map(with_saturation)
+}
+
 fn with_saturation(colour: Rgba) -> Rgba {
     let factor = saturation();
     if factor < 1. {
@@ -18160,9 +18169,7 @@ impl Root {
                                                     theme_text_surfaces()
                                                         .timestamp_color
                                                         .map(rgba)
-                                                        .or_else(|| {
-                                                            crate::themes::declared_color("--chat-text-muted", theme())
-                                                        })
+                                                        .or_else(|| theme_declared("--chat-text-muted"))
                                                         .unwrap_or_else(|| color("--channels-default")),
                                                 )
                                                 .child(
