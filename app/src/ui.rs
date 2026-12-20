@@ -128,6 +128,7 @@ mod destructive;
 mod dm;
 mod dm_profile;
 mod ds;
+mod echo_watch;
 mod elapsed;
 mod embed;
 #[cfg(feature = "capture")]
@@ -1750,6 +1751,8 @@ pub struct Root {
     notification_focused: bool,
     /// The session's QoS state as the gateway was last told it (`qos.rs`).
     qos: qos::State,
+    /// Sent messages whose gateway echo is awaited (`echo_watch.rs`).
+    echo_watch: echo_watch::EchoWatch,
     /// Middle-button autoscroll (`autoscroll.rs`).
     autoscroll: autoscroll::Shared,
     /// Smooth wheel scrolling (`smooth_scroll.rs`).
@@ -2791,6 +2794,7 @@ impl Root {
             capture_friend_nickname: false,
             notification_focused: false,
             qos: qos::State::default(),
+            echo_watch: echo_watch::EchoWatch::default(),
             autoscroll: autoscroll::Shared::default(),
             smooth_scroll: smooth_scroll::Shared::default(),
             settings_views: settings::Views::default(),
@@ -3647,6 +3651,7 @@ impl Root {
             Update::System(event) => self.system_event(event, cx),
             Update::GatewayReset => self.voice_gateway_reset(cx),
             Update::GatewayConnected(connected) => {
+                self.echo_watch_connection(connected);
                 if connected {
                     let was_offline = self.vv.notices.reconnect_at.take().is_some();
                     self.vv.notices.retrying_now = false;
@@ -3760,6 +3765,9 @@ impl Root {
                 total,
             } => self.send_progress(&nonce, index, sent, total, cx),
             Update::Dispatch { name, data } => {
+                if name == "MESSAGE_CREATE" {
+                    self.echo_watch_message(&data);
+                }
                 let plugins_acted = crate::plugins::acted();
                 // Not in the pinned client: KeywordNotify's interceptor (`plugin_hooks/keyword_notify.rs`).
                 let data = self.keyword_notify_dispatch(&name, data);

@@ -199,6 +199,8 @@ pub enum Request {
     System(dc_gateway::SystemEvent),
     /// The session's QoS state for the gateway's heartbeats (`handleActiveStateChange`, module 890662).
     Qos(dc_proto::qos::Qos),
+    /// An expedited heartbeat with this deadline: a sent message's echo is late (`ui::echo_watch`).
+    GatewayExpedite(std::time::Duration),
     /// Op 3 `PRESENCE_UPDATE` with the account's status and activities (`presenceUpdate` in module 868). Refused in
     /// a harness run (`games::presence_refused`).
     Presence {
@@ -1640,6 +1642,7 @@ impl Request {
             Request::Spotify(_) => "Spotify",
             Request::System(_) => "System",
             Request::Qos(_) => "Qos",
+            Request::GatewayExpedite(_) => "GatewayExpedite",
             Request::Presence { .. } => "Presence",
             Request::VoiceState { .. } => "VoiceState",
             Request::StreamOp { .. } => "StreamOp",
@@ -1772,7 +1775,7 @@ impl Request {
                     Inert::Deny
                 }
             }
-            Request::System(_) | Request::Qos(_) => Inert::Allow,
+            Request::System(_) | Request::Qos(_) | Request::GatewayExpedite(_) => Inert::Allow,
             // Not in the pinned client: a plugin service's reads pass; its writes and the token trade do not.
             Request::PluginService {
                 method, exchange, ..
@@ -5435,6 +5438,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             }
             Request::Qos(qos) => {
                 let _ = commands.send(Command::SetQos(qos));
+            }
+            Request::GatewayExpedite(timeout) => {
+                let _ = commands.send(Command::Expedite(timeout));
             }
             Request::Presence {
                 status,

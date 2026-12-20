@@ -125,6 +125,10 @@ pub enum Command {
     SetToken(Token),
     /// The network came or went, the machine woke, the app became active.
     System(SystemEvent),
+    /// `expeditedHeartbeat(timeout, reason, false)` for a reason of the app's own (not in the pinned client): a
+    /// heartbeat now, and the socket is closed and resumed unless it is acknowledged within the timeout. Nothing
+    /// happens while the socket is not connected.
+    Expedite(Duration),
     Shutdown,
 }
 
@@ -356,6 +360,7 @@ impl Session {
                             return Next::ReconnectNow;
                         }
                     }
+                    Some(Command::Expedite(_)) => {}
                 },
             }
         }
@@ -594,6 +599,17 @@ impl Session {
                             }
                         }
                     },
+                    Some(Command::Expedite(timeout)) => {
+                        if hello_seen {
+                            debug!("gateway expedited heartbeat");
+                            acked = false;
+                            if self.heartbeat(&mut socket).await.is_err() {
+                                return Next::Reconnect;
+                            }
+                            expedited.as_mut().reset(tokio::time::Instant::now() + timeout);
+                            expediting = true;
+                        }
+                    }
                     Some(Command::Send { op, data }) => {
                         if op == Op::VoiceStateUpdate {
                             self.voice = (!data["channel_id"].is_null()).then(|| data.clone());
@@ -948,6 +964,127 @@ mod tests {
         assert_eq!((session.session_id.clone(), session.seq), (None, 0));
         assert!(matches!(rx.try_recv(), Ok(Event::Reset)));
         assert!(rx.try_recv().is_err());
+    }
+
+    /// What the in-process gateway saw of the client.
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Heartbeat,
+        Closed(u16),
+    }
+
+    /// An in-process gateway on 127.0.0.1 with JSON text frames: HELLO, READY after IDENTIFY (its resume url is this
+    /// server too), and an ACK to each heartbeat when `acks`. Returns its url and what it saw.
+    async fn fake_gateway(acks: bool) -> (String, mpsc::UnboundedReceiver<Seen>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (seen, seen_rx) = mpsc::unbounded_channel();
+        let resume = url.clone();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let text = |value: Value| Message::text(value.to_string());
+            // No periodic heartbeat falls inside the test.
+            let hello = json!({"op": 10, "d": {"heartbeat_interval": 4_000_000_000u64}});
+            socket.send(text(hello)).await.unwrap();
+            while let Some(Ok(frame)) = socket.next().await {
+                match frame {
+                    Message::Text(body) => {
+                        let payload: Value = serde_json::from_str(&body).unwrap();
+                        match payload["op"].as_u64() {
+                            Some(2) => {
+                                let ready = json!({"op": 0, "s": 1, "t": "READY", "d": {
+                                    "session_id": "s", "resume_gateway_url": resume,
+                                }});
+                                socket.send(text(ready)).await.unwrap();
+                            }
+                            Some(40) => {
+                                let _ = seen.send(Seen::Heartbeat);
+                                if acks {
+                                    socket.send(text(json!({"op": 11}))).await.unwrap();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Message::Close(frame) => {
+                        let _ = seen.send(Seen::Closed(frame.map_or(1005, |f| u16::from(f.code))));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        (url, seen_rx)
+    }
+
+    /// A session driving one socket to the fake gateway until READY. It never calls `run`, so nothing reconnects
+    /// anywhere: `drive` returns what it would do next.
+    async fn ready_on(
+        url: String,
+    ) -> (
+        tokio::task::JoinHandle<Next>,
+        mpsc::UnboundedSender<Command>,
+    ) {
+        let (events, mut events_rx) = mpsc::unbounded_channel();
+        let (commands_tx, commands) = mpsc::unbounded_channel();
+        let config = Config {
+            token: Token::new("t"),
+            identity: Identity::new(),
+            state: IdentifyState::default(),
+        };
+        let mut session = Session::new(config, events, commands);
+        session.resume_url = Some(url);
+        let socket = session.connect().await.unwrap();
+        session.socket_json = true;
+        let drive = tokio::spawn(async move {
+            session
+                .drive(socket, tokio::time::Instant::now() + HELLO_TIMEOUT)
+                .await
+        });
+        loop {
+            match events_rx.recv().await {
+                Some(Event::Dispatch { name, .. }) if name == "READY" => break,
+                Some(_) => {}
+                None => panic!("the session ended before READY"),
+            }
+        }
+        (drive, commands_tx)
+    }
+
+    #[tokio::test]
+    async fn an_expedited_heartbeat_without_an_ack_closes_the_socket_to_resume() {
+        let (url, mut seen) = fake_gateway(false).await;
+        let (drive, commands) = ready_on(url).await;
+        commands
+            .send(Command::Expedite(Duration::from_millis(200)))
+            .unwrap();
+        assert_eq!(seen.recv().await, Some(Seen::Heartbeat));
+        let next = tokio::time::timeout(Duration::from_secs(5), drive)
+            .await
+            .expect("the deadline closes the socket")
+            .unwrap();
+        assert_eq!(next, Next::Reconnect);
+        assert_eq!(seen.recv().await, Some(Seen::Closed(CLOSE_RECONNECT)));
+    }
+
+    #[tokio::test]
+    async fn an_acknowledged_expedited_heartbeat_keeps_the_socket() {
+        let (url, mut seen) = fake_gateway(true).await;
+        let (drive, commands) = ready_on(url).await;
+        commands
+            .send(Command::Expedite(Duration::from_millis(200)))
+            .unwrap();
+        assert_eq!(seen.recv().await, Some(Seen::Heartbeat));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(!drive.is_finished(), "the socket stays open past the deadline");
+        commands.send(Command::Shutdown).unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), drive)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next, Next::Stop);
+        assert_eq!(seen.recv().await, Some(Seen::Closed(1000)));
     }
 
     #[test]

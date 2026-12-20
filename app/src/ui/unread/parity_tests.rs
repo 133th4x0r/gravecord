@@ -1982,3 +1982,102 @@ fn the_session_qos_follows_the_window_focus_and_the_call() {
         });
     });
 }
+
+/// The expedited heartbeats asked of the gateway since the last drain.
+fn expedites(queue: &mut RequestQueue) -> Vec<std::time::Duration> {
+    drain(queue)
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::GatewayExpedite(timeout) => Some(timeout),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A message of text sent to the DM: its nonce, once the send is posted.
+fn post_text(root: &Entity<Root>, queue: &mut RequestQueue, cx: &mut VisualTestContext) -> String {
+    root.update(cx, |root, _| root.start_local_text(DM, "hello".into()));
+    drain(queue)
+        .into_iter()
+        .find_map(|request| match request {
+            Request::SendLocal { nonce, .. } => Some(nonce),
+            _ => None,
+        })
+        .expect("the send is posted")
+}
+
+/// The account's message `id` in the DM, carrying the send's nonce: the REST answer's body and the gateway's echo.
+fn own_message(id: Id, nonce: &str) -> serde_json::Value {
+    let mut message = message(id, DM, ME);
+    message["nonce"] = json!(nonce);
+    message
+}
+
+fn answer(root: &Entity<Root>, cx: &mut VisualTestContext, id: Id, nonce: &str) {
+    root.update(cx, |root, cx| {
+        root.update(
+            Update::SendResult {
+                channel: DM,
+                nonce: nonce.to_owned(),
+                outcome: crate::send_policy::Outcome::Sent(own_message(id, nonce)),
+            },
+            cx,
+        );
+    });
+}
+
+fn echo(root: &Entity<Root>, cx: &mut VisualTestContext, id: Id, nonce: &str) {
+    root.update(cx, |root, cx| {
+        dispatch(root, "MESSAGE_CREATE", own_message(id, nonce), cx)
+    });
+}
+
+fn wait(cx: &mut VisualTestContext, seconds: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_sent_message_whose_echo_is_late_expedites_one_heartbeat() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        root.update(cx, |root, cx| root.update(Update::GatewayConnected(true), cx));
+        // The echo comes after the REST answer.
+        let nonce = post_text(&root, &mut queue, cx);
+        answer(&root, cx, LAST + 1, &nonce);
+        wait(cx, 2);
+        echo(&root, cx, LAST + 1, &nonce);
+        wait(cx, 10);
+        assert_eq!(expedites(&mut queue), Vec::<std::time::Duration>::new());
+        // The echo comes before the REST answer.
+        let nonce = post_text(&root, &mut queue, cx);
+        echo(&root, cx, LAST + 2, &nonce);
+        answer(&root, cx, LAST + 2, &nonce);
+        wait(cx, 10);
+        assert_eq!(expedites(&mut queue), Vec::<std::time::Duration>::new());
+        // No echo: 5 s after the REST answer, one heartbeat that must be acknowledged within 5 s.
+        let nonce = post_text(&root, &mut queue, cx);
+        answer(&root, cx, LAST + 3, &nonce);
+        wait(cx, 4);
+        assert_eq!(expedites(&mut queue), Vec::<std::time::Duration>::new());
+        wait(cx, 1);
+        assert_eq!(
+            expedites(&mut queue),
+            [std::time::Duration::from_secs(5)]
+        );
+        // Another late echo within 30 s of it asks for nothing more.
+        let nonce = post_text(&root, &mut queue, cx);
+        answer(&root, cx, LAST + 4, &nonce);
+        wait(cx, 10);
+        assert_eq!(expedites(&mut queue), Vec::<std::time::Duration>::new());
+        // While the gateway is not established, nothing is watched.
+        root.update(cx, |root, cx| root.update(Update::GatewayConnected(false), cx));
+        wait(cx, 30);
+        let nonce = post_text(&root, &mut queue, cx);
+        answer(&root, cx, LAST + 5, &nonce);
+        wait(cx, 10);
+        assert_eq!(expedites(&mut queue), Vec::<std::time::Duration>::new());
+    });
+}
+
