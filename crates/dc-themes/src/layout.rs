@@ -34,6 +34,13 @@ pub(crate) enum Panel {
     HeaderBarWeak,
     /// `.chatContent_z_gUBg`: the messages and the composer.
     ChatContent,
+    /// `.name_TNyK-N`: a channel's name in the channel list, as strong as official's `--channels-default` rule
+    /// (f4b2f93f).
+    ChannelName,
+    /// `.modeSelected_TNyK-N .name_TNyK-N`: the selected channel's name.
+    ChannelNameSelected,
+    /// `.wrapper_TNyK-N:hover .name_TNyK-N`: a hovered channel's name, selected or not.
+    ChannelNameHover,
     /// `.messagesWrapper_8AE1Qq`: the message list when the input is a separate panel.
     Messages,
     /// `.container_86es0b`: the member list.
@@ -236,6 +243,7 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "subtitleContainer_z_gUBg" => Panel::ChatHeader,
         "container_ybUK7Z.themed_ybUK7Z" | "themed_ybUK7Z.container_ybUK7Z" => Panel::HeaderBar,
         "chatContent_z_gUBg" => Panel::ChatContent,
+        "name_TNyK-N" => Panel::ChannelName,
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" | "membersWrap_86es0b" => Panel::Members,
         "channelTextArea_z_gUBg" => Panel::Composer,
@@ -467,6 +475,10 @@ pub struct ThemeSurfaces {
     pub header_bar_bg: Option<u32>,
     /// The fill of the chat's messages and composer (`.chatContent_z_gUBg`, 264141).
     pub chat_content_bg: Option<u32>,
+    /// The colour of a channel's name in the channel list at rest, selected and hovered (f4b2f93f).
+    pub channel_name_color: Option<u32>,
+    pub channel_name_selected_color: Option<u32>,
+    pub channel_name_hover_color: Option<u32>,
 }
 
 pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> ThemeSurfaces {
@@ -491,6 +503,9 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         dm_item_selected_color: color(Panel::DmItemSelected, "color"),
         header_bar_bg: fill(Panel::HeaderBar),
         chat_content_bg: fill(Panel::ChatContent),
+        channel_name_color: color(Panel::ChannelName, "color"),
+        channel_name_selected_color: color(Panel::ChannelNameSelected, "color"),
+        channel_name_hover_color: color(Panel::ChannelNameHover, "color"),
     }
 }
 

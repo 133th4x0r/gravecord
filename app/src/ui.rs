@@ -626,6 +626,17 @@ pub(crate) fn theme_chat_content_bg() -> Option<gpui::Rgba> {
     theme_page_surfaces()?.chat_content_bg.map(rgba)
 }
 
+/// The colours the active CSS theme gives text it styles by class, such as a channel's name in the channel list,
+/// when no colour theme draws the window.
+fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return dc_themes::ThemeSurfaces::default();
+    }
+    crate::themes::active_surfaces(theme())
+}
+
 /// The colour the active CSS theme's `<box> svg { color }` or `<box> path { color | fill }` rule gives the icons of
 /// `icon_box`, in every state of the box: the path's own colour wins over the hover and active colours the box
 /// passes down.
@@ -11267,6 +11278,20 @@ impl Root {
         } else {
             "--channels-default"
         };
+        // A theme's `.name_TNyK-N` and `.modeSelected_TNyK-N .name_TNyK-N` are as strong as official's rules for a
+        // name at rest and selected (f4b2f93f), and lose to its unread, muted and connected ones; its
+        // `.wrapper_TNyK-N:hover .name_TNyK-N` wins on every hovered row.
+        let names = theme_text_surfaces();
+        let name_color = if selected {
+            names.channel_name_selected_color
+        } else if tint == "--channels-default" {
+            names.channel_name_color
+        } else {
+            None
+        }
+        .map(rgba)
+        .unwrap_or_else(|| color(tint));
+        let name_hover = names.channel_name_hover_color.map(rgba);
         let rules = self
             .current_guild()
             .and_then(|guild| guild.rules_channel_id)
@@ -11663,12 +11688,14 @@ impl Root {
                                         500.
                                     },
                                 ))
-                                .text_color(color(tint))
+                                .text_color(name_color)
                                 .group_hover(name_group, |style| {
-                                    style.text_color(color(if selected {
-                                        "--text-strong"
-                                    } else {
-                                        "--interactive-text-hover"
+                                    style.text_color(name_hover.unwrap_or_else(|| {
+                                        color(if selected {
+                                            "--text-strong"
+                                        } else {
+                                            "--interactive-text-hover"
+                                        })
                                     }))
                                 })
                                 .child(crate::emoji_font::text(
@@ -25682,6 +25709,95 @@ mod tests {
         let clear = ".bg_Fd0FEH, .themed_ybUK7Z, .chatContent_z_gUBg { background: transparent !important; }";
         assert_eq!(painted_fill(clear, false, "chat-header"), None, "a cleared header bar");
         assert_eq!(painted_fill(clear, false, "chat-content"), None, "a cleared chat");
+    }
+
+    /// The text colours of channel 802's name at rest and hovered and of the selected channel 801's name under the
+    /// theme `css`.
+    #[cfg(feature = "capture")]
+    fn channel_name_colours(css: &'static str) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        use gpui::{Modifiers, TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Name Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 0, "name": "second", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "user_1"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let rest = crate::parity::text_color("channel-row-name").expect("the second channel's name");
+                let selected = crate::parity::text_color("channel-selected-name").expect("the selected name");
+                let _ = crate::parity::snapshot();
+                let row = root
+                    .update(cx, |root, _| root.tip_anchors.borrow().get("capture-channel-802").copied())
+                    .expect("the second channel's row");
+                crate::parity::clear();
+                cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                cx.run_until_parked();
+                let hovered = crate::parity::text_color("channel-row-name").expect("the hovered name");
+                let _ = crate::parity::snapshot();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                (rest, selected, hovered)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A theme's `.name_TNyK-N` and `.modeSelected_TNyK-N .name_TNyK-N` colour a channel's name at rest and selected,
+    /// as strongly as official's own rules (f4b2f93f); official's hover rule is stronger than the first, and a
+    /// theme's `.wrapper_TNyK-N:hover .name_TNyK-N` as strong.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn channel_names_take_the_colours_a_theme_gives_them() {
+        let is = |got: [f32; 4], want: gpui::Rgba| {
+            [want.r, want.g, want.b, want.a]
+                .iter()
+                .zip(got)
+                .all(|(want, got)| (want - got).abs() < 0.01)
+        };
+        let hover = gpui::rgba(super::theme().color("--interactive-text-hover"));
+        let (rest, selected, hovered) = channel_name_colours(
+            ".name_TNyK-N { color: #bb86fc; } .modeSelected_TNyK-N .name_TNyK-N { color: #cdaef3; }",
+        );
+        assert!(is(rest, gpui::rgba(0xbb86_fcff)), "name at rest {rest:?}");
+        assert!(is(selected, gpui::rgba(0xcdae_f3ff)), "selected name {selected:?}");
+        assert!(is(hovered, hover), "hovered name {hovered:?}, stock {hover:?}");
+        let (_, _, hovered) = channel_name_colours(".wrapper_TNyK-N:hover .name_TNyK-N { color: #ff0000; }");
+        assert!(is(hovered, gpui::rgba(0xff00_00ff)), "hovered name under a hover rule {hovered:?}");
     }
 
     /// A hovered channel name keeps official's `--interactive-text-hover` (`.wrapper_TNyK-N:hover .name_TNyK-N`,

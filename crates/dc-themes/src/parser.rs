@@ -1301,6 +1301,12 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
     let hover = match parts {
         [.., ".wrapper_TNyK-N:hover", ".link_TNyK-N"] => (Panel::ChannelHover, 2),
         [.., ".wrapper_TNyK-N:hover", ".unread_TNyK-N"] => (Panel::UnreadDotHover, 2),
+        [.., ".wrapper_TNyK-N:hover", ".name_TNyK-N"] => (Panel::ChannelNameHover, 2),
+        [
+            ..,
+            ".modeSelected_TNyK-N" | ".wrapper_TNyK-N.modeSelected_TNyK-N",
+            ".name_TNyK-N",
+        ] => (Panel::ChannelNameSelected, 2),
         [.., ".typeThread_TNyK-N", ".unread_TNyK-N"] => (Panel::ThreadDot, 2),
         [
             ..,
@@ -3885,6 +3891,38 @@ body {
         // An account panel in such a list is cleared by a shorthand without a colour.
         let panels = resolved(".app_QbT-Jy, .panels_pog62O { background: 0 0 !important; }");
         assert_eq!(panels.frame.panels.background, Some(0));
+    }
+
+    #[test]
+    fn channel_names_take_the_colours_a_theme_gives_them() {
+        let surfaces = |css: &str| compile_stylesheets(&[css], Theme::Darker).surfaces;
+        // Dark+: the name at rest and selected, each as strong as official's own rule.
+        let dark_plus = surfaces(
+            ":root { --darkplus-sec: #bb86fc; --darkplus-links: #cdaef3; }
+            .name_TNyK-N { color: var(--darkplus-sec); }
+            .modeUnreadImportant_TNyK-N .name_TNyK-N, .modeSelected_TNyK-N .name_TNyK-N { color: var(--darkplus-links); }",
+        );
+        assert_eq!(dark_plus.channel_name_color, Some(0xbb86_fcff));
+        assert_eq!(dark_plus.channel_name_selected_color, Some(0xcdae_f3ff));
+        assert_eq!(dark_plus.channel_name_hover_color, None);
+        // ClearVision: the hovered name, and the selected one through both of the row's classes.
+        let clear_vision = surfaces(
+            ".wrapper_TNyK-N:hover .name_TNyK-N { color: #ff0000; }
+            .wrapper_TNyK-N.modeSelected_TNyK-N .name_TNyK-N { color: #00ff00; }",
+        );
+        assert_eq!(clear_vision.channel_name_hover_color, Some(0xff00_00ff));
+        assert_eq!(clear_vision.channel_name_selected_color, Some(0x00ff_00ff));
+        assert_eq!(clear_vision.channel_name_color, None);
+        // An unread or muted name, a light theme's rule and a row box that is no root scope leave the names alone.
+        let none = surfaces(
+            ".modeMuted_TNyK-N .name_TNyK-N { color: #ff0000; }
+            html.theme-light .name_TNyK-N { color: #ff0000; }
+            .wrapper_TNyK-N .name_TNyK-N { color: #ff0000; }",
+        );
+        assert_eq!(
+            (none.channel_name_color, none.channel_name_selected_color, none.channel_name_hover_color),
+            (None, None, None)
+        );
     }
 
     #[test]
