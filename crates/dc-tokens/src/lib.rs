@@ -421,6 +421,91 @@ mod tests {
         );
     }
 
+    /// A Unicode 17 emoji of build 685495: module 13474 lists it in People after face_with_bags_under_eyes, and map
+    /// 584544 gives it asset module 660910.
+    #[test]
+    fn unicode_17_distorted_face_is_one_emoji_with_its_asset_name_and_category() {
+        let face = "\u{1faea}";
+        assert_eq!(emoji_prefix(&format!("{face} hi")), Some(face.len()));
+        assert_eq!(emoji_file(face), Some("cae3c3e936cbcc29.svg"));
+        let emoji = super::emoji_by_name("distorted_face").expect("distorted_face");
+        assert_eq!(emoji.surrogates, face);
+        assert_eq!(emoji.sprite, Some(90));
+        let emojis = super::emoji_data::EMOJIS;
+        let index = emojis
+            .iter()
+            .position(|emoji| emoji.surrogates == face)
+            .unwrap();
+        assert_eq!(emojis[index - 1].names[0], "face_with_bags_under_eyes");
+        let category = super::emoji_data::CATEGORIES
+            .iter()
+            .find(|(_, start, end)| (usize::from(*start)..usize::from(*end)).contains(&index))
+            .map(|(name, _, _)| *name);
+        assert_eq!(category, Some("people"));
+    }
+
+    /// Unicode 17 sequences with joiners and skin tones are one emoji each, with their own file and name.
+    #[test]
+    fn unicode_17_joined_and_toned_sequences_are_one_emoji_each() {
+        let cases = [
+            (
+                "\u{1f9d1}\u{1f3fb}\u{200d}\u{1f430}\u{200d}\u{1f9d1}\u{1f3fc}",
+                "people_with_bunny_ears_tone1_tone2",
+                "2bc7cd9f3c917357.svg",
+            ),
+            (
+                "\u{1f468}\u{1f3ff}\u{200d}\u{1faef}\u{200d}\u{1f468}\u{1f3fb}",
+                "men_wrestling_tone5_tone1",
+                "efd35bd001740da2.svg",
+            ),
+            (
+                "\u{1f9d1}\u{1f3fd}\u{200d}\u{1fa70}",
+                "ballet_dancer_tone3",
+                "7ed63d0e7388729d.svg",
+            ),
+            (
+                "\u{1f93c}\u{1f3fe}",
+                "people_wrestling_tone4",
+                "53cec65d970cc7e1.svg",
+            ),
+            (
+                "\u{1f46f}\u{1f3fb}\u{200d}\u{2640}\u{fe0f}",
+                "women_with_bunny_ears_tone1",
+                "fdb0c76153d8960d.svg",
+            ),
+        ];
+        for (text, name, file) in cases {
+            assert_eq!(
+                emoji_prefix(&format!("{text}!")),
+                Some(text.len()),
+                "{name}"
+            );
+            assert_eq!(emoji_file(text), Some(file), "{name}");
+            assert_eq!(
+                super::emoji_by_name(name).map(|emoji| emoji.surrogates),
+                Some(text)
+            );
+        }
+        // The new base emoji takes the five tones in tone order.
+        let ballet = super::emoji_by_name("ballet_dancer").expect("ballet_dancer");
+        assert!(ballet.has_diversity);
+        let tones: Vec<&str> = ballet
+            .diversity_children
+            .iter()
+            .map(|&child| super::emoji_data::EMOJIS[usize::from(child)].names[0])
+            .collect();
+        assert_eq!(
+            tones,
+            [
+                "ballet_dancer_tone1",
+                "ballet_dancer_tone2",
+                "ballet_dancer_tone3",
+                "ballet_dancer_tone4",
+                "ballet_dancer_tone5"
+            ]
+        );
+    }
+
     #[test]
     fn emoji_prefix_takes_a_whole_joined_sequence() {
         let clouds = "\u{1f636}\u{200d}\u{1f32b}\u{fe0f}";

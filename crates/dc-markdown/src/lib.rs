@@ -1313,6 +1313,37 @@ mod tests {
         assert_eq!(kinds, vec![Kind::Text, Kind::Unicode, Kind::Text]);
     }
 
+    /// Unicode 17 emoji between joined and toned sequences split into the runs `findInlineEmojisFromSurrogates` of
+    /// module 7584 makes of the same text with module 13474 of build 685495.
+    #[test]
+    fn unicode_17_emoji_split_like_module_7584() {
+        let bunny = "\u{1f9d1}\u{1f3fb}\u{200d}\u{1f430}\u{200d}\u{1f9d1}\u{1f3fc}";
+        let ballet = "\u{1f9d1}\u{1f3fd}\u{200d}\u{1fa70}";
+        let wrestling = "\u{1f468}\u{1f3ff}\u{200d}\u{1faef}\u{200d}\u{1f468}\u{1f3fb}";
+        let text = format!("hi \u{1faea}{bunny} x {ballet}{wrestling}\u{1facd}!");
+        let spans: Vec<(Kind, String)> = inline(&text)
+            .into_iter()
+            .map(|span| (span.kind, span.text))
+            .collect();
+        let expected: Vec<(Kind, String)> = [
+            (Kind::Text, "hi "),
+            (Kind::Unicode, "\u{1faea}"),
+            (Kind::Unicode, bunny),
+            (Kind::Text, " x "),
+            (Kind::Unicode, ballet),
+            (Kind::Unicode, wrestling),
+            (Kind::Unicode, "\u{1facd}"),
+            (Kind::Text, "!"),
+        ]
+        .into_iter()
+        .map(|(kind, text)| (kind, text.to_owned()))
+        .collect();
+        assert_eq!(spans, expected);
+        assert!(is_jumbo(&inline(&format!(
+            "\u{1faea}\u{1fac8}\u{1facd}\u{1fa8a}\u{1fa8e}{ballet}"
+        ))));
+    }
+
     #[test]
     fn jumbo_needs_only_emoji_and_at_most_thirty() {
         assert!(is_jumbo(&inline("\u{1f600}\u{1f525}")));

@@ -2028,11 +2028,12 @@ fn refuses_account_write(method: &reqwest::Method, route: &str, body: Option<&Va
         body,
     )
 }
-/// The picker's unicode emoji sheet (module 617057): 40px cells, 42 to a row, drawn at 1680 by 1560.
-const EMOJI_SHEET: &str = "https://cdn.discordapp.com/assets/content/c357d57faac49918709981e6fb30e526fa62b6d440f99fd8bd2b88f0542ad6c5.png";
+/// The picker's unicode emoji sheet (module 617057, of the emoji table's build): 40px cells, 42 to a row, drawn at
+/// 1680 by 1560.
+const EMOJI_SHEET: &str = dc_tokens::emoji_data::SHEET;
 /// Emoji with skin tones come from their own sheet (`spritesheet--40.png`, module 125371), 10 to a row
 /// (`DiversityPerRow`, module 307731).
-const DIVERSITY_SHEET: &str = "https://cdn.discordapp.com/assets/content/2f1adbbeee210ebdfaf92e6cdb29be32af98df2f576a85c6f18515eecb49a628.png";
+const DIVERSITY_SHEET: &str = dc_tokens::emoji_data::DIVERSITY_SHEET;
 const SHEET_COLUMNS: u32 = 42;
 const DIVERSITY_COLUMNS: u32 = 10;
 const SHEET_CELL: u32 = 40;
@@ -8827,6 +8828,29 @@ mod sheet_tests {
         read_cell_pack_table, read_pack_cells_from, sheet_cells, write_sheet_cell_pack,
     };
     use std::io::Cursor;
+
+    /// Both sheets come from the emoji table's build (modules 617057 and 125371 of build 685495), with a cell for every
+    /// sprite of module 13474 (`numNonDiversitySprites` 1629, `numDiversitySprites` 311).
+    #[test]
+    fn emoji_sheets_are_those_of_the_unicode_17_table() {
+        assert_eq!(
+            super::emoji_sheets(),
+            [
+                (
+                    "https://cdn.discordapp.com/assets/content/56da4c4b7a8f39b29b6026ea43e1e459534a7f95686eb270e3cfbcbb14a04a12.png",
+                    1629,
+                    42,
+                    "sprite"
+                ),
+                (
+                    "https://cdn.discordapp.com/assets/content/eed5b886261274f165391d3e44dbaa17c9ee2544d0e00670c674f49f6bef6dc6.png",
+                    311,
+                    10,
+                    "dsprite"
+                ),
+            ]
+        );
+    }
 
     fn decoded_bmp(bmp: &[u8]) -> image::RgbaImage {
         image::load_from_memory_with_format(bmp, image::ImageFormat::Bmp)
