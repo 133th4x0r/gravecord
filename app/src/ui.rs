@@ -25616,6 +25616,17 @@ mod tests {
     /// Friends page: the last quad there that is not transparent.
     #[cfg(feature = "capture")]
     fn painted_fill(css: &'static str, friends: bool, probe: &'static str) -> Option<gpui::Rgba> {
+        quads_at(css, friends, probe)
+            .iter()
+            .rfind(|quad| !quad.background.is_transparent())
+            .and_then(|quad| quad.background.as_solid())
+            .map(gpui::Rgba::from)
+    }
+
+    /// The quads painted at the bounds of the parity probe `probe` under the theme `css`, in a text channel or on the
+    /// Friends page, in paint order.
+    #[cfg(feature = "capture")]
+    fn quads_at(css: &'static str, friends: bool, probe: &'static str) -> Vec<gpui::Quad> {
         use gpui::{TestAppContext, VisualContext, px, size};
         use serde_json::json;
 
@@ -25660,8 +25671,8 @@ mod tests {
                     crate::parity::snapshot().into_iter().collect();
                 let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
                 let at = bounds[probe];
-                let fill = quads
-                    .iter()
+                let quads: Vec<gpui::Quad> = quads
+                    .into_iter()
                     .filter(|quad| {
                         let b = quad.bounds;
                         (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
@@ -25669,12 +25680,10 @@ mod tests {
                             && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
                             && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
                     })
-                    .rfind(|quad| !quad.background.is_transparent())
-                    .and_then(|quad| quad.background.as_solid())
-                    .map(gpui::Rgba::from);
+                    .collect();
                 app.update(|cx| cx.quit());
                 app.run_until_parked();
-                fill
+                quads
             })
             .unwrap()
             .join()
@@ -25709,6 +25718,25 @@ mod tests {
         let clear = ".bg_Fd0FEH, .themed_ybUK7Z, .chatContent_z_gUBg { background: transparent !important; }";
         assert_eq!(painted_fill(clear, false, "chat-header"), None, "a cleared header bar");
         assert_eq!(painted_fill(clear, false, "chat-content"), None, "a cleared chat");
+    }
+
+    /// A theme that sets only the legacy `--background-modifier-accent`, which nothing official reads, leaves the
+    /// channel list's frame border `--app-frame-border` (795186).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn legacy_modifier_accent_leaves_the_channel_list_border_stock() {
+        let stock = gpui::rgba(super::theme().color("--app-frame-border"));
+        let border = quads_at(":root { --background-modifier-accent: #ff0000; }", false, "sidebar")
+            .iter()
+            .rfind(|quad| quad.border_widths.top.0 > 0. && !quad.border_color.is_transparent())
+            .map(|quad| gpui::Rgba::from(quad.border_color))
+            .expect("the channel list's top border");
+        assert!(
+            [(border.r, stock.r), (border.g, stock.g), (border.b, stock.b), (border.a, stock.a)]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "channel list border {border:?}, stock {stock:?}"
+        );
     }
 
     /// The text colours of channel 802's name at rest and hovered and of the selected channel 801's name under the

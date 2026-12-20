@@ -13,6 +13,8 @@ use std::collections::HashMap;
 /// legacy names keeps the stock window fill under the server list and around the panels, and the stock header bar,
 /// chat and settings fills. Nor does `--interactive-hover` feed the hover colours: a hovered channel name reads
 /// `--interactive-text-hover` (`.wrapper_TNyK-N:hover .name_TNyK-N`, f4b2f93f) and nothing reads the legacy name.
+/// Nothing reads `--background-modifier-accent` either: the borders of the frame and its panels stay
+/// `--app-frame-border`, `--border-subtle` and `--border-faint` unless a theme sets those.
 const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
     (
         "--background-primary",
@@ -50,10 +52,6 @@ const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
     (
         "--background-modifier-selected",
         &["--background-mod-strong", "--background-mod-normal"],
-    ),
-    (
-        "--background-modifier-accent",
-        &["--border-subtle", "--border-faint", "--app-frame-border"],
     ),
     (
         "--channeltextarea-background",
@@ -289,6 +287,18 @@ mod tests {
         assert_eq!(map.get("--interactive-text-hover"), None);
         assert_eq!(map.get("--interactive-icon-hover"), None);
         assert_eq!(map.get("--icon-strong"), None);
+    }
+
+    #[test]
+    fn legacy_modifier_accent_leaves_the_borders_alone() {
+        let mut map = HashMap::new();
+        map.insert("--background-modifier-accent".to_owned(), 0xffff_ff0f);
+
+        expand_aliases(&mut map);
+
+        assert_eq!(map.get("--app-frame-border"), None);
+        assert_eq!(map.get("--border-subtle"), None);
+        assert_eq!(map.get("--border-faint"), None);
     }
 
     #[test]
