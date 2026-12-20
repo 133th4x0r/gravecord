@@ -61,6 +61,98 @@ pub(super) enum Panel {
     Info,
     /// The member's messages of one Server Activity row (`MESSAGE_HISTORY`, `tK`).
     History(Activity),
+    /// The audit log entries about the member (`AUDIT_LOG`, `eF`).
+    AuditLog,
+}
+
+/// `getSimpleAuditLogTitleFromChange` (`J` of module 898472): "Timed Out" for a timeout change, else the action's
+/// name in the audit log's filter.
+fn audit_title(entry: &super::server_audit::Entry) -> Option<String> {
+    if entry
+        .changes_of("communication_disabled_until")
+        .next()
+        .is_some()
+    {
+        return Some(dc_intl::t("z3wbj8").to_owned());
+    }
+    super::audit_spec::ACTION_FILTERS
+        .iter()
+        .find(|(action, _)| *action == entry.action())
+        .map(|(_, key)| dc_intl::t(key).to_owned())
+}
+
+/// The milliseconds of a snowflake.
+fn snowflake_ms(id: &str) -> i64 {
+    id.parse::<u64>()
+        .map_or(0, |id| (id >> 22) as i64 + 1_420_070_400_000)
+}
+
+/// `getSimpleAuditLogTitleContextFromChange` (`q`): a timeout's length in the largest unit that fits (`$l` of module
+/// 499979 over days, hours, minutes and seconds), "Removed" when it was lifted, or which way roles changed.
+fn audit_context(entry: &super::server_audit::Entry) -> Option<String> {
+    if let Some((old, new)) = entry.changes_of("communication_disabled_until").next() {
+        if let Some(until) = new.as_str() {
+            let until = chrono::DateTime::parse_from_rfc3339(until)
+                .ok()?
+                .timestamp_millis();
+            let length = until - snowflake_ms(entry.id());
+            let minutes = (length as f64 / 60_000.).round() as i64;
+            return Some(if minutes < 1 {
+                dc_intl::t!("geSp4K", seconds = (length as f64 / 1_000.).round() as i64)
+            } else if minutes < 60 {
+                dc_intl::t!("iXLF9W", minutes = minutes)
+            } else if minutes < 1_440 {
+                dc_intl::t!("xCjYxK", hours = minutes / 60)
+            } else {
+                dc_intl::t!("k2UNz+", days = minutes / 1_440)
+            });
+        }
+        return (!old.is_null()).then(|| dc_intl::t("MA1ltr").to_owned());
+    }
+    let added = entry.changes_of("$add").next().is_some();
+    let removed = entry.changes_of("$remove").next().is_some();
+    match (added, removed) {
+        (true, true) => Some(dc_intl::t("RdMMew").to_owned()),
+        (true, false) => Some(dc_intl::t("4GQqs8").to_owned()),
+        (false, true) => Some(dc_intl::t("8mQ6x0").to_owned()),
+        (false, false) => None,
+    }
+}
+
+/// `getSimpleAuditLogChangeDetails` (`Z`): the names of the roles added and removed.
+fn audit_role_details(entry: &super::server_audit::Entry) -> Option<String> {
+    let names = |key: &str| {
+        entry
+            .changes_of(key)
+            .map(|(_, new)| {
+                new.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|role| role["name"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .collect::<Vec<_>>()
+    };
+    let (added, removed) = (names("$add"), names("$remove"));
+    match (added.is_empty(), removed.is_empty()) {
+        (false, false) => Some(dc_intl::format(
+            "tZw1EW",
+            &[
+                ("roleNamesAdded", added.join(", ").into()),
+                ("roleNamesRemoved", removed.join(", ").into()),
+            ],
+        )),
+        (false, true) => Some(dc_intl::format(
+            "/mTqt5",
+            &[("roleNames", added.join(", ").into())],
+        )),
+        (true, false) => Some(dc_intl::format(
+            "Wk4pAJ",
+            &[("roleNames", removed.join(", ").into())],
+        )),
+        (true, true) => None,
+    }
 }
 
 /// The Server Activity rows that open the message history (`eW` of module 956972).
@@ -848,15 +940,16 @@ impl Root {
     fn mod_view_count(&self, open: &ModView, what: &str) -> i64 {
         let prefix = format!("{KEY_PREFIX}{}:{}:", open.guild, open.user);
         if what == "audit" {
+            // `el`: the entries after the merge the audit log page does.
             let Some(body) = self.fetched.get(&format!("{prefix}audit")) else {
                 return -1;
             };
             if body["fetch_failed"] == true {
                 return 0;
             }
-            return body["audit_log_entries"]
-                .as_array()
-                .map_or(0, |entries| entries.len() as i64);
+            return body["audit_log_entries"].as_array().map_or(0, |entries| {
+                super::server_audit::merged_entries(entries).len() as i64
+            });
         }
         let Some(body) = self.fetched.get(&format!("{prefix}counts")) else {
             return -1;
@@ -1066,6 +1159,145 @@ impl Root {
             .flex_col()
             .child(list)
             .child(super::menu::menu_scrollbar(open.history_scroll.clone()))
+            .into_any_element()
+    }
+
+    /// `eF`/`eP` of module 956972: "Moderator Action Log" over the entries about the member in one rounded group;
+    /// each row (`ex`) has its title and context, its date, and under them the moderator with the reason, or the
+    /// roles that changed. A failed request shows "This is Awkward".
+    fn mod_view_audit_log(&self, open: &ModView) -> AnyElement {
+        let body = self
+            .fetched
+            .get(&format!("{KEY_PREFIX}{}:{}:audit", open.guild, open.user));
+        let failed = body.is_some_and(|body| body["fetch_failed"] == true);
+        let entries = body
+            .and_then(|body| body["audit_log_entries"].as_array())
+            .map(|raw| super::server_audit::merged_entries(raw))
+            .unwrap_or_default();
+        let users: Vec<dc_state::User> = body
+            .and_then(|body| body["users"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(dc_state::User::from_value)
+            .collect();
+        let line = |weight: f32, tint: &str, text: String| {
+            div()
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(weight))
+                .text_color(color(tint))
+                .child(text)
+        };
+        let mut rows = div().flex().flex_col().gap(px(1.));
+        if failed {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(px(12.))
+                    .bg(tone(ITEM))
+                    .child(line(600., "--text-default", dc_intl::t("Ww5Tjy").to_owned()))
+                    .child(line(400., "--text-muted", dc_intl::t("tzkaD7").to_owned())),
+            );
+        }
+        for entry in &entries {
+            let date = {
+                use chrono::TimeZone;
+                chrono::Local
+                    .timestamp_millis_opt(snowflake_ms(entry.id()))
+                    .single()
+                    .map(|date| date.format("%-m/%-d/%Y").to_string())
+                    .unwrap_or_default()
+            };
+            let moderator = entry.user_id().and_then(|id| {
+                let id = id.parse::<Id>().ok()?;
+                users
+                    .iter()
+                    .find(|user| user.id == id)
+                    .or_else(|| self.stores.users.get(&id))
+                    .cloned()
+            });
+            let secondary = entry
+                .changes_of("reason")
+                .next()
+                .and_then(|(_, reason)| reason.as_str().map(str::to_owned))
+                .or_else(|| audit_role_details(entry));
+            let row = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(12.))
+                .bg(tone(ITEM))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .gap(px(4.))
+                                .children(audit_title(entry).map(|title| {
+                                    line(600., "--text-strong", title)
+                                }))
+                                .children(audit_context(entry).map(|context| {
+                                    line(400., "--text-default", format!("({context})"))
+                                })),
+                        )
+                        .child(line(500., "--text-strong", date).self_end()),
+                )
+                .children(secondary.map(|text| {
+                    let name = moderator.as_ref().map(|user| {
+                        let tint = self
+                            .stores
+                            .guild(open.guild)
+                            .zip(self.stores.members.get(open.guild, user.id))
+                            .and_then(|(known, member)| known.role_color(&member.roles))
+                            .map_or_else(|| color("--text-default"), gpui::rgb);
+                        div()
+                            .mr(px(4.))
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(tint)
+                            .child(format!(
+                                "@{}",
+                                self.guild_display_name_in(Some(open.guild), user)
+                            ))
+                    });
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .children(name)
+                        .child(line(400., "--text-muted", text).flex_1())
+                }));
+            rows = rows.child(row);
+        }
+        div()
+            .id("mod-view-audit-log")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .pl(px(16.))
+            .pr(px(24.))
+            .pt(px(12.))
+            .pb(px(12.))
+            .bg(tone(SCROLLER))
+            .child(
+                // `auditLogSectionLabel_fMOQCt`: `body-sm/medium`, 8px over the group.
+                line(500., "--text-default", dc_intl::t("flCxLo").to_owned()).mb(px(8.)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(tone(LINE))
+                    .child(rows),
+            )
             .into_any_element()
     }
 
@@ -1366,14 +1598,44 @@ impl Root {
                 ))
                 .child(activity_row(Activity::Links, "mod_info_links", "Links", 0))
                 .child(activity_row(Activity::Media, "mod_info_media", "Media", 0))
-                .child(self.mod_view_item(
-                    glyph("role_shield"),
-                    "Audit Log",
-                    number(audit),
-                    600.,
-                    audit > 0,
-                    2,
-                ))
+                .child({
+                    // `tp`: the row opens the entries once they came and there are some; a failed request says so in
+                    // the critical colour.
+                    let failed = self
+                        .fetched
+                        .get(&format!("{KEY_PREFIX}{guild_id}:{user_id}:audit"))
+                        .is_some_and(|body| body["fetch_failed"] == true);
+                    let value = if failed {
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-feedback-critical"))
+                            .child(dc_intl::t("Ww5Tjy").to_owned())
+                            .into_any_element()
+                    } else {
+                        number(audit)
+                    };
+                    div()
+                        .id("mod-view-audit")
+                        .debug_selector(|| "mod-view-audit".into())
+                        .child(self.mod_view_item(
+                            glyph("role_shield"),
+                            "Audit Log",
+                            value,
+                            600.,
+                            audit > 0,
+                            2,
+                        ))
+                        .when(audit > 0, |row| {
+                            row.on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(open) = this.mod_view.as_mut() {
+                                    open.panel = Panel::AuditLog;
+                                }
+                                cx.notify();
+                            }))
+                        })
+                })
                 .into_any_element(),
         );
 
@@ -1721,6 +1983,9 @@ impl Root {
                 Panel::History(_) => sections
                     .child(Self::mod_view_back_header(cx))
                     .child(self.mod_view_history(open, cx)),
+                Panel::AuditLog => sections
+                    .child(Self::mod_view_back_header(cx))
+                    .child(self.mod_view_audit_log(open)),
             });
 
         Some(
@@ -1809,6 +2074,42 @@ mod tests {
     #[test]
     fn nothing_granted_lists_nothing() {
         assert!(chip_titles(0).is_empty());
+    }
+
+    #[test]
+    fn audit_rows_read_as_module_898472() {
+        let entry = |raw: serde_json::Value| {
+            super::super::server_audit::merged_entries(&[raw])
+                .pop()
+                .unwrap()
+        };
+        // Snowflake 1300000000000000000 is 2024-10-27T07:35:52.832Z; the timeout ends an hour later.
+        let timeout = entry(serde_json::json!({
+            "id": "1300000000000000000", "action_type": 24, "user_id": "1",
+            "changes": [{"key": "communication_disabled_until", "new_value": "2024-10-27T08:35:52.832+00:00"}]
+        }));
+        assert_eq!(audit_title(&timeout).as_deref(), Some("Timed Out"));
+        assert_eq!(audit_context(&timeout).as_deref(), Some("1 hour"));
+        let lifted = entry(serde_json::json!({
+            "id": "1300000000000000000", "action_type": 24,
+            "changes": [{"key": "communication_disabled_until", "old_value": "2024-10-27T08:35:52.832+00:00"}]
+        }));
+        assert_eq!(audit_context(&lifted).as_deref(), Some("Removed"));
+        let roles = entry(serde_json::json!({
+            "id": "1300000000000000000", "action_type": 25,
+            "changes": [
+                {"key": "$add", "new_value": [{"id": "5", "name": "Mods"}, {"id": "6", "name": "Pals"}]},
+                {"key": "$remove", "new_value": [{"id": "7", "name": "Old"}]}
+            ]
+        }));
+        assert_eq!(audit_context(&roles).as_deref(), Some("Roles Modified"));
+        assert_eq!(
+            audit_role_details(&roles).as_deref(),
+            Some("(Added) Mods, Pals\n(Removed) Old")
+        );
+        let kick = entry(serde_json::json!({"id": "1300000000000000000", "action_type": 20}));
+        assert_eq!(audit_context(&kick), None);
+        assert!(audit_title(&kick).is_some());
     }
 
     #[test]
@@ -2171,6 +2472,35 @@ mod window_tests {
             );
             cx.run_until_parked();
             click(cx, "mod-view-back");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+        });
+    }
+
+    #[test]
+    fn the_audit_log_row_counts_merged_entries_and_opens_them() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:audit"),
+                    json!({"audit_log_entries": [
+                        {"id": "1300000000000000002", "action_type": 20, "target_id": MEMBER.to_string(),
+                         "user_id": "1", "reason": "spam"},
+                        {"id": "1300000000000000001", "action_type": 24, "target_id": MEMBER.to_string(),
+                         "user_id": "1", "changes": [{"key": "communication_disabled_until",
+                         "new_value": "2030-01-01T00:00:00+00:00"}]}
+                    ], "users": [{"id": "1", "username": "grace"}]}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            let count = root.read_with(cx, |root, _| {
+                root.mod_view_count(root.mod_view.as_ref().unwrap(), "audit")
+            });
+            assert_eq!(count, 2);
+            click(cx, "mod-view-audit");
+            assert_eq!(panel(&root, cx), Some(Panel::AuditLog));
+            press(cx, "escape");
             assert_eq!(panel(&root, cx), Some(Panel::Info));
         });
     }
