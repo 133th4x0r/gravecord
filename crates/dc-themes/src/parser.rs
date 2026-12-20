@@ -178,6 +178,10 @@ struct UniversalRadiusDecl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum BgLayer {
     Body,
+    /// `body::before`, a box only a theme makes. It counts when it covers the window under the app
+    /// (`body_before_covers`); official sizes `body` and `html` to the window and positions `.appMount_gEkNtR`
+    /// absolutely, so a fixed or absolute `body::before` without a positive `z-index` paints between them (419070).
+    BodyBefore,
     AppMount,
     AppWrap,
     App,
@@ -185,7 +189,7 @@ enum BgLayer {
 }
 
 impl BgLayer {
-    const ALL: [Self; 5] = [Self::Body, Self::AppMount, Self::AppWrap, Self::App, Self::Bg];
+    const ALL: [Self; 6] = [Self::Body, Self::BodyBefore, Self::AppMount, Self::AppWrap, Self::App, Self::Bg];
 
     fn bit(self) -> u8 {
         1 << self as u8
@@ -193,11 +197,12 @@ impl BgLayer {
 
     /// Whether official fills the box without a theme.
     fn filled_by_default(self) -> bool {
-        self != Self::AppWrap
+        !matches!(self, Self::BodyBefore | Self::AppWrap)
     }
 }
 
-/// A `background`, `background-image` or `background-color` declared on one of the window's background boxes.
+/// A `background`, `background-image` or `background-color` declared on one of the window's background boxes, or on
+/// `body::before` one of the `BODY_BEFORE_PROPS` that decide whether it covers the window.
 #[derive(Clone, Debug)]
 struct BgDecl {
     layer: BgLayer,
@@ -542,6 +547,11 @@ fn parse_rule_list(
                 } else {
                     Vec::new()
                 };
+                let body_before = if scope.is_none() && panels.is_empty() && label_targets.is_empty() {
+                    match_body_before(&selector, base_theme)
+                } else {
+                    None
+                };
                 let _ = parser.parse_nested_block(|nested| {
                     if let Some(scope) = scope {
                         state.matched_rules += 1;
@@ -661,12 +671,16 @@ fn parse_rule_list(
                     } else {
                         let (decls, nested_rules) = parse_declaration_block_with_nested(nested);
                         note_wallpaper_reads(&selector, &decls, state);
-                        let mut matched_nested = false;
+                        let mut matched = false;
+                        if let Some(specificity) = body_before {
+                            matched = true;
+                            push_body_before_decls(decls, specificity, state, &mut active_container);
+                        }
                         for (nested_sel, nested_decls) in nested_rules {
                             let composed = compose_nested_selector(&selector, &nested_sel);
                             let sub_panels = match_panel_selectors(&composed, base_theme);
                             if !sub_panels.is_empty() {
-                                matched_nested = true;
+                                matched = true;
                                 push_panel_decls(
                                     &sub_panels,
                                     nested_decls,
@@ -676,7 +690,7 @@ fn parse_rule_list(
                             } else {
                                 let sub_labels = match_panel_label_selectors(&composed, base_theme);
                                 if !sub_labels.is_empty() {
-                                    matched_nested = true;
+                                    matched = true;
                                     push_label_decls(
                                         &sub_labels,
                                         nested_decls,
@@ -686,7 +700,7 @@ fn parse_rule_list(
                                 }
                             }
                         }
-                        if matched_nested {
+                        if matched {
                             state.matched_rules += 1;
                         } else {
                             state.unsupported_rules += 1;
@@ -1462,6 +1476,77 @@ fn icon_selector(segments: &[&str]) -> Option<(Panel, usize, u16)> {
         return Some((Panel::Icon(IconBox::AccountButton, part), count + 2, specificity + 10 + button));
     }
     None
+}
+
+/// The properties of `body::before` that paint it or decide whether it covers the window.
+const BODY_BEFORE_PROPS: [&str; 14] = [
+    "background",
+    "background-image",
+    "background-color",
+    "content",
+    "display",
+    "position",
+    "inset",
+    "top",
+    "right",
+    "bottom",
+    "left",
+    "width",
+    "height",
+    "z-index",
+];
+
+/// The specificity of the strongest branch of a selector list that styles `body::before` (`body::before`,
+/// `html.theme-dark body:before`, `body:has(#app-mount)::before`), if one does.
+fn match_body_before(selector_list: &str, base_theme: Theme) -> Option<u16> {
+    let cleaned = strip_css_comments(selector_list);
+    split_top_level(&cleaned, ',')
+        .into_iter()
+        .filter_map(|branch| {
+            let lower = branch.trim().to_ascii_lowercase();
+            let host = lower.strip_suffix("::before").or_else(|| lower.strip_suffix(":before"))?;
+            // `body` always holds `#app-mount`; `:has()` counts as its argument, an id.
+            let (host, has) = host
+                .strip_suffix(":has(#app-mount)")
+                .map_or((host, 0), |host| (host, 100));
+            let last = host.rsplit(|c: char| c.is_ascii_whitespace() || c == '>').next()?;
+            if !last.starts_with("body") {
+                return None;
+            }
+            let scope = match_single_selector(host, base_theme)?;
+            (scope.bg_layers == BgLayer::Body.bit()).then_some(scope.specificity + has + 1)
+        })
+        .max()
+}
+
+fn push_body_before_decls(
+    decls: Vec<(String, String, bool)>,
+    specificity: u16,
+    state: &mut CollectState,
+    active_container: &mut Option<&mut ContainerBlock>,
+) {
+    for (name, value, important) in decls {
+        if !BODY_BEFORE_PROPS.contains(&name.as_str()) {
+            continue;
+        }
+        state.order_seq += 1;
+        let d = BgDecl {
+            layer: BgLayer::BodyBefore,
+            decl: RawDecl {
+                scope: VariableScope::Root,
+                name,
+                value,
+                important,
+                specificity,
+                order: state.order_seq,
+            },
+        };
+        if let Some(cb) = active_container {
+            cb.bg_decls.push(d);
+        } else {
+            state.bg_decls.push(d);
+        }
+    }
 }
 
 fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
@@ -2487,6 +2572,61 @@ fn shorthand_fill(value: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// Whether the `body::before` a theme declares covers the window under the app: it has `content`, is not
+/// `display: none`, is fixed or absolute against all four edges (or as wide and tall as the window from its top
+/// left), and has no positive `z-index` to lift it over `.appMount_gEkNtR`.
+fn body_before_covers(bg_decls: &[BgDecl], vars: &HashMap<String, String>) -> bool {
+    type Prio = (bool, u16, usize);
+    let mut won: HashMap<&str, (Prio, String)> = HashMap::new();
+    let mut cascade = |name: &'static str, value: &str, prio: Prio| {
+        if won.get(name).is_none_or(|(prev, _)| prio >= *prev) {
+            won.insert(name, (prio, value.to_owned()));
+        }
+    };
+    for decl in bg_decls.iter().filter(|d| d.layer == BgLayer::BodyBefore).map(|d| &d.decl) {
+        let Some(&name) = BODY_BEFORE_PROPS.iter().find(|name| **name == decl.name) else {
+            continue;
+        };
+        let prio = (decl.important, decl.specificity, decl.order);
+        let value = expand_var_expr(&decl.value, vars, &mut HashMap::new(), &mut HashSet::new(), Theme::Darker)
+            .trim()
+            .to_ascii_lowercase();
+        if name == "inset" {
+            let parts = split_ws_top_level(&value);
+            let sides = match parts.as_slice() {
+                [all] => [all, all, all, all],
+                [block, inline] => [block, inline, block, inline],
+                [top, inline, bottom] => [top, inline, bottom, inline],
+                [top, right, bottom, left] => [top, right, bottom, left],
+                _ => continue,
+            };
+            for (side, value) in ["top", "right", "bottom", "left"].into_iter().zip(sides) {
+                cascade(side, value, prio);
+            }
+        } else {
+            cascade(name, &value, prio);
+        }
+    }
+    let get = |name: &str| won.get(name).map(|(_, value)| value.as_str());
+    let zero = |name: &str| {
+        get(name).is_some_and(|value| {
+            value
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%')
+                .parse::<f32>()
+                .is_ok_and(|n| n.abs() < f32::EPSILON)
+        })
+    };
+    let full = |name: &str, unit: &str| get(name).is_some_and(|value| value == "100%" || value == unit);
+    get("content").is_some_and(|content| !matches!(content, "none" | "normal"))
+        && get("display") != Some("none")
+        && matches!(get("position"), Some("fixed" | "absolute"))
+        && zero("left")
+        && (zero("right") || full("width", "100vw"))
+        && zero("top")
+        && (zero("bottom") || full("height", "100vh"))
+        && get("z-index").is_none_or(|z| z == "auto" || z.parse::<i64>().is_ok_and(|z| z <= 0))
+}
+
 fn extract_background(
     vars: &HashMap<String, String>,
     bg_decls: &[BgDecl],
@@ -2505,7 +2645,13 @@ fn extract_background(
     let mut fills: HashMap<BgLayer, (Prio, Option<u32>)> = HashMap::new();
     type Picture = Option<(Option<String>, Option<GradientSpec>)>;
     let mut pictures: HashMap<BgLayer, (Prio, Picture)> = HashMap::new();
+    let body_before = body_before_covers(bg_decls, vars);
     for BgDecl { layer, decl } in bg_decls {
+        if !matches!(decl.name.as_str(), "background" | "background-image" | "background-color")
+            || (*layer == BgLayer::BodyBefore && !body_before)
+        {
+            continue;
+        }
         let expanded = expand_var_expr(
             &decl.value,
             vars,
@@ -3677,6 +3823,34 @@ body {
         assert_eq!(shown(read), url);
         assert!(!super::names_a_retired_class(".theme-darker .visual-refresh .bg_Fd0FEH .app_QbT-Jy"));
         assert!(super::names_a_retired_class("body .bg__960e4::before"));
+    }
+
+    #[test]
+    fn a_picture_on_a_body_before_that_covers_the_window_shows_under_the_app() {
+        let shown = |css: &str| compile_stylesheets(&[css], Theme::Darker).background.image_url;
+        let url = Some("https://example.com/a.png".to_owned());
+        // BasicBackground: the box and its picture in two rules, every box above it cleared or translucent.
+        let basic = r#":root { --background_v: url('https://example.com/a.png'); }
+            body:has(#app-mount)::before, body:has(#app-mount)::after {
+                content: ""; position: fixed; top: 0; left: 0; right: 0; bottom: 0; pointer-events: none; z-index: -1;
+            }
+            body:has(#app-mount)::before { background: var(--background_v) center/cover; }
+            body, .app_QbT-Jy, .bg_Fd0FEH { background: transparent; }
+            .appMount_gEkNtR { background: rgba(0, 0, 0, 0.15); }"#;
+        assert_eq!(shown(basic), url);
+        // `.bg_Fd0FEH` filled as official fills it hides the picture.
+        assert_eq!(shown(&basic.replace("body, .app_QbT-Jy, .bg_Fd0FEH", "body, .app_QbT-Jy")), None);
+        // Without `content` there is no box.
+        assert_eq!(shown(&basic.replace(r#"content: "";"#, "")), None);
+        // A greeting label is not the window.
+        let label = "body:before { content: 'Hi'; position: absolute; top: 0; left: 52%; }
+            html.theme-dark body:before { background: url('https://example.com/a.png'); }
+            body, .appMount_gEkNtR, .app_QbT-Jy, .bg_Fd0FEH { background: transparent; }";
+        assert_eq!(shown(label), None);
+        // `inset: 0` covers it; a positive `z-index` lifts it over the app.
+        let inset = label.replace("position: absolute; top: 0; left: 52%;", "position: fixed; inset: 0;");
+        assert_eq!(shown(&inset), url);
+        assert_eq!(shown(&inset.replace("inset: 0;", "inset: 0; z-index: 2;")), None);
     }
 
     #[test]
