@@ -2,6 +2,8 @@
 //! Supports hex, named colors, `rgb()`/`rgba()`, `hsl()`/`hsla()`, `oklch()`, `oklab()`,
 //! `color-mix(in srgb|oklab|oklch, ...)`, and simple `calc(...)` numeric expressions.
 
+use crate::MAX_NESTING;
+
 /// Evaluates a simple arithmetic `calc(...)` expression (numbers, percentages, `+`, `-`, `*`, `/`, parentheses).
 /// Returns `(value, is_percent)` when valid.
 pub fn eval_numeric(input: &str) -> Option<(f32, bool)> {
@@ -42,7 +44,7 @@ fn parse_single_number(s: &str) -> Option<(f32, bool)> {
 fn eval_calc_expr(expr: &str) -> Option<(f32, bool)> {
     let tokens = tokenize_calc(expr)?;
     let mut pos = 0;
-    let res = parse_add_sub(&tokens, &mut pos)?;
+    let res = parse_add_sub(&tokens, &mut pos, 0)?;
     (pos == tokens.len()).then_some(res)
 }
 
@@ -136,19 +138,20 @@ fn tokenize_calc(s: &str) -> Option<Vec<CalcTok>> {
     Some(out)
 }
 
-fn parse_add_sub(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
-    let (mut val, mut pct) = parse_mul_div(tokens, pos)?;
+/// `depth` counts the parentheses around the expression; past [`MAX_NESTING`] the whole `calc()` fails.
+fn parse_add_sub(tokens: &[CalcTok], pos: &mut usize, depth: usize) -> Option<(f32, bool)> {
+    let (mut val, mut pct) = parse_mul_div(tokens, pos, depth)?;
     while *pos < tokens.len() {
         match tokens[*pos] {
             CalcTok::Plus => {
                 *pos += 1;
-                let (rhs, rpct) = parse_mul_div(tokens, pos)?;
+                let (rhs, rpct) = parse_mul_div(tokens, pos, depth)?;
                 val += rhs;
                 pct |= rpct;
             }
             CalcTok::Minus => {
                 *pos += 1;
-                let (rhs, rpct) = parse_mul_div(tokens, pos)?;
+                let (rhs, rpct) = parse_mul_div(tokens, pos, depth)?;
                 val -= rhs;
                 pct |= rpct;
             }
@@ -158,19 +161,19 @@ fn parse_add_sub(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
     Some((val, pct))
 }
 
-fn parse_mul_div(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
-    let (mut val, mut pct) = parse_primary(tokens, pos)?;
+fn parse_mul_div(tokens: &[CalcTok], pos: &mut usize, depth: usize) -> Option<(f32, bool)> {
+    let (mut val, mut pct) = parse_primary(tokens, pos, depth)?;
     while *pos < tokens.len() {
         match tokens[*pos] {
             CalcTok::Star => {
                 *pos += 1;
-                let (rhs, rpct) = parse_primary(tokens, pos)?;
+                let (rhs, rpct) = parse_primary(tokens, pos, depth)?;
                 val *= rhs;
                 pct |= rpct;
             }
             CalcTok::Slash => {
                 *pos += 1;
-                let (rhs, rpct) = parse_primary(tokens, pos)?;
+                let (rhs, rpct) = parse_primary(tokens, pos, depth)?;
                 if rhs.abs() < 1e-12 {
                     return None;
                 }
@@ -183,15 +186,15 @@ fn parse_mul_div(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
     Some((val, pct))
 }
 
-fn parse_primary(tokens: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
+fn parse_primary(tokens: &[CalcTok], pos: &mut usize, depth: usize) -> Option<(f32, bool)> {
     match tokens.get(*pos)? {
         CalcTok::Num(v, pct) => {
             *pos += 1;
             Some((*v, *pct))
         }
-        CalcTok::LParen => {
+        CalcTok::LParen if depth < MAX_NESTING => {
             *pos += 1;
-            let res = parse_add_sub(tokens, pos)?;
+            let res = parse_add_sub(tokens, pos, depth + 1)?;
             if matches!(tokens.get(*pos), Some(CalcTok::RParen)) {
                 *pos += 1;
                 Some(res)
@@ -314,8 +317,14 @@ fn parse_alpha(s: &str) -> Option<f32> {
 
 /// Parses a CSS color string into packed `0xRRGGBBAA`.
 pub fn parse_color(input: &str) -> Option<u32> {
+    parse_color_at(input, 0)
+}
+
+/// [`parse_color`] for a colour inside `depth` relative colours and `color-mix()`es; past [`MAX_NESTING`] of them
+/// it fails.
+fn parse_color_at(input: &str, depth: usize) -> Option<u32> {
     let s = input.trim();
-    if s.is_empty() {
+    if s.is_empty() || depth >= MAX_NESTING {
         return None;
     }
 
@@ -324,10 +333,10 @@ pub fn parse_color(input: &str) -> Option<u32> {
     }
 
     if let Some(inner) = strip_func(s, "rgb").or_else(|| strip_func(s, "rgba")) {
-        return parse_rgb_func(inner);
+        return parse_rgb_func(inner, depth);
     }
     if let Some(inner) = strip_func(s, "hsl").or_else(|| strip_func(s, "hsla")) {
-        return parse_hsl_func(inner);
+        return parse_hsl_func(inner, depth);
     }
     if let Some(inner) = strip_func(s, "oklch") {
         return parse_oklch_func(inner);
@@ -336,7 +345,7 @@ pub fn parse_color(input: &str) -> Option<u32> {
         return parse_oklab_func(inner);
     }
     if let Some(inner) = strip_func(s, "color-mix") {
-        return parse_color_mix(inner);
+        return parse_color_mix(inner, depth);
     }
 
     // Named CSS colors (case-insensitive)
@@ -378,9 +387,9 @@ fn parse_hex(hex: &str) -> Option<u32> {
     }
 }
 
-fn parse_rgb_func(inner: &str) -> Option<u32> {
+fn parse_rgb_func(inner: &str, depth: usize) -> Option<u32> {
     if let Some(relative) = strip_from(inner) {
-        return parse_relative(relative, RelativeSpace::Rgb);
+        return parse_relative(relative, RelativeSpace::Rgb, depth);
     }
     let (channels, alpha) = split_channels_and_alpha(inner)?;
     if channels.len() != 3 {
@@ -396,9 +405,9 @@ fn parse_rgb_func(inner: &str) -> Option<u32> {
     Some(pack_rgba(r, g, b, alpha))
 }
 
-fn parse_hsl_func(inner: &str) -> Option<u32> {
+fn parse_hsl_func(inner: &str, depth: usize) -> Option<u32> {
     if let Some(relative) = strip_from(inner) {
-        return parse_relative(relative, RelativeSpace::Hsl);
+        return parse_relative(relative, RelativeSpace::Hsl, depth);
     }
     let (channels, alpha) = split_channels_and_alpha(inner)?;
     if channels.len() != 3 {
@@ -439,7 +448,7 @@ enum RelativeSpace {
 
 /// CSS Color 5 relative syntax: the origin colour's channels are named by keywords (`r g b` from 0 to 255, `h` in
 /// degrees, `s l` from 0 to 100, `alpha` from 0 to 1) that the new channels and `calc()` may use.
-fn parse_relative(rest: &str, space: RelativeSpace) -> Option<u32> {
+fn parse_relative(rest: &str, space: RelativeSpace, depth: usize) -> Option<u32> {
     let mut parts = split_top_level(rest, '/');
     let alpha_expr = if parts.len() == 2 { parts.pop() } else { None };
     if parts.len() != 1 {
@@ -449,7 +458,7 @@ fn parse_relative(rest: &str, space: RelativeSpace) -> Option<u32> {
     let [origin, c1, c2, c3] = tokens.as_slice() else {
         return None;
     };
-    let [r, g, b, a] = unpack_rgba(parse_color(origin)?);
+    let [r, g, b, a] = unpack_rgba(parse_color_at(origin, depth + 1)?);
     let keywords: Vec<(&str, f32)> = match space {
         RelativeSpace::Rgb => vec![("r", r * 255.), ("g", g * 255.), ("b", b * 255.), ("alpha", a)],
         RelativeSpace::Hsl => {
@@ -661,14 +670,14 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-fn parse_color_mix(inner: &str) -> Option<u32> {
+fn parse_color_mix(inner: &str, depth: usize) -> Option<u32> {
     let parts = split_top_level(inner, ',');
     if parts.len() != 3 {
         return None;
     }
     let space = parts[0].trim().to_ascii_lowercase();
-    let (c1, p1) = parse_mix_arg(parts[1])?;
-    let (c2, p2) = parse_mix_arg(parts[2])?;
+    let (c1, p1) = parse_mix_arg(parts[1], depth)?;
+    let (c2, p2) = parse_mix_arg(parts[2], depth)?;
 
     let (mut w1, mut w2) = match (p1, p2) {
         (None, None) => (0.5_f32, 0.5_f32),
@@ -715,15 +724,15 @@ fn parse_color_mix(inner: &str) -> Option<u32> {
     Some(pack_rgba(r, g, b, out_a))
 }
 
-fn parse_mix_arg(arg: &str) -> Option<(u32, Option<f32>)> {
+fn parse_mix_arg(arg: &str, depth: usize) -> Option<(u32, Option<f32>)> {
     let tokens = split_ws_top_level(arg.trim());
     match tokens.as_slice() {
-        [only] => Some((parse_color(only)?, None)),
+        [only] => Some((parse_color_at(only, depth + 1)?, None)),
         [a, b] => {
             if let Some((pct, true)) = eval_numeric(b) {
-                Some((parse_color(a)?, Some((pct / 100.0).clamp(0.0, 1.0))))
+                Some((parse_color_at(a, depth + 1)?, Some((pct / 100.0).clamp(0.0, 1.0))))
             } else if let Some((pct, true)) = eval_numeric(a) {
-                Some((parse_color(b)?, Some((pct / 100.0).clamp(0.0, 1.0))))
+                Some((parse_color_at(b, depth + 1)?, Some((pct / 100.0).clamp(0.0, 1.0))))
             } else {
                 None
             }
@@ -890,5 +899,29 @@ mod tests {
         assert_eq!(parse_color("rgb(from #102030 r g b / .35 )"), Some(0x1020_3059));
         assert_eq!(parse_color("rgb(from #102030 b g r)"), Some(0x3020_10ff));
         assert_eq!(parse_color("hsl(from nothing h s l)"), None);
+    }
+
+    /// Colour functions and `calc()` nested past the limit read as nothing, without recursing once per level.
+    #[test]
+    fn deeply_nested_colours_end_without_recursing() {
+        let three = format!("{}#ffffff{}", "rgb(from ".repeat(3), " r g b)".repeat(3));
+        assert_eq!(parse_color(&three), Some(0xffff_ffff));
+        assert_eq!(parse_color("rgb(calc(((1 + 2) * 85)) 0 0)"), Some(0xff00_00ff));
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let n = 5_000;
+                let started = std::time::Instant::now();
+                let relative = format!("{}#ffffff{}", "rgb(from ".repeat(n), " r g b)".repeat(n));
+                assert_eq!(parse_color(&relative), None);
+                let mix = format!("{}red{}", "color-mix(in srgb, ".repeat(n), ", blue)".repeat(n));
+                assert_eq!(parse_color(&mix), None);
+                let calc = format!("rgb(calc({}1{}) 0 0)", "(".repeat(50_000), ")".repeat(50_000));
+                assert_eq!(parse_color(&calc), None);
+                assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

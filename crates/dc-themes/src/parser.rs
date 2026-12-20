@@ -2,6 +2,7 @@
 //! Extracts `@import` links, `@font-face` rules, custom properties (`--*`) across `:root` / `body` /
 //! `.theme-*` / `@media` / `@container style(...)`, fonts, backgrounds, gradients, and diagnostics.
 
+use crate::MAX_NESTING;
 use crate::aliases::expand_aliases;
 use crate::color::{eval_numeric, parse_color, split_top_level, split_ws_top_level};
 use crate::layout::{
@@ -264,6 +265,8 @@ struct CollectState {
     unsupported_samples: Vec<String>,
     containers: Vec<ContainerBlock>,
     order_seq: usize,
+    /// How many `@media`, `@supports`, `@layer` and `@container` blocks enclose the rules being read.
+    depth: usize,
 }
 
 /// Extracts all `@import` URLs in source order from a CSS stylesheet.
@@ -455,6 +458,7 @@ fn spoiler_tokens(tokens: &mut HashMap<String, u32>, decls: &[RawDecl], base_the
                         &mut HashMap::new(),
                         &mut HashSet::new(),
                         base_theme,
+                        0,
                     )
                 })
                 .and_then(|value| parse_color(&value))
@@ -804,7 +808,7 @@ fn parse_at_rule(
             let matches_media = imports_only || media_matches(&prelude, base_theme);
             let _ = parser.parse_nested_block(|nested| {
                 if matches_media {
-                    parse_rule_list(nested, base_theme, state, imports_only, None);
+                    parse_inner_rule_list(nested, base_theme, state, imports_only, None);
                 } else {
                     skip_block(nested);
                 }
@@ -813,7 +817,7 @@ fn parse_at_rule(
         }
         "supports" | "layer" if has_block => {
             let _ = parser.parse_nested_block(|nested| {
-                parse_rule_list(nested, base_theme, state, imports_only, None);
+                parse_inner_rule_list(nested, base_theme, state, imports_only, None);
                 Ok::<_, cssparser::ParseError<'_, ()>>(())
             });
         }
@@ -829,7 +833,7 @@ fn parse_at_rule(
                     universal_radius_decls: Vec::new(),
                 };
                 let _ = parser.parse_nested_block(|nested| {
-                    parse_rule_list(nested, base_theme, state, false, Some(&mut block));
+                    parse_inner_rule_list(nested, base_theme, state, false, Some(&mut block));
                     Ok::<_, cssparser::ParseError<'_, ()>>(())
                 });
                 state.containers.push(block);
@@ -851,6 +855,24 @@ fn parse_at_rule(
     }
 }
 
+/// Reads the rules inside an at-rule's block, or skips them once [`MAX_NESTING`] at-rules enclose it, so a theme
+/// can't nest blocks deep enough to run the stack out.
+fn parse_inner_rule_list(
+    parser: &mut Parser<'_, '_>,
+    base_theme: Theme,
+    state: &mut CollectState,
+    imports_only: bool,
+    active_container: Option<&mut ContainerBlock>,
+) {
+    if state.depth >= MAX_NESTING {
+        skip_block(parser);
+        return;
+    }
+    state.depth += 1;
+    parse_rule_list(parser, base_theme, state, imports_only, active_container);
+    state.depth -= 1;
+}
+
 fn skip_nested_if_needed(parser: &mut Parser<'_, '_>, tok: &Token<'_>) {
     if matches!(
         tok,
@@ -866,10 +888,10 @@ fn skip_nested_if_needed(parser: &mut Parser<'_, '_>, tok: &Token<'_>) {
     }
 }
 
+/// Skips the rest of a block. A block a token opens is skipped by the next `next()` without recursing, however deep
+/// it nests.
 fn skip_block(parser: &mut Parser<'_, '_>) {
-    while let Ok(tok) = parser.next().cloned() {
-        skip_nested_if_needed(parser, &tok);
-    }
+    while parser.next().is_ok() {}
 }
 
 type ParsedDecl = (String, String, bool);
@@ -1244,9 +1266,40 @@ fn strip_css_comments(s: &str) -> String {
     out
 }
 
+/// The most selectors [`expand_selector_lists`] makes of one; a selector whose lists multiply past it stays whole.
+const MAX_SELECTOR_BRANCHES: usize = 64;
+
+/// The longest selector in a list that is matched against the root scope and the panels. Real themes stay near 2 KB;
+/// a longer one is left unmatched, so expanding its lists can't take long.
+const MAX_SELECTOR_BYTES: usize = 4096;
+
 /// One selector per branch of each `:is(a, b)` / `:where(a, b)` list in `sel` (`x :is(a, b) y` gives `x :is(a) y` and
-/// `x :is(b) y`): the selector matches when any branch does.
+/// `x :is(b) y`): the selector matches when any branch does. When that would make more than
+/// [`MAX_SELECTOR_BRANCHES`] selectors, `sel` comes back as it is.
 fn expand_selector_lists(sel: &str) -> Vec<String> {
+    let mut done = Vec::new();
+    let mut pending = vec![sel.to_owned()];
+    while let Some(next) = pending.pop() {
+        let Some((open, close)) = first_selector_list(&next) else {
+            done.push(next);
+            continue;
+        };
+        let branches = split_top_level(&next[open + 1..close], ',');
+        // Every selector still pending gives at least one, so this many is the least the expansion ends with.
+        if done.len() + pending.len() + branches.len() > MAX_SELECTOR_BRANCHES {
+            return vec![sel.to_owned()];
+        }
+        // The last branch goes on first, so the branches come out in their order.
+        for branch in branches.into_iter().rev() {
+            pending.push(format!("{}{}{}", &next[..=open], branch, &next[close..]));
+        }
+    }
+    done
+}
+
+/// The parentheses of the first `:is()` list with more than one branch in `sel`, else of the first such `:where()`
+/// list. A list inside a one-branch list is not looked at.
+fn first_selector_list(sel: &str) -> Option<(usize, usize)> {
     let lower = sel.to_ascii_lowercase();
     for marker in [":is(", ":where("] {
         let mut from = 0;
@@ -1255,29 +1308,31 @@ fn expand_selector_lists(sel: &str) -> Vec<String> {
             let Some(close) = find_matching_paren(&sel[open..]).map(|i| i + open) else {
                 break;
             };
-            let branches = split_top_level(&sel[open + 1..close], ',');
-            if branches.len() > 1 {
-                return branches
-                    .into_iter()
-                    .flat_map(|branch| {
-                        expand_selector_lists(&format!("{}{}{}", &sel[..=open], branch, &sel[close..]))
-                    })
-                    .collect();
+            if split_top_level(&sel[open + 1..close], ',').len() > 1 {
+                return Some((open, close));
             }
             from = close;
         }
     }
-    vec![sel.to_owned()]
+    None
+}
+
+/// The selectors in a list without comments, each `:is()` and `:where()` list expanded, and any longer than
+/// [`MAX_SELECTOR_BYTES`] left out.
+fn selector_branches(selector_list: &str) -> Vec<String> {
+    let cleaned = strip_css_comments(selector_list);
+    split_top_level(&cleaned, ',')
+        .into_iter()
+        .map(str::trim)
+        .filter(|sel| sel.len() <= MAX_SELECTOR_BYTES)
+        .flat_map(expand_selector_lists)
+        .collect()
 }
 
 /// Evaluates whether a CSS selector list applies to Gravecord's global root/theme scope.
 fn match_selector_scope(selector_list: &str, base_theme: Theme) -> Option<ScopeMatch> {
-    let cleaned = strip_css_comments(selector_list);
     let mut best: Option<ScopeMatch> = None;
-    let branches = split_top_level(&cleaned, ',')
-        .into_iter()
-        .flat_map(|sel| expand_selector_lists(sel.trim()));
-    for raw_sel in branches {
+    for raw_sel in selector_branches(selector_list) {
         if let Some(m) = match_single_selector(raw_sel.trim(), base_theme) {
             best = Some(match best {
                 Some(prev) => {
@@ -1443,12 +1498,8 @@ fn match_panel_label_selectors(
 /// The main-window panels a selector list styles (`layout::Panel`), each with its specificity: a selector counts when
 /// its last compound names a known panel or message edge and everything before it is a root scope.
 fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, u16)> {
-    let cleaned = strip_css_comments(selector_list);
     let mut out: Vec<(Panel, u16)> = Vec::new();
-    let branches = split_top_level(&cleaned, ',')
-        .into_iter()
-        .flat_map(|sel| expand_selector_lists(sel.trim()));
-    for raw_sel in branches {
+    for raw_sel in selector_branches(selector_list) {
         let segments: Vec<&str> = raw_sel
             .split(|c: char| c.is_ascii_whitespace() || c == '>')
             .filter(|s| !s.is_empty())
@@ -1681,6 +1732,26 @@ fn push_body_before_decls(
 }
 
 fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
+    let mut found = match_compounds(sel, base_theme)?;
+    // What `:where()` holds adds no specificity, a list nested in it included: take off what the contents of each
+    // outermost `:where()` weigh. The groups don't overlap, so this reads `sel` once.
+    let lower = sel.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(open) = lower[from..].find(":where(").map(|i| from + i + ":where".len()) {
+        let Some(close) = find_matching_paren(&sel[open..]).map(|i| i + open) else {
+            break;
+        };
+        if let Some(inner) = match_compounds(&sel[open + 1..close], base_theme) {
+            found.specificity = found.specificity.saturating_sub(inner.specificity);
+        }
+        from = close;
+    }
+    Some(found)
+}
+
+/// Matches each compound of `sel` against the root scope, reading through `:is()` and `:where()` as if they were
+/// not there, and adds up the specificity of all of it.
+fn match_compounds(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
     if sel.is_empty() {
         return None;
     }
@@ -1711,9 +1782,10 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
 
     for seg in segments {
         let mut s = seg.to_ascii_lowercase();
-        while s.ends_with(')') && s.matches(')').count() > s.matches('(').count() {
-            s.pop();
-        }
+        // Drop the trailing `)`s that close a list opened before this segment.
+        let unopened = s.matches(')').count().saturating_sub(s.matches('(').count());
+        let trailing = s.len() - s.trim_end_matches(')').len();
+        s.truncate(s.len() - unopened.min(trailing));
         // Split compound selector like `body.theme-dark:not(.custom-user-profile-theme)` into pieces
         let mut cursor = s.as_str();
         let mut seg_has_universal = false;
@@ -1899,19 +1971,6 @@ fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
         if seg_has_universal && !seg_is_pseudo {
             allow_universal_radius = true;
         }
-    }
-
-    // What `:where()` holds adds no specificity.
-    let lower = sel.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(open) = lower[from..].find(":where(").map(|i| from + i + ":where".len()) {
-        let Some(close) = find_matching_paren(&sel[open..]).map(|i| i + open) else {
-            break;
-        };
-        if let Some(inner) = match_single_selector(&sel[open + 1..close], base_theme) {
-            specificity = specificity.saturating_sub(inner.specificity);
-        }
-        from = close;
     }
 
     saw_root_or_theme.then_some(ScopeMatch {
@@ -2222,7 +2281,7 @@ fn derive_official_tokens(
     }
     let mut cache = HashMap::new();
     for (name, _) in affected {
-        let value = resolve_var_key(name, &scope, &mut cache, &mut HashSet::new(), base_theme);
+        let value = resolve_var_key(name, &scope, &mut cache, &mut HashSet::new(), base_theme, 0);
         if let Some(color) = parse_color(&value) {
             tokens.entry(name.to_owned()).or_insert(color);
         }
@@ -2263,7 +2322,7 @@ fn resolve_all_vars(raw: &HashMap<String, String>, base_theme: Theme) -> HashMap
     let mut resolved = HashMap::with_capacity(raw.len());
     for key in raw.keys() {
         let mut visiting = HashSet::new();
-        let val = resolve_var_key(key, raw, &mut resolved, &mut visiting, base_theme);
+        let val = resolve_var_key(key, raw, &mut resolved, &mut visiting, base_theme, 0);
         resolved.insert(key.clone(), val);
     }
     resolved
@@ -2300,12 +2359,14 @@ fn panel_props(
         .collect()
 }
 
+/// `key`'s value with its `var()`s expanded. `depth` counts the `var()`s and fallbacks being expanded around it.
 fn resolve_var_key(
     key: &str,
     raw: &HashMap<String, String>,
     cache: &mut HashMap<String, String>,
     visiting: &mut HashSet<String>,
     base_theme: Theme,
+    depth: usize,
 ) -> String {
     if let Some(hit) = cache.get(key) {
         return hit.clone();
@@ -2314,7 +2375,7 @@ fn resolve_var_key(
         return String::new();
     }
     let result = if let Some(val) = raw.get(key) {
-        expand_var_expr(val, raw, cache, visiting, base_theme)
+        expand_vars_at(val, raw, cache, visiting, base_theme, depth)
     } else if let Some(packed) = base_theme.get(key) {
         format_packed_rgba(packed)
     } else if let Some(length) = discord_length_default(key) {
@@ -2335,6 +2396,22 @@ pub fn expand_var_expr(
     visiting: &mut HashSet<String>,
     base_theme: Theme,
 ) -> String {
+    expand_vars_at(expr, raw, cache, visiting, base_theme, 0)
+}
+
+/// [`expand_var_expr`] inside `depth` other `var()`s and fallbacks. Past [`MAX_NESTING`] of them the value is empty,
+/// as a missing variable's is, so a long chain can't run the stack out.
+fn expand_vars_at(
+    expr: &str,
+    raw: &HashMap<String, String>,
+    cache: &mut HashMap<String, String>,
+    visiting: &mut HashSet<String>,
+    base_theme: Theme,
+    depth: usize,
+) -> String {
+    if depth >= MAX_NESTING {
+        return String::new();
+    }
     let mut out = String::with_capacity(expr.len());
     let bytes = expr.as_bytes();
     let mut i = 0;
@@ -2354,11 +2431,11 @@ pub fn expand_var_expr(
                 None
             };
             let replacement = if var_name.starts_with("--") {
-                let val = resolve_var_key(var_name, raw, cache, visiting, base_theme);
+                let val = resolve_var_key(var_name, raw, cache, visiting, base_theme, depth + 1);
                 if !val.is_empty() {
                     val
                 } else if let Some(fb) = fallback {
-                    expand_var_expr(fb, raw, cache, visiting, base_theme)
+                    expand_vars_at(fb, raw, cache, visiting, base_theme, depth + 1)
                 } else {
                     String::new()
                 }
@@ -4529,5 +4606,127 @@ body {
             res.panel_labels.friends_activity.as_ref().map(|l| l.text.as_str()),
             Some("activity")
         );
+    }
+
+    /// Runs `test` on a thread with a 1 MiB stack, so recursing once per nesting level overflows it.
+    fn on_small_stack(test: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(test)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// Each `:is()` / `:where()` list multiplies the branches. Past 64 the selector stays as written and matches
+    /// nothing, so 25 two-way lists in 300 bytes no longer ask for 2^25 selectors.
+    #[test]
+    fn selector_lists_expand_to_at_most_sixty_four_branches() {
+        assert_eq!(
+            super::expand_selector_lists(":is(.a, .b) :where(.c, .d)"),
+            [":is(.a) :where(.c)", ":is(.a) :where(.d)", ":is(.b) :where(.c)", ":is(.b) :where(.d)"]
+        );
+        let six = ":is(.a,.b) ".repeat(6);
+        assert_eq!(super::expand_selector_lists(six.trim()).len(), 64);
+        let seven = ":is(.a,.b) ".repeat(7);
+        assert_eq!(super::expand_selector_lists(seven.trim()), [seven.trim()], "128 branches stay unexpanded");
+        let many = format!("{}:root", ":is(.a,.b) ".repeat(25));
+        assert_eq!(super::expand_selector_lists(&many), [many.as_str()]);
+        let ten = format!("{}:root", ":is(a,b,c,d,e,f,g,h,i,j) ".repeat(6));
+        assert_eq!(super::expand_selector_lists(&ten), [ten.as_str()]);
+        let started = std::time::Instant::now();
+        let css = format!("{many} {{ --many: red; }}\n{ten} {{ --ten: red; }}\n:is(:root, .x) {{ --kept: blue; }}");
+        let resolved = compile_stylesheets(&[&css], Theme::Darker);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(resolved.vars.get("--kept").map(String::as_str), Some("blue"));
+        assert!(!resolved.vars.contains_key("--many") && !resolved.vars.contains_key("--ten"));
+    }
+
+    /// What a `:where()` holds weighs nothing, a `:where()` inside it included.
+    #[test]
+    fn nested_where_weighs_nothing() {
+        let weight = |sel: &str| super::match_single_selector(sel, Theme::Darker).map(|m| m.specificity);
+        assert_eq!(weight(".theme-dark :where(:root)"), Some(20));
+        assert_eq!(weight(":where(.theme-dark :where(:root))"), Some(0));
+        assert_eq!(weight(":where(.theme-dark) :is(:root)"), Some(10));
+    }
+
+    /// Thousands of nested `:where(` around `:root` are read in one pass each, not once per level.
+    #[test]
+    fn thousands_of_nested_where_match_without_recursing() {
+        on_small_stack(|| {
+            let n = 5_000;
+            let deep = format!("{}:root{}", ":where(".repeat(n), ")".repeat(n));
+            let started = std::time::Instant::now();
+            let found = super::match_single_selector(&deep, Theme::Darker).map(|m| m.specificity);
+            assert_eq!(found, Some(0));
+            assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        });
+    }
+
+    /// A selector or value nested thousands of levels deep is skipped without recursing through it.
+    #[test]
+    fn deeply_nested_preludes_and_values_compile_without_recursing() {
+        on_small_stack(|| {
+            let n = 50_000;
+            let started = std::time::Instant::now();
+            let css = format!(
+                "{}:root{} {{ --deep: red; }}\n:root {{ --after: blue; --fn: {}1{}; --last: green; }}",
+                ":where(".repeat(n),
+                ")".repeat(n),
+                "f(".repeat(n),
+                ")".repeat(n)
+            );
+            let resolved = compile_stylesheets(&[&css], Theme::Darker);
+            assert_eq!(resolved.vars.get("--after").map(String::as_str), Some("blue"));
+            assert_eq!(resolved.vars.get("--last").map(String::as_str), Some("green"));
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        });
+    }
+
+    /// Rules nested past the limit are skipped whole; the rules after them still apply.
+    #[test]
+    fn deeply_nested_rules_compile_without_recursing() {
+        let ten = format!("{}:root {{ --ten: red; }}{}", "@media screen {".repeat(10), "}".repeat(10));
+        let resolved = compile_stylesheets(&[&ten], Theme::Darker);
+        assert_eq!(resolved.vars.get("--ten").map(String::as_str), Some("red"));
+        on_small_stack(|| {
+            let n = 50_000;
+            for open in ["@media screen {", "@supports (color: red) {", ".x {", "@layer a { .x {"] {
+                let blocks = n * open.matches('{').count();
+                let css = format!(
+                    "{}:root {{ --lost: red; }}{}\n:root {{ --kept: blue; }}",
+                    open.repeat(n),
+                    "}".repeat(blocks)
+                );
+                let resolved = compile_stylesheets(&[&css], Theme::Darker);
+                assert_eq!(resolved.vars.get("--kept").map(String::as_str), Some("blue"), "{open}");
+                assert!(!resolved.vars.contains_key("--lost"), "{open}");
+            }
+        });
+    }
+
+    /// A `var()` chain or nested fallbacks tens of thousands long end without recursing through every link; short
+    /// chains resolve as before.
+    #[test]
+    fn long_var_chains_resolve_without_recursing() {
+        on_small_stack(|| {
+            let n = 20_000;
+            let mut css = String::from(":root {");
+            for i in 0..n {
+                css.push_str(&format!(" --c{i}: var(--c{});", i + 1));
+            }
+            css.push_str(&format!(" --c{n}: #ff0000; --near: var(--n1); --n1: var(--n2); --n2: #123456; }}"));
+            let started = std::time::Instant::now();
+            let resolved = compile_stylesheets(&[&css], Theme::Darker);
+            assert_eq!(resolved.tokens.get("--near"), Some(&0x1234_56ff));
+            let expand = |expr: &str| {
+                expand_var_expr(expr, &HashMap::new(), &mut HashMap::new(), &mut HashSet::new(), Theme::Darker)
+            };
+            assert_eq!(expand(&format!("{}#00ff00{}", "var(--missing, ".repeat(3), ")".repeat(3))), "#00ff00");
+            let fallbacks = format!("{}#00ff00{}", "var(--missing, ".repeat(n), ")".repeat(n));
+            assert_eq!(expand(&fallbacks), "");
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        });
     }
 }
