@@ -4,6 +4,7 @@
 //! When no local theme, online theme URL, or QuickCSS is active, `color_override()` short-circuits
 //! on a single relaxed `AtomicBool` load (zero per-frame overhead, zero extra RAM).
 
+use dc_themes::settings::ThemeCustomisation;
 use dc_themes::{
     FontFaceSpec, GradientSpec, PanelLabel, PanelLabelSlot, ResolvedTheme, ThemeBackground,
     ThemeDiagnostics, ThemeLayout, ThemeMeta, ThemeRadii, ThemeSurfaces, compile_stylesheets,
@@ -13,7 +14,7 @@ use dc_tokens::Theme;
 use gpui::{RenderImage, Rgba, rgba};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -61,6 +62,9 @@ pub struct ThemesConfig {
     pub quick_css_enabled: bool,
     #[serde(default)]
     pub quick_css: String,
+    /// The values the user gave local themes' settings and variables, by file name and then by property.
+    #[serde(default)]
+    pub theme_values: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 fn default_true() -> bool {
@@ -83,6 +87,8 @@ pub struct LocalTheme {
     pub path: PathBuf,
     pub meta: ThemeMeta,
     pub enabled: bool,
+    /// Whether the file has settings or documented variables, which give its card a settings button.
+    pub customisable: bool,
     modified_ns: u128,
     file_size: u64,
 }
@@ -248,6 +254,8 @@ struct ThemeRuntime {
     store_catalog: Option<Arc<[StoreEntry]>>,
     store_loading: bool,
     store_error: Option<String>,
+    /// The settings and variables last read for a settings panel, by file name, time and size.
+    customisation: Option<(String, u128, u64, Arc<ThemeCustomisation>)>,
 }
 
 impl Default for ThemeRuntime {
@@ -269,6 +277,7 @@ impl Default for ThemeRuntime {
             store_catalog: None,
             store_loading: false,
             store_error: None,
+            customisation: None,
         }
     }
 }
@@ -604,6 +613,83 @@ pub fn install_local_theme(slug: &str, css: &str, replace: bool) -> anyhow::Resu
     Ok(filename)
 }
 
+/// The stylesheet that applies the values stored for a theme to it, or `None` when there are none.
+fn theme_value_sheet(css: &str, values: Option<&BTreeMap<String, String>>) -> Option<String> {
+    let values = values.filter(|values| !values.is_empty())?;
+    let customisation = dc_themes::settings::read_customisation(css);
+    dc_themes::settings::override_css(
+        &customisation,
+        values.iter().map(|(property, value)| (property.as_str(), value.as_str())),
+    )
+}
+
+/// A local theme's settings and variables, read from its file, and the values stored for them.
+pub fn theme_customisation(filename: &str) -> Option<(Arc<ThemeCustomisation>, BTreeMap<String, String>)> {
+    let mut rt = lock_rt();
+    ensure_loaded_locked(&mut rt);
+    let item = rt.local_themes.iter().find(|item| item.filename == filename)?;
+    let (modified_ns, file_size, path) = (item.modified_ns, item.file_size, item.path.clone());
+    let cached = rt
+        .customisation
+        .as_ref()
+        .filter(|(name, at, size, _)| name == filename && *at == modified_ns && *size == file_size)
+        .map(|(_, _, _, customisation)| customisation.clone());
+    let customisation = match cached {
+        Some(customisation) => customisation,
+        None => {
+            let css = std::fs::read_to_string(&path).ok()?;
+            let customisation = Arc::new(dc_themes::settings::read_customisation(&css));
+            rt.customisation = Some((filename.to_owned(), modified_ns, file_size, customisation.clone()));
+            customisation
+        }
+    };
+    let saved = rt.config.theme_values.get(filename).cloned().unwrap_or_default();
+    Some((customisation, saved))
+}
+
+/// Stores `value` for a local theme's setting or variable, or with `None` puts the theme's own value back. A value
+/// that could break out of its declaration is not stored, and `false` says so.
+pub fn set_theme_value(filename: &str, property: &str, value: Option<&str>) -> bool {
+    let mut rt = lock_rt();
+    ensure_loaded_locked(&mut rt);
+    match value.map(str::trim) {
+        Some(value) => {
+            if !dc_themes::settings::is_safe_value(value) {
+                return false;
+            }
+            let values = rt.config.theme_values.entry(filename.to_owned()).or_default();
+            if values.get(property).is_some_and(|stored| stored == value) {
+                return true;
+            }
+            values.insert(property.to_owned(), value.to_owned());
+        }
+        None => {
+            let Some(values) = rt.config.theme_values.get_mut(filename) else {
+                return true;
+            };
+            if values.remove(property).is_none() {
+                return true;
+            }
+            if values.is_empty() {
+                rt.config.theme_values.remove(filename);
+            }
+        }
+    }
+    persist_locked(&rt);
+    bump_generation_locked(&mut rt);
+    true
+}
+
+/// Puts every setting and variable of a local theme back to the theme's own value.
+pub fn reset_theme_values(filename: &str) {
+    let mut rt = lock_rt();
+    ensure_loaded_locked(&mut rt);
+    if rt.config.theme_values.remove(filename).is_some() {
+        persist_locked(&rt);
+        bump_generation_locked(&mut rt);
+    }
+}
+
 pub fn delete_local_theme(filename: &str) -> anyhow::Result<()> {
     let dir = themes_dir().ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
     let safe_name = Path::new(filename)
@@ -617,6 +703,7 @@ pub fn delete_local_theme(filename: &str) -> anyhow::Result<()> {
     let mut rt = lock_rt();
     ensure_loaded_locked(&mut rt);
     rt.config.enabled_files.retain(|f| f != safe_name);
+    rt.config.theme_values.remove(safe_name);
     rescan_local_locked(&mut rt);
     persist_locked(&rt);
     bump_generation_locked(&mut rt);
@@ -692,17 +779,23 @@ fn rescan_local_locked(rt: &mut ThemeRuntime) {
                 .strip_suffix(".theme.css")
                 .or_else(|| name.strip_suffix(".css"))
                 .unwrap_or(name);
-            let meta = std::fs::read_to_string(&path)
-                .map(|css| parse_meta(&css, fallback))
-                .unwrap_or_else(|_| ThemeMeta {
+            let css = std::fs::read_to_string(&path).ok();
+            let meta = css.as_deref().map_or_else(
+                || ThemeMeta {
                     name: fallback.to_owned(),
                     ..Default::default()
-                });
+                },
+                |css| parse_meta(css, fallback),
+            );
+            let customisable = css
+                .as_deref()
+                .is_some_and(|css| !dc_themes::settings::read_customisation(css).is_empty());
             list.push(LocalTheme {
                 filename: name.to_owned(),
                 path,
                 meta,
                 enabled,
+                customisable,
                 modified_ns,
                 file_size,
             });
@@ -877,6 +970,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
     let mut sources: Vec<String> = Vec::new();
     let mut walk = ImportWalk::default();
     let mut pending: Vec<PendingFetch> = Vec::new();
+    let mut value_sheets: Vec<String> = Vec::new();
 
     if rt.config.enabled {
         // 1. Enabled local `.theme.css` files in user order
@@ -884,6 +978,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
             for filename in &rt.config.enabled_files {
                 let path = dir.join(filename);
                 if let Ok(css) = std::fs::read_to_string(&path) {
+                    value_sheets.extend(theme_value_sheet(&css, rt.config.theme_values.get(filename)));
                     collect_with_imports(
                         css,
                         None,
@@ -922,7 +1017,11 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
             }
         }
 
-        // 3. QuickCSS (always last so it overrides any enabled theme!)
+        // 3. The values stored for the enabled themes' settings and variables: after every theme, as BetterDiscord
+        // puts `bd-theme-settings` after `bd-themes`, and before QuickCSS, as its `customcss` comes last.
+        sources.append(&mut value_sheets);
+
+        // 4. QuickCSS (always last so it overrides any enabled theme!)
         if rt.config.quick_css_enabled && !rt.config.quick_css.trim().is_empty() {
             collect_with_imports(
                 rt.config.quick_css.clone(),
@@ -2112,6 +2211,47 @@ impl Drop for TestQuickCssGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A theme's stored values come after every theme and before QuickCSS, and a theme without stored values adds
+    /// no stylesheet.
+    #[test]
+    fn stored_values_apply_after_every_theme_and_before_quick_css() {
+        let _guard = TestQuickCssGuard::install("");
+        let dir = themes_dir().expect("a themes folder");
+        let filename = format!("values-{}.theme.css", std::process::id());
+        let path = dir.join(&filename);
+        let css = "@property --accent { syntax: '<color>'; inherits: true; initial-value: #112233; name: 'Accent'; }\n\
+                   :root { --text-default: var(--accent); }\n\
+                   :root {\n    --brand: #445566; /* the brand colour */\n}\n\
+                   .theme-dark { --background-brand: var(--brand); }\n";
+        std::fs::write(&path, css).expect("the theme file");
+        let compiled = |values: &[(&str, &str)], quick: &str| {
+            let mut rt = lock_rt();
+            rt.config.enabled_files = vec![filename.clone()];
+            rt.config.quick_css = quick.to_owned();
+            rt.config.theme_values.clear();
+            for (property, value) in values {
+                rt.config
+                    .theme_values
+                    .entry(filename.clone())
+                    .or_default()
+                    .insert((*property).to_owned(), (*value).to_owned());
+            }
+            bump_generation_locked(&mut rt);
+            let resolved = ensure_compiled_locked(&mut rt, Theme::Darker);
+            (resolved.tokens.get("--text-default").copied(), resolved.tokens.get("--background-brand").copied())
+        };
+        assert_eq!(compiled(&[], ""), (Some(0x1122_33ff), Some(0x4455_66ff)));
+        assert_eq!(
+            compiled(&[("--accent", "#ff0000"), ("--brand", "#00ff00")], ""),
+            (Some(0xff00_00ff), Some(0x00ff_00ff))
+        );
+        let quick = ":root { --accent: #0000ff; }";
+        assert_eq!(compiled(&[("--accent", "#ff0000")], quick).0, Some(0x0000_ffff), "QuickCSS still wins");
+        assert_eq!(theme_value_sheet(css, None), None);
+        assert_eq!(theme_value_sheet(css, Some(&BTreeMap::new())), None);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn theme_catalog_accepts_v3_metadata_and_excludes_plugins() {

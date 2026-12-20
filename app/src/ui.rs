@@ -25886,6 +25886,99 @@ mod tests {
             .unwrap()
     }
 
+    /// A local theme with settings gets a cog on its card and one with nothing to set does not; the cog unfolds the
+    /// settings, and a stored colour shows in the setting's swatch.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_theme_with_settings_gets_a_cog_that_unfolds_them() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install("");
+                let stored = crate::storage::get("custom_themes");
+                // The settings layer fades in on the motion clock, which only moves when told to.
+                super::motion::freeze(Some(0.));
+                let dir = crate::themes::themes_dir().expect("a themes folder");
+                let id = std::process::id();
+                let (with, without) = (format!("cog-{id}.theme.css"), format!("plain-{id}.theme.css"));
+                std::fs::write(
+                    dir.join(&with),
+                    "@property --accent { syntax: '<color>'; inherits: true; initial-value: #112233; \
+                     name: 'Accent'; }\n",
+                )
+                .expect("the theme with a setting");
+                std::fs::write(dir.join(&without), ".x { color: red; }\n").expect("the theme without");
+                crate::themes::reload_all_local();
+                let selector =
+                    |file: &str| -> &'static str { Box::leak(format!("theme-settings-{file}").into_boxed_str()) };
+
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(900.)));
+                root.update(cx, |root, cx| {
+                    root.ready = true;
+                    root.open_settings_page("themes", cx);
+                });
+                cx.run_until_parked();
+                assert!(cx.debug_bounds(selector(&without)).is_none(), "a theme with nothing to set has no cog");
+                assert!(cx.debug_bounds("theme-settings-panel").is_none());
+                let cog = cx.debug_bounds(selector(&with)).expect("the cog");
+                cx.simulate_click(cog.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("theme-settings-panel").is_some(), "the cog unfolds the settings");
+
+                crate::themes::set_theme_value(&with, "--accent", Some("#00ff00"));
+                for ms in [1000., 3000.] {
+                    super::motion::freeze(Some(ms));
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                }
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let at = bounds["theme-value-colour"];
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let fill = quads
+                    .into_iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from);
+                crate::themes::reset_theme_values(&with);
+                let _ = std::fs::remove_file(dir.join(&with));
+                let _ = std::fs::remove_file(dir.join(&without));
+                crate::themes::reload_all_local();
+                match stored {
+                    Some(stored) => crate::storage::set("custom_themes", stored),
+                    None => crate::storage::remove("custom_themes"),
+                }
+                super::motion::freeze(None);
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                let fill = fill.expect("the swatch's fill");
+                assert!(
+                    (fill.r - 0.).abs() < 0.01 && (fill.g - 1.).abs() < 0.01 && (fill.b - 0.).abs() < 0.01,
+                    "swatch {fill:?}"
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// A theme's rule as strong as official's `.cozy_2i8Bfm .timestamp_2i8Bfm` colours a message's header timestamp.
     #[cfg(feature = "capture")]
     #[test]
