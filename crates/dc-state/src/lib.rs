@@ -5935,6 +5935,16 @@ impl Stores {
                 }
             }
         }
+        // The same store is keyed by the referenced message, so the starter of a thread a deleted message began
+        // (`THREAD_STARTER_MESSAGE`, in that thread's own list: the thread has the message's id) reads as deleted too.
+        for &message in ids {
+            for starter in self.messages.get_mut(&message).into_iter().flatten() {
+                if starter.kind == 21 && starter.reference_id == Some(message) {
+                    starter.referenced = None;
+                    starter.extra.reference_deleted = true;
+                }
+            }
+        }
         if self
             .read_states
             .latest
@@ -9831,6 +9841,33 @@ mod tests {
                 "thread_metadata": {"archived": true}}),
         );
         assert!(!stores.guild(2).unwrap().threads.iter().any(|t| t.id == 10));
+    }
+
+    /// ReferencedMessageStore (module 9842 `O`): a deleted message is marked deleted wherever it is referenced, so the
+    /// starter row of the thread it began reads "Original message was deleted" (module 117096).
+    #[test]
+    fn a_deleted_thread_start_marks_the_starter_inside_the_thread() {
+        let mut stores = Stores::default();
+        stores.dispatch("READY", &ready());
+        let original = message("40", "the start");
+        let starter = json!({"id": "41", "channel_id": "40", "type": 21, "content": "", "flags": 0,
+            "timestamp": "2026-11-07T18:59:00.000000+00:00",
+            "author": {"id": "10", "username": "me", "discriminator": "0"},
+            "message_reference": {"message_id": "40", "channel_id": "23", "guild_id": "2"},
+            "referenced_message": original.clone()});
+        stores
+            .messages
+            .insert(23, vec![Message::from_value(&original).unwrap()]);
+        stores
+            .messages
+            .insert(40, vec![Message::from_value(&starter).unwrap()]);
+        stores.dispatch(
+            "MESSAGE_DELETE",
+            &json!({"id": "40", "channel_id": "23", "guild_id": "2"}),
+        );
+        let kept = &stores.messages[&40][0];
+        assert!(kept.referenced.is_none());
+        assert!(kept.extra.reference_deleted);
     }
 
 }

@@ -4015,6 +4015,7 @@ impl Root {
                         // A detached window ignores arriving messages (`receive_message`), so rows do not change.
                         "MESSAGE_CREATE" => !self.window_detached(),
                         "MESSAGE_DELETE"
+                        | "MESSAGE_DELETE_BULK"
                         | "MESSAGE_UPDATE"
                         | "MESSAGE_ACK"
                         | "AUTO_MODERATION_CONTENT_DELETED" => true,

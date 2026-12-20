@@ -422,6 +422,47 @@ fn a_deleted_message_drops_the_reply_of_the_thread_beside() {
     });
 }
 
+/// MessageStore (module 596344) `MESSAGE_DELETE_BULK` removes the messages and the list draws without them at once.
+#[test]
+fn a_bulk_delete_rebuilds_the_rows_of_the_open_channel() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        let message_rows = |root: &Root| {
+            root.rows
+                .iter()
+                .filter(|row| matches!(row, super::Row::Message { .. }))
+                .count()
+        };
+        root.update(app, |root, _| {
+            root.select(GUILD, Some(SECOND));
+            let messages = (0..3)
+                .map(|n| {
+                    dc_state::Message::from_value(&json!({"id": (910 + n).to_string(),
+                        "channel_id": SECOND.to_string(), "type": 0, "content": "hi", "flags": 0,
+                        "timestamp": "2026-11-07T18:58:00.000000+00:00",
+                        "author": {"id": OTHER.to_string(), "username": "other"}}))
+                    .unwrap()
+                })
+                .collect();
+            root.stores.messages.insert(SECOND, messages);
+            let window = root.stores.windows.entry(SECOND).or_default();
+            window.ready = true;
+            window.has_fetched = true;
+            window.has_more_before = false;
+            window.has_more_after = false;
+            root.rebuild_rows();
+            assert_eq!(message_rows(root), 3);
+        });
+        gw(
+            &root,
+            app,
+            "MESSAGE_DELETE_BULK",
+            json!({"ids": ["910", "911"], "channel_id": SECOND.to_string(), "guild_id": GUILD.to_string()}),
+        );
+        root.read_with(app, |root, _| assert_eq!(message_rows(root), 1));
+    });
+}
+
 /// FavoriteManager (module 789105) on `CHANNEL_DELETE`: the channel leaves the favourites (794412 `z`).
 #[test]
 fn a_deleted_channel_leaves_the_favorites() {
