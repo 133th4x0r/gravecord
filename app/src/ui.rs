@@ -25684,6 +25684,75 @@ mod tests {
         assert_eq!(painted_fill(clear, false, "chat-content"), None, "a cleared chat");
     }
 
+    /// A hovered channel name keeps official's `--interactive-text-hover` (`.wrapper_TNyK-N:hover .name_TNyK-N`,
+    /// f4b2f93f) under a theme that sets only the legacy `--interactive-hover`, which nothing official reads.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_hovered_channel_name_ignores_the_legacy_hover_colour() {
+        use gpui::{Modifiers, TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let stock = gpui::rgba(super::theme().color("--interactive-text-hover"));
+                let _guard = crate::themes::TestQuickCssGuard::install(":root { --interactive-hover: #ff0000; }");
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Hover Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 0, "name": "second", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "user_1"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let row = root
+                    .update(cx, |root, _| root.tip_anchors.borrow().get("capture-channel-802").copied())
+                    .expect("the second channel's row");
+                crate::parity::clear();
+                cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                cx.run_until_parked();
+                let name = crate::parity::text_color("channel-row-name").expect("the hovered channel name");
+                let _ = crate::parity::snapshot();
+                assert!(
+                    [stock.r, stock.g, stock.b, stock.a]
+                        .iter()
+                        .zip(name)
+                        .all(|(want, got)| (want - got).abs() < 0.01),
+                    "hovered name {name:?}, stock {stock:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// A theme that sets only the legacy `--background-secondary-alt` / `--background-tertiary` leaves the window fill
     /// under the server list stock: the official `--background-base-lowest` and `--app-frame-background` (952007)
     /// never read them.

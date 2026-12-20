@@ -11,7 +11,8 @@ use std::collections::HashMap;
 /// `--app-frame-background`, nor `--background-secondary` `--background-base-lower` or
 /// `--channel-background-default`: the official tokens (module 952007) never read them, so a theme that sets only the
 /// legacy names keeps the stock window fill under the server list and around the panels, and the stock header bar,
-/// chat and settings fills.
+/// chat and settings fills. Nor does `--interactive-hover` feed the hover colours: a hovered channel name reads
+/// `--interactive-text-hover` (`.wrapper_TNyK-N:hover .name_TNyK-N`, f4b2f93f) and nothing reads the legacy name.
 const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
     (
         "--background-primary",
@@ -90,14 +91,6 @@ const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
             "--interactive-text-default",
             "--interactive-icon-default",
             "--icon-default",
-        ],
-    ),
-    (
-        "--interactive-hover",
-        &[
-            "--interactive-text-hover",
-            "--interactive-icon-hover",
-            "--icon-strong",
         ],
     ),
     (
@@ -284,6 +277,18 @@ mod tests {
         assert_eq!(map.get("--chat-background-default"), Some(&0x1111_1bff));
         assert_eq!(map.get("--brand-500"), Some(&0xcba6_f7ff));
         assert!(map.contains_key("--control-primary-background-hover"));
+    }
+
+    #[test]
+    fn legacy_interactive_hover_leaves_the_hover_colours_alone() {
+        let mut map = HashMap::new();
+        map.insert("--interactive-hover".to_owned(), 0xdcdd_deff);
+
+        expand_aliases(&mut map);
+
+        assert_eq!(map.get("--interactive-text-hover"), None);
+        assert_eq!(map.get("--interactive-icon-hover"), None);
+        assert_eq!(map.get("--icon-strong"), None);
     }
 
     #[test]
