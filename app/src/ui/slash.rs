@@ -1220,7 +1220,8 @@ impl Root {
     pub(super) fn refresh_slash(&mut self, query: Option<&str>, cx: &mut Context<Self>) {
         let query = query.filter(|_| self.slash.pending.is_none());
         let Some(query) = query else {
-            if self.slash.list.take().is_some() {
+            if self.slash.list.is_some() {
+                self.drop_slash_list();
                 self.redraw_composer(cx);
             }
             return;
@@ -1240,7 +1241,7 @@ impl Root {
             );
         }
         if commands.is_empty() {
-            self.slash.list = None;
+            self.drop_slash_list();
             self.redraw_composer(cx);
             return;
         }
@@ -1288,6 +1289,10 @@ impl Root {
         let Some(list) = self.slash.list.as_mut() else {
             return;
         };
+        // The icon was drawn for the list before this one, which may no longer have the application.
+        if !list.commands.iter().any(|command| group_key(command) == app) {
+            return;
+        }
         list.filter = if list.filter.as_deref() == Some(app) {
             None
         } else {
@@ -1295,6 +1300,25 @@ impl Root {
         };
         list.scroll.set_offset(gpui::Point::default());
         self.redraw_composer(cx);
+    }
+
+    /// Closes the `/` list and the rail's tooltip with it: once its icon is no longer drawn, nothing else would.
+    pub(super) fn drop_slash_list(&mut self) {
+        self.slash.list = None;
+        if self
+            .tip
+            .as_ref()
+            .is_some_and(|tip| tip.key().starts_with(RAIL_TIP))
+        {
+            self.tip = None;
+        }
+        if self
+            .tip_pending
+            .as_ref()
+            .is_some_and(|tip| tip.key.starts_with(RAIL_TIP))
+        {
+            self.tip_pending = None;
+        }
     }
 
     fn request_command_icon(&mut self, command: &Cmd) {
@@ -1334,7 +1358,7 @@ impl Root {
 
     /// Puts the command's chip in the composer; `text` is what already stands for its first option.
     pub(super) fn begin_command(&mut self, cmd: Cmd, text: &str, cx: &mut Context<Self>) {
-        self.slash.list = None;
+        self.drop_slash_list();
         self.slash.notice = None;
         self.clear_slash_autocomplete();
         self.slash.pending = Some(Pending {
@@ -1934,7 +1958,10 @@ impl Root {
         }
         if let Some(list) = self.slash.list.as_mut() {
             // A filter can leave the highlighted number past the rows shown: the arrows start from the last one.
-            let count = list.shown().count();
+            if list.shown().next().is_none() {
+                list.filter = None;
+            }
+            let count = list.shown().count().max(1);
             let at = list.selected.min(count - 1);
             match keys.key.as_str() {
                 "up" if !keys.modifiers.shift => {
@@ -1951,7 +1978,7 @@ impl Root {
                     return true;
                 }
                 "escape" => {
-                    self.slash.list = None;
+                    self.drop_slash_list();
                     self.autocomplete.hidden = Some((
                         self.composer.entity_id(),
                         self.composer.read(cx).text().to_owned(),
@@ -2189,6 +2216,9 @@ impl Root {
 
 const ANSWER: &str = "slash-answer:";
 
+/// The rail tooltips' key, followed by the application's id.
+const RAIL_TIP: &str = "slash-rail-tip-";
+
 fn group_key(command: &Cmd) -> &str {
     &command.app_id
 }
@@ -2323,6 +2353,7 @@ impl Root {
         let mut rail: Vec<AnyElement> = Vec::new();
         for (section, &command) in firsts.iter().enumerate() {
             let app = group_key(command).to_owned();
+            let app_key = app.clone();
             // A line between the last application and the built-ins (`builtInSeparator`).
             let separated = app != BUILT_IN_APP
                 && firsts
@@ -2360,7 +2391,7 @@ impl Root {
             // The application's name, to the right (`X.m` with `text: i.name, position: "right"`).
             let tip = Tip::body(Body::Text(command.app_name.clone().into()), Side::Right);
             rail.push(
-                self.with_tip(format!("slash-rail-tip-{section}"), tip, item, cx)
+                self.with_tip(format!("{RAIL_TIP}{app_key}"), tip, item, cx)
                     .when(!separated, |item| item.mb(px(8.)))
                     .into_any_element(),
             );
@@ -3950,9 +3981,41 @@ mod window_tests {
             cx.run_until_parked();
             root.read_with(cx, |root, _| {
                 let tip = root.tip.as_ref().expect("a tooltip is open");
-                assert_eq!(tip.key(), "slash-rail-tip-1");
+                assert_eq!(tip.key(), "slash-rail-tip-701");
                 assert_eq!(tip.text(), Some("Beta"));
             });
+        });
+    }
+
+    #[test]
+    fn closing_the_list_closes_the_rail_tooltip() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            let beta = cx.debug_bounds("slash-rail-1").unwrap();
+            cx.simulate_mouse_move(beta.center(), None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(root.read_with(cx, |root, _| root.tip.is_some()));
+            press_key(&root, "escape", cx);
+            assert!(
+                root.read_with(cx, |root, _| root.tip.is_none()),
+                "the tooltip of an icon no longer drawn stays"
+            );
+        });
+    }
+
+    #[test]
+    fn a_press_for_an_application_gone_from_the_list_sets_no_filter_and_the_arrows_still_move() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            root.update(cx, |root, cx| root.press_rail_section("999", cx));
+            assert!(root.read_with(cx, |root, _| root.slash.list.as_ref().unwrap().filter.is_none()));
+            root.update(cx, |root, _| {
+                root.slash.list.as_mut().unwrap().filter = Some("999".to_owned());
+            });
+            press_key(&root, "down", cx);
+            assert!(root.read_with(cx, |root, _| root.slash.list.as_ref().unwrap().filter.is_none()));
         });
     }
 

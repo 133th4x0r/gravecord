@@ -6342,6 +6342,8 @@ impl Root {
         if !same_channel {
             // `EditMessageStore` (module 580745) keeps an unfinished edit per channel; only its list closes.
             self.clear_autocomplete_state();
+            // The `/` list and its filter belong to the channel they were opened in.
+            self.drop_slash_list();
             self.thread_side = None;
             motion::arrival::clear();
             motion::reactions::clear();
