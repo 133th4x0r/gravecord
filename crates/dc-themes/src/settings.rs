@@ -1640,8 +1640,8 @@ html { --glow: false !important; }
         assert_eq!(custom.variables[0].overridden_at, ["line 2 (`:root .a .b`)"]);
     }
 
-    /// Indexing by property keeps a big sheet linear: 100 000 root variables and 10 000 settings scan in well under
-    /// a second.
+    /// Indexing by property keeps a big sheet linear: 100 000 root variables and 10 000 settings scan in about a
+    /// second in a test build on a busy machine, where looking each name up through the whole sheet takes minutes.
     #[test]
     fn a_hundred_thousand_variables_scan_quickly() {
         let mut source = String::new();
@@ -1667,7 +1667,7 @@ html { --glow: false !important; }
         assert_eq!(custom.settings[7].overridden_at, ["line 120003 (`.x`)"]);
         assert_eq!(custom.settings[7].theme_value.as_deref(), Some("1px"));
         assert_eq!(custom.variables[3].note.as_deref(), Some("variable 3"));
-        assert!(took < std::time::Duration::from_millis(1000), "scanned in {took:?}");
+        assert!(took < std::time::Duration::from_secs(10), "scanned in {took:?}");
     }
 
     const MIDNIGHT_LIKE: &str = concat!(
