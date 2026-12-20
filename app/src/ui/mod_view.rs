@@ -42,6 +42,8 @@ pub(super) struct ModView {
     pub drawn: std::cell::Cell<bool>,
     /// The Permissions view's search field: made when the view opens, dropped when it closes.
     pub permission_search: Option<PermissionSearch>,
+    /// The audit log answer, read once when it comes; none while it loads.
+    pub audit: Option<AuditLog>,
 }
 
 impl ModView {
@@ -57,6 +59,34 @@ impl ModView {
             jump: None,
             drawn: std::cell::Cell::new(false),
             permission_search: None,
+            audit: None,
+        }
+    }
+}
+
+/// The audit log answer about the member (`el`'s `logs` and `hasError`), as the Audit Log row and view show it.
+pub(super) struct AuditLog {
+    pub failed: bool,
+    /// The entries after the merge the audit log page does.
+    pub entries: Vec<super::server_audit::Entry>,
+    /// The people the answer names.
+    pub users: Vec<dc_state::User>,
+}
+
+impl AuditLog {
+    fn read(body: &serde_json::Value) -> Self {
+        Self {
+            failed: body["fetch_failed"] == true,
+            entries: body["audit_log_entries"]
+                .as_array()
+                .map(|raw| super::server_audit::merged_entries(raw))
+                .unwrap_or_default(),
+            users: body["users"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(dc_state::User::from_value)
+                .collect(),
         }
     }
 }
@@ -910,20 +940,21 @@ impl Root {
                         serde_json::json!({"total_results": total, "messages": messages}),
                     );
                 }
-                self.fetched.insert(
-                    format!("{prefix}audit"),
+                self.mod_view_fetched(
+                    &format!("{prefix}audit"),
                     serde_json::json!({"audit_log_entries": [
-                        {"id": "1300000000000000000", "action_type": 24, "target_id": open.user.to_string(),
+                        {"id": "1300000000000000000", "action_type": 24, "target_id": user.to_string(),
                          "user_id": "1", "changes": [{"key": "communication_disabled_until",
                          "new_value": "2030-01-01T00:00:00+00:00"}], "reason": "spam"}
                     ]}),
+                    cx,
                 );
                 // Joined through an invite of the account's.
                 let me = self.stores.current_user.as_ref().map(|me| me.id.to_string());
                 self.fetched.insert(
                     format!("{prefix}supplemental"),
                     serde_json::json!({"ok": true, "status": 200, "body": [{
-                        "user_id": open.user.to_string(),
+                        "user_id": user.to_string(),
                         "source_invite_code": "gravecord",
                         "join_source_type": 5,
                         "inviter_id": me
@@ -975,6 +1006,16 @@ impl Root {
         body: serde_json::Value,
         cx: &mut Context<Self>,
     ) {
+        // The audit log is read here, once per answer, and kept with the panel it is about.
+        if key.ends_with(":audit") {
+            if let Some(open) = self.mod_view.as_mut()
+                && key == format!("{KEY_PREFIX}{}:{}:audit", open.guild, open.user)
+            {
+                open.audit = Some(AuditLog::read(&body));
+                cx.notify();
+            }
+            return;
+        }
         self.fetched.insert(key.to_owned(), body);
         // `W` of module 589935: the inviter's member is asked for by id (`requestMembersById`).
         if let Some((guild, user)) = key
@@ -1122,14 +1163,12 @@ impl Root {
         let prefix = format!("{KEY_PREFIX}{}:{}:", open.guild, open.user);
         if what == "audit" {
             // `el`: the entries after the merge the audit log page does.
-            let Some(body) = self.fetched.get(&format!("{prefix}audit")) else {
-                return -1;
-            };
-            if body["fetch_failed"] == true {
-                return 0;
-            }
-            return body["audit_log_entries"].as_array().map_or(0, |entries| {
-                super::server_audit::merged_entries(entries).len() as i64
+            return open.audit.as_ref().map_or(-1, |audit| {
+                if audit.failed {
+                    0
+                } else {
+                    audit.entries.len() as i64
+                }
             });
         }
         let Some(body) = self.fetched.get(&format!("{prefix}counts")) else {
@@ -1352,20 +1391,13 @@ impl Root {
     /// each row (`ex`) has its title and context, its date, and under them the moderator with the reason, or the
     /// roles that changed. A failed request shows "This is Awkward".
     fn mod_view_audit_log(&self, open: &ModView) -> AnyElement {
-        let body = self
-            .fetched
-            .get(&format!("{KEY_PREFIX}{}:{}:audit", open.guild, open.user));
-        let failed = body.is_some_and(|body| body["fetch_failed"] == true);
-        let entries = body
-            .and_then(|body| body["audit_log_entries"].as_array())
-            .map(|raw| super::server_audit::merged_entries(raw))
-            .unwrap_or_default();
-        let users: Vec<dc_state::User> = body
-            .and_then(|body| body["users"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(dc_state::User::from_value)
-            .collect();
+        let failed = open.audit.as_ref().is_some_and(|audit| audit.failed);
+        let (entries, users) = open
+            .audit
+            .as_ref()
+            .map_or((&[][..], &[][..]), |audit| {
+                (audit.entries.as_slice(), audit.users.as_slice())
+            });
         let line = |weight: f32, tint: &str, text: String| {
             div()
                 .text_size(px(14.))
@@ -1386,7 +1418,7 @@ impl Root {
                     .child(line(400., "--text-muted", dc_intl::t("tzkaD7").to_owned())),
             );
         }
-        for entry in &entries {
+        for entry in entries {
             let date = {
                 use chrono::TimeZone;
                 chrono::Local
@@ -2113,10 +2145,7 @@ impl Root {
                 .child({
                     // `tp`: the row opens the entries once they came and there are some; a failed request says so in
                     // the critical colour.
-                    let failed = self
-                        .fetched
-                        .get(&format!("{KEY_PREFIX}{guild_id}:{user_id}:audit"))
-                        .is_some_and(|body| body["fetch_failed"] == true);
+                    let failed = open.audit.as_ref().is_some_and(|audit| audit.failed);
                     let value = if failed {
                         div()
                             .text_size(px(14.))
@@ -3133,6 +3162,43 @@ mod window_tests {
             assert_eq!(panel(&root, cx), Some(Panel::AuditLog));
             press(cx, "escape");
             assert_eq!(panel(&root, cx), Some(Panel::Info));
+        });
+    }
+
+    #[test]
+    fn the_audit_log_is_merged_once_per_answer_not_on_every_frame() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            let merges = || crate::ui::server_audit::MERGES.with(std::cell::Cell::get);
+            let before = merges();
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:audit"),
+                    json!({"audit_log_entries": [
+                        {"id": "1300000000000000002", "action_type": 20, "target_id": MEMBER.to_string(),
+                         "user_id": "1", "reason": "spam"}
+                    ], "users": [{"id": "1", "username": "grace"}]}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            for _ in 0..3 {
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            assert_eq!(merges() - before, 1, "the info view's frames merge nothing");
+            root.update(cx, |root, cx| {
+                if let Some(open) = root.mod_view.as_mut() {
+                    open.panel = Panel::AuditLog;
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for _ in 0..3 {
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            assert_eq!(merges() - before, 1, "the audit view's frames merge nothing");
         });
     }
 

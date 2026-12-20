@@ -570,8 +570,16 @@ fn build_entries(raw: &[Value], deleted: &mut HashMap<String, String>) -> Vec<En
     rows
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread merged entries with `merged_entries`.
+    pub(super) static MERGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The entries as module 956972 `el` keeps them, newest first: merged as the settings page merges them.
 pub(super) fn merged_entries(raw: &[Value]) -> Vec<Entry> {
+    #[cfg(test)]
+    MERGES.with(|merges| merges.set(merges.get() + 1));
     build_entries(raw, &mut HashMap::new())
 }
 
