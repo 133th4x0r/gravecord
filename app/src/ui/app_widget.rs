@@ -336,6 +336,68 @@ fn first_config(body: &Value) -> Option<&Value> {
         })
 }
 
+/// The header of an application widget (`H` of module 591410): the name and the `getIconURL(16)` of the application
+/// record (ApplicationStore, module 587895). A featured app's known name and icon stand in until a record arrives;
+/// otherwise the name is the skeleton bar and the icon the grey square, never the id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Header {
+    pub name: Option<String>,
+    pub icon_url: Option<String>,
+}
+
+/// The header of `app` from its record, drawn at `scale` (`getGameAssetURL` of module 486020: `kr(16 * dpr)`).
+pub(super) fn header(app: &str, record: Option<&Value>, scale: f32) -> Header {
+    let featured = super::profile_editor::widgets::featured_app(app);
+    match record {
+        Some(record) => Header {
+            name: record["name"].as_str().map(str::to_owned),
+            icon_url: record["icon"]
+                .as_str()
+                .filter(|hash| !hash.is_empty())
+                .map(|hash| super::cdn::app_icon(app, hash, super::cdn::side_for(16., scale))),
+        },
+        None => Header {
+            name: featured.as_ref().map(|(name, _)| (*name).to_owned()),
+            icon_url: featured.map(|(_, url)| url),
+        },
+    }
+}
+
+/// The application a widget-config answer carries for `app`: a config's `application` (module 382483 `un`), the
+/// configs being the answer itself or its `configs`, or the featured and developer answers' `applications` (module
+/// 587895 `m`).
+fn config_application<'a>(body: &'a Value, app: &str) -> Option<&'a Value> {
+    let named = |record: &&Value| record["id"].as_str() == Some(app);
+    body.as_array()
+        .or_else(|| body["configs"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|config| &config["application"])
+        .find(named)
+        .or_else(|| body["applications"].as_array()?.iter().find(named))
+}
+
+/// `textPlaceholder_zEJODa` (module 58266): the skeleton bar of a name not known yet, `.8lh` tall with `.1lh` above and
+/// below, `width` wide, `--background-mod-normal` with `--radius-sm` corners.
+pub(super) fn text_placeholder(width: f32, line: f32, palette: &Palette) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(width))
+        .h(px(0.8 * line))
+        .my(px(0.1 * line))
+        .rounded(px(super::theme_radii().sm_or(8.)))
+        .bg(palette.token("--background-mod-normal"))
+}
+
+/// `1ch` of the UI font at medium weight per pixel of font size: the width of "0".
+pub(super) fn ch_per_px(window: &gpui::Window) -> f32 {
+    let system = window.text_system();
+    let mut font = gpui::font(super::ui_font());
+    font.weight = FontWeight(500.);
+    let font = system.resolve_font(&font);
+    f32::from(system.layout_width(font, px(100.), '0')) / 100.
+}
+
 /// The identity of `user` for `app` (`getUserIdentityByApplication`).
 fn identity<'a>(body: &'a Value, app: &str) -> Option<&'a Value> {
     body["identities"]
@@ -367,6 +429,88 @@ impl Root {
                     .send(crate::net::Request::Fetch { key, route });
             }
         }
+        // `h(applicationId)` of module 429913: the application record (`GET /applications/public`).
+        if let Ok(id) = app.parse() {
+            self.request_public_application(id);
+        }
+        self.request_app_widget_header(app);
+    }
+
+    /// The application record of a widget's header: the `/applications/public` answer, else the application a
+    /// widget-config answer carries.
+    pub(super) fn app_widget_record(&self, app: &str) -> Option<&Value> {
+        self.fetched
+            .get(&format!("presence-app:{app}"))
+            .and_then(Value::as_array)
+            .and_then(|records| records.iter().find(|record| record["id"].as_str() == Some(app)))
+            .or_else(|| {
+                [
+                    format!("{CONFIG_PREFIX}{app}"),
+                    "widget-configs:featured".to_owned(),
+                    "widget-configs:developer".to_owned(),
+                ]
+                .iter()
+                .find_map(|key| config_application(self.fetched.get(key)?, app))
+            })
+    }
+
+    /// The header of `app`'s widget as the window draws it.
+    pub(super) fn app_widget_header(&self, app: &str) -> Header {
+        header(
+            app,
+            self.app_widget_record(app),
+            super::media_image::pixel_ratio(),
+        )
+    }
+
+    /// Asks for the header's icon once the record names it.
+    fn request_app_widget_header(&mut self, app: &str) {
+        if let Some(url) = self.app_widget_header(app).icon_url {
+            self.request_image(url.clone(), url);
+        }
+    }
+
+    /// An `/applications/public` answer for `app` arrived: a widget showing it asks for its header icon.
+    pub(super) fn app_widget_record_answered(&mut self, app: &str) {
+        if self.requested.contains(&format!("{CONFIG_PREFIX}{app}")) {
+            self.request_app_widget_header(app);
+        }
+    }
+
+    /// `headerTitle_zEJODa`: the app's 16px icon (2px corners, the `appIconPlaceholder_zEJODa` square without one) and
+    /// its name in body-sm/medium (the 15ch `textPlaceholder_zEJODa` bar without one), 4px apart, 24px tall.
+    pub(super) fn app_widget_header_element(
+        &self,
+        app: &str,
+        ch: f32,
+        palette: &Palette,
+    ) -> gpui::Div {
+        let Header { name, icon_url } = self.app_widget_header(app);
+        let icon = icon_url.and_then(|url| self.images.get(&url).cloned());
+        div()
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex_none()
+                    .rounded(px(2.))
+                    .overflow_hidden()
+                    .bg(palette.token("--background-mod-subtle"))
+                    .children(icon.map(|icon| img(icon).size(px(16.)).rounded(px(2.)))),
+            )
+            .child(match name {
+                Some(name) => div()
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(palette.token("--text-default"))
+                    .child(name)
+                    .into_any_element(),
+                None => text_placeholder(15. * ch * 14., 18., palette).into_any_element(),
+            })
     }
 
     /// A config or identity answer arrived: keep it and ask for the pictures it names.
@@ -389,9 +533,14 @@ impl Root {
                 }
             }
         }
+        let app = key.strip_prefix(CONFIG_PREFIX).map(str::to_owned);
         self.fetched.insert(key, body);
         for url in urls {
             self.request_image(url.clone(), url);
+        }
+        // The config's application fills the header before the record's own answer.
+        if let Some(app) = app {
+            self.request_app_widget_header(&app);
         }
         cx.notify();
     }
@@ -402,9 +551,8 @@ impl Root {
         &self,
         user: Id,
         app: &str,
-        name: &str,
-        icon: Option<std::sync::Arc<gpui::Image>>,
         card_width: f32,
+        ch: f32,
         palette: &Palette,
     ) -> Option<AnyElement> {
         let config = first_config(self.fetched.get(&format!("{CONFIG_PREFIX}{app}"))?)?;
@@ -430,29 +578,7 @@ impl Root {
             FieldValue::Media { url, .. } => self.images.get(url).cloned(),
             _ => None,
         };
-        // `headerTitle_zEJODa`: the app's 16px icon (2px corners) and its name in body-sm/medium, 24px tall.
-        let header = div()
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(
-                div()
-                    .size(px(16.))
-                    .flex_none()
-                    .rounded(px(2.))
-                    .overflow_hidden()
-                    .bg(palette.token("--background-mod-subtle"))
-                    .children(icon.map(|icon| img(icon).size(px(16.)).rounded(px(2.)))),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .font_weight(FontWeight(500.))
-                    .text_color(strong)
-                    .child(name.to_owned()),
-            );
+        let header = self.app_widget_header_element(app, ch, palette);
         // `Z` of module 886100: the title (body-lg/medium) and three subtitles (body-sm/normal, text-subtle), 2px
         // apart, the title 4px above them, inside 32px above and below (`content_rafRmG`).
         let line = |component: &Value, size: f32, height: f32, weight: f32, tint: Hsla| {
@@ -1346,5 +1472,158 @@ mod tests {
         assert_eq!(progress_percent(Some(3.), Some(0.)), 0.);
         assert_eq!(progress_percent(Some(2.), None), 100.);
         assert_eq!(progress_percent(None, Some(4.)), 0.);
+    }
+
+    #[test]
+    fn the_header_reads_the_record_and_never_the_id() {
+        let record = json!({"id": "100000000000000005", "name": "Spidey", "icon": "abc"});
+        assert_eq!(
+            header("100000000000000005", Some(&record), 1.),
+            Header {
+                name: Some("Spidey".to_owned()),
+                icon_url: Some(
+                    "https://cdn.discordapp.com/app-icons/100000000000000005/abc.png?size=16&keep_aspect_ratio=false"
+                        .to_owned()
+                ),
+            }
+        );
+        // `kr(16 * devicePixelRatio)`.
+        assert!(
+            header("100000000000000005", Some(&record), 1.25)
+                .icon_url
+                .unwrap()
+                .contains("?size=20&")
+        );
+        // No record yet: the skeleton bar and the grey square.
+        assert_eq!(header("100000000000000005", None, 1.), Header::default());
+        // A record without an icon keeps the square.
+        let bare = json!({"id": "100000000000000005", "name": "Spidey", "icon": null});
+        assert_eq!(header("100000000000000005", Some(&bare), 1.).icon_url, None);
+        // A featured app is known before its record arrives.
+        assert_eq!(
+            header("1346069614634864772", None, 1.).name.as_deref(),
+            Some("Marvel Rivals")
+        );
+    }
+
+    #[test]
+    fn widget_config_answers_carry_the_application() {
+        let per_app = json!([
+            {"application_id": "5", "application": {"id": "5", "name": "Five", "icon": "h"}}
+        ]);
+        assert_eq!(config_application(&per_app, "5").unwrap()["name"], "Five");
+        assert!(config_application(&per_app, "6").is_none());
+        let wrapped = json!({"configs": [{"application": {"id": "5", "name": "Five"}}]});
+        assert_eq!(config_application(&wrapped, "5").unwrap()["name"], "Five");
+        let featured = json!({"applications": [{"id": "6", "name": "Six"}], "configs": {}});
+        assert_eq!(config_application(&featured, "6").unwrap()["name"], "Six");
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod root_tests {
+    use super::{CONFIG_PREFIX, Root};
+    use crate::net::{Request, Update, request_channel};
+    use dc_state::Id;
+    use gpui::{AppContext, Entity, VisualTestContext};
+    use serde_json::json;
+
+    const USER: Id = 8;
+    const APP: &str = "100000000000000005";
+
+    fn root(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Root>, crate::net::RequestQueue, &mut VisualTestContext) {
+        let (requests, queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let cx = cx.add_empty_window();
+        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
+        root.update(cx, |root, _| {
+            root.fetched.insert(
+                format!("profile:{USER}"),
+                json!({"user": {"id": USER.to_string(), "username": "someone"},
+                       "widgets": [{"id": "1", "data": {"type": "application", "application_id": APP}}]}),
+            );
+        });
+        (root, queue, cx)
+    }
+
+    fn routes(queue: &mut crate::net::RequestQueue) -> Vec<String> {
+        std::iter::from_fn(|| queue.try_recv())
+            .filter_map(|request| match request {
+                Request::Fetch { route, .. } => Some(route),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn an_application_widget_asks_for_its_record(cx: &mut gpui::TestAppContext) {
+        let (root, mut queue, cx) = root(cx);
+        root.update(cx, |root, _| root.request_profile_cards(USER));
+        let routes = routes(&mut queue);
+        assert!(
+            routes
+                .iter()
+                .any(|route| route == &format!("/applications/public?application_ids={APP}")),
+            "{routes:?}"
+        );
+        // Until an answer names it, the header has no name: the skeleton, not the id.
+        root.update(cx, |root, _| assert_eq!(root.app_widget_header(APP).name, None));
+    }
+
+    #[gpui::test]
+    fn the_header_takes_the_name_from_the_config_then_the_record(cx: &mut gpui::TestAppContext) {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.request_profile_cards(USER);
+            root.app_widget_fetched(
+                format!("{CONFIG_PREFIX}{APP}"),
+                json!([{"application_id": APP, "application": {"id": APP, "name": "From config"}}]),
+                cx,
+            );
+            assert_eq!(root.app_widget_header(APP).name.as_deref(), Some("From config"));
+            root.update(
+                Update::Fetched {
+                    key: format!("presence-app:{APP}"),
+                    body: json!([{"id": APP, "name": "From record", "icon": "abc"}]),
+                },
+                cx,
+            );
+            let header = root.app_widget_header(APP);
+            assert_eq!(header.name.as_deref(), Some("From record"));
+            // The icon is asked for once the record names it.
+            assert!(root.requested.contains(&header.icon_url.unwrap()));
+        });
+    }
+
+    #[gpui::test]
+    fn a_record_from_a_batched_lookup_also_asks_for_the_header_icon(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (root, mut queue, cx) = root(cx);
+        // An activity's lookup of the same application is already out when the profile opens.
+        root.update(cx, |root, _| {
+            root.request_presence_apps_batch(&[APP.to_owned()]);
+            root.request_profile_cards(USER);
+        });
+        let batch = std::iter::from_fn(|| queue.try_recv())
+            .find_map(|request| match request {
+                Request::Fetch { key, .. } if key.starts_with("presence-app-batch:") => Some(key),
+                _ => None,
+            })
+            .expect("the batched lookup");
+        root.update(cx, |root, cx| {
+            root.update(
+                Update::Fetched {
+                    key: batch,
+                    body: json!([{"id": APP, "name": "Batched", "icon": "def"}]),
+                },
+                cx,
+            );
+            let header = root.app_widget_header(APP);
+            assert_eq!(header.name.as_deref(), Some("Batched"));
+            assert!(root.requested.contains(&header.icon_url.unwrap()));
+        });
     }
 }

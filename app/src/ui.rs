@@ -5436,10 +5436,11 @@ impl Root {
                     self.live_application_batch_fetched(&key, &body, cx);
                     return;
                 }
-                if key.starts_with("presence-app:") {
+                if let Some(app) = key.strip_prefix("presence-app:").map(str::to_owned) {
                     self.live_application_fetched(&body);
                     self.public_application_answered(&key, &body);
                     self.fetched.insert(key, body);
+                    self.app_widget_record_answered(&app);
                     self.live_fetch_rev = self.live_fetch_rev.wrapping_add(1);
                     cx.notify();
                     return;

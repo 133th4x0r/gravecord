@@ -8,7 +8,7 @@
 
 use super::friends::{RELATIONSHIP_FRIEND, RELATIONSHIP_INCOMING, RELATIONSHIP_OUTGOING};
 use super::profile_editor::save::{PersonalSection, WidgetData, parse_widgets};
-use super::profile_editor::widgets::{featured_app, widget_data_title};
+use super::profile_editor::widgets::widget_data_title;
 use super::profile_menu::Which;
 use super::{Root, avatar_source, color};
 use crate::editor::{Editor, EditorEvent, EditorStyle};
@@ -2401,26 +2401,17 @@ impl Root {
                             .into_any_element()
                     }
                     WidgetData::Application { application_id } => {
-                        let resolved = self.profile_editor_resolve_game(application_id);
-                        let featured = featured_app(application_id);
-                        let (app_name, icon_url) = featured.map_or_else(
-                            || (resolved.name, resolved.icon),
-                            |(name, url)| (name.to_owned(), Some(url)),
-                        );
-                        let picture = icon_url
+                        let ch = super::app_widget::ch_per_px(window);
+                        let header = self.app_widget_header(application_id);
+                        let picture = header
+                            .icon_url
                             .as_deref()
-                            .and_then(|url| self.images.get(url).cloned())
-                            .or_else(|| {
-                                self.images
-                                    .get(&format!("profile-game:{application_id}"))
-                                    .cloned()
-                            });
+                            .and_then(|url| self.images.get(url).cloned());
                         if let Some(laid_out) = self.app_widget_body(
                             user,
                             application_id,
-                            &app_name,
-                            picture.clone(),
                             content_width + 32.,
+                            ch,
                             palette,
                         ) {
                             embedded = true;
@@ -2451,14 +2442,21 @@ impl Root {
                                         .flex()
                                         .flex_col()
                                         .gap(px(2.))
-                                        .child(
-                                            div()
+                                        .child(match header.name {
+                                            Some(name) => div()
                                                 .text_size(px(16.))
                                                 .line_height(px(20.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(strong)
-                                                .child(app_name),
-                                        )
+                                                .child(name)
+                                                .into_any_element(),
+                                            None => super::app_widget::text_placeholder(
+                                                15. * ch * 16.,
+                                                20.,
+                                                palette,
+                                            )
+                                            .into_any_element(),
+                                        })
                                         .child(
                                             div()
                                                 .text_size(px(12.))
