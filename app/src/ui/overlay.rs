@@ -3048,7 +3048,7 @@ impl Root {
                     self.overlay_focus_main_window(cx);
                 }
             }
-            (action, _) => self.overlay_payload_action(&toast.payload, action, cx, dismiss),
+            (action, _) => self.overlay_payload_action(id, &toast.payload, action, cx, dismiss),
         }
         self.overlay_schedule_tick(cx);
         cx.notify();
@@ -3057,6 +3057,7 @@ impl Root {
     /// The buttons and click of the welcome nudge, the activity toasts and the Now Playing pill (module 348639).
     fn overlay_payload_action(
         &mut self,
+        id: u64,
         payload: &Payload,
         action: ToastAction,
         cx: &mut Context<Self>,
@@ -3097,16 +3098,25 @@ impl Root {
                 self.ack_channel(channel, message);
                 dismiss(self);
             }
-            Intent::OpenDm(user) => {
-                self.open_dm_in_overlay_chat(user, cx);
-                if self.overlay.locked {
-                    self.overlay_toggle_lock(cx);
-                }
-                dismiss(self);
-            }
+            // Module 847181 `onNotificationClick` with `hasChat`: `await D$` (DM_USER) first, then unlock and dismiss.
+            Intent::OpenDm(user) => self.open_dm_in_overlay_chat(user, id, cx),
             Intent::Unlock => self.overlay_toggle_lock(cx),
             Intent::Nothing => {}
         }
+    }
+
+    /// The rest of a Now Playing click once `D$` has opened the DM in the Chat widget, or found none to open (module
+    /// 847181): a locked overlay unlocks and the notification goes.
+    pub(in crate::ui) fn overlay_dm_click_done(&mut self, notice: u64, cx: &mut Context<Self>) {
+        if self.overlay.locked {
+            self.overlay_toggle_lock(cx);
+        }
+        let now = self.overlay_now();
+        self.overlay
+            .notices
+            .update_status(notice, notify::Status::Dismissed, now);
+        self.overlay_schedule_tick(cx);
+        cx.notify();
     }
 
     /// Brings the main application window to the front over the game (module 253400 `window.focus`), keeping the

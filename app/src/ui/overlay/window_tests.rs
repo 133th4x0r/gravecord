@@ -468,6 +468,127 @@ fn with_the_overlay_chat_a_text_or_now_playing_click_opens_the_chat_widget() {
     });
 }
 
+/// Clicks a locked Now Playing notification for `user` with the overlay chat on; its id and the key of the
+/// `POST /users/@me/channels` the click sent.
+fn now_playing_click(
+    root: &Entity<Root>,
+    queue: &mut crate::net::RequestQueue,
+    user: u64,
+    cx: &mut gpui::VisualTestContext,
+) -> (u64, String) {
+    let notice = root.update(cx, |root, cx| {
+        root.overlay.locked = true;
+        root.overlay_now_playing_toast(user, "888", &serde_json::json!({"name": "Demo Game"}), true, cx);
+        let notice = root
+            .overlay
+            .notices
+            .entries()
+            .iter()
+            .find(|entry| entry.content.kind == super::ToastKind::NowPlaying)
+            .map(|entry| entry.id)
+            .expect("the Now Playing toast is listed");
+        root.overlay_toast_action(notice, super::ToastAction::Click, cx);
+        notice
+    });
+    cx.run_until_parked();
+    let mut key = None;
+    while let Some(request) = queue.try_recv() {
+        if let crate::net::Request::Rest {
+            key: Some(sent),
+            route,
+            ..
+        } = request
+            && route == "/users/@me/channels"
+        {
+            key = Some(sent);
+        }
+    }
+    (notice, key.expect("the click asks for the DM"))
+}
+
+/// Module 847181 with `hasChat` awaits `D$` (DM_USER) before it unlocks and dismisses. `D$` (module 145567) gives null
+/// for a DM it cannot get, and the click still ends then.
+#[test]
+fn a_now_playing_click_waits_for_the_dm_before_it_unlocks_and_dismisses() {
+    window_test(|app| {
+        let (requests, mut queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        root.update(app, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "users": [{"id": "2", "username": "alice"}, {"id": "3", "username": "bob"}]
+                }),
+            );
+            root.overlay.chat_variant = Some(Some(1));
+            root.script_overlay(&["global", "on"], cx);
+            root.script_overlay(&["game", "on"], cx);
+            root.script_overlay(&["demo"], cx);
+            root.overlay.shown = Some((
+                dc_overlay::decision::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                true,
+            ));
+            cx.notify();
+        });
+        let shown = root.clone();
+        let (_, cx) = app.add_window_view(|_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Host(shown)
+        });
+        cx.run_until_parked();
+        while queue.try_recv().is_some() {}
+        let listed = |cx: &mut gpui::VisualTestContext, notice: u64| {
+            root.read_with(cx, |root, _| {
+                root.overlay.notices.entries().iter().any(|entry| entry.id == notice)
+            })
+        };
+
+        // No DM with alice yet: the click waits for it, the overlay locked and the toast up.
+        let (notice, key) = now_playing_click(&root, &mut queue, 2, cx);
+        root.read_with(cx, |root, _| {
+            assert!(root.overlay.locked, "the overlay stays locked until the DM is there");
+            assert_eq!(root.overlay.text_chat.selected(), None);
+        });
+        assert!(listed(cx, notice), "the toast stays until the DM is there");
+        // The DM comes: it opens in the Chat widget, then the overlay unlocks and the toast goes.
+        root.update(cx, |root, cx| {
+            let report = serde_json::json!({
+                "ok": true,
+                "body": {"id": "300", "type": 1, "recipients": [{"id": "2", "username": "alice"}]}
+            });
+            assert!(root.friends_fetched(&key, &report, cx));
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.overlay.text_chat.selected(), Some(300), "the DM opens in the Chat widget");
+            assert!(!root.overlay.locked, "then the overlay unlocks");
+        });
+        assert!(!listed(cx, notice), "and the toast goes");
+
+        // bob refuses DMs: nothing opens, and once the answer is in the overlay unlocks and the toast goes.
+        let (notice, key) = now_playing_click(&root, &mut queue, 3, cx);
+        assert!(root.read_with(cx, |root, _| root.overlay.locked));
+        assert!(listed(cx, notice));
+        root.update(cx, |root, cx| {
+            let report = serde_json::json!({"ok": false, "status": 403, "body": {"code": 50007}});
+            assert!(root.friends_fetched(&key, &report, cx));
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.overlay.text_chat.selected(), Some(300), "no other chat opens");
+            assert!(!root.overlay.locked, "the click still unlocks");
+        });
+        assert!(!listed(cx, notice), "and dismisses");
+    });
+}
+
 /// The app's composer at the bottom of a main window 1000 wide.
 struct MainComposer(Entity<Root>);
 
