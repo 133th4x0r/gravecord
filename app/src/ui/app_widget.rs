@@ -210,7 +210,7 @@ pub(super) fn resolve(
 fn grouped(digits: &str) -> String {
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -420,6 +420,20 @@ pub(super) fn stat(component: &Value, context: &Context2<'_>, required: bool) ->
     Some(Stat { value, label })
 }
 
+/// A progress bar's count (`progressText_2E0EiK`: `max-width: 12ch`) on one line, cut short with an ellipsis, in
+/// heading-xs/medium. `ch` is the width of "0" per px of font size.
+pub(super) fn progress_count(count: String, ch: f32, color: Hsla) -> gpui::Div {
+    div()
+        .flex_none()
+        .max_w(px(12. * ch * 14.))
+        .truncate()
+        .text_size(px(14.))
+        .line_height(px(18.))
+        .font_weight(FontWeight(500.))
+        .text_color(color)
+        .child(count)
+}
+
 /// `eq` of module 779300: a progress bar's share in percent, 0 to 100.
 pub(super) fn progress_percent(current: Option<f64>, max: Option<f64>) -> f64 {
     let share = |value: f64| {
@@ -487,7 +501,7 @@ pub(super) fn merged_assets<'a>(
                 match merged.iter().find(|held| &held["key"] == key) {
                     None => true,
                     Some(held) => {
-                        matches!((time(*asset), time(held)), (Some(new), Some(old)) if new > old)
+                        matches!((time(asset), time(held)), (Some(new), Some(old)) if new > old)
                     }
                 }
             })
@@ -1138,16 +1152,7 @@ impl Root {
                     None => skeleton(15., 12., 16.).into_any_element(),
                 };
                 let count = match count {
-                    Some(count) => div()
-                        .flex_none()
-                        .max_w(px(12. * ch * 14.))
-                        .truncate()
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight(500.))
-                        .text_color(strong)
-                        .child(count)
-                        .into_any_element(),
+                    Some(count) => progress_count(count, ch, strong).into_any_element(),
                     None => skeleton(4., 14., 18.).into_any_element(),
                 };
                 Some(
@@ -1929,6 +1934,15 @@ mod tests {
         assert_eq!(id("badge").as_deref(), Some("featured"));
         assert_eq!(id("art").as_deref(), Some("second config"));
         assert_eq!(merged.len(), 3);
+    }
+
+    #[test]
+    fn the_progress_count_stays_on_one_12ch_line() {
+        use gpui::Styled as _;
+        let mut count = progress_count("1234567/9999999".to_owned(), 0.5, gpui::white());
+        let style = count.style();
+        assert_eq!(style.max_size.width, Some(gpui::px(84.).into()));
+        assert_eq!(style.text.white_space, Some(gpui::WhiteSpace::Nowrap));
     }
 
     #[test]
