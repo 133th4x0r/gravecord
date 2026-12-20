@@ -3433,7 +3433,7 @@ impl Root {
                 .filter(|&w| !thread_side::floating(self.page_width_for(self.viewport.0), w))
                 .unwrap_or(0.)
         };
-        let mod_view = if self.mod_view.is_some() { 480. } else { 0. };
+        let mod_view = if self.mod_view_here() { 480. } else { 0. };
         self.viewport.0
             - self.theme_layout_inset()
             - left_w
@@ -14599,7 +14599,7 @@ impl Root {
                     // captures new-thread and thread-view).
                     .w(px(if self.side_panel_open() {
                         72.
-                    } else if self.mod_view.is_some() {
+                    } else if self.mod_view_here() {
                         // The Mod View panel leaves 80px (menus2/mod-view-self: the box at x 711 to 791).
                         80.
                     } else {
@@ -20527,6 +20527,10 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Marked again by this frame's draw of the panel (`mod_view_panel`).
+        if let Some(open) = &self.mod_view {
+            open.drawn.set(false);
+        }
         self.note_popout_layers(cx);
         if crate::latency::enabled() {
             crate::latency::frame_begin(
@@ -20878,7 +20882,7 @@ impl Render for Root {
         } else {
             0.
         };
-        let members = if self.mod_view.is_some() {
+        let members = if self.mod_view_here() {
             // The Mod View panel (480) opens beside the member list on wide windows; hide members below 1200px so
             // chat never collapses to zero.
             480. + if !members_collapsed
@@ -22885,7 +22889,7 @@ impl Render for Root {
                                 )
                                 .when_some(
                                     {
-                                        if self.mod_view.is_some() {
+                                        if self.mod_view_here() {
                                             let frame = motion::side_panel::step(
                                                 motion::side_panel::Slot::ModView,
                                                 true,

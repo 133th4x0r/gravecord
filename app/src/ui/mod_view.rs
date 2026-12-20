@@ -37,6 +37,8 @@ pub(super) struct ModView {
     pub show_blocked: bool,
     /// The paginator's open page number field.
     pub jump: Option<super::search_pager::Jump>,
+    /// Drawn on the last frame: the panel shows only beside its own server's chat, and only then takes Esc.
+    pub drawn: std::cell::Cell<bool>,
 }
 
 impl ModView {
@@ -50,6 +52,7 @@ impl ModView {
             history_scroll: gpui::ScrollHandle::new(),
             show_blocked: false,
             jump: None,
+            drawn: std::cell::Cell::new(false),
         }
     }
 }
@@ -537,6 +540,7 @@ impl Root {
 
     /// `Open in Mod View`: the panel replaces the member list and starts its fetches.
     pub(super) fn open_mod_view(&mut self, guild: Id, user: Id, cx: &mut Context<Self>) {
+        self.forget_mod_view_answers();
         self.mod_view = Some(ModView::new(guild, user));
         self.request_mod_view(guild, user);
         cx.notify();
@@ -545,13 +549,37 @@ impl Root {
     /// The panel's Esc key (module 956972 `t5`: a global keybind while it is open): a sub-view goes back to the
     /// member's info, the info closes Mod View.
     pub(super) fn mod_view_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        match self.mod_view.as_ref().map(|open| open.panel) {
-            None => return false,
-            Some(Panel::Info) => self.mod_view = None,
-            Some(_) => self.mod_view_back(cx),
+        let Some(panel) = self
+            .mod_view
+            .as_ref()
+            .filter(|open| open.drawn.get())
+            .map(|open| open.panel)
+        else {
+            return false;
+        };
+        match panel {
+            Panel::Info => self.close_mod_view(),
+            _ => self.mod_view_back(cx),
         }
         cx.notify();
         true
+    }
+
+    /// Whether Mod View is open on the server whose chat shows: only there is it drawn and laid out.
+    pub(super) fn mod_view_here(&self) -> bool {
+        self.mod_view
+            .as_ref()
+            .is_some_and(|open| self.guild == Some(open.guild))
+    }
+
+    /// Closes the panel and lets go of every answer it kept.
+    fn close_mod_view(&mut self) {
+        self.mod_view = None;
+        self.forget_mod_view_answers();
+    }
+
+    fn forget_mod_view_answers(&mut self) {
+        self.fetched.retain(|key, _| !key.starts_with(KEY_PREFIX));
     }
 
     /// Back (`v` of module 956972): the member's info again.
@@ -610,8 +638,13 @@ impl Root {
         kind: Activity,
         offset: Option<u64>,
     ) {
+        // Only the page that shows is kept: an earlier page is asked for again when turned back to.
+        let key = Self::history_key(guild, user, kind, offset);
+        let pages = format!("{KEY_PREFIX}{guild}:{user}:history:");
+        self.fetched
+            .retain(|known, _| !known.starts_with(&pages) || *known == key);
         let _ = self.requests.send(Request::Fetch {
-            key: Self::history_key(guild, user, kind, offset),
+            key,
             route: format!(
                 "/guilds/{guild}/messages/search?{}",
                 kind.query(user, offset)
@@ -1534,7 +1567,12 @@ impl Root {
     pub(super) fn mod_view_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.mod_view.as_ref()?;
         let (guild_id, user_id) = (open.guild, open.user);
+        // The panel belongs to its server (official keeps one per server): beside another server's chat it waits.
+        if self.guild != Some(guild_id) {
+            return None;
+        }
         let guild = self.stores.guild(guild_id)?;
+        open.drawn.set(true);
         let user = self
             .stores
             .users
@@ -1652,7 +1690,7 @@ impl Root {
                     .cursor_pointer()
                     .child(icon("mod_close", 24., "--text-strong"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.mod_view = None;
+                        this.close_mod_view();
                         cx.notify();
                     })),
             );
@@ -2526,6 +2564,72 @@ mod window_tests {
             let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
             click(cx, "mod-view-close");
             assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
+    }
+
+    #[test]
+    fn the_esc_key_passes_a_mod_view_that_is_not_drawn() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            root.update(cx, |root, cx| {
+                root.guild = None;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            press(cx, "escape");
+            assert!(
+                root.read_with(cx, |root, _| root.mod_view.is_some()),
+                "Esc away from the panel's server leaves it alone"
+            );
+            root.update(cx, |root, cx| {
+                root.guild = Some(GUILD);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
+    }
+
+    #[test]
+    fn closing_mod_view_and_turning_pages_let_go_of_the_answers() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            let kept = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, _| {
+                    let mut keys: Vec<String> = root
+                        .fetched
+                        .keys()
+                        .filter(|key| key.starts_with(KEY_PREFIX))
+                        .cloned()
+                        .collect();
+                    keys.sort();
+                    keys
+                })
+            };
+            root.update(cx, |root, cx| {
+                root.mod_view_open_history(Activity::Links, cx);
+                for page in [0, 25] {
+                    root.mod_view_fetched(
+                        &Root::history_key(GUILD, MEMBER, Activity::Links, (page > 0).then_some(page)),
+                        json!({"messages": [], "total_results": 60}),
+                        cx,
+                    );
+                }
+                root.mod_view_page(3, cx);
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:counts"),
+                    json!({"total_results": 0}),
+                    cx,
+                );
+            });
+            let history: Vec<String> = kept(&root, cx)
+                .into_iter()
+                .filter(|key| key.contains(":history:"))
+                .collect();
+            assert!(history.is_empty(), "turning to page 3 keeps no other page: {history:?}");
+            click(cx, "mod-view-close");
+            assert_eq!(kept(&root, cx), Vec::<String>::new());
         });
     }
 
