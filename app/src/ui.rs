@@ -18101,12 +18101,17 @@ impl Root {
                                                 Side::Top,
                                             )
                                             .after(timestamps::DELAY_MS),
+                                            // `.cozy_2i8Bfm .timestamp_2i8Bfm`: `--chat-text-muted` (738015)
+                                            // when a theme sets it; without one the stock colour stays.
                                             div()
                                                 .parity("message-timestamp")
                                                 .text_size(px(12.))
                                                 .line_height(px(22.))
                                                 .font_weight(FontWeight(500.))
-                                                .text_color(color("--channels-default"))
+                                                .text_color(
+                                                    crate::themes::declared_color("--chat-text-muted", theme())
+                                                        .unwrap_or_else(|| color("--channels-default")),
+                                                )
                                                 .child(
                                                     self.selectable_timestamp(
                                                         id,
@@ -25736,6 +25741,105 @@ mod tests {
                 .iter()
                 .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
             "channel list border {border:?}, stock {stock:?}"
+        );
+    }
+
+    /// Channel 701 with two messages from one author a moment apart, the second grouped under the first, drawn under
+    /// the theme `css`: for each of `probes`, its text colour, its bounds and the quads painted at them in paint order.
+    #[cfg(feature = "capture")]
+    fn chat_with_messages(
+        css: &'static str,
+        probes: &'static [&'static str],
+    ) -> Vec<(Option<[f32; 4]>, [f32; 4], Vec<gpui::Quad>)> {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "channels": [{"id": "701", "type": 0, "name": "general", "position": 0}],
+                                "roles": [{"id": "700", "name": "@everyone", "position": 0, "permissions": "68608"}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(700, Some(701));
+                    let message = |id: u64, content: &str| {
+                        json!({
+                            "id": id.to_string(), "channel_id": "701", "content": content, "type": 0,
+                            "timestamp": "2026-12-12T10:00:00.000000+00:00",
+                            "author": {"id": "2", "username": "other", "discriminator": "0"},
+                            "attachments": [], "embeds": [], "mentions": [],
+                        })
+                    };
+                    root.stores.load_messages(701, &json!([message(902, "second"), message(901, "first")]));
+                    root.rebuild_rows();
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let colours: Vec<_> = probes.iter().map(|probe| crate::parity::text_color(probe)).collect();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let drawn = probes
+                    .iter()
+                    .zip(colours)
+                    .map(|(probe, colour)| {
+                        let at = bounds.get(*probe).copied().unwrap_or([f32::NAN; 4]);
+                        let quads = quads
+                            .iter()
+                            .filter(|quad| {
+                                let b = quad.bounds;
+                                (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                                    && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                                    && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                                    && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                            })
+                            .copied()
+                            .collect();
+                        (colour, at, quads)
+                    })
+                    .collect();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                drawn
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A message's header timestamp takes the `--chat-text-muted` a theme sets (`.cozy_2i8Bfm .timestamp_2i8Bfm`,
+    /// 738015), not the channel list's `--channels-default`.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamp_takes_the_chat_muted_text_colour() {
+        let css = ":root { --chat-text-muted: #ff0000; --channels-default: #00ff00; }";
+        let drawn = chat_with_messages(css, &["message-timestamp"]);
+        let colour = drawn[0].0.expect("the first message's timestamp");
+        assert!(
+            colour.iter().zip([1., 0., 0., 1.]).all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "header timestamp {colour:?}"
         );
     }
 
