@@ -25996,7 +25996,8 @@ mod tests {
     }
 
     /// A link typed into a theme setting's text box one character at a time is stored once, on Enter, so the theme
-    /// compiles once and not on every key; leaving the box afterwards stores nothing new.
+    /// compiles once and not on every key; leaving the box afterwards stores nothing new, and a box only clicked into
+    /// and left stores nothing, so the theme's own link isn't pinned.
     #[cfg(feature = "capture")]
     #[test]
     fn a_typed_theme_value_is_stored_on_enter_not_on_every_key() {
@@ -26013,16 +26014,19 @@ mod tests {
                 std::fs::write(
                     dir.join(&file),
                     "@property --picture { syntax: '<url>'; inherits: true; initial-value: url(\"data:,\"); \
-                     name: 'Picture'; }\n",
+                     name: 'Picture'; }\n\
+                     @property --logo { syntax: '<url>'; inherits: true; \
+                     initial-value: url(\"https://example.org/a.png\"); name: 'Logo'; }\n",
                 )
                 .expect("the theme file");
                 crate::themes::reload_all_local();
-                let picture = || {
+                let value_of = |property: &str| {
                     crate::themes::config_snapshot()
                         .theme_values
                         .get(&file)
-                        .and_then(|values| values.get("--picture").cloned())
+                        .and_then(|values| values.get(property).cloned())
                 };
+                let picture = || value_of("--picture");
 
                 let mut app = TestAppContext::single();
                 let (requests, _queue) = crate::net::request_channel();
@@ -26039,6 +26043,24 @@ mod tests {
                 let cog = cx.debug_bounds(cog).expect("the cog");
                 cx.simulate_click(cog.center(), gpui::Modifiers::none());
                 cx.run_until_parked();
+                // Clicking the panel's text moves the focus off the box; the blur reaches the listeners at the next
+                // frame.
+                let leave = |cx: &mut gpui::VisualTestContext| {
+                    let panel = cx.debug_bounds("theme-settings-panel").expect("the panel");
+                    let away = gpui::point(panel.origin.x + px(4.), panel.origin.y + px(4.));
+                    cx.simulate_click(away, gpui::Modifiers::none());
+                    cx.run_until_parked();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                };
+
+                let before = crate::themes::generation();
+                let logo = cx.debug_bounds("theme-value-text---logo").expect("the logo's text box");
+                cx.simulate_click(logo.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                leave(cx);
+                let only_clicked = (value_of("--logo"), crate::themes::generation() - before);
+
                 // The blank picture shows as an empty link.
                 let text = cx.debug_bounds("theme-value-text---picture").expect("the link's text box");
                 cx.simulate_click(text.center(), gpui::Modifiers::none());
@@ -26053,13 +26075,7 @@ mod tests {
                 cx.simulate_keystrokes("enter");
                 cx.run_until_parked();
                 let on_enter = (picture(), crate::themes::generation() - before);
-                // Clicking the panel's text moves the focus off the box.
-                let panel = cx.debug_bounds("theme-settings-panel").expect("the panel");
-                let away = gpui::point(panel.origin.x + px(4.), panel.origin.y + px(4.));
-                cx.simulate_click(away, gpui::Modifiers::none());
-                cx.run_until_parked();
-                root.update(cx, |_, cx| cx.notify());
-                cx.run_until_parked();
+                leave(cx);
                 let after_leaving = (picture(), crate::themes::generation() - before);
 
                 crate::themes::reset_theme_values(&file);
@@ -26073,6 +26089,7 @@ mod tests {
                 app.update(|cx| cx.quit());
                 app.run_until_parked();
                 let want = Some("url(\"https://example.org/b.png\")".to_owned());
+                assert_eq!(only_clicked, (None, 0), "a box only clicked into stores nothing");
                 assert_eq!(while_typing, (None, 0), "nothing is stored while typing");
                 assert_eq!(on_enter, (want.clone(), 1), "Enter stores the link and compiles once");
                 assert_eq!(after_leaving, (want, 1), "leaving the box stores nothing new");

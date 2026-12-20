@@ -5,6 +5,8 @@
 use super::*;
 use crate::parity::Parity as _;
 use dc_themes::settings::{self as ts, SettingControl, ThemeSetting, ThemeVariable};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// How a text box's text becomes the stored value.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,22 +98,25 @@ fn note_typed(file: &str, property: &str, typed: Typed, check: Option<&ThemeSett
     note_refused(property, !fits);
 }
 
-/// An open text box under a theme's settings: its editor, what its text is stored as, and the focus listener that
-/// stores it when the box loses the focus.
+/// An open text box under a theme's settings: its editor, what its text is stored as, whether it was typed in since
+/// it was last stored, and the focus listener that stores it when the box loses the focus.
 pub(super) struct CustomField {
     editor: Entity<Editor>,
     file: String,
     property: String,
     typed: Typed,
     check: Option<ThemeSetting>,
+    unstored: Rc<Cell<bool>>,
     _blur: gpui::Subscription,
 }
 
 impl CustomField {
-    /// Stores what the box holds, as leaving it does.
+    /// Stores what was typed in the box, as leaving it does.
     pub(super) fn store(&self, cx: &gpui::App) {
-        let text = self.editor.read(cx).text();
-        note_typed(&self.file, &self.property, self.typed, self.check.as_ref(), text, true);
+        if self.unstored.replace(false) {
+            let text = self.editor.read(cx).text();
+            note_typed(&self.file, &self.property, self.typed, self.check.as_ref(), text, true);
+        }
     }
 }
 
@@ -520,8 +525,9 @@ impl Root {
     }
 
     /// A value's text box. It shows the value until clicked and only then becomes an editor, so a theme with many
-    /// variables keeps one editor open, not one per row. Enter or leaving the box stores a value that fits; one that
-    /// doesn't is kept in the box and named under it as it is typed.
+    /// variables keeps one editor open, not one per row. Enter or leaving the box stores a typed value that fits; one
+    /// that doesn't is kept in the box and named under it as it is typed. A box only clicked into stores nothing, so
+    /// the theme's own value isn't pinned.
     fn custom_text_box(
         &mut self,
         file: &str,
@@ -561,12 +567,16 @@ impl Root {
                     editor.set_text(&shown);
                     editor
                 });
-                let (file, property, setting) = (owned.clone(), prop.clone(), check.clone());
+                let unstored = Rc::new(Cell::new(false));
+                let (file, property, setting, edited) = (owned.clone(), prop.clone(), check.clone(), unstored.clone());
                 cx.subscribe(&editor, move |_, entity, event: &EditorEvent, cx| {
                     let store = match event {
-                        EditorEvent::Edited => false,
-                        EditorEvent::Submit(_) => true,
-                        EditorEvent::Cancel => return,
+                        EditorEvent::Edited => {
+                            edited.set(true);
+                            false
+                        }
+                        EditorEvent::Submit(_) if edited.replace(false) => true,
+                        EditorEvent::Submit(_) | EditorEvent::Cancel => return,
                     };
                     note_typed(&file, &property, typed, setting.as_ref(), entity.read(cx).text(), store);
                     cx.notify();
@@ -574,10 +584,13 @@ impl Root {
                 .detach();
                 let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
                 let blur = {
-                    let (file, property, setting) = (owned.clone(), prop.clone(), check.clone());
+                    let (file, property, setting, edited) =
+                        (owned.clone(), prop.clone(), check.clone(), unstored.clone());
                     let weak = editor.downgrade();
                     cx.on_blur(&focus, window, move |_, _, cx| {
-                        if let Some(editor) = weak.upgrade() {
+                        if edited.replace(false)
+                            && let Some(editor) = weak.upgrade()
+                        {
                             note_typed(&file, &property, typed, setting.as_ref(), editor.read(cx).text(), true);
                             cx.notify();
                         }
@@ -589,6 +602,7 @@ impl Root {
                     property: prop.clone(),
                     typed,
                     check: check.clone(),
+                    unstored,
                     _blur: blur,
                 };
                 UI_STATE.with(|s| s.borrow_mut().custom_fields.insert(prop.clone(), field));
