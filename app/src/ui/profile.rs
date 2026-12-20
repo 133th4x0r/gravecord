@@ -577,8 +577,8 @@ impl Root {
                             .id("self-popout-display-name")
                             .cursor_pointer()
                             .hover(|style| style.underline())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.profile_text_selected() {
+                            .on_click(cx.listener(move |this, event, window, cx| {
+                                if this.profile_text_selected(event) {
                                     return;
                                 }
                                 this.profile = None;
@@ -633,8 +633,8 @@ impl Root {
                             .id("self-popout-username")
                             .cursor_pointer()
                             .hover(|style| style.underline())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.profile_text_selected() {
+                            .on_click(cx.listener(move |this, event, window, cx| {
+                                if this.profile_text_selected(event) {
                                     return;
                                 }
                                 this.profile = None;

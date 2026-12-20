@@ -2201,8 +2201,8 @@ impl Root {
                                     .flex_none()
                                     .text_color(default),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.profile_text_selected() {
+                            .on_click(cx.listener(move |this, event, _, cx| {
+                                if this.profile_text_selected(event) {
                                     return;
                                 }
                                 // Not in the pinned client: OpenInApp's account view
@@ -5071,6 +5071,32 @@ mod select_tests {
             });
             cx.simulate_click(name.center(), Modifiers::none());
             cx.run_until_parked();
+            root.read_with(cx, |root, _| {
+                assert_eq!(root.full_profile.as_ref().map(|open| open.user), Some(USER));
+            });
+        });
+    }
+
+    /// A click that shakes by two pixels across a letter boundary still opens the full profile.
+    #[test]
+    fn a_click_that_shakes_on_the_popout_name_still_opens_the_full_profile() {
+        run_on_big_stack(|cx| {
+            let (root, _queue, cx) = open_profile(cx, "Hello there", None);
+            root.update(cx, |root, cx| {
+                root.close_full_profile(cx);
+                let anchor = Bounds::new(point(px(300.), px(200.)), gpui::size(px(40.), px(40.)));
+                root.open_profile(USER, anchor, false, cx);
+            });
+            cx.run_until_parked();
+            let name = drawn_on(&root, PROFILE_POPOUT, PROFILE_NAME, cx);
+            // Between the fourth and fifth of "Some One"'s eight letters: one pixel each side selects a letter.
+            let boundary = name.left() + name.size.width * (3.5 / 8.);
+            drag_between(
+                &root,
+                point(boundary - px(1.), name.center().y),
+                point(boundary + px(1.), name.center().y),
+                cx,
+            );
             root.read_with(cx, |root, _| {
                 assert_eq!(root.full_profile.as_ref().map(|open| open.user), Some(USER));
             });

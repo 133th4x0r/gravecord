@@ -602,6 +602,8 @@ impl Root {
                 format!("/users/{user}/application-identities?with_profiles=true"),
             ),
         ] {
+            // A failed answer is asked again on the shared retry policy, so one blip does not hide the widget.
+            self.retry_failed_fetch(&key);
             if !self.fetched.contains_key(&key) && self.requested.insert(key.clone()) {
                 let _ = self
                     .requests

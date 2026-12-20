@@ -811,9 +811,14 @@ impl Root {
         true
     }
 
-    /// A drag selected text: the click that ends it on a name opens nothing.
-    pub(super) fn profile_text_selected(&self) -> bool {
-        self.selection.borrow().range().is_some()
+    /// A drag selected text: the click that ends it on a name opens nothing. The pointer has to move past 3px, as a
+    /// chat drag does, so a click that shook by a pixel or two still opens.
+    pub(super) fn profile_text_selected(&self, event: &gpui::ClickEvent) -> bool {
+        let gpui::ClickEvent::Mouse(click) = event else {
+            return false;
+        };
+        let moved = click.up.position - click.down.position;
+        f32::from(moved.x).hypot(f32::from(moved.y)) > 3. && self.selection.borrow().range().is_some()
     }
 
     /// Whether `user`'s profile is open on `surface` (`crate::inline::PROFILE_MODAL` and the rest).
@@ -826,7 +831,8 @@ impl Root {
                 self.profile.as_ref().is_some_and(|open| open.user == user)
             }
             crate::inline::PROFILE_DM => {
-                self.show_dm_profile
+                self.dm_profile_region_width(self.viewport.0, self.viewport.1).is_some()
+                    && !self.dm_profile_gated(user)
                     && self
                         .current_dm()
                         .and_then(|channel| self.stores.dm_recipient(channel))
@@ -1360,8 +1366,8 @@ impl Root {
                 .id(SharedString::from(format!("{place}-{id}-{user_id}")))
                 .when(!non_user_bot && !large, |this| {
                     this.cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.profile_text_selected() {
+                        .on_click(cx.listener(move |this, event, window, cx| {
+                            if this.profile_text_selected(event) {
                                 return;
                             }
                             this.open_full_profile(user_id, window, cx);
@@ -2470,6 +2476,13 @@ impl Root {
         }
     }
 
+    /// Blocked, or ignored while the speedbump is on, and not shown anyway: the panel asks "Show Profile?" first.
+    fn dm_profile_gated(&self, user: Id) -> bool {
+        let ignored = !self.is_blocked(user) && self.stores.is_ignored(user);
+        (self.is_blocked(user) || (ignored && !self.stores.ignore_speedbump_disabled))
+            && !self.shown_blocked_profiles.contains(&user)
+    }
+
     /// Exact width of the DM profile panel when `dm_profile()` will render `Some(_)`, or `None` when it is hidden.
     /// Mirrors `dm_profile()`'s conditions so the cached `Kind::DmProfile` region matches its root element's width.
     pub(super) fn dm_profile_region_width(
@@ -2482,11 +2495,7 @@ impl Root {
         }
         let channel = self.current_dm()?;
         let user = self.stores.dm_recipient(channel)?;
-        let ignored = !self.is_blocked(user.id) && self.stores.is_ignored(user.id);
-        let gated = (self.is_blocked(user.id)
-            || (ignored && !self.stores.ignore_speedbump_disabled))
-            && !self.shown_blocked_profiles.contains(&user.id);
-        if gated {
+        if self.dm_profile_gated(user.id) {
             return Some(320.);
         }
         let redesign = self.sidebar_redesign();
