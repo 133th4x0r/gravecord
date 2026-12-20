@@ -9,13 +9,14 @@
 //! `tabs` request of module 956972 `eZ`, read here as the three GETs the search panel already uses) and the Audit
 //! Log count from `/guilds/{id}/audit-logs?limit=50&target_id={user}` (`el`).
 
-use super::{Root, avatar_source, color, icon, permission_spec};
+use super::{Root, avatar_source, color, editor_style, icon, permission_spec};
+use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use dc_state::{Id, permissions};
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba,
-    StatefulInteractiveElement, Styled, div, img, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder, px,
+    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, Window, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
 };
 
 /// The key prefix of the panel's fetches: `modview:{guild}:{user}:{what}`.
@@ -39,6 +40,14 @@ pub(super) struct ModView {
     pub jump: Option<super::search_pager::Jump>,
     /// Drawn on the last frame: the panel shows only beside its own server's chat, and only then takes Esc.
     pub drawn: std::cell::Cell<bool>,
+    /// The Permissions view's search field: made when the view opens, dropped when it closes.
+    pub permission_search: Option<PermissionSearch>,
+    /// The audit log answer, read once when it comes; none while it loads.
+    pub audit: Option<AuditLog>,
+    /// The history search's answers that said the index is still being built (`query.attempts`).
+    pub history_attempts: u8,
+    /// The history search asked again after the wait.
+    pub history_retry: Option<gpui::Task<()>>,
 }
 
 impl ModView {
@@ -53,8 +62,67 @@ impl ModView {
             show_blocked: false,
             jump: None,
             drawn: std::cell::Cell::new(false),
+            permission_search: None,
+            audit: None,
+            history_attempts: 0,
+            history_retry: None,
         }
     }
+}
+
+/// The audit log answer about the member (`el`'s `logs` and `hasError`), as the Audit Log row and view show it.
+pub(super) struct AuditLog {
+    pub failed: bool,
+    /// The entries after the merge the audit log page does.
+    pub entries: Vec<super::server_audit::Entry>,
+    /// The people the answer names.
+    pub users: Vec<dc_state::User>,
+}
+
+impl AuditLog {
+    fn read(body: &serde_json::Value) -> Self {
+        Self {
+            failed: body["fetch_failed"] == true,
+            entries: body["audit_log_entries"]
+                .as_array()
+                .map(|raw| super::server_audit::merged_entries(raw))
+                .unwrap_or_default(),
+            users: body["users"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(dc_state::User::from_value)
+                .collect(),
+        }
+    }
+}
+
+/// `t3`'s search field (module 683438 at size `sm`) and the text it filters the cards by.
+pub(super) struct PermissionSearch {
+    pub editor: Entity<Editor>,
+    /// `N`: the field's text 300 ms after the last edit (lodash `debounce`, trailing); empty at once on clear.
+    pub query: String,
+    debounce: Option<gpui::Task<()>>,
+    _events: gpui::Subscription,
+}
+
+/// `el` of module 956972: the audit log entries about the member, 50 at most.
+fn audit_request(guild: Id, user: Id) -> Request {
+    Request::Fetch {
+        key: format!("{KEY_PREFIX}{guild}:{user}:audit"),
+        route: format!("/guilds/{guild}/audit-logs?limit=50&target_id={user}"),
+    }
+}
+
+/// A search answer of 202, the index still being built: the body has the wait and no `total_results`. The answer's
+/// status does not reach here, so its body tells it.
+fn still_indexing(body: &serde_json::Value) -> bool {
+    body.is_object() && body["fetch_failed"] != true && body.get("total_results").is_none()
+}
+
+/// `t6` of module 956972: whether `text` holds `query`, case aside.
+fn holds(text: &str, query: &str) -> bool {
+    text.to_lowercase().contains(&query.to_lowercase())
 }
 
 /// The views of the panel (`F.g` of module 486974); `t5` of module 956972 switches between them.
@@ -548,7 +616,7 @@ impl Root {
 
     /// The panel's Esc key (module 956972 `t5`: a global keybind while it is open): a sub-view goes back to the
     /// member's info, the info closes Mod View.
-    pub(super) fn mod_view_escape(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn mod_view_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(panel) = self
             .mod_view
             .as_ref()
@@ -557,6 +625,7 @@ impl Root {
         else {
             return false;
         };
+        self.mod_view_release_focus(window, cx);
         match panel {
             Panel::Info => self.close_mod_view(),
             _ => self.mod_view_back(cx),
@@ -587,7 +656,163 @@ impl Root {
         if let Some(open) = self.mod_view.as_mut() {
             open.panel = Panel::Info;
             open.jump = None;
+            open.permission_search = None;
+            open.history_retry = None;
+            // The info view mounts its own `el` again, which asks again: a failed answer is not kept.
+            if open.audit.as_ref().is_some_and(|audit| audit.failed) {
+                open.audit = None;
+                let (guild, user) = (open.guild, open.user);
+                let _ = self.requests.send(audit_request(guild, user));
+            }
         }
+        cx.notify();
+    }
+
+    /// `All (n)` (`onNavigate(PERMISSIONS)`): the Permissions view, its search field empty.
+    fn mod_view_open_permissions(&mut self, cx: &mut Context<Self>) {
+        if self.mod_view.is_none() {
+            return;
+        }
+        let editor = cx.new(|cx| {
+            let mut style = editor_style();
+            style.size = 14.;
+            style.line_height = 18.;
+            style.text = "--input-text-default".into();
+            style.caret = "--input-text-default".into();
+            style.placeholder = "--input-placeholder-text-default".into();
+            let mut editor = Editor::new(style, cx);
+            editor.set_scrolling_single_line();
+            editor.set_placeholder(dc_intl::t("yD9+dN").to_owned());
+            editor.set_reports_all_edits(true);
+            editor
+        });
+        let events = cx.subscribe(&editor, Self::mod_view_permission_search_event);
+        if let Some(open) = self.mod_view.as_mut() {
+            open.panel = Panel::Permissions;
+            open.permission_search = Some(PermissionSearch {
+                editor,
+                query: String::new(),
+                debounce: None,
+                _events: events,
+            });
+        }
+        cx.notify();
+    }
+
+    /// `m`: the field shows the text at once, the cards follow 300 ms after the last edit. Esc is the panel's own
+    /// global key (`comboKeysBindGlobal`): the root takes it before the field does.
+    fn mod_view_permission_search_event(
+        &mut self,
+        editor: Entity<Editor>,
+        event: &EditorEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(event, EditorEvent::Edited) {
+            return;
+        }
+        let text = editor.read(cx).text().to_owned();
+        let debounce = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(search) = this.mod_view_permission_search() {
+                    search.query = text;
+                    search.debounce = None;
+                }
+                cx.notify();
+            });
+        });
+        if let Some(search) = self.mod_view_permission_search() {
+            search.debounce = Some(debounce);
+        }
+        cx.notify();
+    }
+
+    /// The root takes the focus the Permissions view's search field holds, before the field goes: a field dropped
+    /// with the focus keeps it, and no key would reach the panel's Esc.
+    fn mod_view_release_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self
+            .mod_view
+            .as_ref()
+            .and_then(|open| open.permission_search.as_ref())
+            .is_some_and(|search| search.editor.focus_handle(cx).is_focused(window));
+        if focused {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn mod_view_permission_search(&mut self) -> Option<&mut PermissionSearch> {
+        self.mod_view.as_mut()?.permission_search.as_mut()
+    }
+
+    /// `D`, the field's clear button: the field and the cards empty of the search at once, the field focused.
+    fn mod_view_clear_permission_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.mod_view_permission_search() else {
+            return;
+        };
+        search.debounce = None;
+        search.query.clear();
+        let editor = search.editor.clone();
+        editor.update(cx, |editor, _| editor.set_text(""));
+        window.focus(&editor.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// `MS.fetch` of module 177068 on a 202: the same search again after `retry-after` seconds (5 when there is no
+    /// wait), five times at most, while the page still shows; the history shows nothing meanwhile (`isSearching`).
+    /// The wait is read from the body's `retry_after`.
+    fn mod_view_history_indexing(
+        &mut self,
+        key: &str,
+        body: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.mod_view.as_mut() else {
+            return;
+        };
+        let Panel::History(kind) = open.panel else {
+            return;
+        };
+        let (guild, user, offset) = (open.guild, open.user, open.offset);
+        if key != Self::history_key(guild, user, kind, offset) {
+            return;
+        }
+        open.history_attempts += 1;
+        if open.history_attempts > 5 {
+            return;
+        }
+        // Held to a minute, as dc-http holds a rate limit's `retry_after`.
+        let wait = body["retry_after"]
+            .as_f64()
+            .filter(|wait| wait.is_finite() && *wait > 0.)
+            .map_or(5., |wait| wait.min(60.));
+        open.history_retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs_f64(wait))
+                .await;
+            let _ = this.update(cx, |this, _| {
+                let shown = this.mod_view.as_ref().is_some_and(|open| {
+                    (open.guild, open.user, open.panel, open.offset)
+                        == (guild, user, Panel::History(kind), offset)
+                });
+                if shown {
+                    this.request_mod_view_history(guild, user, kind, offset);
+                }
+            });
+        }));
+    }
+
+    /// The Audit Log row (`onNavigate(AUDIT_LOG)`): `eF` mounts its own `el`, which starts loading with no entries
+    /// and asks for them again.
+    fn mod_view_open_audit_log(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.mod_view.as_mut() else {
+            return;
+        };
+        open.panel = Panel::AuditLog;
+        open.audit = None;
+        let (guild, user) = (open.guild, open.user);
+        let _ = self.requests.send(audit_request(guild, user));
         cx.notify();
     }
 
@@ -600,6 +825,8 @@ impl Root {
         open.offset = None;
         open.show_blocked = false;
         open.jump = None;
+        open.history_attempts = 0;
+        open.history_retry = None;
         open.history_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let (guild, user) = (open.guild, open.user);
         self.request_mod_view_history(guild, user, kind, None);
@@ -617,6 +844,8 @@ impl Root {
         let offset = Some((page.max(1) - 1) * super::search_pager::PAGE_SIZE);
         open.offset = offset;
         open.jump = None;
+        open.history_attempts = 0;
+        open.history_retry = None;
         let (guild, user) = (open.guild, open.user);
         self.request_mod_view_history(guild, user, kind, offset);
         cx.notify();
@@ -799,20 +1028,21 @@ impl Root {
                         serde_json::json!({"total_results": total, "messages": messages}),
                     );
                 }
-                self.fetched.insert(
-                    format!("{prefix}audit"),
+                // A timeout the account gave, and the member joined through an invite of the account's.
+                let me = self.stores.current_user.as_ref().map(|me| me.id.to_string());
+                self.mod_view_fetched(
+                    &format!("{prefix}audit"),
                     serde_json::json!({"audit_log_entries": [
-                        {"id": "1300000000000000000", "action_type": 24, "target_id": open.user.to_string(),
-                         "user_id": "1", "changes": [{"key": "communication_disabled_until",
+                        {"id": "1300000000000000000", "action_type": 24, "target_id": user.to_string(),
+                         "user_id": me, "changes": [{"key": "communication_disabled_until",
                          "new_value": "2030-01-01T00:00:00+00:00"}], "reason": "spam"}
                     ]}),
+                    cx,
                 );
-                // Joined through an invite of the account's.
-                let me = self.stores.current_user.as_ref().map(|me| me.id.to_string());
                 self.fetched.insert(
                     format!("{prefix}supplemental"),
                     serde_json::json!({"ok": true, "status": 200, "body": [{
-                        "user_id": open.user.to_string(),
+                        "user_id": user.to_string(),
                         "source_invite_code": "gravecord",
                         "join_source_type": 5,
                         "inviter_id": me
@@ -834,10 +1064,7 @@ impl Root {
             route: format!("/guilds/{guild}/messages/search/tabs"),
             body: Some(counts_payload(user)),
         });
-        let _ = self.requests.send(Request::Fetch {
-            key: format!("{KEY_PREFIX}{guild}:{user}:audit"),
-            route: format!("/guilds/{guild}/audit-logs?limit=50&target_id={user}"),
-        });
+        let _ = self.requests.send(audit_request(guild, user));
         // Module 11541 `vk`: the member's join source, inviter and integration.
         let _ = self.requests.send(Request::Rest {
             key: Some(format!("{KEY_PREFIX}{guild}:{user}:supplemental")),
@@ -864,6 +1091,21 @@ impl Root {
         body: serde_json::Value,
         cx: &mut Context<Self>,
     ) {
+        // A history search answered while the index is being built: no results yet, the search goes again.
+        if key.contains(":history:") && still_indexing(&body) {
+            self.mod_view_history_indexing(key, &body, cx);
+            return;
+        }
+        // The audit log is read here, once per answer, and kept with the panel it is about.
+        if key.ends_with(":audit") {
+            if let Some(open) = self.mod_view.as_mut()
+                && key == format!("{KEY_PREFIX}{}:{}:audit", open.guild, open.user)
+            {
+                open.audit = Some(AuditLog::read(&body));
+                cx.notify();
+            }
+            return;
+        }
         self.fetched.insert(key.to_owned(), body);
         // `W` of module 589935: the inviter's member is asked for by id (`requestMembersById`).
         if let Some((guild, user)) = key
@@ -1011,14 +1253,12 @@ impl Root {
         let prefix = format!("{KEY_PREFIX}{}:{}:", open.guild, open.user);
         if what == "audit" {
             // `el`: the entries after the merge the audit log page does.
-            let Some(body) = self.fetched.get(&format!("{prefix}audit")) else {
-                return -1;
-            };
-            if body["fetch_failed"] == true {
-                return 0;
-            }
-            return body["audit_log_entries"].as_array().map_or(0, |entries| {
-                super::server_audit::merged_entries(entries).len() as i64
+            return open.audit.as_ref().map_or(-1, |audit| {
+                if audit.failed {
+                    0
+                } else {
+                    audit.entries.len() as i64
+                }
             });
         }
         let Some(body) = self.fetched.get(&format!("{prefix}counts")) else {
@@ -1026,6 +1266,10 @@ impl Root {
         };
         if body["ok"] != true {
             return 0;
+        }
+        // `DX` keeps no counts from an answer without `tabs` (a 202 while the index is built): they stay loading.
+        if !body["body"]["tabs"].is_object() {
+            return -1;
         }
         body["body"]["tabs"][what]["total_results"]
             .as_i64()
@@ -1137,11 +1381,16 @@ impl Root {
                             .text_color(color("--text-strong"))
                             .child(dc_intl::t("13/7kX").to_owned()),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.mod_view_back(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.mod_view_release_focus(window, cx);
+                        this.mod_view_back(cx);
+                    })),
             )
             .child(
-                esc_chip("mod-view-back-esc")
-                    .on_click(cx.listener(|this, _, _, cx| this.mod_view_back(cx))),
+                esc_chip("mod-view-back-esc").on_click(cx.listener(|this, _, window, cx| {
+                    this.mod_view_release_focus(window, cx);
+                    this.mod_view_back(cx);
+                })),
             )
             .into_any_element()
     }
@@ -1235,21 +1484,14 @@ impl Root {
     /// `eF`/`eP` of module 956972: "Moderator Action Log" over the entries about the member in one rounded group;
     /// each row (`ex`) has its title and context, its date, and under them the moderator with the reason, or the
     /// roles that changed. A failed request shows "This is Awkward".
-    fn mod_view_audit_log(&self, open: &ModView) -> AnyElement {
-        let body = self
-            .fetched
-            .get(&format!("{KEY_PREFIX}{}:{}:audit", open.guild, open.user));
-        let failed = body.is_some_and(|body| body["fetch_failed"] == true);
-        let entries = body
-            .and_then(|body| body["audit_log_entries"].as_array())
-            .map(|raw| super::server_audit::merged_entries(raw))
-            .unwrap_or_default();
-        let users: Vec<dc_state::User> = body
-            .and_then(|body| body["users"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(dc_state::User::from_value)
-            .collect();
+    fn mod_view_audit_log(&self, open: &ModView, cx: &mut Context<Self>) -> AnyElement {
+        let failed = open.audit.as_ref().is_some_and(|audit| audit.failed);
+        let (entries, users) = open
+            .audit
+            .as_ref()
+            .map_or((&[][..], &[][..]), |audit| {
+                (audit.entries.as_slice(), audit.users.as_slice())
+            });
         let line = |weight: f32, tint: &str, text: String| {
             div()
                 .text_size(px(14.))
@@ -1259,6 +1501,25 @@ impl Root {
                 .child(text)
         };
         let mut rows = div().flex().flex_col().gap(px(1.));
+        if open.audit.is_none() {
+            // `ep` while `el` loads with no entries: the 32px `SPINNING_CIRCLE` in the middle of a `modInfoItem`
+            // (`spinningCircle_3H5mjG` is the row's width), 12px around.
+            rows = rows.child(
+                div()
+                    .id("mod-view-audit-loading")
+                    .debug_selector(|| "mod-view-audit-loading".into())
+                    .flex()
+                    .p(px(12.))
+                    .bg(tone(ITEM))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .child(super::command_popout::spinning_circle(32.)),
+                    ),
+            );
+        }
         if failed {
             rows = rows.child(
                 div()
@@ -1270,7 +1531,7 @@ impl Root {
                     .child(line(400., "--text-muted", dc_intl::t("tzkaD7").to_owned())),
             );
         }
-        for entry in &entries {
+        for entry in entries {
             let date = {
                 use chrono::TimeZone;
                 chrono::Local
@@ -1318,14 +1579,23 @@ impl Root {
                         .child(line(500., "--text-strong", date).self_end()),
                 )
                 .children(secondary.map(|text| {
+                    // `G`: the moderator under "View Profile" (`mvsi9n`), `username_fMOQCt` with the pointer; a
+                    // click opens the profile of a moderator who is a member (`eS.Ko`).
                     let name = moderator.as_ref().map(|user| {
+                        let member = self.stores.members.get(open.guild, user.id);
                         let tint = self
                             .stores
                             .guild(open.guild)
-                            .zip(self.stores.members.get(open.guild, user.id))
+                            .zip(member)
                             .and_then(|(known, member)| known.role_color(&member.roles))
                             .map_or_else(|| color("--text-default"), gpui::rgb);
-                        div()
+                        let key = format!("mod-view-moderator-{}", entry.id());
+                        let selector = key.clone();
+                        let user_id = user.id;
+                        let name = div()
+                            .id(gpui::ElementId::Name(key.clone().into()))
+                            .debug_selector(move || selector.clone())
+                            .cursor_pointer()
                             .mr(px(4.))
                             .text_size(px(14.))
                             .line_height(px(18.))
@@ -1335,6 +1605,21 @@ impl Root {
                                 "@{}",
                                 self.guild_display_name_in(Some(open.guild), user)
                             ))
+                            .when(member.is_some(), |name| {
+                                name.on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_full_profile_modal(user_id, cx);
+                                }))
+                            });
+                        self.with_tip(
+                            key,
+                            super::tooltip::Tip::text(
+                                dc_intl::t("mvsi9n"),
+                                super::tooltip::Side::Top,
+                            ),
+                            name,
+                            cx,
+                        )
                     });
                     div()
                         .flex()
@@ -1375,7 +1660,12 @@ impl Root {
     /// title, its category and the Elevated mark, how many grant it, its description and the roles among them
     /// (`getManyRoles` drops the owner's own id, which only counts). With Manage Roles a role opens Server Settings
     /// on it.
-    fn mod_view_permissions(&self, open: &ModView, cx: &mut Context<Self>) -> AnyElement {
+    fn mod_view_permissions(
+        &self,
+        open: &ModView,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let text = |size: f32, line: f32, weight: f32, tint: &str, value: String| {
             div()
                 .text_size(px(size))
@@ -1389,6 +1679,15 @@ impl Root {
         let guild = self.stores.guild(open.guild);
         match (guild, self.stores.members.get(open.guild, open.user)) {
             (Some(guild), Some(member)) => {
+                list = list.children(
+                    open.permission_search
+                        .as_ref()
+                        .map(|search| Self::mod_view_permission_field(search, window, cx)),
+                );
+                let query = open
+                    .permission_search
+                    .as_ref()
+                    .map_or("", |search| search.query.as_str());
                 let granted = granted_by(guild, open.user, &member.roles);
                 if granted.is_empty() {
                     list = list.child(text(
@@ -1410,6 +1709,25 @@ impl Root {
                         continue;
                     };
                     let elevated = ELEVATED.contains(&flag);
+                    // `t1`'s mark after the category: "Elevated", else "Moderator" for the rest of `tT`.
+                    let moderator = !elevated && LISTED.contains(&flag);
+                    // A search keeps the cards whose title, description, category or mark holds it.
+                    if !query.is_empty() {
+                        let mark = if elevated {
+                            Some(dc_intl::t("k7Kqj7"))
+                        } else if moderator {
+                            Some(dc_intl::t("IfqUEM"))
+                        } else {
+                            None
+                        };
+                        let found = holds(permission.title, query)
+                            || holds(permission.description, query)
+                            || holds(section.title, query)
+                            || mark.is_some_and(|mark| holds(mark, query));
+                        if !found {
+                            continue;
+                        }
+                    }
                     // `permissionItemRoleContainer_6JOTb4`: wrapped, 8px apart.
                     let mut chips = div().flex().flex_wrap().items_center().gap(px(8.));
                     for &id in &ids {
@@ -1487,6 +1805,16 @@ impl Root {
                                     mark,
                                     cx,
                                 ))
+                        })
+                        .when(moderator, |line| {
+                            line.child(div().size(px(4.)).rounded_full().bg(color("--icon-muted")))
+                                .child(text(
+                                    12.,
+                                    16.,
+                                    400.,
+                                    "--text-muted",
+                                    dc_intl::t("IfqUEM").to_owned(),
+                                ))
                         });
                     let count = dc_intl::format("KmJI4A", &[("roleCount", ids.len().into())]);
                     list = list.child(
@@ -1563,8 +1891,93 @@ impl Root {
             .into_any_element()
     }
 
+    /// `t3`'s search field, module 683438 at size `sm`: 32 tall with 8px corners and a 1px `--input-border-default`
+    /// (`--input-border-hover` under the pointer, the 2px `--input-border-active` ring with focus), the 16px
+    /// magnifying glass in a 22px box, the text at `body-sm/normal`, and while it holds text the clear button (16px
+    /// `CircleXIcon`, `--icon-subtle`, `--icon-strong` under the pointer).
+    fn mod_view_permission_field(
+        search: &PermissionSearch,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editor = search.editor.clone();
+        let focused = editor.read(cx).focus_handle(cx).is_focused(window);
+        let filled = !editor.read(cx).text().is_empty();
+        let border = if focused { 2. } else { 1. };
+        div()
+            .id("mod-view-permission-search")
+            .debug_selector(|| "mod-view-permission-search".into())
+            .flex_none()
+            .h(px(32.))
+            .rounded(px(8.))
+            .border(px(border))
+            .border_color(color(if focused {
+                "--input-border-active"
+            } else {
+                "--input-border-default"
+            }))
+            .when(!focused, |field| {
+                field.hover(|style| style.border_color(color("--input-border-hover")))
+            })
+            .bg(color("--input-background-default"))
+            // 4px inside the 1px border at the start; at the end 4px only before the clear button, else the
+            // text's own 12px.
+            .pl(px(5. - border))
+            .pr(px(if filled { 5. - border } else { 0. }))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                div()
+                    .size(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("search", 16., "--input-icon-default")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(18.))
+                    .overflow_hidden()
+                    .when(!filled, |input| input.pr(px(13. - border)))
+                    .child(editor),
+            )
+            .when(filled, |field| {
+                field.child(
+                    div()
+                        .id("mod-view-permission-search-clear")
+                        .debug_selector(|| "mod-view-permission-search-clear".into())
+                        .group("mod-view-permission-search-clear")
+                        .size(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon("circle_x_small", 16., "--icon-subtle").group_hover(
+                            "mod-view-permission-search-clear",
+                            |style| style.text_color(color("--icon-strong")),
+                        ))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.mod_view_clear_permission_search(window, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
     /// The panel itself, beside the chat in place of the member list.
-    pub(super) fn mod_view_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn mod_view_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let open = self.mod_view.as_ref()?;
         let (guild_id, user_id) = (open.guild, open.user);
         // The panel belongs to its server (official keeps one per server): beside another server's chat it waits.
@@ -1689,7 +2102,8 @@ impl Root {
                     .p(px(4.))
                     .cursor_pointer()
                     .child(icon("mod_close", 24., "--text-strong"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.mod_view_release_focus(window, cx);
                         this.close_mod_view();
                         cx.notify();
                     })),
@@ -1868,10 +2282,7 @@ impl Root {
                 .child({
                     // `tp`: the row opens the entries once they came and there are some; a failed request says so in
                     // the critical colour.
-                    let failed = self
-                        .fetched
-                        .get(&format!("{KEY_PREFIX}{guild_id}:{user_id}:audit"))
-                        .is_some_and(|body| body["fetch_failed"] == true);
+                    let failed = open.audit.as_ref().is_some_and(|audit| audit.failed);
                     let value = if failed {
                         div()
                             .text_size(px(14.))
@@ -1896,10 +2307,7 @@ impl Root {
                         ))
                         .when(audit > 0, |row| {
                             row.on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = this.mod_view.as_mut() {
-                                    open.panel = Panel::AuditLog;
-                                }
-                                cx.notify();
+                                this.mod_view_open_audit_log(cx);
                             }))
                         })
                 })
@@ -1966,10 +2374,7 @@ impl Root {
                             .debug_selector(|| "mod-view-all-permissions".into())
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = this.mod_view.as_mut() {
-                                    open.panel = Panel::Permissions;
-                                }
-                                cx.notify();
+                                this.mod_view_open_permissions(cx);
                             }))
                             .flex()
                             .items_center()
@@ -2037,12 +2442,31 @@ impl Root {
                     ),
             );
         }
+        // With Manage Roles, the "+" (`addRoleContainer_4sPjw-`) under its "Add Role" tooltip: `Cy` of module 189552
+        // opens `guild-moderation-roles` (module 414506) where it was clicked.
         if self.my_permission(guild_id, None, permissions::MANAGE_ROLES) {
-            role_row = role_row.child(div().id("mod-view-add-role").cursor_pointer().child(icon(
-                "mod_add_role",
-                20.,
-                "--interactive-icon-default",
-            )));
+            let add = div()
+                .id("mod-view-add-role")
+                .debug_selector(|| "mod-view-add-role".into())
+                .cursor_pointer()
+                .child(icon("mod_add_role", 20., "--interactive-text-default"))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_context_menu(
+                        super::context_menu::Target::ModerationRoles {
+                            guild: guild_id,
+                            user: user_id,
+                        },
+                        event.position(),
+                        cx,
+                    );
+                }));
+            role_row = role_row.child(self.with_tip(
+                "mod-view-add-role",
+                super::tooltip::Tip::text(dc_intl::t("ljnBlo"), super::tooltip::Side::Top),
+                add,
+                cx,
+            ));
         }
         let roles_section = Self::mod_view_section(
             "Roles",
@@ -2261,10 +2685,10 @@ impl Root {
                     .child(self.mod_view_history(open, cx)),
                 Panel::AuditLog => sections
                     .child(Self::mod_view_back_header(cx))
-                    .child(self.mod_view_audit_log(open)),
+                    .child(self.mod_view_audit_log(open, cx)),
                 Panel::Permissions => sections
                     .child(Self::mod_view_back_header(cx))
-                    .child(self.mod_view_permissions(open, cx)),
+                    .child(self.mod_view_permissions(open, window, cx)),
             });
 
         Some(
@@ -2847,6 +3271,86 @@ mod window_tests {
     }
 
     #[test]
+    fn a_history_search_still_indexing_goes_again_after_the_wait_five_times_at_most() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            let wait = |cx: &mut VisualTestContext, ms: u64| {
+                cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+                cx.run_until_parked();
+            };
+            // The answer of a search while the index is built (202).
+            let indexing = json!({"message": "Index not yet available. Try again later",
+                "code": 110000, "documents_indexed": 0, "retry_after": 2});
+            let links = format!(
+                "/guilds/{GUILD}/messages/search?author_id={MEMBER}&has=link&include_nsfw=true"
+            );
+            root.update(cx, |root, cx| root.mod_view_open_history(Activity::Links, cx));
+            cx.run_until_parked();
+            assert_eq!(searched(&mut queue), std::slice::from_ref(&links));
+            let key = Root::history_key(GUILD, MEMBER, Activity::Links, None);
+            for attempt in 1..=6 {
+                root.update(cx, |root, cx| root.mod_view_fetched(&key, indexing.clone(), cx));
+                cx.run_until_parked();
+                wait(cx, 1999);
+                assert!(searched(&mut queue).is_empty(), "attempt {attempt} waits 2 s");
+                wait(cx, 1);
+                let again = searched(&mut queue);
+                if attempt <= 5 {
+                    assert_eq!(again, std::slice::from_ref(&links), "attempt {attempt}");
+                } else {
+                    assert!(again.is_empty(), "no sixth time");
+                }
+            }
+            assert!(
+                root.read_with(cx, |root, _| root.mod_view_history_body().is_none()),
+                "nothing shows while the index is built"
+            );
+            // Without a wait in the answer it is 5 s; a page turned meanwhile drops the old page's search.
+            root.update(cx, |root, cx| root.mod_view_open_history(Activity::Links, cx));
+            cx.run_until_parked();
+            drain(&mut queue);
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &key,
+                    json!({"code": 110000, "message": "Index not yet available"}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            wait(cx, 4999);
+            assert!(searched(&mut queue).is_empty());
+            wait(cx, 1);
+            assert_eq!(searched(&mut queue), std::slice::from_ref(&links));
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(&key, indexing.clone(), cx);
+                root.mod_view_page(2, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(searched(&mut queue), [format!("{links}&offset=25")]);
+            wait(cx, 2000);
+            assert!(searched(&mut queue).is_empty(), "page 1 is not asked for again");
+            // The answer that comes with results shows them.
+            let page = Root::history_key(GUILD, MEMBER, Activity::Links, Some(25));
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(&page, json!({"messages": [], "total_results": 30}), cx);
+            });
+            assert_eq!(root.read_with(cx, |root, _| root.mod_view_history_total()), 30);
+            // The counts of an answer without `tabs` stay loading.
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:counts"),
+                    json!({"ok": true, "status": 200, "body": indexing}),
+                    cx,
+                );
+            });
+            let count = root.read_with(cx, |root, _| {
+                root.mod_view_count(root.mod_view.as_ref().unwrap(), "messages")
+            });
+            assert_eq!(count, -1);
+        });
+    }
+
+    #[test]
     fn the_audit_log_row_counts_merged_entries_and_opens_them() {
         run(|app| {
             let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
@@ -2876,6 +3380,88 @@ mod window_tests {
     }
 
     #[test]
+    fn the_audit_view_asks_again_under_a_spinner_and_a_member_moderator_opens_their_profile() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            let key = format!("{KEY_PREFIX}{GUILD}:{MEMBER}:audit");
+            // Moderator 8 is a member; moderator 9 is not.
+            let answer = json!({"audit_log_entries": [
+                {"id": "1300000000000000002", "action_type": 20, "target_id": MEMBER.to_string(),
+                 "user_id": "8", "reason": "spam"},
+                {"id": "1300000000000000001", "action_type": 20, "target_id": MEMBER.to_string(),
+                 "user_id": "9", "reason": "spam again"}
+            ], "users": [{"id": "8", "username": "lin"}, {"id": "9", "username": "kai"}]});
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_MEMBERS_CHUNK",
+                    &json!({"guild_id": GUILD.to_string(), "members": [
+                        {"user": {"id": "8", "username": "lin"}, "roles": []}
+                    ]}),
+                );
+                root.mod_view_fetched(&key, answer.clone(), cx);
+            });
+            cx.run_until_parked();
+            drain(&mut queue);
+            click(cx, "mod-view-audit");
+            assert_eq!(panel(&root, cx), Some(Panel::AuditLog));
+            assert_eq!(
+                searched(&mut queue),
+                [format!("/guilds/{GUILD}/audit-logs?limit=50&target_id={MEMBER}")],
+                "the view asks for the entries again"
+            );
+            assert!(cx.debug_bounds("mod-view-audit-loading").is_some());
+            assert!(cx.debug_bounds("mod-view-moderator-1300000000000000002").is_none());
+            root.update(cx, |root, cx| root.mod_view_fetched(&key, answer, cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("mod-view-audit-loading").is_none());
+            let profile = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, _| root.full_profile.as_ref().map(|open| open.user))
+            };
+            click(cx, "mod-view-moderator-1300000000000000001");
+            assert_eq!(profile(&root, cx), None, "no profile for a moderator who left");
+            click(cx, "mod-view-moderator-1300000000000000002");
+            assert_eq!(profile(&root, cx), Some(8));
+        });
+    }
+
+    #[test]
+    fn the_audit_log_is_merged_once_per_answer_not_on_every_frame() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            let merges = || crate::ui::server_audit::MERGES.with(std::cell::Cell::get);
+            let before = merges();
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:audit"),
+                    json!({"audit_log_entries": [
+                        {"id": "1300000000000000002", "action_type": 20, "target_id": MEMBER.to_string(),
+                         "user_id": "1", "reason": "spam"}
+                    ], "users": [{"id": "1", "username": "grace"}]}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            for _ in 0..3 {
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            assert_eq!(merges() - before, 1, "the info view's frames merge nothing");
+            root.update(cx, |root, cx| {
+                if let Some(open) = root.mod_view.as_mut() {
+                    open.panel = Panel::AuditLog;
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for _ in 0..3 {
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            assert_eq!(merges() - before, 1, "the audit view's frames merge nothing");
+        });
+    }
+
+    #[test]
     fn all_permissions_opens_the_cards_and_a_role_opens_its_settings() {
         run(|app| {
             let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
@@ -2897,6 +3483,288 @@ mod window_tests {
             // Server Settings over Mod View takes the Esc key; the panel keeps its view.
             press(cx, "escape");
             assert_eq!(panel(&root, cx), Some(Panel::Permissions));
+        });
+    }
+
+    /// Which of the Permissions view's cards show, by a chip of each: View Channels (`@everyone`), Kick, Send
+    /// Messages and Mention @everyone (the member's role).
+    fn cards(cx: &mut VisualTestContext) -> [bool; 4] {
+        [
+            "mod-view-role-1024-1000",
+            "mod-view-role-2-3000",
+            "mod-view-role-2048-3000",
+            "mod-view-role-131072-3000",
+        ]
+        .map(|selector| cx.debug_bounds(selector).is_some())
+    }
+
+    #[test]
+    fn the_permission_search_filters_the_cards_300_ms_after_typing_and_clears_at_once() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
+            let (root, _queue, cx) = setup(app, granted);
+            let held = permissions::KICK_MEMBERS | 2048 | 131072;
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_ROLE_UPDATE",
+                    &json!({"guild_id": GUILD.to_string(), "role": {
+                        "id": MEMBER_ROLE.to_string(), "name": "Members",
+                        "permissions": held.to_string(), "position": 1
+                    }}),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let before: Vec<gpui::EntityId> = root.read_with(cx, |root, _| {
+                root.open_editors().iter().map(Entity::entity_id).collect()
+            });
+            click(cx, "mod-view-all-permissions");
+            assert_eq!(cards(cx), [true; 4]);
+            let field = root
+                .read_with(cx, |root, _| {
+                    root.open_editors()
+                        .into_iter()
+                        .find(|editor| !before.contains(&editor.entity_id()))
+                })
+                .expect("the Permissions view has a search field");
+            assert!(cx.debug_bounds("mod-view-permission-search").is_some());
+            cx.update(|window, cx| window.focus(&field.read(cx).focus_handle(cx), cx));
+            cx.run_until_parked();
+            cx.simulate_input("elevated");
+            assert_eq!(cards(cx), [true; 4], "the cards wait for the 300 ms debounce");
+            cx.executor().advance_clock(std::time::Duration::from_millis(299));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [true; 4]);
+            cx.executor().advance_clock(std::time::Duration::from_millis(1));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [false, true, false, false], "\"Elevated\" marks Kick");
+            click(cx, "mod-view-permission-search-clear");
+            assert_eq!(cards(cx), [true; 4], "clearing shows every card at once");
+            assert!(field.read_with(cx, |editor, _| editor.text().is_empty()));
+            cx.simulate_input("moderator");
+            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [false, false, false, true], "\"Moderator\" marks Mention");
+            // A category's title finds its cards; a search that finds none leaves only the field.
+            field.update(cx, |editor, _| editor.set_text(""));
+            cx.simulate_input("text channel");
+            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [false, false, true, true]);
+            field.update(cx, |editor, _| editor.set_text(""));
+            cx.simulate_input("nothing like it");
+            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [false; 4]);
+            assert!(cx.debug_bounds("mod-view-permission-search").is_some());
+            // Esc in the field goes back to the info, as it does anywhere in the panel; the field goes with the
+            // view and the next Esc closes the panel.
+            cx.simulate_keystrokes("escape");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+            // So does Esc after Back is clicked with the field focused.
+            root.update(cx, |root, cx| root.open_mod_view(GUILD, MEMBER, cx));
+            cx.run_until_parked();
+            click(cx, "mod-view-all-permissions");
+            let field = root
+                .read_with(cx, |root, _| {
+                    root.open_editors()
+                        .into_iter()
+                        .find(|editor| !before.contains(&editor.entity_id()))
+                })
+                .expect("the search field again");
+            cx.update(|window, cx| window.focus(&field.read(cx).focus_handle(cx), cx));
+            cx.run_until_parked();
+            click(cx, "mod-view-back");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
+    }
+
+    /// The open context menu's rows as (label, checked, disabled).
+    fn menu_rows(
+        root: &Entity<Root>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<(String, Option<bool>, bool)> {
+        root.read_with(cx, |root, _| {
+            root.context
+                .open
+                .as_ref()
+                .map(|open| {
+                    open.items
+                        .iter()
+                        .filter_map(|entry| match entry {
+                            crate::ui::context_menu::Entry::Row(row) => {
+                                Some((row.label.clone(), row.check, row.disabled))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    /// Clicks the open context menu's row `index`.
+    fn click_menu_row(root: &Entity<Root>, cx: &mut VisualTestContext, index: usize) {
+        let bounds = root
+            .read_with(cx, |root, _| {
+                root.tip_anchors
+                    .borrow()
+                    .get(format!("context-row-{index}").as_str())
+                    .copied()
+            })
+            .unwrap_or_else(|| panic!("menu row {index} is not drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// The roles of the PATCHes to member 7 in the queue.
+    fn role_patches(queue: &mut RequestQueue) -> Vec<serde_json::Value> {
+        drain(queue)
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Rest {
+                    method,
+                    route,
+                    body: Some(body),
+                    ..
+                } if method == reqwest::Method::PATCH
+                    && route == format!("/guilds/{GUILD}/members/{MEMBER}") =>
+                {
+                    Some(body["roles"].clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_add_role_button_lists_the_roles_as_check_boxes_that_give_and_take_them() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
+            let (root, mut queue, cx) = setup(app, granted);
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_ROLE_CREATE",
+                    &json!({"guild_id": GUILD.to_string(), "role": {
+                        "id": "3002", "name": "Helpers", "permissions": "0", "position": 1
+                    }}),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click(cx, "mod-view-add-role");
+            let target = root.read_with(cx, |root, _| {
+                root.context.open.as_ref().map(|open| open.target)
+            });
+            assert!(
+                matches!(
+                    target,
+                    Some(crate::ui::context_menu::Target::ModerationRoles {
+                        guild: GUILD,
+                        user: MEMBER
+                    })
+                ),
+                "the + opens guild-moderation-roles: {target:?}"
+            );
+            // Mods is ours: not below our highest role and not held, so it is left out.
+            assert_eq!(
+                menu_rows(&root, cx),
+                [
+                    ("Members".to_owned(), Some(true), false),
+                    ("Helpers".to_owned(), Some(false), false)
+                ]
+            );
+            drain(&mut queue);
+            click_menu_row(&root, cx, 1);
+            assert_eq!(role_patches(&mut queue), [json!(["3000", "3002"])]);
+            assert!(
+                root.read_with(cx, |root, _| root.context.open.is_some()),
+                "a check box keeps the menu open"
+            );
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_MEMBER_UPDATE",
+                    &json!({
+                        "guild_id": GUILD.to_string(),
+                        "user": {"id": MEMBER.to_string(), "username": "ada"},
+                        "roles": ["3000", "3002"]
+                    }),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click_menu_row(&root, cx, 0);
+            assert_eq!(role_patches(&mut queue), [json!(["3002"])]);
+        });
+    }
+
+    #[test]
+    fn a_role_box_follows_the_member_store_and_a_failed_change_says_so() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
+            let (root, mut queue, cx) = setup(app, granted);
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_ROLE_CREATE",
+                    &json!({"guild_id": GUILD.to_string(), "role": {
+                        "id": "3002", "name": "Helpers", "permissions": "0", "position": 1
+                    }}),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click(cx, "mod-view-add-role");
+            drain(&mut queue);
+            // No member update between the clicks: the box keeps what the store says, so the second click asks
+            // for the same role list again instead of showing a role the member does not have.
+            click_menu_row(&root, cx, 1);
+            assert_eq!(
+                menu_rows(&root, cx)[1],
+                ("Helpers".to_owned(), Some(false), false)
+            );
+            click_menu_row(&root, cx, 1);
+            assert_eq!(
+                role_patches(&mut queue),
+                [json!(["3000", "3002"]), json!(["3000", "3002"])]
+            );
+            // Someone else's change shows in the open menu at once.
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_MEMBER_UPDATE",
+                    &json!({
+                        "guild_id": GUILD.to_string(),
+                        "user": {"id": MEMBER.to_string(), "username": "ada"},
+                        "roles": ["3002"]
+                    }),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                menu_rows(&root, cx),
+                [
+                    ("Members".to_owned(), Some(false), false),
+                    ("Helpers".to_owned(), Some(true), false)
+                ]
+            );
+            // A change the server refuses says so.
+            root.update(cx, |root, cx| {
+                let key = crate::ui::member_actions::role_key(GUILD, MEMBER);
+                assert!(root.member_action_fetched(&key, &json!({"ok": false, "status": 403}), cx));
+            });
+            let toast = root.read_with(cx, |root, _| {
+                root.app_toast
+                    .as_ref()
+                    .map(|toast| (toast.message.clone(), toast.critical))
+            });
+            assert_eq!(
+                toast,
+                Some((dc_intl::t("fEptJP").to_owned(), true))
+            );
         });
     }
 

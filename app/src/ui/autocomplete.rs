@@ -382,7 +382,7 @@ impl Root {
             let slash_query = trigger
                 .as_ref()
                 .filter(|trigger| trigger.kind == Kind::Command)
-                .map(|trigger| trigger.query.clone());
+                .map(|_| text[1..].to_lowercase());
             self.refresh_slash(slash_query.as_deref(), cx);
             trigger.filter(|trigger| trigger.kind != Kind::Command)
         } else {

@@ -430,11 +430,28 @@ impl Stream {
         bus.set_sync_handler({
             let readers = readers.clone();
             move |_, message| {
-                if matches!(
-                    message.view(),
-                    gst::MessageView::Error(_) | gst::MessageView::Eos(_)
-                ) {
-                    readers.lock().unwrap_or_else(|e| e.into_inner()).close();
+                let source = || message.src().map(|source| source.path_string());
+                match message.view() {
+                    gst::MessageView::Error(error) => {
+                        tracing::warn!(
+                            source = ?source(),
+                            debug = ?error.debug(),
+                            "screen capture failed: {}",
+                            error.error()
+                        );
+                        readers.lock().unwrap_or_else(|e| e.into_inner()).close();
+                    }
+                    gst::MessageView::Eos(_) => {
+                        tracing::warn!(source = ?source(), "screen capture ended: the stream closed");
+                        readers.lock().unwrap_or_else(|e| e.into_inner()).close();
+                    }
+                    gst::MessageView::Warning(warning) => tracing::warn!(
+                        source = ?source(),
+                        debug = ?warning.debug(),
+                        "screen capture warning: {}",
+                        warning.error()
+                    ),
+                    _ => {}
                 }
                 gst::BusSyncReply::Drop
             }

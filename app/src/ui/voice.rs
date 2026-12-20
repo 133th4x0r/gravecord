@@ -640,7 +640,7 @@ impl Root {
 
     /// Ends the call here; `tell` sends the voice state that leaves the channel.
     #[track_caller]
-    fn end_voice(&mut self, tell: bool, cx: &mut Context<Self>) {
+    pub(super) fn end_voice(&mut self, tell: bool, cx: &mut Context<Self>) {
         // Which path ended the call: a stream that dropped with it was otherwise unexplained in the log.
         if self.call.is_some() {
             info!(at = %std::panic::Location::caller(), tell, "voice call ended");
@@ -652,6 +652,9 @@ impl Root {
         self.leave_activity_on_call_end(cx);
         // Out of voice, Voice Activity is allowed again (`wA` with no channel).
         self.vad = super::vad_permission::VadState::default();
+        // Who speaks is known from the voice connection only: the `Disconnected` of the one ending here no longer
+        // reaches `on_voice_event` once the call is gone, so a ring lit at the end would stay on in the channel list.
+        self.speaking.clear();
         let had_call = self.call.is_some();
         if let Some(call) = self.call.take() {
             if call.connected
@@ -3192,6 +3195,20 @@ mod crowded_voice_tests {
                 !root.read_with(cx, |root, _| root.sidebar_window.get().is_off()),
                 "the list's height follows its bookkeeping"
             );
+        });
+    }
+
+    /// Leaving voice puts out the speaking rings of the people left in the channel: nothing tells us who speaks
+    /// there once our connection is gone.
+    #[test]
+    fn leaving_voice_puts_out_the_speaking_rings_of_the_channel() {
+        window_test(|cx| {
+            let (root, cx) = crowded(cx);
+            root.update(cx, |root, cx| {
+                root.speaking.insert(FIRST);
+                root.end_voice(true, cx);
+            });
+            assert!(root.read_with(cx, |root, _| root.speaking.is_empty()));
         });
     }
 
