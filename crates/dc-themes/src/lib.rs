@@ -10,6 +10,7 @@ pub mod color;
 pub mod layout;
 pub mod meta;
 pub mod parser;
+pub mod settings;
 
 pub use layout::{
     FrameBox, IconBox, IconTints, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels, ThemeFrame, ThemeLayout,
