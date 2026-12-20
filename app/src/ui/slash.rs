@@ -982,9 +982,35 @@ pub(super) struct Choice {
 
 pub(super) struct List {
     pub commands: Vec<Cmd>,
+    /// The highlighted row, counted in the rows shown.
     pub selected: usize,
     pub scroll: ScrollHandle,
     pub query: String,
+    /// The application whose rail icon was pressed (`filteredSectionId` of module 842209 `cu`): only its commands are
+    /// listed until that icon is pressed again.
+    pub filter: Option<String>,
+}
+
+impl List {
+    /// The rows listed: every command, or only the filtered application's.
+    pub(super) fn shown(&self) -> impl Iterator<Item = &Cmd> {
+        self.commands.iter().filter(|command| {
+            self.filter
+                .as_deref()
+                .is_none_or(|app| group_key(command) == app)
+        })
+    }
+
+    /// The child of the list's scroller that draws shown row `row`: each application's header comes before its rows.
+    fn child_of(&self, row: usize) -> usize {
+        let mut last = None;
+        let headers = self
+            .shown()
+            .take(row + 1)
+            .filter(|command| last.replace(group_key(command)) != Some(group_key(command)))
+            .count();
+        row + headers
+    }
 }
 
 pub(super) struct Launcher {
@@ -1086,16 +1112,43 @@ impl Root {
             self.redraw_composer(cx);
             return;
         }
-        let (selected, scroll) = match self.slash.list.take() {
-            Some(old) if old.query == query => (old.selected.min(commands.len() - 1), old.scroll),
-            _ => (0, ScrollHandle::new()),
+        let (selected, scroll, filter) = match self.slash.list.take() {
+            Some(old) if old.query == query => {
+                // A filter stays while the commands load; an application gone from them takes it along. The filtered
+                // list goes back to its top when its commands change (the layout effect on `[E, y]` in module 255397).
+                let filter = old
+                    .filter
+                    .filter(|app| commands.iter().any(|command| group_key(command) == app));
+                if filter.is_some() && old.commands != commands {
+                    old.scroll.set_offset(gpui::Point::default());
+                }
+                (old.selected.min(commands.len() - 1), old.scroll, filter)
+            }
+            _ => (0, ScrollHandle::new(), None),
         };
         self.slash.list = Some(List {
             commands,
             selected,
             scroll,
             query: query.to_owned(),
+            filter,
         });
+        self.redraw_composer(cx);
+    }
+
+    /// A press on an application's icon in the rail (`onSectionClick` of module 255397): the list shows only that
+    /// application's commands, or every command again when its icon was the one filtering, from its top. The
+    /// highlighted row keeps its number.
+    pub(super) fn press_rail_section(&mut self, app: &str, cx: &mut Context<Self>) {
+        let Some(list) = self.slash.list.as_mut() else {
+            return;
+        };
+        list.filter = if list.filter.as_deref() == Some(app) {
+            None
+        } else {
+            Some(app.to_owned())
+        };
+        list.scroll.set_offset(gpui::Point::default());
         self.redraw_composer(cx);
     }
 
@@ -1735,15 +1788,17 @@ impl Root {
             return false;
         }
         if let Some(list) = self.slash.list.as_mut() {
-            let count = list.commands.len();
+            // A filter can leave the highlighted number past the rows shown: the arrows start from the last one.
+            let count = list.shown().count();
+            let at = list.selected.min(count - 1);
             match keys.key.as_str() {
                 "up" if !keys.modifiers.shift => {
-                    list.selected = (list.selected + count - 1) % count;
-                    list.scroll.scroll_to_item(list.selected);
+                    list.selected = (at + count - 1) % count;
+                    list.scroll.scroll_to_item(list.child_of(list.selected));
                 }
                 "down" if !keys.modifiers.shift => {
-                    list.selected = (list.selected + 1) % count;
-                    list.scroll.scroll_to_item(list.selected);
+                    list.selected = (at + 1) % count;
+                    list.scroll.scroll_to_item(list.child_of(list.selected));
                 }
                 "tab" | "enter" if !keys.modifiers.shift => {
                     let at = list.selected;
@@ -1816,10 +1871,13 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(list) = self.slash.list.take() else {
-            return;
-        };
-        let Some(command) = list.commands.get(index).cloned() else {
+        // A highlighted number past the filtered rows takes nothing and leaves the list open (`onTabOrEnter`).
+        let Some(command) = self
+            .slash
+            .list
+            .as_ref()
+            .and_then(|list| list.shown().nth(index).cloned())
+        else {
             return;
         };
         self.begin_command(command, "", cx);
@@ -2023,18 +2081,33 @@ impl Root {
     pub(super) fn slash_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.slash.list.as_ref()?;
         let mut rail: Vec<AnyElement> = Vec::new();
+        let mut last: Option<&str> = None;
+        for command in &list.commands {
+            if last == Some(group_key(command)) {
+                continue;
+            }
+            last = Some(group_key(command));
+            let section = rail.len();
+            let app = group_key(command).to_owned();
+            rail.push(
+                div()
+                    .id(("slash-rail", section))
+                    .debug_selector(move || format!("slash-rail-{section}"))
+                    .size(px(32.))
+                    .mb(px(8.))
+                    .cursor_pointer()
+                    .child(self.command_icon(command, 32.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.press_rail_section(&app, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last: Option<&str> = None;
-        for (index, command) in list.commands.iter().enumerate() {
+        for (index, command) in list.shown().enumerate() {
             if last != Some(group_key(command)) {
                 last = Some(group_key(command));
-                rail.push(
-                    div()
-                        .size(px(32.))
-                        .mb(px(8.))
-                        .child(self.command_icon(command, 32.))
-                        .into_any_element(),
-                );
                 rows.push(
                     div()
                         .h(px(32.))
@@ -2058,6 +2131,7 @@ impl Root {
             rows.push(
                 div()
                     .id(("slash-row", index))
+                    .debug_selector(move || format!("slash-row-{index}"))
                     .h(px(56.))
                     .px(px(8.))
                     .pt(px(8.))
@@ -2134,6 +2208,7 @@ impl Root {
                 .child(
                     div()
                         .id("slash-scroll")
+                        .debug_selector(|| "slash-scroll".to_owned())
                         .flex_1()
                         .min_w(px(0.))
                         .overflow_y_scroll()
@@ -3307,6 +3382,154 @@ mod window_tests {
         });
         cx.run_until_parked();
         (root, rx, cx)
+    }
+
+    /// Three applications with three commands each, named `alpha-0` to `gamma-2`.
+    fn rail_index() -> Value {
+        let apps = ["Alpha", "Beta", "Gamma"];
+        let applications: Vec<Value> = apps
+            .iter()
+            .enumerate()
+            .map(|(at, name)| json!({"id": (700 + at).to_string(), "name": name}))
+            .collect();
+        let commands: Vec<Value> = (0..9)
+            .map(|n| {
+                json!({
+                    "id": (800 + n).to_string(),
+                    "application_id": (700 + n / 3).to_string(),
+                    "version": "1",
+                    "type": 1,
+                    "name": format!("{}-{}", apps[n / 3].to_lowercase(), n % 3),
+                    "description": "Does a thing",
+                    "contexts": [0],
+                    "integration_types": [0]
+                })
+            })
+            .collect();
+        json!({"applications": applications, "application_commands": commands})
+    }
+
+    /// Types `/` in #general, delivers `index` as the server's command index and draws the list.
+    fn open_slash(root: &Entity<Root>, index: Value, cx: &mut VisualTestContext) {
+        root.update_in(cx, |root, window, cx| {
+            window.focus(&root.composer.read(cx).focus_handle(cx), cx);
+            root.composer.update(cx, |ed, cx| {
+                ed.set_text("/");
+                cx.notify();
+            });
+            root.refresh_autocomplete(true, cx);
+            root.update(
+                Update::Fetched {
+                    key: format!("command-index:guild:{GUILD}"),
+                    body: index,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    fn press_key(root: &Entity<Root>, key: &'static str, cx: &mut VisualTestContext) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        root.update_in(cx, |root, window, cx| {
+            root.slash_key(&keystroke, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn shown_names(root: &Entity<Root>, cx: &mut VisualTestContext) -> Vec<String> {
+        root.read_with(cx, |root, _| {
+            let list = root.slash.list.as_ref().expect("the list is open");
+            list.shown().map(|command| command.name.clone()).collect()
+        })
+    }
+
+    /// Module 255397 `j`: an icon filters the list to its application and goes to the top, the highlighted number
+    /// stays, the editor keeps the focus; the same icon again lists everything.
+    #[test]
+    fn a_rail_icon_filters_the_list_to_its_application_and_pressed_again_lists_all() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            let all = shown_names(&root, cx);
+            assert_eq!(all[..9], ["alpha-0", "alpha-1", "alpha-2", "beta-0", "beta-1", "beta-2", "gamma-0", "gamma-1", "gamma-2"]);
+            root.update(cx, |root, cx| {
+                let list = root.slash.list.as_mut().unwrap();
+                list.selected = 2;
+                list.scroll.set_offset(gpui::point(px(0.), px(-100.)));
+                root.redraw_composer(cx);
+            });
+            cx.run_until_parked();
+
+            let beta = cx.debug_bounds("slash-rail-1").expect("the rail draws Beta's icon");
+            cx.simulate_click(beta.center(), gpui::Modifiers::none());
+            assert_eq!(shown_names(&root, cx), ["beta-0", "beta-1", "beta-2"]);
+            root.update_in(cx, |root, window, cx| {
+                let list = root.slash.list.as_ref().unwrap();
+                assert_eq!(list.filter.as_deref(), Some("701"));
+                assert_eq!(list.scroll.offset().y, px(0.));
+                assert_eq!(list.selected, 2);
+                assert!(root.composer.read(cx).focus_handle(cx).is_focused(window));
+            });
+
+            let beta = cx.debug_bounds("slash-rail-1").unwrap();
+            cx.simulate_click(beta.center(), gpui::Modifiers::none());
+            assert_eq!(shown_names(&root, cx), all);
+            root.read_with(cx, |root, _| {
+                assert_eq!(root.slash.list.as_ref().unwrap().filter, None);
+            });
+
+            // Enter takes the highlighted row among the shown ones.
+            let beta = cx.debug_bounds("slash-rail-1").unwrap();
+            cx.simulate_click(beta.center(), gpui::Modifiers::none());
+            press_key(&root, "enter", cx);
+            root.read_with(cx, |root, _| {
+                let pending = root.slash.pending.as_ref().map(|p| p.cmd.name.as_str());
+                assert_eq!(pending, Some("beta-2"));
+            });
+        });
+    }
+
+    /// `onTabOrEnter` and `onMoveSelection` with a highlighted number past the filtered rows: Enter takes nothing and
+    /// the list stays; the arrows move from the last row shown.
+    #[test]
+    fn a_highlight_past_the_filtered_rows_takes_nothing_and_the_arrows_come_back() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            root.update(cx, |root, cx| {
+                root.slash.list.as_mut().unwrap().selected = 7;
+                root.press_rail_section("700", cx);
+            });
+            press_key(&root, "enter", cx);
+            root.read_with(cx, |root, _| {
+                assert!(root.slash.pending.is_none());
+                assert!(root.slash.list.is_some(), "the list stays open");
+            });
+            press_key(&root, "down", cx);
+            root.read_with(cx, |root, _| assert_eq!(root.slash.list.as_ref().unwrap().selected, 0));
+        });
+    }
+
+    /// The arrows bring the highlighted row into view: the scroller's children are the headers and the rows, so the
+    /// row's child comes after one header per application before it.
+    #[test]
+    fn the_arrows_scroll_the_highlighted_row_into_view() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            // Up from the first row wraps to the last one, the end of the Built-In section.
+            press_key(&root, "up", cx);
+            let last = root.read_with(cx, |root, _| root.slash.list.as_ref().unwrap().selected);
+            assert!(last >= 9);
+            let selector: &'static str = Box::leak(format!("slash-row-{last}").into_boxed_str());
+            let row = cx.debug_bounds(selector).expect("the last row is drawn");
+            let scroller = cx.debug_bounds("slash-scroll").unwrap();
+            assert!(
+                row.top() >= scroller.top() && row.bottom() <= scroller.bottom(),
+                "row {row:?} outside {scroller:?}"
+            );
+        });
     }
 
     fn drain_command_index_fetches(rx: &mut RequestQueue) -> Vec<(String, String)> {
