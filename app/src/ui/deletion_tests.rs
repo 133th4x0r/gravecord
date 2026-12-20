@@ -257,6 +257,26 @@ fn a_deleted_dm_in_view_goes_to_friends() {
     });
 }
 
+/// `closePrivateChannel` (module 308528) dispatches `CHANNEL_DELETE` before it asks the service, so every store
+/// forgets the DM at once: here the call record of CallStore (470710).
+#[test]
+fn closing_a_dm_forgets_it_in_every_store_at_once() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        gw(
+            &root,
+            app,
+            "CALL_CREATE",
+            json!({"channel_id": DM.to_string(), "message_id": "9", "region": "x", "ringing": []}),
+        );
+        root.update(app, |root, cx| {
+            assert!(root.stores.calls.get_call(DM).is_some());
+            root.close_dm_with(DM, false, cx);
+            assert!(root.stores.calls.get_call(DM).is_none());
+        });
+    });
+}
+
 /// SelectedGuildStore (module 967198 `m`) replaces the removed server's route with `/channels/@me` (976860 `bG`):
 /// Back goes to where the account was before the server.
 #[test]
