@@ -22007,7 +22007,9 @@ impl Render for Root {
                 } else if event.keystroke.key == "escape" && this.settings.is_some() {
                     this.settings_escape(cx);
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.escape_chain(window, cx) {
+                } else if event.keystroke.key == "escape"
+                    && (this.mod_view_escape(cx) || this.escape_chain(window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))

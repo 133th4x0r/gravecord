@@ -264,6 +264,100 @@ impl Root {
         cx.notify();
     }
 
+    /// The panel's Esc key (module 956972 `t5`: a global keybind while it is open): Mod View closes.
+    pub(super) fn mod_view_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.mod_view.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Capture only: `modview open` opens the panel on the first other member of the open server (a member entry is
+    /// made for the first other known person when the server has none); `modview seed` answers its fetches with demo
+    /// bodies, after the real answers came.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_mod_view(
+        &mut self,
+        words: &[&str],
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let Some(guild) = self.guild else {
+            return "modview: open a server first".to_owned();
+        };
+        match words {
+            ["open"] => {
+                let me = self.stores.current_user.as_ref().map(|me| me.id);
+                let member = self
+                    .stores
+                    .members
+                    .of(guild)
+                    .iter()
+                    .map(|member| member.user.id)
+                    .find(|id| Some(*id) != me);
+                let user = match member {
+                    Some(user) => user,
+                    None => {
+                        let Some(user) = self
+                            .stores
+                            .users
+                            .keys()
+                            .copied()
+                            .filter(|id| Some(*id) != me)
+                            .min()
+                        else {
+                            return "modview: no other person known".to_owned();
+                        };
+                        let name = self
+                            .stores
+                            .users
+                            .get(&user)
+                            .map(|known| known.username.clone())
+                            .unwrap_or_default();
+                        self.stores.dispatch(
+                            "GUILD_MEMBERS_CHUNK",
+                            &serde_json::json!({
+                                "guild_id": guild.to_string(),
+                                "members": [{
+                                    "user": {"id": user.to_string(), "username": name},
+                                    "roles": [],
+                                    "joined_at": "2025-03-14T12:00:00+00:00"
+                                }]
+                            }),
+                        );
+                        user
+                    }
+                };
+                self.open_mod_view(guild, user, cx);
+                format!("modview: opened for {user} in {guild}")
+            }
+            ["seed"] => {
+                let Some(open) = self.mod_view.as_ref() else {
+                    return "modview: not open".to_owned();
+                };
+                let prefix = format!("{KEY_PREFIX}{}:{}:", open.guild, open.user);
+                for (what, total) in [("messages", 1234), ("links", 56), ("media", 7)] {
+                    self.fetched.insert(
+                        format!("{prefix}{what}"),
+                        serde_json::json!({"total_results": total, "messages": []}),
+                    );
+                }
+                self.fetched.insert(
+                    format!("{prefix}audit"),
+                    serde_json::json!({"audit_log_entries": [
+                        {"id": "1300000000000000000", "action_type": 24, "target_id": open.user.to_string(),
+                         "user_id": "1", "changes": [{"key": "communication_disabled_until",
+                         "new_value": "2030-01-01T00:00:00+00:00"}], "reason": "spam"}
+                    ]}),
+                );
+                cx.notify();
+                "modview: seeded".to_owned()
+            }
+            _ => "modview: usage `modview open|seed`".to_owned(),
+        }
+    }
+
     /// The refresh button's work (`m`): the member, the search counts and the audit log again.
     fn request_mod_view(&mut self, guild: Id, user: Id) {
         let base =
@@ -501,6 +595,7 @@ impl Root {
             .child(
                 div()
                     .id("mod-view-close")
+                    .debug_selector(|| "mod-view-close".into())
                     .p(px(4.))
                     .cursor_pointer()
                     .child(icon("mod_close", 24., "--text-strong"))
@@ -1056,5 +1151,142 @@ mod tests {
     #[test]
     fn nothing_granted_lists_nothing() {
         assert!(chip_titles(0).is_empty());
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use crate::net::{RequestQueue, request_channel};
+    use gpui::{
+        Entity, KeyDownEvent, Keystroke, PlatformInput, TestAppContext, VisualTestContext,
+    };
+    use serde_json::json;
+
+    const GUILD: Id = 1000;
+    const CHANNEL: Id = 2000;
+    const MEMBER: Id = 7;
+    /// The member's role, below ours.
+    const MEMBER_ROLE: Id = 3000;
+    /// Our role.
+    const MOD_ROLE: Id = 3001;
+
+    fn run(test: fn(&mut TestAppContext)) {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let mut app = TestAppContext::single();
+                test(&mut app);
+                app.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn drain(queue: &mut RequestQueue) -> Vec<Request> {
+        std::iter::from_fn(|| queue.try_recv()).collect()
+    }
+
+    /// A 1280x720 window on a server where our role holds `granted`, Mod View open on member 7 and the requests of
+    /// opening it drained.
+    fn setup(
+        app: &mut TestAppContext,
+        granted: u64,
+    ) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+        crate::ui::motion::reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        crate::ui::motion::freeze(Some(1000.));
+        crate::ui::motion::begin_frame(true);
+        let (requests, mut queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        cx.simulate_resize(gpui::size(px(1280.), px(720.)));
+        root.update(cx, |root, cx| {
+            root.setting_choices
+                .insert("sync_reduced_motion", crate::ui::settings::Choice::On(false));
+            root.setting_choices
+                .insert("reduced_motion", crate::ui::settings::Choice::On(true));
+            root.stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": "1", "username": "grace"},
+                    "guilds": [{
+                        "id": GUILD.to_string(),
+                        "properties": {"id": GUILD.to_string(), "name": "Fixture", "owner_id": "99"},
+                        "roles": [
+                            {"id": GUILD.to_string(), "name": "@everyone", "permissions": "1024", "position": 0},
+                            {"id": MEMBER_ROLE.to_string(), "name": "Members", "permissions": "0", "position": 1},
+                            {"id": MOD_ROLE.to_string(), "name": "Mods", "permissions": granted.to_string(), "position": 2}
+                        ],
+                        "channels": [{"id": CHANNEL.to_string(), "type": 0, "name": "general", "position": 0}]
+                    }],
+                    "merged_members": [[{"user_id": "1", "roles": [MOD_ROLE.to_string()]}]],
+                    "private_channels": []
+                }),
+            );
+            root.stores.dispatch(
+                "GUILD_MEMBERS_CHUNK",
+                &json!({
+                    "guild_id": GUILD.to_string(),
+                    "members": [{
+                        "user": {"id": MEMBER.to_string(), "username": "ada"},
+                        "roles": [MEMBER_ROLE.to_string()],
+                        "joined_at": "2025-03-14T12:00:00+00:00"
+                    }]
+                }),
+            );
+            root.guild = Some(GUILD);
+            root.channel = Some(CHANNEL);
+            root.open_mod_view(GUILD, MEMBER, cx);
+        });
+        cx.run_until_parked();
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        drain(&mut queue);
+        (root, queue, cx)
+    }
+
+    fn press(cx: &mut VisualTestContext, stroke: &'static str) {
+        let keystroke = Keystroke::parse(stroke).unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_click_on_the_close_button_reaches_it() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-close");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
+    }
+
+    #[test]
+    fn the_esc_key_closes_mod_view() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
     }
 }
