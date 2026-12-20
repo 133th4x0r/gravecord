@@ -5,15 +5,17 @@
 //! `execute` functions do. Strings are from `design/snapshot/dumps/STRINGS/en-US.json`; rows and sizes from
 //! `design/dom/channel/autocomplete-slash-darker-cozy.json` and `apps-launcher-darker-cozy.json`.
 
+use super::motion::Transitions as _;
 use super::{Root, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use dc_state::{Channel, ChannelKind, Id, permissions};
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, ScrollHandle,
-    Window, div, img, prelude::*, px, relative,
+    AnyElement, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, Pixels,
+    ScrollHandle, Window, div, img, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 
 /// `ApplicationCommandOptionType`.
 pub(in crate::ui) const SUB_COMMAND: u64 = 1;
@@ -32,6 +34,18 @@ pub(in crate::ui) const ATTACHMENT: u64 = 11;
 const BUILT_IN_APP: &str = "-1";
 /// Rows the list shows before it scrolls (`MAX_LIST_HEIGHT` 420 in the capture).
 const LIST_HEIGHT: f32 = 420.;
+/// The list's measures (module 962125 as module 255397 sets it up): `listPadding` top, `sectionHeaderHeight`,
+/// `rowHeight`, and the `sectionMarginBottom` under every section but the last.
+const LIST_TOP: f32 = 8.;
+const HEADER_HEIGHT: f32 = 32.;
+const ROW_HEIGHT: f32 = 56.;
+const SECTION_GAP: f32 = 16.;
+/// How far below the scroll position a section's top may be and still count as the one in view (`scrollOffset` of
+/// module 255397's `Fk` call).
+const IN_VIEW_SLACK: f32 = 20.;
+/// The rail's squircle (`svg-mask-squircle` of module 573435) drawn as a rounded square: the official corner passes
+/// 0.0849 of the size in from both sides at its middle, as a circle of 0.29 of the size does.
+const SQUIRCLE_CORNER: f32 = 0.29;
 /// The message length limit without Nitro, for options that carry a message (`getMaxMessageLength`).
 const MESSAGE_LIMIT: usize = 2000;
 
@@ -989,6 +1003,10 @@ pub(super) struct List {
     /// The application whose rail icon was pressed (`filteredSectionId` of module 842209 `cu`): only its commands are
     /// listed until that icon is pressed again.
     pub filter: Option<String>,
+    /// See [`List::active_section`].
+    active: Cell<usize>,
+    /// Where the list was when `active` was worked out; none before that, or since the commands changed.
+    active_at: Cell<Option<Pixels>>,
 }
 
 impl List {
@@ -1010,6 +1028,46 @@ impl List {
             .filter(|command| last.replace(group_key(command)) != Some(group_key(command)))
             .count();
         row + headers
+    }
+
+    /// The application whose section is at the top of the list (`Fk` of module 887695): the last section shown whose
+    /// top is at most [`IN_VIEW_SLACK`] below the scroll position, else the first.
+    fn section_in_view(&self) -> Option<&str> {
+        let at = IN_VIEW_SLACK - f32::from(self.scroll.offset().y);
+        let mut top = LIST_TOP;
+        let mut in_view = None;
+        let mut last = None;
+        for command in self.shown() {
+            let app = group_key(command);
+            if last != Some(app) {
+                if last.is_some() {
+                    top += SECTION_GAP;
+                }
+                if in_view.is_some() && at < top {
+                    break;
+                }
+                in_view = Some(app);
+                last = Some(app);
+                top += HEADER_HEIGHT;
+            }
+            top += ROW_HEIGHT;
+        }
+        in_view
+    }
+
+    /// The section in view as a place in the rail (`activeCategoryIndex` of module 850992's store). Worked out again
+    /// only once the list moved or got other commands, as the official does on its scroll event and on new commands:
+    /// a filter set or cleared where the list already is leaves it.
+    fn active_section(&self) -> usize {
+        let at = self.scroll.offset().y;
+        if self.active_at.replace(Some(at)) != Some(at) {
+            let in_view = self.section_in_view();
+            let mut sections: Vec<&str> = self.commands.iter().map(group_key).collect();
+            sections.dedup();
+            let index = sections.iter().position(|&app| Some(app) == in_view);
+            self.active.set(index.unwrap_or(0));
+        }
+        self.active.get()
     }
 }
 
@@ -1112,27 +1170,38 @@ impl Root {
             self.redraw_composer(cx);
             return;
         }
-        let (selected, scroll, filter) = match self.slash.list.take() {
+        let list = match self.slash.list.take() {
             Some(old) if old.query == query => {
                 // A filter stays while the commands load; an application gone from them takes it along. The filtered
                 // list goes back to its top when its commands change (the layout effect on `[E, y]` in module 255397).
+                let changed = old.commands != commands;
                 let filter = old
                     .filter
                     .filter(|app| commands.iter().any(|command| group_key(command) == app));
-                if filter.is_some() && old.commands != commands {
+                if filter.is_some() && changed {
                     old.scroll.set_offset(gpui::Point::default());
                 }
-                (old.selected.min(commands.len() - 1), old.scroll, filter)
+                if changed {
+                    old.active_at.set(None);
+                }
+                List {
+                    selected: old.selected.min(commands.len() - 1),
+                    commands,
+                    filter,
+                    ..old
+                }
             }
-            _ => (0, ScrollHandle::new(), None),
+            _ => List {
+                commands,
+                selected: 0,
+                scroll: ScrollHandle::new(),
+                query: query.to_owned(),
+                filter: None,
+                active: Cell::new(0),
+                active_at: Cell::new(None),
+            },
         };
-        self.slash.list = Some(List {
-            commands,
-            selected,
-            scroll,
-            query: query.to_owned(),
-            filter,
-        });
+        self.slash.list = Some(list);
         self.redraw_composer(cx);
     }
 
@@ -2077,9 +2146,28 @@ impl Root {
         }
     }
 
+    /// An application's icon in the rail (module 213404): a circle (`AVATAR_DEFAULT`), the squircle while marked.
+    fn rail_icon(&self, command: &Cmd, marked: bool) -> AnyElement {
+        let picture = command.icon.as_ref().and_then(|hash| {
+            self.images
+                .get(&format!("app-icon:{}:{hash}", command.app_id))
+                .cloned()
+        });
+        let Some(picture) = picture else {
+            return self.command_icon(command, 32.);
+        };
+        let corner = if marked { 32. * SQUIRCLE_CORNER } else { 16. };
+        img(picture)
+            .size(px(32.))
+            .rounded(px(corner))
+            .flex_none()
+            .into_any_element()
+    }
+
     /// The `/` list: the rail of applications on the left, the commands by application on the right.
     pub(super) fn slash_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.slash.list.as_ref()?;
+        let active = list.active_section();
         let mut rail: Vec<AnyElement> = Vec::new();
         let mut last: Option<&str> = None;
         for command in &list.commands {
@@ -2089,28 +2177,47 @@ impl Root {
             last = Some(group_key(command));
             let section = rail.len();
             let app = group_key(command).to_owned();
+            // `isSelected` of module 255397's rail: the filtering application, else the section in view.
+            let marked = match &list.filter {
+                Some(filter) => *filter == app,
+                None => section == active,
+            };
             rail.push(
                 div()
                     .id(("slash-rail", section))
                     .debug_selector(move || format!("slash-rail-{section}"))
                     .size(px(32.))
                     .mb(px(8.))
+                    .rounded(px(8.))
                     .cursor_pointer()
-                    .child(self.command_icon(command, 32.))
+                    .rule(super::motion::Rule::SlashRail)
+                    .when(marked, |item| item.bg(color("--background-base-low")))
+                    .child(
+                        div()
+                            .size_full()
+                            .when(marked, |icon| {
+                                icon.debug_selector(|| "slash-rail-marked".to_owned())
+                            })
+                            .child(self.rail_icon(command, marked)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.press_rail_section(&app, cx);
                     }))
                     .into_any_element(),
             );
         }
+        let shown: Vec<&Cmd> = list.shown().collect();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last: Option<&str> = None;
-        for (index, command) in list.shown().enumerate() {
+        for (index, &command) in shown.iter().enumerate() {
+            let ends_section = shown
+                .get(index + 1)
+                .is_some_and(|next| group_key(next) != group_key(command));
             if last != Some(group_key(command)) {
                 last = Some(group_key(command));
                 rows.push(
                     div()
-                        .h(px(32.))
+                        .h(px(HEADER_HEIGHT))
                         .px(px(8.))
                         .flex()
                         .items_center()
@@ -2132,7 +2239,8 @@ impl Root {
                 div()
                     .id(("slash-row", index))
                     .debug_selector(move || format!("slash-row-{index}"))
-                    .h(px(56.))
+                    .h(px(ROW_HEIGHT))
+                    .when(ends_section, |row| row.mb(px(SECTION_GAP)))
                     .px(px(8.))
                     .pt(px(8.))
                     .rounded(px(3.))
@@ -2218,6 +2326,21 @@ impl Root {
                         .pr(px(16.))
                         .children(rows),
                 )
+                .child({
+                    // The arrows move the list while it is laid out (`scroll_to_item`), after the rail was built for
+                    // where it was: then the rail is built again.
+                    let scroll = list.scroll.clone();
+                    let built_at = scroll.offset().y;
+                    gpui::canvas(
+                        move |_, window, _| {
+                            if scroll.offset().y != built_at {
+                                window.request_animation_frame();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                })
                 .into_any_element(),
         )
     }
@@ -3529,6 +3652,92 @@ mod window_tests {
                 row.top() >= scroller.top() && row.bottom() <= scroller.bottom(),
                 "row {row:?} outside {scroller:?}"
             );
+        });
+    }
+
+    /// Wheels the list `dy` pixels down.
+    fn wheel_list(dy: f32, cx: &mut VisualTestContext) {
+        let scroller = cx.debug_bounds("slash-scroll").expect("the list is drawn");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroller.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-dy))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+    }
+
+    /// The place in the rail of the icon drawn marked.
+    fn marked_icon(cx: &mut VisualTestContext) -> Option<usize> {
+        let marked = cx.debug_bounds("slash-rail-marked")?;
+        (0..)
+            .map_while(|section| {
+                let selector: &'static str =
+                    Box::leak(format!("slash-rail-{section}").into_boxed_str());
+                cx.debug_bounds(selector)
+            })
+            .position(|icon| icon.contains(&marked.center()))
+    }
+
+    /// `Fk` of module 887695 with `scrollOffset: 20` over the measures of module 962125: Beta's section starts at
+    /// 8 + 32 + 3 * 56 + 16 = 224, so it is the one in view from 204 px down. A filter marks its application.
+    #[test]
+    fn the_rail_marks_the_section_at_the_top_of_the_list_as_it_scrolls() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            // The list is laid out as the measures say: Beta's first row is under Alpha's section, its gap and
+            // Beta's header.
+            let scroller = cx.debug_bounds("slash-scroll").unwrap();
+            let beta = cx.debug_bounds("slash-row-3").unwrap();
+            let expected = LIST_TOP + 2. * HEADER_HEIGHT + 3. * ROW_HEIGHT + SECTION_GAP;
+            assert_eq!(beta.top() - scroller.top(), px(expected));
+            assert_eq!(marked_icon(cx), Some(0));
+            wheel_list(203., cx);
+            assert_eq!(marked_icon(cx), Some(0));
+            wheel_list(1., cx);
+            assert_eq!(marked_icon(cx), Some(1));
+
+            // Gamma's filter takes the list back to its top: the section in view is worked out again, on the filtered
+            // list. Cleared where the list already is, the list does not move and the index stays.
+            root.update(cx, |root, cx| root.press_rail_section("702", cx));
+            cx.run_until_parked();
+            assert_eq!(marked_icon(cx), Some(2));
+            root.update(cx, |root, cx| root.press_rail_section("702", cx));
+            cx.run_until_parked();
+            assert_eq!(marked_icon(cx), Some(2));
+            wheel_list(1., cx);
+            assert_eq!(marked_icon(cx), Some(0));
+        });
+    }
+
+    /// The arrows move the list while it is laid out; the rail marks the section then in view on the next frame.
+    #[test]
+    fn the_rail_marks_where_the_arrows_moved_the_list() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            // The frames the opening asked for run first, so the one after the press is the frame it asked for.
+            let settled = (0..10).any(|_| {
+                let ran = cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+                ran == 0
+            });
+            assert!(settled, "the opening's frames come to an end");
+            press_key(&root, "up", cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            let in_view = root.read_with(cx, |root, _| {
+                let list = root.slash.list.as_ref().unwrap();
+                assert!(list.scroll.offset().y < px(0.), "the list moved to its last row");
+                let in_view = list.section_in_view().unwrap().to_owned();
+                let mut sections: Vec<&str> = list.commands.iter().map(group_key).collect();
+                sections.dedup();
+                sections.iter().position(|app| *app == in_view)
+            });
+            assert_ne!(in_view, Some(0));
+            assert_eq!(marked_icon(cx), in_view);
         });
     }
 
