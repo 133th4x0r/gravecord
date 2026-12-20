@@ -1496,6 +1496,7 @@ impl Root {
                         })
                         .child(
                             button(format!("overlay-invite-{user}"), invite_label, invite_icon)
+                                .debug_selector(move || format!("overlay-invite-{user}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     match this.overlay.activity_invite_sent.get(&user) {

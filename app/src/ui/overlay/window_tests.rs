@@ -350,6 +350,11 @@ fn with_the_overlay_chat_a_text_or_now_playing_click_opens_the_chat_widget() {
             );
             root.select(10, Some(99));
             root.overlay.chat_variant = Some(Some(1));
+            // The default layout, whatever the tests running alongside left in the shared storage.
+            root.overlay_change_layout(|layout| {
+                layout.reset(&mut super::new_widget_id);
+                true
+            });
             root.script_overlay(&["global", "on"], cx);
             root.script_overlay(&["game", "on"], cx);
             root.script_overlay(&["demo"], cx);
@@ -379,9 +384,14 @@ fn with_the_overlay_chat_a_text_or_now_playing_click_opens_the_chat_widget() {
             cx.observe(&shown, |_, _, cx| cx.notify()).detach();
             Host(shown)
         });
+        overlay_cx.simulate_resize(size(px(1280.), px(720.)));
         overlay_cx.update(|window, _| window.activate_window());
         overlay_cx.run_until_parked();
         while queue.try_recv().is_some() {}
+        let composer_drawn = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, _| root.tip_anchors.borrow().contains_key("overlay-composer-box"))
+        };
+        assert!(!composer_drawn(overlay_cx), "locked, the Chat widget is not drawn");
 
         // A locked text click (module 847181 with `hasChat`): acked, the Chat widget opens the channel around the
         // message, the overlay unlocks, the toast goes and the composer takes the keyboard; the main window stays
@@ -423,6 +433,7 @@ fn with_the_overlay_chat_a_text_or_now_playing_click_opens_the_chat_widget() {
             )),
             "a channel not loaded yet loads around the message"
         );
+        assert!(composer_drawn(overlay_cx), "the Chat widget draws its composer");
         let focused = overlay_cx.update(|window, cx| {
             gpui::Focusable::focus_handle(root.read(cx).composer.read(cx), cx).is_focused(window)
         });
@@ -1177,13 +1188,26 @@ fn the_overlay_keeps_nothing_for_toasts_invites_and_games_that_are_gone() {
                     "activities": [{"name": "Game", "type": 0, "application_id": "77"}],
                 }),
             );
+            // The own activity on the same game: the Activity widget opens with it (module 243612).
+            root.stores.dispatch(
+                "PRESENCE_UPDATE",
+                &serde_json::json!({
+                    "user": {"id": "1"},
+                    "status": "online",
+                    "activities": [{"name": "Game", "type": 0, "application_id": "77"}],
+                }),
+            );
             root.overlay_change_layout(|layout| {
                 layout.reset(&mut super::new_widget_id);
                 true
             });
+            // The chat experiment off, so ACTIVITY is in the default layout.
+            root.overlay.chat_variant = Some(None);
             root.script_overlay(&["global", "on"], cx);
             root.script_overlay(&["game", "on"], cx);
             root.script_overlay(&["demo"], cx);
+            // The game in focus is the one the friend and this account play.
+            root.overlay.demo.as_mut().expect("the demo game").game.id = Some("77".to_owned());
             root.overlay.locked = true;
             root.overlay.shown = Some((
                 dc_overlay::decision::Rect {
@@ -1231,8 +1255,20 @@ fn the_overlay_keeps_nothing_for_toasts_invites_and_games_that_are_gone() {
         assert!(!measured(cx), "a toast that has left keeps no measure");
 
         // An invite sent from a friend's row stays while the row is drawn, and goes the frame after it is not.
+        // Unlocked with the own activity on the friend's game, the Activity widget draws the row.
         root.update(cx, |root, cx| {
-            assert!(root.overlay_friends_playing("77", 5, true, cx).is_some());
+            root.overlay.locked = false;
+            root.overlay.show_widgets = true;
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        assert!(
+            cx.debug_bounds("overlay-invite-2").is_some(),
+            "the Activity widget draws the friend's invite button"
+        );
+        // Sent as the button's click does. A simulated click would race the tests running alongside, which write the
+        // shared layout with new widget ids between its press and its release.
+        root.update(cx, |root, cx| {
             let now = root.overlay_now();
             root.overlay.activity_invite_sent.insert(2, now);
             cx.notify();
@@ -1242,7 +1278,16 @@ fn the_overlay_keeps_nothing_for_toasts_invites_and_games_that_are_gone() {
             root.read_with(cx, |root, _| root.overlay.activity_invite_sent.contains_key(&2)),
             "the invite drawn in the last frame is kept"
         );
-        root.update(cx, |_, cx| cx.notify());
+        // The friend stops playing: no row draws the button, and the frame after one without it forgets the invite.
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "PRESENCE_UPDATE",
+                &serde_json::json!({"user": {"id": "2"}, "status": "online", "activities": []}),
+            );
+            cx.notify();
+        });
+        cx.refresh().unwrap();
+        assert!(cx.debug_bounds("overlay-invite-2").is_none(), "the button is gone");
         cx.refresh().unwrap();
         assert!(
             root.read_with(cx, |root, _| root.overlay.activity_invite_sent.is_empty()),
@@ -1251,6 +1296,8 @@ fn the_overlay_keeps_nothing_for_toasts_invites_and_games_that_are_gone() {
 
         // A Now Playing time past the 30 minutes goes at the next look; a recent one stays and still holds back.
         root.update(cx, |root, cx| {
+            // Back to the made-up game, which has no id.
+            root.overlay.demo.as_mut().expect("the demo game").game.id = None;
             let now = chrono::Utc::now().timestamp_millis() as f64;
             let resend = dc_overlay::nudge::NOW_PLAYING_RESEND_MS;
             root.overlay
