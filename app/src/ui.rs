@@ -25808,13 +25808,14 @@ mod tests {
         );
     }
 
-    /// Channel 701 with two messages from one author a moment apart, the second grouped under the first, drawn under
-    /// the theme `css`: for each of `probes`, its text colour, its bounds and the quads painted at them in paint order.
+    /// A probe's text colour, its bounds and the quads painted at them in paint order.
     #[cfg(feature = "capture")]
-    fn chat_with_messages(
-        css: &'static str,
-        probes: &'static [&'static str],
-    ) -> Vec<(Option<[f32; 4]>, [f32; 4], Vec<gpui::Quad>)> {
+    type ProbeDraw = (Option<[f32; 4]>, [f32; 4], Vec<gpui::Quad>);
+
+    /// Channel 701 with two messages from one author a moment apart, the second grouped under the first, drawn under
+    /// the theme `css`: what each of `probes` drew.
+    #[cfg(feature = "capture")]
+    fn chat_with_messages(css: &'static str, probes: &'static [&'static str]) -> Vec<ProbeDraw> {
         use gpui::{TestAppContext, VisualContext, px, size};
         use serde_json::json;
 
@@ -26081,6 +26082,31 @@ mod tests {
             colour.iter().zip([1., 0., 0., 1.]).all(|(a, b)| (a - b).abs() < 1.5 / 255.),
             "header timestamp {colour:?}"
         );
+    }
+
+    /// The `--chat-text-muted` a theme declares for the header timestamp goes through the saturation setting as `color`
+    /// does, and is left out while theme overrides are suspended for the login screen.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamps_theme_colour_follows_saturation_and_suspension() {
+        use std::sync::atomic::Ordering;
+
+        let _guard = crate::themes::TestQuickCssGuard::install(":root { --chat-text-muted: #ff0000; }");
+        assert_eq!(super::theme_declared("--chat-text-muted"), Some(gpui::rgba(0xff00_00ff)));
+        // A window another test draws sets the saturation from its own setting at the start of every frame, so a
+        // colour counts only when the saturation was still 0 once it was read.
+        let grey = (0..1000).find_map(|_| {
+            super::set_saturation(0.);
+            let drawn = super::theme_declared("--chat-text-muted");
+            (super::saturation() == 0.).then_some(drawn)
+        });
+        super::set_saturation(1.);
+        let grey = grey.flatten().expect("the declared colour at saturation 0");
+        assert!((grey.r - grey.g).abs() < 0.01 && (grey.g - grey.b).abs() < 0.01, "desaturated {grey:?}");
+        super::THEME_OVERRIDES_SUSPENDED.store(true, Ordering::Relaxed);
+        let suspended = super::theme_declared("--chat-text-muted");
+        super::THEME_OVERRIDES_SUSPENDED.store(false, Ordering::Relaxed);
+        assert_eq!(suspended, None, "suspended for the login screen");
     }
 
     /// The text colours of channel 802's name at rest and hovered and of the selected channel 801's name under the
