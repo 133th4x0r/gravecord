@@ -1055,7 +1055,9 @@ fn push_panel_decls(
             for &(panel, specificity) in panels {
                 let panel = match panel {
                     Panel::HeaderBarWeak if important => Panel::HeaderBar,
-                    Panel::HeaderBarWeak => continue,
+                    Panel::TimestampWeak if important => Panel::Timestamp,
+                    Panel::TimestampAltWeak if important => Panel::TimestampAlt,
+                    Panel::HeaderBarWeak | Panel::TimestampWeak | Panel::TimestampAltWeak => continue,
                     panel => panel,
                 };
                 state.order_seq += 1;
@@ -1426,6 +1428,15 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
             .split(|c: char| c.is_ascii_whitespace() || c == '>')
             .filter(|s| !s.is_empty())
             .collect();
+        if let Some(found) = timestamp_panels(&segments, base_theme) {
+            for (panel, specificity) in found {
+                match out.iter_mut().find(|(p, _)| *p == panel) {
+                    Some(entry) => entry.1 = entry.1.max(specificity),
+                    None => out.push((panel, specificity)),
+                }
+            }
+            continue;
+        }
         let (mut panel, scopes, mut specificity) =
             if let Some((panel, count)) = interaction_selector(&segments) {
                 (
@@ -1475,6 +1486,57 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
         }
     }
     out
+}
+
+/// A rule for a message's timestamp. Official colours the header's with two classes (`.cozy_2i8Bfm
+/// .timestamp_2i8Bfm`) and the time a grouped message shows on hover with three (`.cozy_2i8Bfm
+/// .timestamp_2i8Bfm.alt_2i8Bfm`, 738015); a theme's rule comes later, so it reaches each when it is at least as
+/// specific, else only with `!important` (the weak panels). The panels and the rule's specificity, or `None` when the
+/// selector is not a timestamp in a message.
+fn timestamp_panels(segments: &[&str], base_theme: Theme) -> Option<Vec<(Panel, u16)>> {
+    const MESSAGE: &[&str] = &[
+        ".cozy_2i8Bfm",
+        ".wrapper_2i8Bfm",
+        ".wrapper_2i8Bfm.cozy_2i8Bfm",
+        ".cozy_2i8Bfm.wrapper_2i8Bfm",
+        ".contents_2i8Bfm",
+        ".header_2i8Bfm",
+        ".message_SY_P2T",
+        ".messageListItem_SY_P2T",
+    ];
+    let (&last, ancestors) = segments.split_last()?;
+    let alt_only = match last {
+        ".timestamp_2i8Bfm" => false,
+        ".timestamp_2i8Bfm.alt_2i8Bfm" | ".alt_2i8Bfm.timestamp_2i8Bfm" => true,
+        _ => return None,
+    };
+    if ancestors
+        .iter()
+        .any(|seg| !MESSAGE.contains(seg) && match_single_selector(seg, base_theme).is_none())
+    {
+        return None;
+    }
+    let (mut ids, mut classes) = (0u16, 0u16);
+    for seg in segments {
+        let bytes = seg.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            match b {
+                b'#' => ids += 1,
+                b'.' | b'[' => classes += 1,
+                // A pseudo-class such as `:root` or `:hover`; a pseudo-element's `::` adds nothing.
+                b':' if bytes.get(i + 1) != Some(&b':') && (i == 0 || bytes[i - 1] != b':') => classes += 1,
+                _ => {}
+            }
+        }
+    }
+    let specificity = ids.saturating_mul(100).saturating_add(classes.saturating_mul(10));
+    let strong = |official: u16| ids > 0 || classes >= official;
+    let mut out = Vec::new();
+    if !alt_only {
+        out.push((if strong(2) { Panel::Timestamp } else { Panel::TimestampWeak }, specificity));
+    }
+    out.push((if strong(3) { Panel::TimestampAlt } else { Panel::TimestampAltWeak }, specificity));
+    Some(out)
 }
 
 /// `<box> svg`, `<box> path` or `<box> svg path`, the box one of [`icon_box_of_class`] or the account panel's
@@ -3923,6 +3985,35 @@ body {
             (none.channel_name_color, none.channel_name_selected_color, none.channel_name_hover_color),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn message_timestamps_take_the_colour_a_theme_gives_them() {
+        let surfaces = |css: &str| compile_stylesheets(&[css], Theme::Darker).surfaces;
+        // Dark+: three classes, as strong as official's hover rule.
+        let dark_plus = surfaces(".visual-refresh .cozy_2i8Bfm .timestamp_2i8Bfm { color: #bb86fc; }");
+        assert_eq!(dark_plus.timestamp_color, Some(0xbb86_fcff));
+        assert_eq!(dark_plus.timestamp_alt_color, Some(0xbb86_fcff));
+        // Translucence: two classes reach the header only; its own rule for the hover time takes that.
+        let translucence = surfaces(
+            ".wrapper_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }
+            .wrapper_2i8Bfm .timestamp_2i8Bfm.alt_2i8Bfm { color: #00ff00; }",
+        );
+        assert_eq!(translucence.timestamp_color, Some(0xff00_00ff));
+        assert_eq!(translucence.timestamp_alt_color, Some(0x00ff_00ff));
+        // A lone class loses to official's rules unless it is `!important`.
+        let lone = surfaces(".timestamp_2i8Bfm { color: #ff0000; }");
+        assert_eq!((lone.timestamp_color, lone.timestamp_alt_color), (None, None));
+        let important = surfaces(".timestamp_2i8Bfm { color: #cccccc !important; }");
+        assert_eq!(important.timestamp_color, Some(0xcccc_ccff));
+        assert_eq!(important.timestamp_alt_color, Some(0xcccc_ccff));
+        // Compact messages, search results and a light theme's rule leave them alone.
+        let none = surfaces(
+            ".compact_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }
+            .searchResult_N3Anbl .cozy_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }
+            .theme-light .cozy_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }",
+        );
+        assert_eq!((none.timestamp_color, none.timestamp_alt_color), (None, None));
     }
 
     #[test]

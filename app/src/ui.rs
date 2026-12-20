@@ -17663,7 +17663,12 @@ impl Root {
                 let row = div().pr(px(16.));
                 if !*head && !compact {
                     // `.timestamp.alt` with `timestampVisibleOnHover` (stylesheet 738015): the short time in the
-                    // 56px gutter, right-aligned, 11px `--text-muted`, shown while the pointer is on the message.
+                    // 56px gutter, right-aligned, 11px `--text-muted` or a theme's colour for it, shown while the
+                    // pointer is on the message.
+                    let alt_color = theme_text_surfaces()
+                        .timestamp_alt_color
+                        .map(rgba)
+                        .unwrap_or_else(|| color("--text-muted"));
                     let time = pointer.then(|| {
                         self.with_tip(
                             format!("message-alt-time-{id}"),
@@ -17687,7 +17692,7 @@ impl Root {
                                 .text_size(px(11.))
                                 .line_height(px(22.))
                                 .font_weight(FontWeight(500.))
-                                .text_color(color("--text-muted"))
+                                .text_color(alt_color)
                                 .child(self.selectable_timestamp(
                                     id,
                                     settings::prefs::clock(&message.local_time()),
@@ -18101,15 +18106,21 @@ impl Root {
                                                 Side::Top,
                                             )
                                             .after(timestamps::DELAY_MS),
-                                            // `.cozy_2i8Bfm .timestamp_2i8Bfm`: `--chat-text-muted` (738015)
-                                            // when a theme sets it; without one the stock colour stays.
+                                            // `.cozy_2i8Bfm .timestamp_2i8Bfm`: the colour a theme's rule as
+                                            // strong gives it, else `--chat-text-muted` (738015) when a theme
+                                            // sets it; without one the stock colour stays.
                                             div()
                                                 .parity("message-timestamp")
                                                 .text_size(px(12.))
                                                 .line_height(px(22.))
                                                 .font_weight(FontWeight(500.))
                                                 .text_color(
-                                                    crate::themes::declared_color("--chat-text-muted", theme())
+                                                    theme_text_surfaces()
+                                                        .timestamp_color
+                                                        .map(rgba)
+                                                        .or_else(|| {
+                                                            crate::themes::declared_color("--chat-text-muted", theme())
+                                                        })
                                                         .unwrap_or_else(|| color("--channels-default")),
                                                 )
                                                 .child(
@@ -25827,6 +25838,20 @@ mod tests {
             .unwrap()
             .join()
             .unwrap()
+    }
+
+    /// A theme's rule as strong as official's `.cozy_2i8Bfm .timestamp_2i8Bfm` colours a message's header timestamp.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamp_takes_the_colour_a_theme_gives_it() {
+        let css = ".visual-refresh .cozy_2i8Bfm .timestamp_2i8Bfm { color: #bb86fc; }";
+        let drawn = chat_with_messages(css, &["message-timestamp"]);
+        let colour = drawn[0].0.expect("the first message's timestamp");
+        let want = gpui::rgba(0xbb86_fcff);
+        assert!(
+            colour.iter().zip([want.r, want.g, want.b, want.a]).all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "header timestamp {colour:?}"
+        );
     }
 
     /// A message's header timestamp takes the `--chat-text-muted` a theme sets (`.cozy_2i8Bfm .timestamp_2i8Bfm`,

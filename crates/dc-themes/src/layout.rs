@@ -41,6 +41,16 @@ pub(crate) enum Panel {
     ChannelNameSelected,
     /// `.wrapper_TNyK-N:hover .name_TNyK-N`: a hovered channel's name, selected or not.
     ChannelNameHover,
+    /// `.cozy_2i8Bfm .timestamp_2i8Bfm`: a message's header timestamp, from a rule at least as specific as official's
+    /// two-class `--chat-text-muted` one (738015).
+    Timestamp,
+    /// A timestamp rule less specific than official's: it reaches the header timestamp only with `!important`.
+    TimestampWeak,
+    /// `.cozy_2i8Bfm .timestamp_2i8Bfm.alt_2i8Bfm`: the time a grouped message shows on hover, from a rule at least
+    /// as specific as official's three-class `--text-muted` one (738015).
+    TimestampAlt,
+    /// A timestamp rule less specific than official's hover one: it reaches the hover time only with `!important`.
+    TimestampAltWeak,
     /// `.messagesWrapper_8AE1Qq`: the message list when the input is a separate panel.
     Messages,
     /// `.container_86es0b`: the member list.
@@ -479,6 +489,9 @@ pub struct ThemeSurfaces {
     pub channel_name_color: Option<u32>,
     pub channel_name_selected_color: Option<u32>,
     pub channel_name_hover_color: Option<u32>,
+    /// The colour of a message's header timestamp and of the time a grouped message shows on hover (738015).
+    pub timestamp_color: Option<u32>,
+    pub timestamp_alt_color: Option<u32>,
 }
 
 pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> ThemeSurfaces {
@@ -506,6 +519,8 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         channel_name_color: color(Panel::ChannelName, "color"),
         channel_name_selected_color: color(Panel::ChannelNameSelected, "color"),
         channel_name_hover_color: color(Panel::ChannelNameHover, "color"),
+        timestamp_color: color(Panel::Timestamp, "color"),
+        timestamp_alt_color: color(Panel::TimestampAlt, "color"),
     }
 }
 
