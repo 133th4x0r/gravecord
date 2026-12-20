@@ -233,6 +233,38 @@ fn card_status_dot(status: &str) -> impl IntoElement {
         )
 }
 
+/// The words and icon of a join source (`v` of module 589935 over `getEnhancedMember`, mapped by module 11541 `h`):
+/// `None` when the source is unknown (no type, or type 0).
+fn join_label(entry: &serde_json::Value) -> Option<(String, Option<&'static str>)> {
+    let kind = entry["join_source_type"].as_u64()?;
+    let code = entry["source_invite_code"].as_str();
+    let label = match kind {
+        1 => dc_intl::t("HumZAi").to_owned(),
+        // An integration of a known type has its own label (`v8`); its icon is the platform's picture.
+        2 => {
+            return Some(match entry["integration_type"].as_str() {
+                Some("twitch") => (dc_intl::t("AVGAkw").to_owned(), None),
+                Some("youtube") => (dc_intl::t("PHSAsn").to_owned(), None),
+                Some(_) => (dc_intl::t("gmCUFw").to_owned(), None),
+                None => (
+                    dc_intl::t("gmCUFw").to_owned(),
+                    super::server_members::join_type_icon(kind),
+                ),
+            });
+        }
+        3 => dc_intl::t("Ql/e9Y").to_owned(),
+        4 => dc_intl::t("Op8B3O").to_owned(),
+        5 | 6 => code.unwrap_or_default().to_owned(),
+        7 => match code {
+            Some(code) => dc_intl::format("VHLp+u", &[("code", code.into())]),
+            None => dc_intl::t("vdu7oS").to_owned(),
+        },
+        8 => dc_intl::t("9/ZreX").to_owned(),
+        _ => return None,
+    };
+    Some((label, super::server_members::join_type_icon(kind)))
+}
+
 /// The permissions that give access to Mod View (module 402655 `M`): any one of them is enough.
 pub(super) const ACCESS: u64 = permissions::ADMINISTRATOR
     | permissions::MANAGE_GUILD
@@ -377,6 +409,17 @@ impl Root {
                          "new_value": "2030-01-01T00:00:00+00:00"}], "reason": "spam"}
                     ]}),
                 );
+                // Joined through an invite of the account's.
+                let me = self.stores.current_user.as_ref().map(|me| me.id.to_string());
+                self.fetched.insert(
+                    format!("{prefix}supplemental"),
+                    serde_json::json!({"ok": true, "status": 200, "body": [{
+                        "user_id": open.user.to_string(),
+                        "source_invite_code": "gravecord",
+                        "join_source_type": 5,
+                        "inviter_id": me
+                    }]}),
+                );
                 cx.notify();
                 "modview: seeded".to_owned()
             }
@@ -403,6 +446,23 @@ impl Root {
                 route,
             });
         }
+        // Module 11541 `vk`: the member's join source, inviter and integration.
+        let _ = self.requests.send(Request::Rest {
+            key: Some(format!("{KEY_PREFIX}{guild}:{user}:supplemental")),
+            method: reqwest::Method::POST,
+            route: format!("/guilds/{guild}/members/supplemental"),
+            body: Some(serde_json::json!({"user_ids": [user.to_string()]})),
+        });
+    }
+
+    /// The member's entry of the supplemental answer (`getEnhancedMember`).
+    fn mod_view_supplemental(&self, guild: Id, user: Id) -> Option<&serde_json::Value> {
+        let user = user.to_string();
+        self.fetched
+            .get(&format!("{KEY_PREFIX}{guild}:{user}:supplemental"))?["body"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry["user_id"].as_str() == Some(user.as_str()))
     }
 
     /// The answer of one fetch: kept for the panel.
@@ -413,7 +473,144 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.fetched.insert(key.to_owned(), body);
+        // `W` of module 589935: the inviter's member is asked for by id (`requestMembersById`).
+        if let Some((guild, user)) = key
+            .strip_prefix(KEY_PREFIX)
+            .and_then(|rest| rest.strip_suffix(":supplemental"))
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(guild, user)| guild.parse::<Id>().ok().zip(user.parse::<Id>().ok()))
+            && let Some(inviter) = self
+                .mod_view_supplemental(guild, user)
+                .and_then(|entry| entry["inviter_id"].as_str()?.parse::<Id>().ok())
+            && self
+                .requested
+                .insert(format!("{KEY_PREFIX}inviter:{guild}:{inviter}"))
+        {
+            let _ = self.requests.send(Request::GuildMembers {
+                guilds: vec![guild],
+                query: String::new(),
+                limit: 0,
+                user_ids: vec![inviter],
+            });
+        }
         cx.notify();
+    }
+
+    /// The Join Method row's value (module 589935 `W` with `showJoinMethodContextAsFooter`): "Unknown" until the
+    /// supplemental answer names a source, then the source's pill (`inviteContainer_wTuOih`: 12px icon and label)
+    /// with who invited the member under it (`inviterFooter_wTuOih`: "Invited by", or "Added by Bot" for a bot
+    /// invite, then their 16px avatar and name); the inviter opens Mod View on them. Streamer Mode's Hide Invite Links
+    /// shows "Hidden" for an invite, a vanity URL and a code of manual verification.
+    fn mod_view_join_method(&self, guild: Id, user: Id, cx: &mut Context<Self>) -> AnyElement {
+        let muted = |key: &'static str| {
+            div()
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(500.))
+                .text_color(color("--text-muted"))
+                .child(dc_intl::t(key).to_owned())
+                .into_any_element()
+        };
+        let Some(entry) = self.mod_view_supplemental(guild, user) else {
+            return muted("yobFdm");
+        };
+        let kind = entry["join_source_type"].as_u64();
+        let coded = entry["source_invite_code"].is_string();
+        if (matches!(kind, Some(5 | 6)) || kind == Some(7) && coded)
+            && self.streamer_hides_invites()
+        {
+            return muted("4upToT");
+        }
+        let Some((label, glyph)) = join_label(entry) else {
+            return muted("yobFdm");
+        };
+        let pill = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(4.))
+            .rounded(px(4.))
+            .bg(color("--background-mod-subtle"))
+            .cursor_pointer()
+            .children(glyph.map(|name| {
+                // `robot_wTuOih`: the bot's icon is in the link colour.
+                icon(
+                    name,
+                    12.,
+                    if kind == Some(1) {
+                        "--text-link"
+                    } else {
+                        "--text-default"
+                    },
+                )
+            }))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-default"))
+                    .child(label),
+            );
+        let inviter = entry["inviter_id"]
+            .as_str()
+            .and_then(|id| id.parse::<Id>().ok())
+            .and_then(|id| self.stores.users.get(&id).cloned());
+        let footer = inviter.map(|inviter| {
+            let inviter_id = inviter.id;
+            let name = self.guild_display_name_in(Some(guild), &inviter);
+            let tint = self
+                .stores
+                .guild(guild)
+                .zip(self.stores.members.get(guild, inviter_id))
+                .and_then(|(known, member)| known.role_color(&member.roles))
+                .map_or_else(|| color("--text-default"), gpui::rgb);
+            let picture = self.images.get(&avatar_source(&inviter).0).cloned();
+            let small = |text: String| {
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight(500.))
+                    .child(text)
+            };
+            div()
+                .mt(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_color(color("--text-default"))
+                .child(small(
+                    dc_intl::t(if kind == Some(1) { "2ByN2n" } else { "azhY2u" }).to_owned(),
+                ))
+                .child(
+                    div()
+                        .id("mod-view-inviter")
+                        .debug_selector(|| "mod-view-inviter".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .flex_none()
+                                .rounded_full()
+                                .children(picture.map(|image| img(image).size(px(16.)).rounded_full())),
+                        )
+                        .child(small(name).text_color(tint))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_mod_view(guild, inviter_id, cx);
+                        })),
+                )
+        });
+        // `footerAlignment_wTuOih`: the pill and the footer line up on the right.
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .child(pill)
+            .children(footer)
+            .into_any_element()
     }
 
     /// The count of one activity row: `-1` while it loads, as the module keeps it.
@@ -992,7 +1189,7 @@ impl Root {
                 .child(self.mod_view_item(
                     glyph("mod_info_join_method"),
                     "Join Method",
-                    text("Unknown".to_owned()),
+                    self.mod_view_join_method(guild_id, user_id, cx),
                     500.,
                     false,
                     2,
@@ -1094,6 +1291,7 @@ impl Root {
                     .child(
                         div()
                             .id("mod-view-refresh")
+                            .debug_selector(|| "mod-view-refresh".into())
                             .cursor_pointer()
                             .child(icon("mod_refresh", 16., "--interactive-icon-default"))
                             .on_click(cx.listener(move |this, _, _, cx| refresh(this, cx))),
@@ -1244,6 +1442,29 @@ mod tests {
     #[test]
     fn nothing_granted_lists_nothing() {
         assert!(chip_titles(0).is_empty());
+    }
+
+    #[test]
+    fn join_sources_read_as_module_589935() {
+        let label = |entry: serde_json::Value| join_label(&entry);
+        assert_eq!(
+            label(serde_json::json!({"join_source_type": 5, "source_invite_code": "abc123"})),
+            Some(("abc123".to_owned(), Some("member_invite_link")))
+        );
+        assert_eq!(
+            label(serde_json::json!({"join_source_type": 1})),
+            Some(("Bot Invite".to_owned(), Some("oauth_entry_robot")))
+        );
+        assert_eq!(
+            label(serde_json::json!({"join_source_type": 7, "source_invite_code": "ab"})).map(|(text, _)| text),
+            Some("Manual Verification (ab)".to_owned())
+        );
+        assert_eq!(
+            label(serde_json::json!({"join_source_type": 2, "integration_type": "twitch"})),
+            Some(("Twitch (Integration)".to_owned(), None))
+        );
+        assert_eq!(label(serde_json::json!({"join_source_type": 0})), None);
+        assert_eq!(label(serde_json::json!({"user_id": "7"})), None);
     }
 }
 
@@ -1436,6 +1657,62 @@ mod window_tests {
                     if route == "/users/@me/channels" && body["recipients"] == json!([MEMBER.to_string()]))
             });
             assert!(opened);
+        });
+    }
+
+    #[test]
+    fn join_method_asks_for_the_supplemental_member_and_the_inviter_opens_mod_view() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-refresh");
+            let asked = drain(&mut queue).into_iter().any(|request| {
+                matches!(request, Request::Rest { method, route, body: Some(body), .. }
+                    if method == reqwest::Method::POST
+                        && route == format!("/guilds/{GUILD}/members/supplemental")
+                        && body == json!({"user_ids": [MEMBER.to_string()]}))
+            });
+            assert!(asked);
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:supplemental"),
+                    json!({"ok": true, "status": 200, "body": [{
+                        "user_id": MEMBER.to_string(),
+                        "source_invite_code": "abc123",
+                        "join_source_type": 5,
+                        "inviter_id": "8"
+                    }]}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            let inviter_asked = drain(&mut queue).into_iter().any(|request| {
+                matches!(request, Request::GuildMembers { user_ids, .. } if user_ids == vec![8])
+            });
+            assert!(inviter_asked);
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_MEMBERS_CHUNK",
+                    &json!({"guild_id": GUILD.to_string(), "members": [
+                        {"user": {"id": "8", "username": "lin"}, "roles": []}
+                    ]}),
+                );
+                cx.notify();
+            });
+            // The Account section is under the fold at 720px.
+            root.update(cx, |root, cx| {
+                if let Some(open) = root.mod_view.as_ref() {
+                    open.scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            click(cx, "mod-view-inviter");
+            assert_eq!(
+                root.read_with(cx, |root, _| root.mod_view.as_ref().map(|open| open.user)),
+                Some(8)
+            );
         });
     }
 
