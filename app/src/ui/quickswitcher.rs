@@ -3771,13 +3771,15 @@ mod capture_tests {
                     },
                     cx,
                 );
-                let rows = root.compute_switcher_rows("Kestrel");
+                let rows = root.compute_switcher_rows("@@Kestrel");
                 let dests: Vec<_> = rows.iter().filter_map(SwitcherRow::destination).collect();
                 assert_eq!(dests, vec![Destination::User(999)]);
                 assert_eq!(
-                    root.quick_switcher.as_ref().unwrap().selected,
-                    Some(0),
-                    "chunk arrival should move selection onto the first result so Enter works"
+                    root.quick_switcher.as_ref().unwrap().selected
+                        .and_then(|index| rows.get(index))
+                        .and_then(SwitcherRow::destination),
+                    Some(Destination::User(999)),
+                    "Enter must target the returned user, skipping the global search header"
                 );
             });
 
