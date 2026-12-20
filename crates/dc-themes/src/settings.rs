@@ -6,6 +6,8 @@
 //! BetterDiscord's `bd-theme-settings` tag does, and a variable's on each selector the theme sets it on, so it wins
 //! there by coming later.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::MAX_NESTING;
 
 /// A rule that encloses a scanned item.
@@ -709,20 +711,29 @@ pub fn read_customisation(source: &str) -> ThemeCustomisation {
     scanner.read_block(0, None, 0);
     let mut warnings = Vec::new();
 
+    // Each property's `@property` copies and declarations in file order, gathered once so that no lookup goes
+    // through the whole sheet.
     let mut names: Vec<&str> = Vec::new();
-    for rule in &scanner.properties {
-        if !names.contains(&rule.property.as_str()) {
+    let mut copies_of: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, rule) in scanner.properties.iter().enumerate() {
+        let copies = copies_of.entry(rule.property.as_str()).or_default();
+        if copies.is_empty() {
             names.push(&rule.property);
         }
+        copies.push(index);
     }
+    let mut declared: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, declaration) in scanner.declarations.iter().enumerate() {
+        declared.entry(declaration.property.as_str()).or_default().push(index);
+    }
+
     let mut winners: Vec<usize> = Vec::new();
     for name in names {
-        let copies: Vec<usize> =
-            (0..scanner.properties.len()).filter(|index| scanner.properties[*index].property == name).collect();
+        let copies = &copies_of[name];
         if !copies.iter().any(|index| scanner.properties[*index].descriptor("name").is_some()) {
             continue;
         }
-        if let Some(winner) = pick_winner(&scanner, &copies, &mut warnings) {
+        if let Some(winner) = pick_winner(&scanner, copies, &mut warnings) {
             winners.push(winner);
         }
     }
@@ -735,7 +746,8 @@ pub fn read_customisation(source: &str) -> ThemeCustomisation {
         let Some(mut setting) = validate_rule(rule, &mut warnings) else {
             continue;
         };
-        let places = override_places(&scanner, &setting.property, is_weak_selector);
+        let copies = declared.get(setting.property.as_str()).map_or(&[][..], Vec::as_slice);
+        let places = override_places(&scanner, copies, is_weak_selector);
         if !places.is_empty() {
             warnings.push(SettingWarning {
                 property: setting.property.clone(),
@@ -748,22 +760,24 @@ pub fn read_customisation(source: &str) -> ThemeCustomisation {
             });
         }
         setting.overridden_at = places;
-        setting.theme_value = scanner
-            .declarations
+        let initial_value = collapse_whitespace(&setting.initial_value);
+        setting.theme_value = copies
             .iter()
-            .rfind(|d| {
-                d.property == setting.property
-                    && override_reason(&scanner, d, is_weak_selector).is_none()
+            .rev()
+            .map(|index| &scanner.declarations[*index])
+            .find(|d| {
+                override_reason(&scanner, d, is_weak_selector).is_none()
                     && !scanner.in_keyframes(d.frame)
-                    && collapse_whitespace(&d.value) != collapse_whitespace(&setting.initial_value)
+                    && collapse_whitespace(&d.value) != initial_value
             })
             .map(|d| d.value.clone());
         settings.push(setting);
     }
     warnings.sort_by_key(|warning| warning.line);
 
-    let mut variables = read_variables(&scanner);
-    variables.retain(|variable| !settings.iter().any(|setting: &ThemeSetting| setting.property == variable.property));
+    let mut variables = read_variables(&scanner, &declared);
+    let setting_names: HashSet<&str> = settings.iter().map(|setting| setting.property.as_str()).collect();
+    variables.retain(|variable| !setting_names.contains(variable.property.as_str()));
     ThemeCustomisation { settings, warnings, variables }
 }
 
@@ -1118,11 +1132,12 @@ fn override_reason(scanner: &Scanner<'_>, declaration: &ScannedDeclaration, weak
     (!weak(selectors[0])).then(|| format!("`{}`", selectors[0]))
 }
 
-fn override_places(scanner: &Scanner<'_>, property: &str, weak: fn(&str) -> bool) -> Vec<String> {
-    scanner
-        .declarations
+/// Where the declarations at `copies`, all of one property, beat a later rule on the weak selectors.
+fn override_places(scanner: &Scanner<'_>, copies: &[usize], weak: fn(&str) -> bool) -> Vec<String> {
+    copies
         .iter()
-        .filter(|d| d.property == property && !scanner.in_keyframes(d.frame))
+        .map(|index| &scanner.declarations[*index])
+        .filter(|d| !scanner.in_keyframes(d.frame))
         .filter_map(|d| override_reason(scanner, d, weak).map(|reason| format!("line {} ({reason})", d.line)))
         .collect()
 }
@@ -1135,8 +1150,9 @@ fn shown_places(places: &[String]) -> String {
     }
 }
 
-fn read_variables(scanner: &Scanner<'_>) -> Vec<ThemeVariable> {
+fn read_variables(scanner: &Scanner<'_>, declared: &HashMap<&str, Vec<usize>>) -> Vec<ThemeVariable> {
     let mut variables: Vec<ThemeVariable> = Vec::new();
+    let mut found: HashMap<&str, usize> = HashMap::new();
     for declaration in &scanner.declarations {
         // A value inside `@media`, `@supports` or `@container` holds only while its condition does.
         let conditional =
@@ -1148,8 +1164,9 @@ fn read_variables(scanner: &Scanner<'_>) -> Vec<ThemeVariable> {
             continue;
         };
         let note = scanner.note_for(declaration.start, declaration.end);
-        match variables.iter_mut().find(|v| v.property == declaration.property) {
-            Some(variable) => {
+        match found.get(declaration.property.as_str()) {
+            Some(at) => {
+                let variable = &mut variables[*at];
                 variable.value.clone_from(&declaration.value);
                 if variable.note.is_none() {
                     variable.note = note;
@@ -1158,18 +1175,22 @@ fn read_variables(scanner: &Scanner<'_>) -> Vec<ThemeVariable> {
                     variable.selectors.push(selector);
                 }
             }
-            None => variables.push(ThemeVariable {
-                property: declaration.property.clone(),
-                value: declaration.value.clone(),
-                note,
-                selectors: vec![selector],
-                line: declaration.line,
-                overridden_at: Vec::new(),
-            }),
+            None => {
+                found.insert(&declaration.property, variables.len());
+                variables.push(ThemeVariable {
+                    property: declaration.property.clone(),
+                    value: declaration.value.clone(),
+                    note,
+                    selectors: vec![selector],
+                    line: declaration.line,
+                    overridden_at: Vec::new(),
+                });
+            }
         }
     }
     for variable in &mut variables {
-        variable.overridden_at = override_places(scanner, &variable.property, is_variable_selector);
+        let copies = declared.get(variable.property.as_str()).map_or(&[][..], Vec::as_slice);
+        variable.overridden_at = override_places(scanner, copies, is_variable_selector);
     }
     variables
 }
@@ -1600,6 +1621,36 @@ html { --glow: false !important; }
         let source = ":root { --gap: 2px; }\n:root { .a { @layer x { .b { --gap: 1px; } } } }\n";
         let custom = read_customisation(source);
         assert_eq!(custom.variables[0].overridden_at, ["line 2 (`:root .a .b`)"]);
+    }
+
+    /// Indexing by property keeps a big sheet linear: 100 000 root variables and 10 000 settings scan in well under
+    /// a second.
+    #[test]
+    fn a_hundred_thousand_variables_scan_quickly() {
+        let mut source = String::new();
+        for i in 0..10_000 {
+            source.push_str(&format!(
+                "@property --s{i} {{ syntax: '<length>'; inherits: true; initial-value: 0px; name: 'S{i}'; }}\n"
+            ));
+        }
+        source.push_str(":root {\n");
+        for i in 0..100_000 {
+            source.push_str(&format!("    --v{i}: {i}px; /* variable {i} */\n"));
+        }
+        for i in 0..10_000 {
+            source.push_str(&format!("    --s{i}: 1px;\n"));
+        }
+        source.push_str("}\n.x { --v7: 0px; --s7: 0px; }\n");
+        let started = std::time::Instant::now();
+        let custom = read_customisation(&source);
+        let took = started.elapsed();
+        assert_eq!(custom.settings.len(), 10_000);
+        assert_eq!(custom.variables.len(), 100_000);
+        assert_eq!(custom.variables[7].overridden_at, ["line 120003 (`.x`)"]);
+        assert_eq!(custom.settings[7].overridden_at, ["line 120003 (`.x`)"]);
+        assert_eq!(custom.settings[7].theme_value.as_deref(), Some("1px"));
+        assert_eq!(custom.variables[3].note.as_deref(), Some("variable 3"));
+        assert!(took < std::time::Duration::from_millis(1000), "scanned in {took:?}");
     }
 
     const MIDNIGHT_LIKE: &str = concat!(
