@@ -78,8 +78,12 @@ pub(crate) enum Panel {
     SettingsItemActive,
     /// `.interactive_zln_tS`: DM / Home sidebar list item (module 763097).
     DmItem,
-    /// `.interactive_zln_tS.interactiveSelected_zln_tS`: selected DM / Home sidebar list item (module 763097).
+    /// `.interactive_zln_tS.interactiveSelected_zln_tS`: selected DM / Home sidebar list item (module 763097). Its
+    /// single classes `.interactiveSelected_zln_tS` (834050) and `.selected_nl_k3a` (884848) are as strong as
+    /// official's own rules for it.
     DmItemSelected,
+    /// The selected DM / Home item's `::before`, which some themes paint the selection on instead (ClearVision).
+    DmItemSelectedBefore,
     /// `.scroller_5dqHTG`: the server list inner scroller.
     GuildScroller,
     /// `.svg_hqZPsU > mask`: the server icon rounded mask.
@@ -275,7 +279,15 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "item_xyJHva" => Panel::SettingsItem,
         "item_xyJHva.active_xyJHva" => Panel::SettingsItemActive,
         "interactive_zln_tS" => Panel::DmItem,
-        "interactive_zln_tS.interactiveSelected_zln_tS" => Panel::DmItemSelected,
+        "interactive_zln_tS.interactiveSelected_zln_tS"
+        | "interactiveSelected_zln_tS.interactive_zln_tS"
+        | "interactiveSelected_zln_tS"
+        | "selected_nl_k3a"
+        | "interactive_nl_k3a.selected_nl_k3a" => Panel::DmItemSelected,
+        "interactive_zln_tS.interactiveSelected_zln_tS::before"
+        | "interactive_zln_tS.interactiveSelected_zln_tS:before"
+        | "interactiveSelected_zln_tS::before"
+        | "interactiveSelected_zln_tS:before" => Panel::DmItemSelectedBefore,
         "scroller_5dqHTG" => Panel::GuildScroller,
         "wrapper_XpIUHy" | "avatar_2i8Bfm" | "replyAvatar_2i8Bfm" => Panel::Avatar,
         "mentioned_SY_P2T:before" | "mentioned_SY_P2T::before" => Panel::MentionEdge,
@@ -494,6 +506,8 @@ pub struct ThemeSurfaces {
     pub settings_item_active_color: Option<u32>,
     pub dm_item_color: Option<u32>,
     pub dm_item_selected_color: Option<u32>,
+    /// The fill of the selected DM / Home item, unless the theme paints the selection on its `::before`.
+    pub dm_item_selected_bg: Option<u32>,
     /// The fill of a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803).
     pub header_bar_bg: Option<u32>,
     /// The fill of the chat's messages and composer (`.chatContent_z_gUBg`, 264141).
@@ -531,6 +545,9 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         settings_item_active_color: color(Panel::SettingsItemActive, "color"),
         dm_item_color: color(Panel::DmItem, "color"),
         dm_item_selected_color: color(Panel::DmItemSelected, "color"),
+        // The `::before` layer is not drawn, so a selection painted there keeps the stock fill rather than none.
+        dm_item_selected_bg: fill(Panel::DmItemSelected)
+            .filter(|_| !props.contains_key(&(Panel::DmItemSelectedBefore, "background-color".to_owned()))),
         header_bar_bg: fill(Panel::HeaderBar),
         chat_content_bg: fill(Panel::ChatContent),
         channel_name_color: color(Panel::ChannelName, "color"),

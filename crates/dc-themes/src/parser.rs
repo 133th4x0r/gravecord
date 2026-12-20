@@ -1081,6 +1081,8 @@ fn push_panel_decls(
                             | Panel::Composer
                             | Panel::ComposerInner
                             | Panel::MessageContent
+                            | Panel::DmItemSelected
+                            | Panel::DmItemSelectedBefore
                     )
                         && !side.to_ascii_lowercase().contains("url(")
                         && !side.to_ascii_lowercase().contains("gradient(");
@@ -4008,6 +4010,25 @@ body {
             (none.channel_name_color, none.channel_name_selected_color, none.channel_name_hover_color),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn a_selected_dm_takes_the_fill_a_theme_gives_it() {
+        let surfaces = |css: &str| compile_stylesheets(&[css], Theme::Darker).surfaces;
+        // Dark+ fills the list item's own selected class; another theme its DM item class with a shorthand.
+        let dark_plus = surfaces(":root { --darkplus-bg2: #302f2f; } .selected_nl_k3a { background-color: var(--darkplus-bg2); }");
+        assert_eq!(dark_plus.dm_item_selected_bg, Some(0x302f_2fff));
+        let shorthand = surfaces(
+            ".interactiveSelected_zln_tS { background-color: transparent; }
+            .interactiveSelected_zln_tS { background: rgba(0, 0, 0, 0.6) !important; }",
+        );
+        assert_eq!(shorthand.dm_item_selected_bg, Some(0x0000_0099));
+        // ClearVision clears the item and paints its `::before`: the stock fill stays.
+        let clear_vision = surfaces(
+            ".interactive_zln_tS.interactiveSelected_zln_tS { background-color: rgba(0, 0, 0, 0); }
+            .interactive_zln_tS.interactiveSelected_zln_tS::before { right: 0; background: #2780e6; }",
+        );
+        assert_eq!(clear_vision.dm_item_selected_bg, None);
     }
 
     #[test]

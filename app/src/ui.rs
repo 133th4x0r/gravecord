@@ -25900,6 +25900,23 @@ mod tests {
         );
     }
 
+    /// The selected Friends link takes the fill a theme gives the list item's selected class (`.selected_nl_k3a`,
+    /// 884848), as strong as official's own rule.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_selected_friends_link_takes_the_fill_a_theme_gives_it() {
+        let fill = painted_fill(".selected_nl_k3a { background-color: #302f2f; }", true, "friends-link");
+        let want = gpui::rgba(0x302f_2fff);
+        assert!(
+            fill.is_some_and(|fill| {
+                [(fill.r, want.r), (fill.g, want.g), (fill.b, want.b), (fill.a, want.a)]
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            }),
+            "selected Friends link {fill:?}"
+        );
+    }
+
     /// A theme's `.messageContent_2i8Bfm` fill puts a message's text on a card with its corners, as wide as the text
     /// (Dark+).
     #[cfg(feature = "capture")]

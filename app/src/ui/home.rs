@@ -562,7 +562,10 @@ impl Root {
                             "message-requests" => "message-requests-link",
                             _ => "friends-link",
                         })
-                        .bg(color("--interactive-background-selected"))
+                        .bg(surfaces
+                            .dm_item_selected_bg
+                            .map(gpui::rgba)
+                            .unwrap_or_else(|| color("--interactive-background-selected")))
                     })
                     .when(!selected, |this| this.parity("dm-item"))
                     // `.interactive_zln_tS:hover` and `:active` (834050) override `.interactiveSelected_zln_tS`.
@@ -765,7 +768,10 @@ impl Root {
                         // `.interactive_zln_tS:hover`, `:active` and `.interactiveSelected_zln_tS` (834050; `s || eo` in
                         // 181254): hover overrides the selected fill and active restores it.
                         .when(row_selected, |this| {
-                            this.bg(color("--interactive-background-selected"))
+                            this.bg(super::theme_surfaces()
+                                .dm_item_selected_bg
+                                .map(gpui::rgba)
+                                .unwrap_or_else(|| color("--interactive-background-selected")))
                         })
                         .when(hovered && !row_selected, |this| {
                             this.bg(color("--interactive-background-hover"))
