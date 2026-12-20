@@ -6086,6 +6086,9 @@ impl Root {
                 }
                 if frecency {
                     self.request_quick_reaction_images();
+                    if self.slash.list.is_some() {
+                        self.refresh_autocomplete(true, cx);
+                    }
                 }
                 cx.notify();
             }

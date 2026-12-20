@@ -1065,6 +1065,10 @@ impl List {
     /// The child of the list's scroller that draws shown row `row`: each section's header comes before its rows, the
     /// one title before every row of a query's list.
     fn child_of(&self, row: usize) -> usize {
+        // Bring the title back when the selection wraps.
+        if row == 0 {
+            return 0;
+        }
         if self.flat() {
             return row + 1;
         }
@@ -1325,6 +1329,9 @@ impl Root {
             return;
         };
         self.request_command_index();
+        if !query.is_empty() {
+            self.clear_rail_tip();
+        }
         self.load_command_uses();
         let frecency = self.command_frecency();
         let all = self.all_commands();
@@ -1399,8 +1406,13 @@ impl Root {
             return;
         };
         // The icon was drawn for the list before this one, which may no longer have the section.
-        if !list.sections().contains(&app) {
+        if list.flat() || !list.sections().contains(&app) {
             return;
+        }
+        if app == FREQUENT {
+            list.active.set(0);
+            list.active_at.set(None);
+            list.follow_rail(0, false);
         }
         // The Frequently Used icon never filters: it clears the filter and goes to the top.
         list.filter = if list.filter.as_deref() == Some(app) || app == FREQUENT {
@@ -1415,6 +1427,10 @@ impl Root {
     /// Closes the `/` list and the rail's tooltip with it: once its icon is no longer drawn, nothing else would.
     pub(super) fn drop_slash_list(&mut self) {
         self.slash.list = None;
+        self.clear_rail_tip();
+    }
+
+    fn clear_rail_tip(&mut self) {
         if self
             .tip
             .as_ref()
@@ -1456,12 +1472,18 @@ impl Root {
             return false;
         };
         let commands = self.all_commands();
-        let Some(found) = commands.into_iter().find(|command| {
+        // Module 870748 leaves ambiguous names in the picker.
+        let mut matches = commands.into_iter().filter(|command| {
             command.name.eq_ignore_ascii_case(name)
                 || command.display_name().eq_ignore_ascii_case(name)
-        }) else {
+                || command.display_name().split_once(' ').is_some_and(|(first, _)| first.eq_ignore_ascii_case(name))
+        });
+        let Some(found) = matches.next() else {
             return false;
         };
+        if matches.next().is_some() || found.display_name().contains(' ') {
+            return false;
+        }
         self.begin_command(found, remainder, cx);
         true
     }
@@ -4786,6 +4808,24 @@ mod window_tests {
 
     /// #302 and module 131057: `/down` lists the command named by the prefix first, then the names that hold it, as one
     /// list under its title, without the rail.
+    #[test]
+    fn a_shared_name_keeps_the_picker_and_late_usage_ranks_both_apps() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            let mut index = down_index();
+            index["application_commands"][2]["name"] = json!("download");
+            open_slash(&root, index, cx);
+            type_text(&root, "/download ", cx);
+            assert_eq!(shown_names(&root, cx), ["download", "download"]);
+            deliver_frecency(&root, &[("803", 5)], cx);
+            root.read_with(cx, |root, _| {
+                let list = root.slash.list.as_ref().unwrap();
+                assert_eq!(list.commands[0].app_id, "702");
+                assert!(root.slash.pending.is_none());
+            });
+        });
+    }
+
     #[test]
     fn down_lists_download_before_the_commands_that_hold_it() {
         run_on_big_stack(|cx| {
