@@ -25987,6 +25987,93 @@ mod tests {
             .unwrap();
     }
 
+    /// A link typed into a theme setting's text box one character at a time is stored once, on Enter, so the theme
+    /// compiles once and not on every key; leaving the box afterwards stores nothing new.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_typed_theme_value_is_stored_on_enter_not_on_every_key() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install("");
+                let stored = crate::storage::get("custom_themes");
+                super::motion::freeze(Some(0.));
+                let dir = crate::themes::themes_dir().expect("a themes folder");
+                let file = format!("typed-link-{}.theme.css", std::process::id());
+                std::fs::write(
+                    dir.join(&file),
+                    "@property --picture { syntax: '<url>'; inherits: true; initial-value: url(\"data:,\"); \
+                     name: 'Picture'; }\n",
+                )
+                .expect("the theme file");
+                crate::themes::reload_all_local();
+                let picture = || {
+                    crate::themes::config_snapshot()
+                        .theme_values
+                        .get(&file)
+                        .and_then(|values| values.get("--picture").cloned())
+                };
+
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(900.)));
+                root.update(cx, |root, cx| {
+                    root.ready = true;
+                    root.open_settings_page("themes", cx);
+                });
+                cx.run_until_parked();
+                let cog: &'static str = Box::leak(format!("theme-settings-{file}").into_boxed_str());
+                let cog = cx.debug_bounds(cog).expect("the cog");
+                cx.simulate_click(cog.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                // The blank picture shows as an empty link.
+                let text = cx.debug_bounds("theme-value-text---picture").expect("the link's text box");
+                cx.simulate_click(text.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+
+                let before = crate::themes::generation();
+                for c in "https://example.org/b.png".chars() {
+                    cx.simulate_input(&c.to_string());
+                }
+                cx.run_until_parked();
+                let while_typing = (picture(), crate::themes::generation() - before);
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                let on_enter = (picture(), crate::themes::generation() - before);
+                // Clicking the panel's text moves the focus off the box.
+                let panel = cx.debug_bounds("theme-settings-panel").expect("the panel");
+                let away = gpui::point(panel.origin.x + px(4.), panel.origin.y + px(4.));
+                cx.simulate_click(away, gpui::Modifiers::none());
+                cx.run_until_parked();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let after_leaving = (picture(), crate::themes::generation() - before);
+
+                crate::themes::reset_theme_values(&file);
+                let _ = std::fs::remove_file(dir.join(&file));
+                crate::themes::reload_all_local();
+                match stored {
+                    Some(stored) => crate::storage::set("custom_themes", stored),
+                    None => crate::storage::remove("custom_themes"),
+                }
+                super::motion::freeze(None);
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                let want = Some("url(\"https://example.org/b.png\")".to_owned());
+                assert_eq!(while_typing, (None, 0), "nothing is stored while typing");
+                assert_eq!(on_enter, (want.clone(), 1), "Enter stores the link and compiles once");
+                assert_eq!(after_leaving, (want, 1), "leaving the box stores nothing new");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// A theme's rule as strong as official's `.cozy_2i8Bfm .timestamp_2i8Bfm` colours a message's header timestamp.
     #[cfg(feature = "capture")]
     #[test]

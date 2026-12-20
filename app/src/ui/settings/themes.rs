@@ -397,8 +397,8 @@ struct ThemesUiState {
     confirm: Option<String>,
     /// The local theme whose settings are unfolded under its card.
     customising: Option<String>,
-    /// The editors of the setting or variable values being typed, by property.
-    custom_fields: HashMap<String, Entity<Editor>>,
+    /// The text boxes of the setting or variable values being typed, by property.
+    custom_fields: HashMap<String, custom::CustomField>,
     /// Properties whose last typed value did not fit and was not stored.
     refused: HashSet<String>,
     /// Properties whose Custom choice was picked with nothing typed yet.
@@ -1036,10 +1036,14 @@ impl Root {
                         .debug_selector(move || selector)
                         .child(icon("settings", 20., "--interactive-text-default"))
                         .on_click(cx.listener(move |_, _, _, cx| {
+                            // A box still open keeps what was typed in it, as leaving it would.
+                            let open = UI_STATE.with(|s| std::mem::take(&mut s.borrow_mut().custom_fields));
+                            for field in open.values() {
+                                field.store(cx);
+                            }
                             UI_STATE.with(|s| {
                                 let mut st = s.borrow_mut();
                                 st.customising = (!unfolded).then(|| name.clone());
-                                st.custom_fields.clear();
                                 st.refused.clear();
                                 st.custom_waiting.clear();
                             });

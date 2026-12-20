@@ -71,6 +71,52 @@ fn picked(file: &str, property: &str, value: Option<&str>) {
     });
 }
 
+fn note_refused(property: &str, refused: bool) {
+    UI_STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if refused {
+            st.refused.insert(property.to_owned());
+        } else {
+            st.refused.remove(property);
+        }
+    });
+}
+
+/// Names under the box whether the text typed for `property` fits, and with `store` stores it when it does. Typing
+/// only checks: each stored value compiles the theme again, so a value is stored on Enter and when the box loses
+/// the focus.
+fn note_typed(file: &str, property: &str, typed: Typed, check: Option<&ThemeSetting>, text: &str, store: bool) {
+    let value = typed.write(text);
+    let mut fits = match (&value, check) {
+        (None, _) => true,
+        (Some(value), Some(setting)) => ts::accepts(setting, value),
+        (Some(value), None) => ts::is_safe_value(value),
+    };
+    if fits && store {
+        fits = themes::set_theme_value(file, property, value.as_deref());
+    }
+    note_refused(property, !fits);
+}
+
+/// An open text box under a theme's settings: its editor, what its text is stored as, and the focus listener that
+/// stores it when the box loses the focus.
+pub(super) struct CustomField {
+    editor: Entity<Editor>,
+    file: String,
+    property: String,
+    typed: Typed,
+    check: Option<ThemeSetting>,
+    _blur: gpui::Subscription,
+}
+
+impl CustomField {
+    /// Stores what the box holds, as leaving it does.
+    pub(super) fn store(&self, cx: &gpui::App) {
+        let text = self.editor.read(cx).text();
+        note_typed(&self.file, &self.property, self.typed, self.check.as_ref(), text, true);
+    }
+}
+
 /// The colour a value names, for its swatch.
 fn swatch_color(value: &str) -> Option<gpui::Rgba> {
     dc_themes::color::parse_color(value).map(gpui::rgba)
@@ -476,8 +522,8 @@ impl Root {
     }
 
     /// A value's text box. It shows the value until clicked and only then becomes an editor, so a theme with many
-    /// variables keeps one editor open, not one per row. Typing stores each value that fits; one that doesn't is
-    /// kept in the box and named under it.
+    /// variables keeps one editor open, not one per row. Enter or leaving the box stores a value that fits; one that
+    /// doesn't is kept in the box and named under it as it is typed.
     fn custom_text_box(
         &mut self,
         file: &str,
@@ -488,13 +534,17 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let boxed = field().flex_1().min_w(px(0.)).min_h(px(36.)).px(px(10.)).py(px(7.)).font_family(MONO);
-        if let Some(editor) = UI_STATE.with(|s| s.borrow().custom_fields.get(property).cloned()) {
+        if let Some(editor) = UI_STATE.with(|s| s.borrow().custom_fields.get(property).map(|f| f.editor.clone())) {
             return boxed.child(editor).into_any_element();
         }
         let shown = typed.show(value);
         let (owned, prop, check) = (file.to_owned(), property.to_owned(), setting.cloned());
         boxed
             .id(SharedString::from(format!("theme-value-text-{file}-{property}")))
+            .debug_selector({
+                let id = format!("theme-value-text-{property}");
+                move || id
+            })
             .cursor_text()
             .child(
                 div()
@@ -508,39 +558,46 @@ impl Root {
                 let editor = cx.new(|cx| {
                     let mut editor = Editor::new(super::super::search::field_style(), cx);
                     editor.set_spellcheck(false);
+                    // Enter stores the value and leaves the text for more editing.
+                    editor.set_keeps_text(true);
                     editor.set_text(&shown);
                     editor
                 });
-                let (file, property, check) = (owned.clone(), prop.clone(), check.clone());
+                let (file, property, setting) = (owned.clone(), prop.clone(), check.clone());
                 cx.subscribe(&editor, move |_, entity, event: &EditorEvent, cx| {
-                    if !matches!(event, EditorEvent::Edited) {
-                        return;
-                    }
-                    let value = typed.write(entity.read(cx).text());
-                    let fits = match (&value, &check) {
-                        (None, _) => true,
-                        (Some(value), Some(setting)) => ts::accepts(setting, value),
-                        (Some(value), None) => ts::is_safe_value(value),
+                    let store = match event {
+                        EditorEvent::Edited => false,
+                        EditorEvent::Submit(_) => true,
+                        EditorEvent::Cancel => return,
                     };
-                    if fits {
-                        themes::set_theme_value(&file, &property, value.as_deref());
-                    }
-                    UI_STATE.with(|s| {
-                        let mut st = s.borrow_mut();
-                        if fits {
-                            st.refused.remove(&property);
-                        } else {
-                            st.refused.insert(property.clone());
-                        }
-                    });
+                    note_typed(&file, &property, typed, setting.as_ref(), entity.read(cx).text(), store);
                     cx.notify();
                 })
                 .detach();
                 let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
-                UI_STATE.with(|s| s.borrow_mut().custom_fields.insert(prop.clone(), editor));
+                let blur = {
+                    let (file, property, setting) = (owned.clone(), prop.clone(), check.clone());
+                    let weak = editor.downgrade();
+                    cx.on_blur(&focus, window, move |_, _, cx| {
+                        if let Some(editor) = weak.upgrade() {
+                            note_typed(&file, &property, typed, setting.as_ref(), editor.read(cx).text(), true);
+                            cx.notify();
+                        }
+                    })
+                };
+                let field = CustomField {
+                    editor,
+                    file: owned.clone(),
+                    property: prop.clone(),
+                    typed,
+                    check: check.clone(),
+                    _blur: blur,
+                };
+                UI_STATE.with(|s| s.borrow_mut().custom_fields.insert(prop.clone(), field));
                 window.focus(&focus, cx);
                 cx.notify();
             }))
             .into_any_element()
     }
 }
+
