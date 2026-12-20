@@ -27,14 +27,41 @@ pub(crate) enum Panel {
     Page,
     /// `.subtitleContainer_z_gUBg`: the chat's title bar.
     ChatHeader,
+    /// `.container_ybUK7Z.themed_ybUK7Z`: a header bar, the chat's or a page's such as Friends (436803).
+    HeaderBar,
+    /// `.themed_ybUK7Z` or `.container_ybUK7Z` with nothing but `html` or `body` in front: weaker than official's
+    /// `.theme-dark .themed_ybUK7Z` fill (436803), so it reaches the header bar only with `!important`.
+    HeaderBarWeak,
     /// `.chatContent_z_gUBg`: the messages and the composer.
     ChatContent,
+    /// `.name_TNyK-N`: a channel's name in the channel list, as strong as official's `--channels-default` rule
+    /// (f4b2f93f).
+    ChannelName,
+    /// `.modeSelected_TNyK-N .name_TNyK-N`: the selected channel's name.
+    ChannelNameSelected,
+    /// `.wrapper_TNyK-N:hover .name_TNyK-N`: a hovered channel's name, selected or not.
+    ChannelNameHover,
+    /// `.cozy_2i8Bfm .timestamp_2i8Bfm`: a message's header timestamp, from a rule at least as specific as official's
+    /// two-class `--chat-text-muted` one (738015).
+    Timestamp,
+    /// A timestamp rule less specific than official's: it reaches the header timestamp only with `!important`.
+    TimestampWeak,
+    /// `.cozy_2i8Bfm .timestamp_2i8Bfm.alt_2i8Bfm`: the time a grouped message shows on hover, from a rule at least
+    /// as specific as official's three-class `--text-muted` one (738015).
+    TimestampAlt,
+    /// A timestamp rule less specific than official's hover one: it reaches the hover time only with `!important`.
+    TimestampAltWeak,
     /// `.messagesWrapper_8AE1Qq`: the message list when the input is a separate panel.
     Messages,
     /// `.container_86es0b`: the member list.
     Members,
-    /// `.channelTextArea_z_gUBg`: the message composer.
+    /// `.channelTextArea_z_gUBg` / `.channelTextArea_2x8-Qn`, both on one element (264141, 962953): the message
+    /// composer's box.
     Composer,
+    /// `.scrollableContainer_2x8-Qn` (962953): the text area box inside the composer.
+    ComposerInner,
+    /// `.messageContent_2i8Bfm` (738015): a message's text.
+    MessageContent,
     /// `.container_zrUwGA > .container_ybUK7Z`: the Friends page header (module 415017).
     FriendsHeader,
     /// `.peopleColumn_zrUwGA`: the Friends page list column (module 415017).
@@ -51,8 +78,12 @@ pub(crate) enum Panel {
     SettingsItemActive,
     /// `.interactive_zln_tS`: DM / Home sidebar list item (module 763097).
     DmItem,
-    /// `.interactive_zln_tS.interactiveSelected_zln_tS`: selected DM / Home sidebar list item (module 763097).
+    /// `.interactive_zln_tS.interactiveSelected_zln_tS`: selected DM / Home sidebar list item (module 763097). Its
+    /// single classes `.interactiveSelected_zln_tS` (834050) and `.selected_nl_k3a` (884848) are as strong as
+    /// official's own rules for it.
     DmItemSelected,
+    /// The selected DM / Home item's `::before`, which some themes paint the selection on instead (ClearVision).
+    DmItemSelectedBefore,
     /// `.scroller_5dqHTG`: the server list inner scroller.
     GuildScroller,
     /// `.svg_hqZPsU > mask`: the server icon rounded mask.
@@ -84,6 +115,128 @@ pub(crate) enum Panel {
     Inbox,
     Toolbar,
     Suggestions,
+    /// The `svg` or the `path` of an icon inside one of the boxes of [`IconBox`].
+    Icon(IconBox, IconPart),
+}
+
+/// A box whose icons a theme colours with `<box> svg { color }` or `<box> path { color | fill }`. Official icons draw
+/// their paths with `fill="currentColor"`, so `color` on the `svg` or the `path`, or `fill` on the `path`, reaches
+/// them; `fill` on the `svg` loses to the path's own attribute. Some boxes also pass down a `color` a theme gives the
+/// box itself (`IconTints::box_color`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IconBox {
+    /// `.iconWrapper_ybUK7Z`: a header bar icon, the channel's or the page's own and each toolbar button's (436803).
+    HeaderBar,
+    /// `.clickable_fErCLM`: a title bar button (inbox, help) (687828).
+    TitleBarButton,
+    /// `.linkButtonIcon_zln_tS`: the icon of a Home link (Friends, Nitro, Shop) (834050).
+    HomeLink,
+    /// `.actionButton_5GqXgh`: a Friends row action (message, more).
+    FriendsAction,
+    /// `.buttonWrapper_hfM7yP`: a composer button (attach, gift, GIF, sticker, emoji). Official fills the attach "+"
+    /// with `currentColor !important` (446860), so a theme's `fill` on `.attachButtonPlus_7TM4SO` does not reach it.
+    ComposerButton,
+    /// `button.button_Y-8oZW .lottieIcon_69Onuk`: an account panel button (mute, deafen, settings) (484555).
+    AccountButton,
+    /// `.button_Z0MHyc`: a message hover toolbar button.
+    MessageToolbar,
+    /// `.actionIcon_Wx6SnQ`: a channel row action (invite, settings) (338965).
+    ChannelAction,
+}
+
+/// Which element of an icon a rule styles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum IconPart {
+    Svg,
+    Path,
+    /// The box itself.
+    Box,
+}
+
+pub(crate) fn icon_box_of_class(class: &str) -> Option<IconBox> {
+    Some(match class {
+        "iconWrapper_ybUK7Z" => IconBox::HeaderBar,
+        "clickable_fErCLM" => IconBox::TitleBarButton,
+        "linkButtonIcon_zln_tS" => IconBox::HomeLink,
+        "actionButton_5GqXgh" => IconBox::FriendsAction,
+        "buttonWrapper_hfM7yP" => IconBox::ComposerButton,
+        "button_Z0MHyc" => IconBox::MessageToolbar,
+        "actionIcon_Wx6SnQ" => IconBox::ChannelAction,
+        _ => return None,
+    })
+}
+
+/// The colour a theme gives the icons of each [`IconBox`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IconTints {
+    pub header_bar: Option<u32>,
+    pub title_bar_button: Option<u32>,
+    pub home_link: Option<u32>,
+    pub friends_action: Option<u32>,
+    pub composer_button: Option<u32>,
+    pub account_button: Option<u32>,
+    pub message_toolbar: Option<u32>,
+    pub channel_action: Option<u32>,
+    /// `.clickable_fErCLM { color }`, which official's own rule for the box (687828) lets through.
+    pub title_bar_button_box: Option<u32>,
+    /// `.button_hfM7yP { color }` (799357).
+    pub composer_button_box: Option<u32>,
+    /// `button.button_Y-8oZW { color }`, as strong as official's `button.button_Y-8oZW, span.button_Y-8oZW` (718878).
+    pub account_button_box: Option<u32>,
+}
+
+impl IconTints {
+    pub fn get(&self, icon_box: IconBox) -> Option<u32> {
+        match icon_box {
+            IconBox::HeaderBar => self.header_bar,
+            IconBox::TitleBarButton => self.title_bar_button,
+            IconBox::HomeLink => self.home_link,
+            IconBox::FriendsAction => self.friends_action,
+            IconBox::ComposerButton => self.composer_button,
+            IconBox::AccountButton => self.account_button,
+            IconBox::MessageToolbar => self.message_toolbar,
+            IconBox::ChannelAction => self.channel_action,
+        }
+    }
+
+    /// The colour a theme gives the box itself. Its icons take it at rest: official's hover, active and selected
+    /// rules for the box are stronger, and an `svg` or `path` colour (`get`) wins over what the box passes down.
+    pub fn box_color(&self, icon_box: IconBox) -> Option<u32> {
+        match icon_box {
+            IconBox::TitleBarButton => self.title_bar_button_box,
+            IconBox::ComposerButton => self.composer_button_box,
+            IconBox::AccountButton => self.account_button_box,
+            _ => None,
+        }
+    }
+}
+
+/// A path's own `fill`, else its own `color`, else the `color` it inherits from the `svg`. `fill: currentColor` names
+/// no colour of its own and falls through to `color`.
+pub(crate) fn derive_icon_tints(props: &HashMap<(Panel, String), String>) -> IconTints {
+    let get = |icon_box: IconBox, part: IconPart, prop: &str| {
+        props
+            .get(&(Panel::Icon(icon_box, part), prop.to_owned()))
+            .and_then(|value| parse_color(value))
+    };
+    let tint = |icon_box: IconBox| {
+        get(icon_box, IconPart::Path, "fill")
+            .or_else(|| get(icon_box, IconPart::Path, "color"))
+            .or_else(|| get(icon_box, IconPart::Svg, "color"))
+    };
+    IconTints {
+        header_bar: tint(IconBox::HeaderBar),
+        title_bar_button: tint(IconBox::TitleBarButton),
+        home_link: tint(IconBox::HomeLink),
+        friends_action: tint(IconBox::FriendsAction),
+        composer_button: tint(IconBox::ComposerButton),
+        account_button: tint(IconBox::AccountButton),
+        message_toolbar: tint(IconBox::MessageToolbar),
+        channel_action: tint(IconBox::ChannelAction),
+        title_bar_button_box: get(IconBox::TitleBarButton, IconPart::Box, "color"),
+        composer_button_box: get(IconBox::ComposerButton, IconPart::Box, "color"),
+        account_button_box: get(IconBox::AccountButton, IconPart::Box, "color"),
+    }
 }
 
 pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
@@ -107,17 +260,34 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "panels_pog62O" => Panel::Panels,
         "page_pog62O" => Panel::Page,
         "subtitleContainer_z_gUBg" => Panel::ChatHeader,
+        "container_ybUK7Z.themed_ybUK7Z" | "themed_ybUK7Z.container_ybUK7Z" => Panel::HeaderBar,
         "chatContent_z_gUBg" => Panel::ChatContent,
+        "name_TNyK-N" => Panel::ChannelName,
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" | "membersWrap_86es0b" => Panel::Members,
-        "channelTextArea_z_gUBg" => Panel::Composer,
+        "channelTextArea_z_gUBg"
+        | "channelTextArea_2x8-Qn"
+        | "channelTextArea_z_gUBg.channelTextArea_2x8-Qn"
+        | "channelTextArea_2x8-Qn.channelTextArea_z_gUBg" => Panel::Composer,
+        "scrollableContainer_2x8-Qn" | "themedBackground_2x8-Qn" | "scrollableContainer_2x8-Qn.themedBackground_2x8-Qn" => {
+            Panel::ComposerInner
+        }
+        "messageContent_2i8Bfm" => Panel::MessageContent,
         "peopleColumn_zrUwGA" => Panel::FriendsList,
         "nowPlayingColumn_zrUwGA" => Panel::FriendsActivity,
         "sidebar_cR4ic2" => Panel::SettingsSidebar,
         "item_xyJHva" => Panel::SettingsItem,
         "item_xyJHva.active_xyJHva" => Panel::SettingsItemActive,
         "interactive_zln_tS" => Panel::DmItem,
-        "interactive_zln_tS.interactiveSelected_zln_tS" => Panel::DmItemSelected,
+        "interactive_zln_tS.interactiveSelected_zln_tS"
+        | "interactiveSelected_zln_tS.interactive_zln_tS"
+        | "interactiveSelected_zln_tS"
+        | "selected_nl_k3a"
+        | "interactive_nl_k3a.selected_nl_k3a" => Panel::DmItemSelected,
+        "interactive_zln_tS.interactiveSelected_zln_tS::before"
+        | "interactive_zln_tS.interactiveSelected_zln_tS:before"
+        | "interactiveSelected_zln_tS::before"
+        | "interactiveSelected_zln_tS:before" => Panel::DmItemSelectedBefore,
         "scroller_5dqHTG" => Panel::GuildScroller,
         "wrapper_XpIUHy" | "avatar_2i8Bfm" | "replyAvatar_2i8Bfm" => Panel::Avatar,
         "mentioned_SY_P2T:before" | "mentioned_SY_P2T::before" => Panel::MentionEdge,
@@ -144,6 +314,9 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "border-width",
     "border-color",
     "border-radius",
+    "border-top-left-radius",
+    "border-start-start-radius",
+    "max-width",
     "color",
     "background-color",
     "fill",
@@ -333,6 +506,23 @@ pub struct ThemeSurfaces {
     pub settings_item_active_color: Option<u32>,
     pub dm_item_color: Option<u32>,
     pub dm_item_selected_color: Option<u32>,
+    /// The fill of the selected DM / Home item, unless the theme paints the selection on its `::before`.
+    pub dm_item_selected_bg: Option<u32>,
+    /// The fill of a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803).
+    pub header_bar_bg: Option<u32>,
+    /// The fill of the chat's messages and composer (`.chatContent_z_gUBg`, 264141).
+    pub chat_content_bg: Option<u32>,
+    /// The colour of a channel's name in the channel list at rest, selected and hovered (f4b2f93f).
+    pub channel_name_color: Option<u32>,
+    pub channel_name_selected_color: Option<u32>,
+    pub channel_name_hover_color: Option<u32>,
+    /// The fill of the composer's box (`.channelTextArea_z_gUBg`, 264141) and of the text area box inside it
+    /// (`.scrollableContainer_2x8-Qn`, 962953).
+    pub composer_bg: Option<u32>,
+    pub composer_inner_bg: Option<u32>,
+    /// The colour of a message's header timestamp and of the time a grouped message shows on hover (738015).
+    pub timestamp_color: Option<u32>,
+    pub timestamp_alt_color: Option<u32>,
 }
 
 pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> ThemeSurfaces {
@@ -341,6 +531,13 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
             .get(&(panel, prop.to_owned()))
             .and_then(|v| parse_color(v))
     };
+    // A `background` shorthand without a colour (`0 0`, `none`), like a value that resolves to nothing, leaves the
+    // box transparent.
+    let fill = |panel: Panel| {
+        props
+            .get(&(panel, "background-color".to_owned()))
+            .map(|v| crate::parser::shorthand_fill(v))
+    };
     ThemeSurfaces {
         settings_sidebar_bg: color(Panel::SettingsSidebar, "background-color"),
         settings_search_bg: color(Panel::SettingsSearch, "background-color"),
@@ -348,7 +545,108 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         settings_item_active_color: color(Panel::SettingsItemActive, "color"),
         dm_item_color: color(Panel::DmItem, "color"),
         dm_item_selected_color: color(Panel::DmItemSelected, "color"),
+        // The `::before` layer is not drawn, so a selection painted there keeps the stock fill rather than none.
+        dm_item_selected_bg: fill(Panel::DmItemSelected)
+            .filter(|_| !props.contains_key(&(Panel::DmItemSelectedBefore, "background-color".to_owned()))),
+        header_bar_bg: fill(Panel::HeaderBar),
+        chat_content_bg: fill(Panel::ChatContent),
+        channel_name_color: color(Panel::ChannelName, "color"),
+        channel_name_selected_color: color(Panel::ChannelNameSelected, "color"),
+        channel_name_hover_color: color(Panel::ChannelNameHover, "color"),
+        composer_bg: fill(Panel::Composer),
+        composer_inner_bg: fill(Panel::ComposerInner),
+        timestamp_color: color(Panel::Timestamp, "color"),
+        timestamp_alt_color: color(Panel::TimestampAlt, "color"),
     }
+}
+
+/// Fill, top-start corner and border a theme gives one box of the main window's frame through its class rule.
+/// `None` keeps what the box draws without a theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameBox {
+    pub background: Option<u32>,
+    /// `border-top-left-radius` (or `border-start-start-radius`), else the first `border-radius` value; a box drawn
+    /// rounded all round takes it for every corner.
+    pub radius: Option<f32>,
+    pub border_width: Option<f32>,
+    pub border_color: Option<u32>,
+}
+
+/// The frame boxes of module 795186 a theme restyles without floating them: `.guilds_pog62O` (the server list),
+/// `.sidebarList_pog62O` (the channel or direct message list) and `.panels_pog62O` (the account panel).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeFrame {
+    pub guilds: FrameBox,
+    pub sidebar_list: FrameBox,
+    pub panels: FrameBox,
+}
+
+pub(crate) fn derive_frame(props: &HashMap<(Panel, String), String>) -> ThemeFrame {
+    let get = |panel: Panel, prop: &str| props.get(&(panel, prop.to_owned())).map(String::as_str);
+    let first_length = |value: &str| {
+        split_top_level(value.trim(), ' ')
+            .first()
+            .copied()
+            .and_then(eval_length)
+    };
+    let frame_box = |panel: Panel| {
+        // The shorthand first, then its longhands, as `derive_layout` reads a floating panel's border.
+        let (width, color) = get(panel, "border").map_or((None, None), parse_border_shorthand);
+        let border_width = width.or_else(|| get(panel, "border-width").and_then(first_length));
+        let border_color = color.or_else(|| get(panel, "border-color").and_then(parse_color));
+        let radius = get(panel, "border-top-left-radius")
+            .or_else(|| get(panel, "border-start-start-radius"))
+            .or_else(|| get(panel, "border-radius"))
+            .and_then(first_length);
+        FrameBox {
+            // A `background` shorthand without a colour (`0 0`, `none`) leaves the box transparent.
+            background: get(panel, "background-color").map(crate::parser::shorthand_fill),
+            radius: radius.map(|n| n.clamp(0., 64.)),
+            border_width: border_width.map(|n| n.clamp(0., 16.)),
+            border_color,
+        }
+    };
+    ThemeFrame {
+        guilds: frame_box(Panel::Guilds),
+        sidebar_list: frame_box(Panel::SidebarList),
+        panels: frame_box(Panel::Panels),
+    }
+}
+
+/// The card a theme draws a message's text on through `.messageContent_2i8Bfm` (738015), as Dark+ does: its fill,
+/// corners, padding and widest size. Official gives the text no box of its own, so only a fill makes one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MessageCard {
+    pub background: u32,
+    pub radius: f32,
+    /// Top, right, bottom and left.
+    pub padding: [f32; 4],
+    pub max_width: Option<f32>,
+}
+
+pub(crate) fn derive_message_card(props: &HashMap<(Panel, String), String>) -> Option<MessageCard> {
+    let get = |prop: &str| props.get(&(Panel::MessageContent, prop.to_owned())).map(String::as_str);
+    let first_length = |value: &str| {
+        split_top_level(value.trim(), ' ')
+            .first()
+            .copied()
+            .and_then(eval_length)
+    };
+    // A `background` shorthand without a colour leaves the text without a card, as a transparent fill does.
+    let background = get("background-color")
+        .map(crate::parser::shorthand_fill)
+        .filter(|fill| fill & 0xff != 0)?;
+    let radius = get("border-top-left-radius")
+        .or_else(|| get("border-start-start-radius"))
+        .or_else(|| get("border-radius"))
+        .and_then(first_length);
+    let side = |name: &str| get(name).and_then(first_length).unwrap_or(0.).clamp(0., 32.);
+    Some(MessageCard {
+        background,
+        radius: radius.unwrap_or(0.).clamp(0., 64.),
+        padding: [side("padding-top"), side("padding-right"), side("padding-bottom"), side("padding-left")],
+        max_width: get("max-width").and_then(first_length).filter(|width| *width > 0.),
+    })
 }
 
 /// Properties read from panel `::before`/`::after` rules for border labels.
@@ -914,6 +1212,7 @@ pub(crate) fn discord_length_default(name: &str) -> Option<&'static str> {
         "--space-48" | "--size-48" => "48px",
         "--space-64" | "--size-64" => "64px",
         "--custom-guild-list-width" => "72px",
+        "--custom-app-top-bar-height" => "32px",
         "--space-80" | "--size-80" => "80px",
         "--space-96" | "--size-96" => "96px",
         "--space-128" | "--size-128" => "128px",

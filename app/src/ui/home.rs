@@ -498,6 +498,16 @@ impl Root {
             surfaces.dm_item_color.map(gpui::rgba)
         }
         .unwrap_or_else(|| color(tint));
+        // `.interactive_zln_tS{color:var(--text-muted)}` and, selected, `color:var(--text-default)` (834050): what the
+        // row's own text and anything inside it without a colour of its own inherit.
+        let row_color = if selected {
+            surfaces
+                .dm_item_selected_color
+                .map(gpui::rgba)
+                .unwrap_or_else(|| color("--text-default"))
+        } else {
+            tint_color
+        };
         let badge = if id == "friends" {
             super::unread_badges::animated_number(
                 super::motion::key("friends-request-badge"),
@@ -543,6 +553,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .text_color(row_color)
                     .when(selected, |this| {
                         this.parity(match id {
                             "nitro" => "nitro-link",
@@ -551,12 +562,26 @@ impl Root {
                             "message-requests" => "message-requests-link",
                             _ => "friends-link",
                         })
-                        .bg(color("--interactive-background-selected"))
+                        .bg(surfaces
+                            .dm_item_selected_bg
+                            .map(gpui::rgba)
+                            .unwrap_or_else(|| color("--interactive-background-selected")))
                     })
+                    .when(!selected, |this| this.parity("dm-item"))
                     // `.interactive_zln_tS:hover` and `:active` (834050) override `.interactiveSelected_zln_tS`.
                     .hover(|style| style.bg(color("--interactive-background-hover")))
                     .active(|style| style.bg(color("--interactive-background-selected")))
-                    .child(icon(name, 20., tint).text_color(tint_color).flex_none())
+                    // `.linkButtonIcon_zln_tS`: the icon takes the row's colour unless the theme colours it.
+                    .child(
+                        div()
+                            .parity("home-link-icon")
+                            .size(px(20.))
+                            .flex_none()
+                            .text_color(
+                                super::theme_icon_tint(dc_themes::IconBox::HomeLink).unwrap_or(tint_color),
+                            )
+                            .child(gpui::svg().path(format!("icons/{name}.svg")).size(px(20.))),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -743,7 +768,10 @@ impl Root {
                         // `.interactive_zln_tS:hover`, `:active` and `.interactiveSelected_zln_tS` (834050; `s || eo` in
                         // 181254): hover overrides the selected fill and active restores it.
                         .when(row_selected, |this| {
-                            this.bg(color("--interactive-background-selected"))
+                            this.bg(super::theme_surfaces()
+                                .dm_item_selected_bg
+                                .map(gpui::rgba)
+                                .unwrap_or_else(|| color("--interactive-background-selected")))
                         })
                         .when(hovered && !row_selected, |this| {
                             this.bg(color("--interactive-background-hover"))
@@ -1172,15 +1200,7 @@ impl Root {
             .flex_col()
             // A floating-panel theme draws the list's border round its panel (`crate::ui::theme_panel`).
             .when(super::theme_layout().is_none(), |sidebar| {
-                sidebar.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_l_1()
-                        .border_t_1()
-                        .rounded_tl(px(12.))
-                        .border_color(color("--app-frame-border")),
-                )
+                sidebar.child(super::sidebar_list_edge(true, "--app-frame-border"))
             })
             .child(div().flex_none().h(px(1.)))
             .child(

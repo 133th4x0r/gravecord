@@ -27,6 +27,259 @@ pub(super) struct ModView {
     pub user: Id,
     /// The section scroller (`innerContainer_4sPjw-`) and its thin scrollbar.
     pub scroll: gpui::ScrollHandle,
+    /// Which view shows under the member card (`modViewPanel`).
+    pub panel: Panel,
+    /// The message history's page (`additionalSearchQuery.offset`): none until a page is turned.
+    pub offset: Option<u64>,
+    /// The message history's scroller (`innerContainer_Lcors1`).
+    pub history_scroll: gpui::ScrollHandle,
+    /// The results of blocked and ignored people show too (module 229374 `onBlockedResultsClick`).
+    pub show_blocked: bool,
+    /// The paginator's open page number field.
+    pub jump: Option<super::search_pager::Jump>,
+    /// Drawn on the last frame: the panel shows only beside its own server's chat, and only then takes Esc.
+    pub drawn: std::cell::Cell<bool>,
+}
+
+impl ModView {
+    fn new(guild: Id, user: Id) -> Self {
+        Self {
+            guild,
+            user,
+            scroll: gpui::ScrollHandle::new(),
+            panel: Panel::Info,
+            offset: None,
+            history_scroll: gpui::ScrollHandle::new(),
+            show_blocked: false,
+            jump: None,
+            drawn: std::cell::Cell::new(false),
+        }
+    }
+}
+
+/// The views of the panel (`F.g` of module 486974); `t5` of module 956972 switches between them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Panel {
+    /// The member's sections (`tF`).
+    Info,
+    /// The member's messages of one Server Activity row (`MESSAGE_HISTORY`, `tK`).
+    History(Activity),
+    /// The audit log entries about the member (`AUDIT_LOG`, `eF`).
+    AuditLog,
+    /// Every permission the member holds and what grants it (`PERMISSIONS`, `t3`).
+    Permissions,
+}
+
+/// `tG` of module 956972 over the guild spec (`t3`): each permission the member holds, in the spec's order, with
+/// what grants it: their roles that have it or Administrator, `@everyone` when it does, and their own id when they
+/// own the server.
+fn granted_by(guild: &dc_state::Guild, user: Id, roles: &[Id]) -> Vec<(u64, Vec<Id>)> {
+    let total = member_permissions(guild, user, roles);
+    let grants = |role: Id, flag: u64| {
+        guild
+            .role_permissions
+            .get(&role)
+            .is_some_and(|bits| bits & permissions::ADMINISTRATOR != 0 || bits & flag == flag)
+    };
+    let mut out = Vec::new();
+    for section in permission_spec::GUILD {
+        for permission in section.permissions {
+            let flag = permission.flag;
+            if total & flag != flag {
+                continue;
+            }
+            let mut ids: Vec<Id> = roles
+                .iter()
+                .copied()
+                .filter(|role| guild.roles.contains_key(role) && grants(*role, flag))
+                .collect();
+            if grants(guild.id, flag) {
+                ids.push(guild.id);
+            }
+            if guild.owner_id == Some(user) {
+                ids.push(user);
+            }
+            out.push((flag, ids));
+        }
+    }
+    out
+}
+
+/// `getSimpleAuditLogTitleFromChange` (`J` of module 898472): "Timed Out" for a timeout change, else the action's
+/// name in the audit log's filter.
+fn audit_title(entry: &super::server_audit::Entry) -> Option<String> {
+    if entry
+        .changes_of("communication_disabled_until")
+        .next()
+        .is_some()
+    {
+        return Some(dc_intl::t("z3wbj8").to_owned());
+    }
+    super::audit_spec::ACTION_FILTERS
+        .iter()
+        .find(|(action, _)| *action == entry.action())
+        .map(|(_, key)| dc_intl::t(key).to_owned())
+}
+
+/// The milliseconds of a snowflake.
+fn snowflake_ms(id: &str) -> i64 {
+    id.parse::<u64>()
+        .map_or(0, |id| (id >> 22) as i64 + 1_420_070_400_000)
+}
+
+/// `getSimpleAuditLogTitleContextFromChange` (`q`): a timeout's length in the largest unit that fits (`$l` of module
+/// 499979 over days, hours, minutes and seconds), "Removed" when it was lifted, or which way roles changed.
+fn audit_context(entry: &super::server_audit::Entry) -> Option<String> {
+    if let Some((old, new)) = entry.changes_of("communication_disabled_until").next() {
+        if let Some(until) = new.as_str() {
+            let until = chrono::DateTime::parse_from_rfc3339(until)
+                .ok()?
+                .timestamp_millis();
+            let length = until - snowflake_ms(entry.id());
+            let minutes = (length as f64 / 60_000.).round() as i64;
+            return Some(if minutes < 1 {
+                dc_intl::t!("geSp4K", seconds = (length as f64 / 1_000.).round() as i64)
+            } else if minutes < 60 {
+                dc_intl::t!("iXLF9W", minutes = minutes)
+            } else if minutes < 1_440 {
+                dc_intl::t!("xCjYxK", hours = minutes / 60)
+            } else {
+                dc_intl::t!("k2UNz+", days = minutes / 1_440)
+            });
+        }
+        return (!old.is_null()).then(|| dc_intl::t("MA1ltr").to_owned());
+    }
+    let added = entry.changes_of("$add").next().is_some();
+    let removed = entry.changes_of("$remove").next().is_some();
+    match (added, removed) {
+        (true, true) => Some(dc_intl::t("RdMMew").to_owned()),
+        (true, false) => Some(dc_intl::t("4GQqs8").to_owned()),
+        (false, true) => Some(dc_intl::t("8mQ6x0").to_owned()),
+        (false, false) => None,
+    }
+}
+
+/// `getSimpleAuditLogChangeDetails` (`Z`): the names of the roles added and removed.
+fn audit_role_details(entry: &super::server_audit::Entry) -> Option<String> {
+    let names = |key: &str| {
+        entry
+            .changes_of(key)
+            .map(|(_, new)| {
+                new.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|role| role["name"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .collect::<Vec<_>>()
+    };
+    let (added, removed) = (names("$add"), names("$remove"));
+    match (added.is_empty(), removed.is_empty()) {
+        (false, false) => Some(dc_intl::format(
+            "tZw1EW",
+            &[
+                ("roleNamesAdded", added.join(", ").into()),
+                ("roleNamesRemoved", removed.join(", ").into()),
+            ],
+        )),
+        (false, true) => Some(dc_intl::format(
+            "/mTqt5",
+            &[("roleNames", added.join(", ").into())],
+        )),
+        (true, false) => Some(dc_intl::format(
+            "Wk4pAJ",
+            &[("roleNames", removed.join(", ").into())],
+        )),
+        (true, true) => None,
+    }
+}
+
+/// The Server Activity rows that open the message history (`eW` of module 956972).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Activity {
+    Messages,
+    Links,
+    Media,
+}
+
+/// The file types the Media count and history search for (`eq` of module 956972).
+const MEDIA_EXTENSIONS: [&str; 12] = [
+    "png", "jpg", "webp", "mov", "mp4", "qt", "gif", "mp3", "wav", "flac", "ogg", "opus",
+];
+
+impl Activity {
+    fn name(self) -> &'static str {
+        match self {
+            Activity::Messages => "messages",
+            Activity::Links => "links",
+            Activity::Media => "media",
+        }
+    }
+
+    /// `eq(user, type, {include_nsfw: true})` as the search's query string: `author_id`, the type's filter, then
+    /// `include_nsfw`; a turned page adds `offset`.
+    fn query(self, user: Id, offset: Option<u64>) -> String {
+        let mut params = vec![format!("author_id={user}")];
+        match self {
+            Activity::Messages => {}
+            Activity::Links => params.push("has=link".to_owned()),
+            Activity::Media => params.extend(
+                MEDIA_EXTENSIONS
+                    .iter()
+                    .map(|extension| format!("attachment_extension={extension}")),
+            ),
+        }
+        params.push("include_nsfw=true".to_owned());
+        if let Some(offset) = offset {
+            params.push(format!("offset={offset}"));
+        }
+        params.join("&")
+    }
+}
+
+/// The counts' request (`eZ` of module 956972): one tabs search with `limit: 1` per row and the exact totals.
+fn counts_payload(user: Id) -> serde_json::Value {
+    let author = serde_json::json!([user.to_string()]);
+    serde_json::json!({
+        "tabs": {
+            "messages": {"author_id": author, "limit": 1, "cursor": null},
+            "links": {"author_id": author, "has": ["link"], "limit": 1, "cursor": null},
+            "media": {
+                "author_id": author,
+                "attachment_extension": MEDIA_EXTENSIONS,
+                "limit": 1,
+                "cursor": null
+            }
+        },
+        "track_exact_total_hits": true,
+        "include_nsfw": true
+    })
+}
+
+/// The `ESC` key chip of the panel headers (`keyComboContainer`).
+fn esc_chip(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .px(px(7.))
+        .h(px(23.))
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .bg(gpui::rgba(0x97979f33))
+        .text_size(px(12.))
+        .font_weight(FontWeight(600.))
+        .text_color(color("--text-strong"))
+        .cursor_pointer()
+        .child("ESC")
+}
+
+/// Which moderation tabs of the member card take a click.
+struct Gates {
+    kick: bool,
+    ban: bool,
+    moderate: bool,
 }
 
 /// The permissions the panel lists (`tT`: `tg.dR`, `Q.nfo` and the rest the module adds). The module orders them by
@@ -226,6 +479,38 @@ fn card_status_dot(status: &str) -> impl IntoElement {
         )
 }
 
+/// The words and icon of a join source (`v` of module 589935 over `getEnhancedMember`, mapped by module 11541 `h`):
+/// `None` when the source is unknown (no type, or type 0).
+fn join_label(entry: &serde_json::Value) -> Option<(String, Option<&'static str>)> {
+    let kind = entry["join_source_type"].as_u64()?;
+    let code = entry["source_invite_code"].as_str();
+    let label = match kind {
+        1 => dc_intl::t("HumZAi").to_owned(),
+        // An integration of a known type has its own label (`v8`); its icon is the platform's picture.
+        2 => {
+            return Some(match entry["integration_type"].as_str() {
+                Some("twitch") => (dc_intl::t("AVGAkw").to_owned(), None),
+                Some("youtube") => (dc_intl::t("PHSAsn").to_owned(), None),
+                Some(_) => (dc_intl::t("gmCUFw").to_owned(), None),
+                None => (
+                    dc_intl::t("gmCUFw").to_owned(),
+                    super::server_members::join_type_icon(kind),
+                ),
+            });
+        }
+        3 => dc_intl::t("Ql/e9Y").to_owned(),
+        4 => dc_intl::t("Op8B3O").to_owned(),
+        5 | 6 => code.unwrap_or_default().to_owned(),
+        7 => match code {
+            Some(code) => dc_intl::format("VHLp+u", &[("code", code.into())]),
+            None => dc_intl::t("vdu7oS").to_owned(),
+        },
+        8 => dc_intl::t("9/ZreX").to_owned(),
+        _ => return None,
+    };
+    Some((label, super::server_members::join_type_icon(kind)))
+}
+
 /// The permissions that give access to Mod View (module 402655 `M`): any one of them is enough.
 pub(super) const ACCESS: u64 = permissions::ADMINISTRATOR
     | permissions::MANAGE_GUILD
@@ -255,34 +540,321 @@ impl Root {
 
     /// `Open in Mod View`: the panel replaces the member list and starts its fetches.
     pub(super) fn open_mod_view(&mut self, guild: Id, user: Id, cx: &mut Context<Self>) {
-        self.mod_view = Some(ModView {
-            guild,
-            user,
-            scroll: gpui::ScrollHandle::new(),
-        });
+        self.forget_mod_view_answers();
+        self.mod_view = Some(ModView::new(guild, user));
         self.request_mod_view(guild, user);
         cx.notify();
     }
 
+    /// The panel's Esc key (module 956972 `t5`: a global keybind while it is open): a sub-view goes back to the
+    /// member's info, the info closes Mod View.
+    pub(super) fn mod_view_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self
+            .mod_view
+            .as_ref()
+            .filter(|open| open.drawn.get())
+            .map(|open| open.panel)
+        else {
+            return false;
+        };
+        match panel {
+            Panel::Info => self.close_mod_view(),
+            _ => self.mod_view_back(cx),
+        }
+        cx.notify();
+        true
+    }
+
+    /// Whether Mod View is open on the server whose chat shows: only there is it drawn and laid out.
+    pub(super) fn mod_view_here(&self) -> bool {
+        self.mod_view
+            .as_ref()
+            .is_some_and(|open| self.guild == Some(open.guild))
+    }
+
+    /// Closes the panel and lets go of every answer it kept.
+    fn close_mod_view(&mut self) {
+        self.mod_view = None;
+        self.forget_mod_view_answers();
+    }
+
+    fn forget_mod_view_answers(&mut self) {
+        self.fetched.retain(|key, _| !key.starts_with(KEY_PREFIX));
+    }
+
+    /// Back (`v` of module 956972): the member's info again.
+    fn mod_view_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = self.mod_view.as_mut() {
+            open.panel = Panel::Info;
+            open.jump = None;
+        }
+        cx.notify();
+    }
+
+    /// A Server Activity row (`G` of `tp`): its messages in the history view, from the first page.
+    fn mod_view_open_history(&mut self, kind: Activity, cx: &mut Context<Self>) {
+        let Some(open) = self.mod_view.as_mut() else {
+            return;
+        };
+        open.panel = Panel::History(kind);
+        open.offset = None;
+        open.show_blocked = false;
+        open.jump = None;
+        open.history_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        let (guild, user) = (open.guild, open.user);
+        self.request_mod_view_history(guild, user, kind, None);
+        cx.notify();
+    }
+
+    /// `onPageChange` of the history's paginator: the same search at `25 * index`.
+    pub(super) fn mod_view_page(&mut self, page: u64, cx: &mut Context<Self>) {
+        let Some(open) = self.mod_view.as_mut() else {
+            return;
+        };
+        let Panel::History(kind) = open.panel else {
+            return;
+        };
+        let offset = Some((page.max(1) - 1) * super::search_pager::PAGE_SIZE);
+        open.offset = offset;
+        open.jump = None;
+        let (guild, user) = (open.guild, open.user);
+        self.request_mod_view_history(guild, user, kind, offset);
+        cx.notify();
+    }
+
+    fn history_key(guild: Id, user: Id, kind: Activity, offset: Option<u64>) -> String {
+        format!(
+            "{KEY_PREFIX}{guild}:{user}:history:{}:{}",
+            kind.name(),
+            offset.unwrap_or(0)
+        )
+    }
+
+    /// `tK`'s search (`MS` of module 177068): `GET /guilds/{id}/messages/search` with the row's query.
+    fn request_mod_view_history(
+        &mut self,
+        guild: Id,
+        user: Id,
+        kind: Activity,
+        offset: Option<u64>,
+    ) {
+        // Only the page that shows is kept: an earlier page is asked for again when turned back to.
+        let key = Self::history_key(guild, user, kind, offset);
+        let pages = format!("{KEY_PREFIX}{guild}:{user}:history:");
+        self.fetched
+            .retain(|known, _| !known.starts_with(&pages) || *known == key);
+        let _ = self.requests.send(Request::Fetch {
+            key,
+            route: format!(
+                "/guilds/{guild}/messages/search?{}",
+                kind.query(user, offset)
+            ),
+        });
+    }
+
+    /// The answer of the history page that shows.
+    fn mod_view_history_body(&self) -> Option<&serde_json::Value> {
+        let open = self.mod_view.as_ref()?;
+        let Panel::History(kind) = open.panel else {
+            return None;
+        };
+        let body = self.fetched.get(&Self::history_key(
+            open.guild,
+            open.user,
+            kind,
+            open.offset,
+        ))?;
+        (body["fetch_failed"] != true).then(|| super::search::results_body(body))
+    }
+
+    /// `total_results` of the history page that shows.
+    pub(super) fn mod_view_history_total(&self) -> u64 {
+        self.mod_view_history_body()
+            .and_then(|body| body["total_results"].as_u64())
+            .unwrap_or(0)
+    }
+
+    /// What the action tabs may do to the person (`nO`): kick (module 351001 `L7`) and ban (`EZ`, never a bot) need
+    /// the permission and roles above theirs (`canManageUser`, which also refuses the owner and ourselves); timeout
+    /// (module 838111 `b`) needs Timeout Members over someone who is not an Administrator.
+    fn mod_view_gates(&self, guild: Id, user: Id, bot: bool) -> Gates {
+        let me = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|current| current.id == user);
+        let manage = |bit: u64| {
+            !me && self.my_permission(guild, None, bit) && self.outranks(guild, user)
+        };
+        Gates {
+            kick: manage(permissions::KICK_MEMBERS),
+            ban: !bot && manage(permissions::BAN_MEMBERS),
+            moderate: manage(permissions::MODERATE_MEMBERS) && !self.member_is_admin(guild, user),
+        }
+    }
+
+    /// Capture only: `modview open` opens the panel on the first other member of the open server (a member entry is
+    /// made for the first other known person when the server has none); `modview seed` answers its fetches with demo
+    /// bodies, after the real answers came.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_mod_view(
+        &mut self,
+        words: &[&str],
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let Some(guild) = self.guild else {
+            return "modview: open a server first".to_owned();
+        };
+        match words {
+            ["open"] => {
+                let me = self.stores.current_user.as_ref().map(|me| me.id);
+                let member = self
+                    .stores
+                    .members
+                    .of(guild)
+                    .iter()
+                    .map(|member| member.user.id)
+                    .find(|id| Some(*id) != me);
+                let user = match member {
+                    Some(user) => user,
+                    None => {
+                        let Some(user) = self
+                            .stores
+                            .users
+                            .keys()
+                            .copied()
+                            .filter(|id| Some(*id) != me)
+                            .min()
+                        else {
+                            return "modview: no other person known".to_owned();
+                        };
+                        let name = self
+                            .stores
+                            .users
+                            .get(&user)
+                            .map(|known| known.username.clone())
+                            .unwrap_or_default();
+                        self.stores.dispatch(
+                            "GUILD_MEMBERS_CHUNK",
+                            &serde_json::json!({
+                                "guild_id": guild.to_string(),
+                                "members": [{
+                                    "user": {"id": user.to_string(), "username": name},
+                                    "roles": [],
+                                    "joined_at": "2025-03-14T12:00:00+00:00"
+                                }]
+                            }),
+                        );
+                        user
+                    }
+                };
+                self.open_mod_view(guild, user, cx);
+                format!("modview: opened for {user} in {guild}")
+            }
+            ["seed"] => {
+                let Some(open) = self.mod_view.as_ref() else {
+                    return "modview: not open".to_owned();
+                };
+                let (guild, user) = (open.guild, open.user);
+                let prefix = format!("{KEY_PREFIX}{guild}:{user}:");
+                self.fetched.insert(
+                    format!("{prefix}counts"),
+                    serde_json::json!({"ok": true, "status": 200, "body": {"tabs": {
+                        "messages": {"total_results": 1234, "messages": []},
+                        "links": {"total_results": 56, "messages": []},
+                        "media": {"total_results": 0, "messages": []}
+                    }}}),
+                );
+                // Three results in the open channel for each history.
+                let channel = self.channel.unwrap_or_default().to_string();
+                let name = self
+                    .stores
+                    .users
+                    .get(&user)
+                    .map(|known| known.username.clone())
+                    .unwrap_or_default();
+                for (kind, total) in [(Activity::Messages, 1234), (Activity::Links, 56)] {
+                    let messages: Vec<serde_json::Value> = (0..3u64)
+                        .map(|index| {
+                            serde_json::json!([{
+                                "id": (1_400_000_000_000_000_000u64 + index).to_string(),
+                                "channel_id": channel,
+                                "type": 0,
+                                "content": format!(
+                                    "{} result {}: https://example.com/{index}",
+                                    kind.name(),
+                                    index + 1
+                                ),
+                                "timestamp": "2026-12-01T12:00:00+00:00",
+                                "author": {"id": user.to_string(), "username": name},
+                                "attachments": [],
+                                "embeds": [],
+                                "mentions": []
+                            }])
+                        })
+                        .collect();
+                    self.fetched.insert(
+                        Self::history_key(guild, user, kind, None),
+                        serde_json::json!({"total_results": total, "messages": messages}),
+                    );
+                }
+                self.fetched.insert(
+                    format!("{prefix}audit"),
+                    serde_json::json!({"audit_log_entries": [
+                        {"id": "1300000000000000000", "action_type": 24, "target_id": open.user.to_string(),
+                         "user_id": "1", "changes": [{"key": "communication_disabled_until",
+                         "new_value": "2030-01-01T00:00:00+00:00"}], "reason": "spam"}
+                    ]}),
+                );
+                // Joined through an invite of the account's.
+                let me = self.stores.current_user.as_ref().map(|me| me.id.to_string());
+                self.fetched.insert(
+                    format!("{prefix}supplemental"),
+                    serde_json::json!({"ok": true, "status": 200, "body": [{
+                        "user_id": open.user.to_string(),
+                        "source_invite_code": "gravecord",
+                        "join_source_type": 5,
+                        "inviter_id": me
+                    }]}),
+                );
+                cx.notify();
+                "modview: seeded".to_owned()
+            }
+            _ => "modview: usage `modview open|seed`".to_owned(),
+        }
+    }
+
     /// The refresh button's work (`m`): the member, the search counts and the audit log again.
     fn request_mod_view(&mut self, guild: Id, user: Id) {
-        let base =
-            format!("/guilds/{guild}/messages/search?author_id={user}&limit=1&include_nsfw=true");
-        let routes = [
-            ("messages", base.clone()),
-            ("links", format!("{base}&has=link")),
-            ("media", format!("{base}&has=image&has=video&has=sound")),
-            (
-                "audit",
-                format!("/guilds/{guild}/audit-logs?limit=50&target_id={user}"),
-            ),
-        ];
-        for (what, route) in routes {
-            let _ = self.requests.send(Request::Fetch {
-                key: format!("{KEY_PREFIX}{guild}:{user}:{what}"),
-                route,
-            });
-        }
+        // `eZ`: the three counts in one tabs search (`DX` of module 177068).
+        let _ = self.requests.send(Request::Rest {
+            key: Some(format!("{KEY_PREFIX}{guild}:{user}:counts")),
+            method: reqwest::Method::POST,
+            route: format!("/guilds/{guild}/messages/search/tabs"),
+            body: Some(counts_payload(user)),
+        });
+        let _ = self.requests.send(Request::Fetch {
+            key: format!("{KEY_PREFIX}{guild}:{user}:audit"),
+            route: format!("/guilds/{guild}/audit-logs?limit=50&target_id={user}"),
+        });
+        // Module 11541 `vk`: the member's join source, inviter and integration.
+        let _ = self.requests.send(Request::Rest {
+            key: Some(format!("{KEY_PREFIX}{guild}:{user}:supplemental")),
+            method: reqwest::Method::POST,
+            route: format!("/guilds/{guild}/members/supplemental"),
+            body: Some(serde_json::json!({"user_ids": [user.to_string()]})),
+        });
+    }
+
+    /// The member's entry of the supplemental answer (`getEnhancedMember`).
+    fn mod_view_supplemental(&self, guild: Id, user: Id) -> Option<&serde_json::Value> {
+        let user = user.to_string();
+        self.fetched
+            .get(&format!("{KEY_PREFIX}{guild}:{user}:supplemental"))?["body"]
+            .as_array()?
+            .iter()
+            .find(|entry| entry["user_id"].as_str() == Some(user.as_str()))
     }
 
     /// The answer of one fetch: kept for the panel.
@@ -293,24 +865,171 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.fetched.insert(key.to_owned(), body);
+        // `W` of module 589935: the inviter's member is asked for by id (`requestMembersById`).
+        if let Some((guild, user)) = key
+            .strip_prefix(KEY_PREFIX)
+            .and_then(|rest| rest.strip_suffix(":supplemental"))
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(guild, user)| guild.parse::<Id>().ok().zip(user.parse::<Id>().ok()))
+            && let Some(inviter) = self
+                .mod_view_supplemental(guild, user)
+                .and_then(|entry| entry["inviter_id"].as_str()?.parse::<Id>().ok())
+            && self
+                .requested
+                .insert(format!("{KEY_PREFIX}inviter:{guild}:{inviter}"))
+        {
+            let _ = self.requests.send(Request::GuildMembers {
+                guilds: vec![guild],
+                query: String::new(),
+                limit: 0,
+                user_ids: vec![inviter],
+            });
+        }
         cx.notify();
     }
 
-    /// The count of one activity row: `-1` while it loads, as the module keeps it.
+    /// The Join Method row's value (module 589935 `W` with `showJoinMethodContextAsFooter`): "Unknown" until the
+    /// supplemental answer names a source, then the source's pill (`inviteContainer_wTuOih`: 12px icon and label)
+    /// with who invited the member under it (`inviterFooter_wTuOih`: "Invited by", or "Added by Bot" for a bot
+    /// invite, then their 16px avatar and name); the inviter opens Mod View on them. Streamer Mode's Hide Invite Links
+    /// shows "Hidden" for an invite, a vanity URL and a code of manual verification.
+    fn mod_view_join_method(&self, guild: Id, user: Id, cx: &mut Context<Self>) -> AnyElement {
+        let muted = |key: &'static str| {
+            div()
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(500.))
+                .text_color(color("--text-muted"))
+                .child(dc_intl::t(key).to_owned())
+                .into_any_element()
+        };
+        let Some(entry) = self.mod_view_supplemental(guild, user) else {
+            return muted("yobFdm");
+        };
+        let kind = entry["join_source_type"].as_u64();
+        let coded = entry["source_invite_code"].is_string();
+        if (matches!(kind, Some(5 | 6)) || kind == Some(7) && coded)
+            && self.streamer_hides_invites()
+        {
+            return muted("4upToT");
+        }
+        let Some((label, glyph)) = join_label(entry) else {
+            return muted("yobFdm");
+        };
+        let pill = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(4.))
+            .rounded(px(4.))
+            .bg(color("--background-mod-subtle"))
+            .cursor_pointer()
+            .children(glyph.map(|name| {
+                // `robot_wTuOih`: the bot's icon is in the link colour.
+                icon(
+                    name,
+                    12.,
+                    if kind == Some(1) {
+                        "--text-link"
+                    } else {
+                        "--text-default"
+                    },
+                )
+            }))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight(500.))
+                    .text_color(color("--text-default"))
+                    .child(label),
+            );
+        let inviter = entry["inviter_id"]
+            .as_str()
+            .and_then(|id| id.parse::<Id>().ok())
+            .and_then(|id| self.stores.users.get(&id).cloned());
+        let footer = inviter.map(|inviter| {
+            let inviter_id = inviter.id;
+            let name = self.guild_display_name_in(Some(guild), &inviter);
+            let tint = self
+                .stores
+                .guild(guild)
+                .zip(self.stores.members.get(guild, inviter_id))
+                .and_then(|(known, member)| known.role_color(&member.roles))
+                .map_or_else(|| color("--text-default"), gpui::rgb);
+            let picture = self.images.get(&avatar_source(&inviter).0).cloned();
+            let small = |text: String| {
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight(500.))
+                    .child(text)
+            };
+            div()
+                .mt(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_color(color("--text-default"))
+                .child(small(
+                    dc_intl::t(if kind == Some(1) { "2ByN2n" } else { "azhY2u" }).to_owned(),
+                ))
+                .child(
+                    div()
+                        .id("mod-view-inviter")
+                        .debug_selector(|| "mod-view-inviter".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .flex_none()
+                                .rounded_full()
+                                .children(picture.map(|image| img(image).size(px(16.)).rounded_full())),
+                        )
+                        .child(small(name).text_color(tint))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_mod_view(guild, inviter_id, cx);
+                        })),
+                )
+        });
+        // `footerAlignment_wTuOih`: the pill and the footer line up on the right.
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .child(pill)
+            .children(footer)
+            .into_any_element()
+    }
+
+    /// The count of one activity row: `-1` while it loads, as the module keeps it. The search counts are the tabs
+    /// answer's `total_results`, 0 when it failed.
     fn mod_view_count(&self, open: &ModView, what: &str) -> i64 {
-        let key = format!("{KEY_PREFIX}{}:{}:{what}", open.guild, open.user);
-        let Some(body) = self.fetched.get(&key) else {
+        let prefix = format!("{KEY_PREFIX}{}:{}:", open.guild, open.user);
+        if what == "audit" {
+            // `el`: the entries after the merge the audit log page does.
+            let Some(body) = self.fetched.get(&format!("{prefix}audit")) else {
+                return -1;
+            };
+            if body["fetch_failed"] == true {
+                return 0;
+            }
+            return body["audit_log_entries"].as_array().map_or(0, |entries| {
+                super::server_audit::merged_entries(entries).len() as i64
+            });
+        }
+        let Some(body) = self.fetched.get(&format!("{prefix}counts")) else {
             return -1;
         };
-        if body["fetch_failed"] == true {
+        if body["ok"] != true {
             return 0;
         }
-        if what == "audit" {
-            return body["audit_log_entries"]
-                .as_array()
-                .map_or(0, |entries| entries.len() as i64);
-        }
-        body["total_results"].as_i64().unwrap_or(0)
+        body["body"]["tabs"][what]["total_results"]
+            .as_i64()
+            .unwrap_or(0)
     }
 
     /// One `modInfoItem` row: a 16px icon, the name and the value or a chevron.
@@ -334,6 +1053,11 @@ impl Root {
             .px(px(12.))
             .py(px(12.))
             .bg(tone(ITEM))
+            // `modInfoAction`: a row that opens a view.
+            .when(chevron, |row| {
+                row.cursor_pointer()
+                    .hover(|style| style.bg(color("--interactive-background-active")))
+            })
             .when(first, |row| row.rounded_t(px(8.)))
             .when(last, |row| row.rounded_b(px(8.)))
             .when(!last, |row| row.mb(px(1.)))
@@ -384,11 +1108,471 @@ impl Root {
             .into_any_element()
     }
 
+    /// `v` of module 956972: a sub-view's header, "Back" with its 20px arrow and the Esc key, both back to the
+    /// member's info.
+    fn mod_view_back_header(cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(px(48.))
+            .px(px(16.))
+            .bg(tone(HEADER))
+            .child(
+                // `backButton_CXPwsk`: 4px between the arrow and `heading-sm/semibold`.
+                div()
+                    .id("mod-view-back")
+                    .debug_selector(|| "mod-view-back".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .child(icon("title_back", 20., "--text-strong"))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-strong"))
+                            .child(dc_intl::t("13/7kX").to_owned()),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.mod_view_back(cx))),
+            )
+            .child(
+                esc_chip("mod-view-back-esc")
+                    .on_click(cx.listener(|this, _, _, cx| this.mod_view_back(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// `tK` of module 956972: the member's messages of the row (module 229374 over the search's answer), grouped by
+    /// channel on `--background-base-lower` cards, the line about blocked and ignored people's results, and the
+    /// paginator under them; nothing while the search runs or when it found nothing.
+    fn mod_view_history(&self, open: &ModView, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div()
+            .id("mod-view-history")
+            .track_scroll(&open.history_scroll)
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            // `innerContainer_Lcors1`: 16px between, 1px under the header, 12px by 16px around.
+            .gap(px(16.))
+            .mt(px(1.))
+            .px(px(16.))
+            .py(px(12.))
+            .bg(tone(SCROLLER));
+        let total = self.mod_view_history_total();
+        if let Some(body) = self.mod_view_history_body().filter(|_| total > 0) {
+            let (results, threads) = super::search::result_messages(Some(body));
+            let guild = self.stores.guild(open.guild);
+            // Module 229374 skips a result whose channel is not known.
+            let known = |channel: Id| {
+                guild.is_some_and(|guild| {
+                    guild.channels.iter().any(|known| known.id == channel)
+                        || guild.threads.iter().any(|known| known.id == channel)
+                }) || threads.iter().any(|(thread, _, _)| *thread == channel)
+            };
+            let (mut blocked, mut ignored) = (0u64, 0u64);
+            let results: Vec<dc_state::Message> = results
+                .into_iter()
+                .filter(|message| known(message.channel_id))
+                .filter(|message| {
+                    let (is_blocked, is_ignored) = self.hidden_for_message(message);
+                    if is_blocked {
+                        blocked += 1;
+                    } else if is_ignored {
+                        ignored += 1;
+                    }
+                    open.show_blocked || !(is_blocked || is_ignored)
+                })
+                .collect();
+            let groups = self.search_result_groups(
+                &results,
+                &threads,
+                &[],
+                Some(color("--background-base-lower")),
+                cx,
+            );
+            list = list
+                .child(div().flex().flex_col().children(groups))
+                .when(blocked > 0 || ignored > 0, |list| {
+                    list.child(self.blocked_results_line(
+                        blocked,
+                        ignored,
+                        open.show_blocked,
+                        |this| {
+                            if let Some(open) = this.mod_view.as_mut() {
+                                open.show_blocked = !open.show_blocked;
+                            }
+                        },
+                        cx,
+                    ))
+                })
+                .children(
+                    self.pager_nav(
+                        super::search_pager::Pages::ModView,
+                        total,
+                        open.offset.unwrap_or(0),
+                        cx,
+                    )
+                    .map(|nav| div().w_full().text_color(color("--text-strong")).child(nav)),
+                );
+        }
+        div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(list)
+            .child(super::menu::menu_scrollbar(open.history_scroll.clone()))
+            .into_any_element()
+    }
+
+    /// `eF`/`eP` of module 956972: "Moderator Action Log" over the entries about the member in one rounded group;
+    /// each row (`ex`) has its title and context, its date, and under them the moderator with the reason, or the
+    /// roles that changed. A failed request shows "This is Awkward".
+    fn mod_view_audit_log(&self, open: &ModView) -> AnyElement {
+        let body = self
+            .fetched
+            .get(&format!("{KEY_PREFIX}{}:{}:audit", open.guild, open.user));
+        let failed = body.is_some_and(|body| body["fetch_failed"] == true);
+        let entries = body
+            .and_then(|body| body["audit_log_entries"].as_array())
+            .map(|raw| super::server_audit::merged_entries(raw))
+            .unwrap_or_default();
+        let users: Vec<dc_state::User> = body
+            .and_then(|body| body["users"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(dc_state::User::from_value)
+            .collect();
+        let line = |weight: f32, tint: &str, text: String| {
+            div()
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(weight))
+                .text_color(color(tint))
+                .child(text)
+        };
+        let mut rows = div().flex().flex_col().gap(px(1.));
+        if failed {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(px(12.))
+                    .bg(tone(ITEM))
+                    .child(line(600., "--text-default", dc_intl::t("Ww5Tjy").to_owned()))
+                    .child(line(400., "--text-muted", dc_intl::t("tzkaD7").to_owned())),
+            );
+        }
+        for entry in &entries {
+            let date = {
+                use chrono::TimeZone;
+                chrono::Local
+                    .timestamp_millis_opt(snowflake_ms(entry.id()))
+                    .single()
+                    .map(|date| date.format("%-m/%-d/%Y").to_string())
+                    .unwrap_or_default()
+            };
+            let moderator = entry.user_id().and_then(|id| {
+                let id = id.parse::<Id>().ok()?;
+                users
+                    .iter()
+                    .find(|user| user.id == id)
+                    .or_else(|| self.stores.users.get(&id))
+                    .cloned()
+            });
+            let secondary = entry
+                .changes_of("reason")
+                .next()
+                .and_then(|(_, reason)| reason.as_str().map(str::to_owned))
+                .or_else(|| audit_role_details(entry));
+            let row = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(12.))
+                .bg(tone(ITEM))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .gap(px(4.))
+                                .children(audit_title(entry).map(|title| {
+                                    line(600., "--text-strong", title)
+                                }))
+                                .children(audit_context(entry).map(|context| {
+                                    line(400., "--text-default", format!("({context})"))
+                                })),
+                        )
+                        .child(line(500., "--text-strong", date).self_end()),
+                )
+                .children(secondary.map(|text| {
+                    let name = moderator.as_ref().map(|user| {
+                        let tint = self
+                            .stores
+                            .guild(open.guild)
+                            .zip(self.stores.members.get(open.guild, user.id))
+                            .and_then(|(known, member)| known.role_color(&member.roles))
+                            .map_or_else(|| color("--text-default"), gpui::rgb);
+                        div()
+                            .mr(px(4.))
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(tint)
+                            .child(format!(
+                                "@{}",
+                                self.guild_display_name_in(Some(open.guild), user)
+                            ))
+                    });
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .children(name)
+                        .child(line(400., "--text-muted", text).flex_1())
+                }));
+            rows = rows.child(row);
+        }
+        div()
+            .id("mod-view-audit-log")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .pl(px(16.))
+            .pr(px(24.))
+            .pt(px(12.))
+            .pb(px(12.))
+            .bg(tone(SCROLLER))
+            .child(
+                // `auditLogSectionLabel_fMOQCt`: `body-sm/medium`, 8px over the group.
+                line(500., "--text-default", dc_intl::t("flCxLo").to_owned()).mb(px(8.)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(tone(LINE))
+                    .child(rows),
+            )
+            .into_any_element()
+    }
+
+    /// `t3`/`t1` of module 956972: "All Granted Permissions", one card per permission the member holds with its
+    /// title, its category and the Elevated mark, how many grant it, its description and the roles among them
+    /// (`getManyRoles` drops the owner's own id, which only counts). With Manage Roles a role opens Server Settings
+    /// on it.
+    fn mod_view_permissions(&self, open: &ModView, cx: &mut Context<Self>) -> AnyElement {
+        let text = |size: f32, line: f32, weight: f32, tint: &str, value: String| {
+            div()
+                .text_size(px(size))
+                .line_height(px(line))
+                .font_weight(FontWeight(weight))
+                .text_color(color(tint))
+                .child(value)
+        };
+        // `permissionsItemContainer_6JOTb4`: a column, 12px between.
+        let mut list = div().flex().flex_col().gap(px(12.));
+        let guild = self.stores.guild(open.guild);
+        match (guild, self.stores.members.get(open.guild, open.user)) {
+            (Some(guild), Some(member)) => {
+                let granted = granted_by(guild, open.user, &member.roles);
+                if granted.is_empty() {
+                    list = list.child(text(
+                        14.,
+                        18.,
+                        400.,
+                        "--text-default",
+                        dc_intl::t("DEBGqA").to_owned(),
+                    ));
+                }
+                let manage = self.my_permission(open.guild, None, permissions::MANAGE_ROLES);
+                for (flag, ids) in granted {
+                    let Some((section, permission)) =
+                        permission_spec::GUILD.iter().find_map(|section| {
+                            let known = section.permissions.iter().find(|known| known.flag == flag)?;
+                            Some((section, known))
+                        })
+                    else {
+                        continue;
+                    };
+                    let elevated = ELEVATED.contains(&flag);
+                    // `permissionItemRoleContainer_6JOTb4`: wrapped, 8px apart.
+                    let mut chips = div().flex().flex_wrap().items_center().gap(px(8.));
+                    for &id in &ids {
+                        let Some(name) = guild.roles.get(&id).cloned() else {
+                            continue;
+                        };
+                        // `tn.A` over module 417454's role: the role's colour at 0x27 behind it (Primary 300 for a
+                        // role without one), `roleChiplet_6JOTb4` 4px around with 4px corners.
+                        let info = guild.role_info.get(&id).copied().unwrap_or_default();
+                        let tint = if info.color == 0 {
+                            color("--primary-300")
+                        } else {
+                            gpui::rgb(info.color)
+                        };
+                        let back = Rgba {
+                            a: 0x27 as f32 / 255.,
+                            ..tint
+                        };
+                        let guild_id = open.guild;
+                        let key = format!("mod-view-role-{flag}-{id}");
+                        chips = chips.child(
+                            div()
+                                .id(gpui::ElementId::Name(key.clone().into()))
+                                .debug_selector(move || key.clone())
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .p(px(4.))
+                                .rounded(px(4.))
+                                .bg(back)
+                                .child(div().size(px(12.)).rounded_full().bg(tint))
+                                .child(text(12., 16., 500., "--text-default", name).mr(px(4.)))
+                                // `editable_6JOTb4`: the pointer for every role but `@everyone`; the click opens
+                                // the settings on any of them.
+                                .when(manage && id != guild_id, |chip| chip.cursor_pointer())
+                                .when(manage, |chip| {
+                                    chip.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_server_settings_at(
+                                            guild_id,
+                                            super::server_settings::Page::Roles,
+                                            cx,
+                                        );
+                                        this.select_role(id, cx);
+                                    }))
+                                }),
+                        );
+                    }
+                    // `permissionItemSubheader_6JOTb4`: the category, then a 4px dot and the shield with
+                    // "Elevated" (`elevatedPermissionContainer_6JOTb4`, 2px apart) under its tooltip.
+                    let subheader = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(text(12., 16., 400., "--text-muted", section.title.to_owned()))
+                        .when(elevated, |line| {
+                            let mark = div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(icon("mod_chip_shield", 12., "--text-brand"))
+                                .child(text(
+                                    12.,
+                                    16.,
+                                    400.,
+                                    "--text-brand",
+                                    dc_intl::t("k7Kqj7").to_owned(),
+                                ));
+                            line.child(div().size(px(4.)).rounded_full().bg(color("--icon-muted")))
+                                .child(self.with_tip(
+                                    format!("mod-view-elevated-{flag}"),
+                                    super::tooltip::Tip::text(
+                                        dc_intl::t("GZvXuP"),
+                                        super::tooltip::Side::Top,
+                                    ),
+                                    mark,
+                                    cx,
+                                ))
+                        });
+                    let count = dc_intl::format("KmJI4A", &[("roleCount", ids.len().into())]);
+                    list = list.child(
+                        // `permissionItemContainer_6JOTb4`: `--background-base-lower`, 8px corners, 12px around
+                        // and between; an elevated one adds `--elevation-stroke`.
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .p(px(12.))
+                            .rounded(px(8.))
+                            .bg(color("--background-base-lower"))
+                            .when(elevated, |card| {
+                                card.shadow(vec![super::timeout_banner::elevation_stroke()])
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w(px(0.))
+                                            .child(text(
+                                                16.,
+                                                20.,
+                                                500.,
+                                                "--text-strong",
+                                                permission.title.to_owned(),
+                                            ))
+                                            .child(subheader),
+                                    )
+                                    .child(text(14., 18., 500., "--text-default", count)),
+                            )
+                            .child(text(
+                                14.,
+                                18.,
+                                400.,
+                                "--text-subtle",
+                                permission.description.to_owned(),
+                            ))
+                            .child(chips),
+                    );
+                }
+            }
+            (Some(_), None) => {
+                list = list.child(text(
+                    14.,
+                    18.,
+                    400.,
+                    "--text-muted",
+                    dc_intl::t("UsD2YP").to_owned(),
+                ));
+            }
+            (None, _) => {}
+        }
+        div()
+            .id("mod-view-permissions")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            // `permissionsGroupContainer_6JOTb4`: 16px around.
+            .p(px(16.))
+            .bg(tone(SCROLLER))
+            .child(
+                // The fieldset's legend (module 270003): `body-lg/medium`, 12px over the list.
+                text(20., 24., 500., "--text-strong", dc_intl::t("BBWnpr").to_owned()).mb(px(12.)),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
     /// The panel itself, beside the chat in place of the member list.
     pub(super) fn mod_view_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.mod_view.as_ref()?;
         let (guild_id, user_id) = (open.guild, open.user);
+        // The panel belongs to its server (official keeps one per server): beside another server's chat it waits.
+        if self.guild != Some(guild_id) {
+            return None;
+        }
         let guild = self.stores.guild(guild_id)?;
+        open.drawn.set(true);
         let user = self
             .stores
             .users
@@ -501,20 +1685,31 @@ impl Root {
             .child(
                 div()
                     .id("mod-view-close")
+                    .debug_selector(|| "mod-view-close".into())
                     .p(px(4.))
                     .cursor_pointer()
                     .child(icon("mod_close", 24., "--text-strong"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.mod_view = None;
+                        this.close_mod_view();
                         cx.notify();
                     })),
             );
 
-        // Message, Kick, Ban, Timeout, Copy ID: five 90px tabs with 1px between (`bottomRowAction`). The disabled
-        // ones are dimmed (`bottomRowActionDisabled`) on our own card; Copy ID copies the member's id.
+        // Message, Kick, Ban, Timeout, Copy ID (`nO`): tabs with 1px between (`bottomRowAction`). Kick and Timeout
+        // show only for a member of the server; a tab without its permission over the person is dimmed
+        // (`bottomRowActionDisabled`) and takes no click. Kick, Ban and Timeout open the confirmations the member's
+        // context menu opens.
+        let me = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|current| current.id == user_id);
+        let gates = self.mod_view_gates(guild_id, user_id, user.bot);
+        let timed_out_now = self.is_in_timeout(guild_id, user_id);
         let tab = |id: &'static str, glyph: &'static str, enabled: bool| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .flex_1()
                 .h(px(48.))
                 .flex()
@@ -523,7 +1718,10 @@ impl Root {
                 // The disabled ones sit on the grey wash of `innerBottomRowAction` with a half-faded icon; Copy ID is
                 // plain on the card's colour with the white icon (menus2/mod-view-self: 112/115/127 and 246).
                 .bg(tone(if enabled { CARD } else { ACTIONS }))
-                .when(enabled, |tab| tab.cursor_pointer())
+                .when(enabled, |tab| {
+                    tab.cursor_pointer()
+                        .hover(|style| style.bg(color("--interactive-background-selected")))
+                })
                 .child(div().when(!enabled, |glyph| glyph.opacity(0.6)).child(icon(
                     glyph,
                     24.,
@@ -538,10 +1736,64 @@ impl Root {
             .flex()
             .gap(px(1.))
             .mt(px(1.))
-            .child(tab("mod-view-message", "mod_tab_message", false))
-            .child(tab("mod-view-kick", "mod_tab_kick", false))
-            .child(tab("mod-view-ban", "mod_tab_ban", false))
-            .child(tab("mod-view-timeout", "mod_tab_timeout", false))
+            .child(
+                tab("mod-view-message", "mod_tab_message", !me).when(!me, |tab| {
+                    tab.on_click(cx.listener(move |this, _, _, cx| {
+                        this.mod_view = None;
+                        this.open_dm_with(user_id, cx);
+                    }))
+                }),
+            )
+            .when(member.is_some(), |row| {
+                row.child(
+                    tab("mod-view-kick", "mod_tab_kick", gates.kick).when(gates.kick, |tab| {
+                        tab.on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_member_action(
+                                super::member_actions::Kind::Kick,
+                                guild_id,
+                                user_id,
+                                window,
+                                cx,
+                            );
+                        }))
+                    }),
+                )
+            })
+            .child(
+                tab("mod-view-ban", "mod_tab_ban", gates.ban).when(gates.ban, |tab| {
+                    tab.on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_member_action(
+                            super::member_actions::Kind::Ban,
+                            guild_id,
+                            user_id,
+                            window,
+                            cx,
+                        );
+                    }))
+                }),
+            )
+            .when(member.is_some(), |row| {
+                row.child(
+                    tab("mod-view-timeout", "mod_tab_timeout", gates.moderate).when(
+                        gates.moderate,
+                        |tab| {
+                            tab.on_click(cx.listener(move |this, _, window, cx| {
+                                if timed_out_now {
+                                    this.open_remove_timeout(guild_id, user_id, window, cx);
+                                } else {
+                                    this.open_member_action(
+                                        super::member_actions::Kind::Timeout,
+                                        guild_id,
+                                        user_id,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                        },
+                    ),
+                )
+            })
             .child(
                 tab("mod-view-copy-id", "mod_tab_copy_id", true).on_click(cx.listener(
                     move |_, _, _, cx| {
@@ -573,43 +1825,84 @@ impl Root {
             }
         };
         let audit = self.mod_view_count(open, "audit");
+        // A row with something to show opens the member's messages of its kind (`onNavigate` when the count is
+        // above 0).
+        let activity_row = |kind: Activity, glyph_name: &'static str, name: &str, edge: u8| {
+            let count = self.mod_view_count(open, kind.name());
+            let row = self.mod_view_item(
+                glyph(glyph_name),
+                name,
+                number(count),
+                600.,
+                count > 0,
+                edge,
+            );
+            let id = match kind {
+                Activity::Messages => "mod-view-messages",
+                Activity::Links => "mod-view-links",
+                Activity::Media => "mod-view-media",
+            };
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .child(row)
+                .when(count > 0, |row| {
+                    row.on_click(cx.listener(move |this, _, _, cx| {
+                        this.mod_view_open_history(kind, cx);
+                    }))
+                })
+        };
         let activity = Self::mod_view_section(
             "Server Activity",
             div()
                 .flex()
                 .flex_col()
-                .child(self.mod_view_item(
-                    glyph("mod_info_messages"),
+                .child(activity_row(
+                    Activity::Messages,
+                    "mod_info_messages",
                     "Messages",
-                    number(self.mod_view_count(open, "messages")),
-                    600.,
-                    false,
                     1,
                 ))
-                .child(self.mod_view_item(
-                    glyph("mod_info_links"),
-                    "Links",
-                    number(self.mod_view_count(open, "links")),
-                    600.,
-                    false,
-                    0,
-                ))
-                .child(self.mod_view_item(
-                    glyph("mod_info_media"),
-                    "Media",
-                    number(self.mod_view_count(open, "media")),
-                    600.,
-                    false,
-                    0,
-                ))
-                .child(self.mod_view_item(
-                    glyph("role_shield"),
-                    "Audit Log",
-                    number(audit),
-                    600.,
-                    audit > 0,
-                    2,
-                ))
+                .child(activity_row(Activity::Links, "mod_info_links", "Links", 0))
+                .child(activity_row(Activity::Media, "mod_info_media", "Media", 0))
+                .child({
+                    // `tp`: the row opens the entries once they came and there are some; a failed request says so in
+                    // the critical colour.
+                    let failed = self
+                        .fetched
+                        .get(&format!("{KEY_PREFIX}{guild_id}:{user_id}:audit"))
+                        .is_some_and(|body| body["fetch_failed"] == true);
+                    let value = if failed {
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-feedback-critical"))
+                            .child(dc_intl::t("Ww5Tjy").to_owned())
+                            .into_any_element()
+                    } else {
+                        number(audit)
+                    };
+                    div()
+                        .id("mod-view-audit")
+                        .debug_selector(|| "mod-view-audit".into())
+                        .child(self.mod_view_item(
+                            glyph("role_shield"),
+                            "Audit Log",
+                            value,
+                            600.,
+                            audit > 0,
+                            2,
+                        ))
+                        .when(audit > 0, |row| {
+                            row.on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(open) = this.mod_view.as_mut() {
+                                    open.panel = Panel::AuditLog;
+                                }
+                                cx.notify();
+                            }))
+                        })
+                })
                 .into_any_element(),
         );
 
@@ -669,6 +1962,15 @@ impl Root {
                     )
                     .child(
                         div()
+                            .id("mod-view-all-permissions")
+                            .debug_selector(|| "mod-view-all-permissions".into())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(open) = this.mod_view.as_mut() {
+                                    open.panel = Panel::Permissions;
+                                }
+                                cx.notify();
+                            }))
                             .flex()
                             .items_center()
                             // `viewAllPermissions_whSvVg`: `body-sm/medium`, 14px.
@@ -804,7 +2106,7 @@ impl Root {
                 .child(self.mod_view_item(
                     glyph("mod_info_join_method"),
                     "Join Method",
-                    text("Unknown".to_owned()),
+                    self.mod_view_join_method(guild_id, user_id, cx),
                     500.,
                     false,
                     2,
@@ -906,29 +2208,15 @@ impl Root {
                     .child(
                         div()
                             .id("mod-view-refresh")
+                            .debug_selector(|| "mod-view-refresh".into())
                             .cursor_pointer()
                             .child(icon("mod_refresh", 16., "--interactive-icon-default"))
                             .on_click(cx.listener(move |this, _, _, cx| refresh(this, cx))),
                     )
-                    .child(
-                        div()
-                            .id("mod-view-esc")
-                            .px(px(7.))
-                            .h(px(23.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(4.))
-                            .bg(gpui::rgba(0x97979f33))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight(600.))
-                            .text_color(color("--text-strong"))
-                            .cursor_pointer()
-                            .child("ESC")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mod_view = None;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(esc_chip("mod-view-esc").on_click(cx.listener(|this, _, _, cx| {
+                        this.mod_view = None;
+                        cx.notify();
+                    }))),
             );
         let scroll = open.scroll.clone();
         let body = div()
@@ -951,6 +2239,14 @@ impl Root {
             .child(permissions_section)
             .child(roles_section)
             .child(account);
+        let info = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(super::menu::menu_scrollbar(scroll.clone()));
         let sections = div()
             .flex()
             .flex_col()
@@ -958,17 +2254,18 @@ impl Root {
             .min_h(px(0.))
             .rounded(px(8.))
             .overflow_hidden()
-            .child(header)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .flex_col()
-                    .child(body)
-                    .child(super::menu::menu_scrollbar(scroll.clone())),
-            );
+            .map(|sections| match open.panel {
+                Panel::Info => sections.child(header).child(info),
+                Panel::History(_) => sections
+                    .child(Self::mod_view_back_header(cx))
+                    .child(self.mod_view_history(open, cx)),
+                Panel::AuditLog => sections
+                    .child(Self::mod_view_back_header(cx))
+                    .child(self.mod_view_audit_log(open)),
+                Panel::Permissions => sections
+                    .child(Self::mod_view_back_header(cx))
+                    .child(self.mod_view_permissions(open, cx)),
+            });
 
         Some(
             div()
@@ -1056,5 +2353,559 @@ mod tests {
     #[test]
     fn nothing_granted_lists_nothing() {
         assert!(chip_titles(0).is_empty());
+    }
+
+    #[test]
+    fn audit_rows_read_as_module_898472() {
+        let entry = |raw: serde_json::Value| {
+            super::super::server_audit::merged_entries(&[raw])
+                .pop()
+                .unwrap()
+        };
+        // Snowflake 1300000000000000000 is 2024-10-27T07:35:52.832Z; the timeout ends an hour later.
+        let timeout = entry(serde_json::json!({
+            "id": "1300000000000000000", "action_type": 24, "user_id": "1",
+            "changes": [{"key": "communication_disabled_until", "new_value": "2024-10-27T08:35:52.832+00:00"}]
+        }));
+        assert_eq!(audit_title(&timeout).as_deref(), Some("Timed Out"));
+        assert_eq!(audit_context(&timeout).as_deref(), Some("1 hour"));
+        let lifted = entry(serde_json::json!({
+            "id": "1300000000000000000", "action_type": 24,
+            "changes": [{"key": "communication_disabled_until", "old_value": "2024-10-27T08:35:52.832+00:00"}]
+        }));
+        assert_eq!(audit_context(&lifted).as_deref(), Some("Removed"));
+        let roles = entry(serde_json::json!({
+            "id": "1300000000000000000", "action_type": 25,
+            "changes": [
+                {"key": "$add", "new_value": [{"id": "5", "name": "Mods"}, {"id": "6", "name": "Pals"}]},
+                {"key": "$remove", "new_value": [{"id": "7", "name": "Old"}]}
+            ]
+        }));
+        assert_eq!(audit_context(&roles).as_deref(), Some("Roles Modified"));
+        assert_eq!(
+            audit_role_details(&roles).as_deref(),
+            Some("(Added) Mods, Pals\n(Removed) Old")
+        );
+        let kick = entry(serde_json::json!({"id": "1300000000000000000", "action_type": 20}));
+        assert_eq!(audit_context(&kick), None);
+        assert!(audit_title(&kick).is_some());
+    }
+
+    #[test]
+    fn permissions_list_what_grants_them() {
+        let mut guild = dc_state::Guild {
+            id: 10,
+            ..Default::default()
+        };
+        guild.roles.insert(10, "@everyone".to_owned());
+        guild.roles.insert(20, "Mods".to_owned());
+        guild.roles.insert(30, "Admins".to_owned());
+        guild.role_permissions.insert(10, permissions::VIEW_CHANNEL);
+        guild.role_permissions.insert(20, permissions::KICK_MEMBERS);
+        guild.role_permissions.insert(30, permissions::ADMINISTRATOR);
+        let granted = granted_by(&guild, 7, &[20]);
+        assert!(granted.contains(&(permissions::KICK_MEMBERS, vec![20])));
+        assert!(granted.contains(&(permissions::VIEW_CHANNEL, vec![10])));
+        assert!(!granted.iter().any(|(flag, _)| *flag == permissions::BAN_MEMBERS));
+        let admin = granted_by(&guild, 7, &[20, 30]);
+        assert!(admin.contains(&(permissions::KICK_MEMBERS, vec![20, 30])));
+        assert!(admin.contains(&(permissions::BAN_MEMBERS, vec![30])));
+        guild.owner_id = Some(7);
+        let owned = granted_by(&guild, 7, &[20]);
+        assert!(owned.contains(&(permissions::BAN_MEMBERS, vec![7])));
+        assert!(owned.contains(&(permissions::KICK_MEMBERS, vec![20, 7])));
+    }
+
+    #[test]
+    fn join_sources_read_as_module_589935() {
+        let label = |entry: serde_json::Value| join_label(&entry);
+        assert_eq!(
+            label(serde_json::json!({"join_source_type": 5, "source_invite_code": "abc123"})),
+            Some(("abc123".to_owned(), Some("member_invite_link")))
+        );
+        assert_eq!(
+            label(serde_json::json!({"join_source_type": 1})),
+            Some(("Bot Invite".to_owned(), Some("oauth_entry_robot")))
+        );
+        assert_eq!(
+            label(serde_json::json!({"join_source_type": 7, "source_invite_code": "ab"})).map(|(text, _)| text),
+            Some("Manual Verification (ab)".to_owned())
+        );
+        assert_eq!(
+            label(serde_json::json!({"join_source_type": 2, "integration_type": "twitch"})),
+            Some(("Twitch (Integration)".to_owned(), None))
+        );
+        assert_eq!(label(serde_json::json!({"join_source_type": 0})), None);
+        assert_eq!(label(serde_json::json!({"user_id": "7"})), None);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use crate::net::{RequestQueue, request_channel};
+    use gpui::{
+        Entity, KeyDownEvent, Keystroke, PlatformInput, TestAppContext, VisualTestContext,
+    };
+    use serde_json::json;
+
+    const GUILD: Id = 1000;
+    const CHANNEL: Id = 2000;
+    const MEMBER: Id = 7;
+    /// The member's role, below ours.
+    const MEMBER_ROLE: Id = 3000;
+    /// Our role.
+    const MOD_ROLE: Id = 3001;
+
+    fn run(test: fn(&mut TestAppContext)) {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let mut app = TestAppContext::single();
+                test(&mut app);
+                app.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn drain(queue: &mut RequestQueue) -> Vec<Request> {
+        std::iter::from_fn(|| queue.try_recv()).collect()
+    }
+
+    /// A 1280x720 window on a server where our role holds `granted`, Mod View open on member 7 and the requests of
+    /// opening it drained.
+    fn setup(
+        app: &mut TestAppContext,
+        granted: u64,
+    ) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+        crate::ui::motion::reset_for_tests();
+        crate::ui::motion::set_window_active(true);
+        crate::ui::motion::freeze(Some(1000.));
+        crate::ui::motion::begin_frame(true);
+        let (requests, mut queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        cx.simulate_resize(gpui::size(px(1280.), px(720.)));
+        root.update(cx, |root, cx| {
+            root.setting_choices
+                .insert("sync_reduced_motion", crate::ui::settings::Choice::On(false));
+            root.setting_choices
+                .insert("reduced_motion", crate::ui::settings::Choice::On(true));
+            root.stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": "1", "username": "grace"},
+                    "guilds": [{
+                        "id": GUILD.to_string(),
+                        "properties": {"id": GUILD.to_string(), "name": "Fixture", "owner_id": "99"},
+                        "roles": [
+                            {"id": GUILD.to_string(), "name": "@everyone", "permissions": "1024", "position": 0},
+                            {"id": MEMBER_ROLE.to_string(), "name": "Members", "permissions": "0", "position": 1},
+                            {"id": MOD_ROLE.to_string(), "name": "Mods", "permissions": granted.to_string(), "position": 2}
+                        ],
+                        "channels": [{"id": CHANNEL.to_string(), "type": 0, "name": "general", "position": 0}]
+                    }],
+                    "merged_members": [[{"user_id": "1", "roles": [MOD_ROLE.to_string()]}]],
+                    "private_channels": []
+                }),
+            );
+            root.stores.dispatch(
+                "GUILD_MEMBERS_CHUNK",
+                &json!({
+                    "guild_id": GUILD.to_string(),
+                    "members": [{
+                        "user": {"id": MEMBER.to_string(), "username": "ada"},
+                        "roles": [MEMBER_ROLE.to_string()],
+                        "joined_at": "2025-03-14T12:00:00+00:00"
+                    }]
+                }),
+            );
+            root.guild = Some(GUILD);
+            root.channel = Some(CHANNEL);
+            root.open_mod_view(GUILD, MEMBER, cx);
+        });
+        cx.run_until_parked();
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        drain(&mut queue);
+        (root, queue, cx)
+    }
+
+    fn press(cx: &mut VisualTestContext, stroke: &'static str) {
+        let keystroke = Keystroke::parse(stroke).unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_click_on_the_close_button_reaches_it() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-close");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
+    }
+
+    #[test]
+    fn the_esc_key_passes_a_mod_view_that_is_not_drawn() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            root.update(cx, |root, cx| {
+                root.guild = None;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            press(cx, "escape");
+            assert!(
+                root.read_with(cx, |root, _| root.mod_view.is_some()),
+                "Esc away from the panel's server leaves it alone"
+            );
+            root.update(cx, |root, cx| {
+                root.guild = Some(GUILD);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
+    }
+
+    #[test]
+    fn closing_mod_view_and_turning_pages_let_go_of_the_answers() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            let kept = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, _| {
+                    let mut keys: Vec<String> = root
+                        .fetched
+                        .keys()
+                        .filter(|key| key.starts_with(KEY_PREFIX))
+                        .cloned()
+                        .collect();
+                    keys.sort();
+                    keys
+                })
+            };
+            root.update(cx, |root, cx| {
+                root.mod_view_open_history(Activity::Links, cx);
+                for page in [0, 25] {
+                    root.mod_view_fetched(
+                        &Root::history_key(GUILD, MEMBER, Activity::Links, (page > 0).then_some(page)),
+                        json!({"messages": [], "total_results": 60}),
+                        cx,
+                    );
+                }
+                root.mod_view_page(3, cx);
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:counts"),
+                    json!({"total_results": 0}),
+                    cx,
+                );
+            });
+            let history: Vec<String> = kept(&root, cx)
+                .into_iter()
+                .filter(|key| key.contains(":history:"))
+                .collect();
+            assert!(history.is_empty(), "turning to page 3 keeps no other page: {history:?}");
+            click(cx, "mod-view-close");
+            assert_eq!(kept(&root, cx), Vec::<String>::new());
+        });
+    }
+
+    /// A Rest request of the queue as (method, route).
+    fn rests(queue: &mut RequestQueue) -> Vec<(String, String)> {
+        drain(queue)
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Rest { method, route, .. } => Some((method.to_string(), route)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kick_ban_and_timeout_open_the_confirmations_and_send_nothing_before_them() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS
+                | permissions::BAN_MEMBERS
+                | permissions::MODERATE_MEMBERS;
+            let (root, mut queue, cx) = setup(app, granted);
+            for (selector, kind) in [
+                ("mod-view-kick", super::super::member_actions::Kind::Kick),
+                ("mod-view-ban", super::super::member_actions::Kind::Ban),
+                ("mod-view-timeout", super::super::member_actions::Kind::Timeout),
+            ] {
+                click(cx, selector);
+                let open = root.read_with(cx, |root, _| {
+                    root.member_action.as_ref().map(|dialog| dialog.target())
+                });
+                assert_eq!(open, Some((kind, GUILD, MEMBER)), "{selector}");
+                assert!(rests(&mut queue).is_empty(), "{selector} sent before confirming");
+                root.update(cx, |root, cx| {
+                    root.member_action = None;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+        });
+    }
+
+    #[test]
+    fn a_tab_without_its_permission_takes_no_click() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-ban");
+            click(cx, "mod-view-timeout");
+            assert!(root.read_with(cx, |root, _| root.member_action.is_none()));
+            click(cx, "mod-view-kick");
+            assert!(root.read_with(cx, |root, _| root.member_action.is_some()));
+            assert!(rests(&mut queue).is_empty());
+        });
+    }
+
+    #[test]
+    fn message_closes_the_panel_and_opens_the_conversation() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-message");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+            let opened = drain(&mut queue).into_iter().any(|request| {
+                matches!(request, Request::Rest { route, body: Some(body), .. }
+                    if route == "/users/@me/channels" && body["recipients"] == json!([MEMBER.to_string()]))
+            });
+            assert!(opened);
+        });
+    }
+
+    #[test]
+    fn join_method_asks_for_the_supplemental_member_and_the_inviter_opens_mod_view() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-refresh");
+            let asked = drain(&mut queue).into_iter().any(|request| {
+                matches!(request, Request::Rest { method, route, body: Some(body), .. }
+                    if method == reqwest::Method::POST
+                        && route == format!("/guilds/{GUILD}/members/supplemental")
+                        && body == json!({"user_ids": [MEMBER.to_string()]}))
+            });
+            assert!(asked);
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:supplemental"),
+                    json!({"ok": true, "status": 200, "body": [{
+                        "user_id": MEMBER.to_string(),
+                        "source_invite_code": "abc123",
+                        "join_source_type": 5,
+                        "inviter_id": "8"
+                    }]}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            let inviter_asked = drain(&mut queue).into_iter().any(|request| {
+                matches!(request, Request::GuildMembers { user_ids, .. } if user_ids == vec![8])
+            });
+            assert!(inviter_asked);
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_MEMBERS_CHUNK",
+                    &json!({"guild_id": GUILD.to_string(), "members": [
+                        {"user": {"id": "8", "username": "lin"}, "roles": []}
+                    ]}),
+                );
+                cx.notify();
+            });
+            // The Account section is under the fold at 720px.
+            root.update(cx, |root, cx| {
+                if let Some(open) = root.mod_view.as_ref() {
+                    open.scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            click(cx, "mod-view-inviter");
+            assert_eq!(
+                root.read_with(cx, |root, _| root.mod_view.as_ref().map(|open| open.user)),
+                Some(8)
+            );
+        });
+    }
+
+    fn panel(root: &Entity<Root>, cx: &mut VisualTestContext) -> Option<Panel> {
+        root.read_with(cx, |root, _| root.mod_view.as_ref().map(|open| open.panel))
+    }
+
+    fn searched(queue: &mut RequestQueue) -> Vec<String> {
+        drain(queue)
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Fetch { route, .. } => Some(route),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_counts_come_from_one_tabs_search_and_a_row_opens_its_messages() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-refresh");
+            let counts = drain(&mut queue).into_iter().find_map(|request| match request {
+                Request::Rest {
+                    method,
+                    route,
+                    body: Some(body),
+                    ..
+                } if route == format!("/guilds/{GUILD}/messages/search/tabs") => {
+                    Some((method, body))
+                }
+                _ => None,
+            });
+            assert_eq!(counts, Some((reqwest::Method::POST, counts_payload(MEMBER))));
+            assert_eq!(
+                counts_payload(MEMBER)["tabs"]["media"]["attachment_extension"][11],
+                "opus"
+            );
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:counts"),
+                    json!({"ok": true, "status": 200, "body": {"tabs": {
+                        "messages": {"total_results": 3},
+                        "links": {"total_results": 2},
+                        "media": {"total_results": 0}
+                    }}}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            // Media found nothing: its row opens nothing.
+            click(cx, "mod-view-media");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+            click(cx, "mod-view-links");
+            assert_eq!(panel(&root, cx), Some(Panel::History(Activity::Links)));
+            assert_eq!(
+                searched(&mut queue),
+                [format!(
+                    "/guilds/{GUILD}/messages/search?author_id={MEMBER}&has=link&include_nsfw=true"
+                )]
+            );
+            assert!(cx.debug_bounds("mod-view-back").is_some());
+            // Esc goes back to the info, then closes.
+            press(cx, "escape");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
+    }
+
+    #[test]
+    fn the_history_pages_by_offset_and_back_returns_to_the_info() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            root.update(cx, |root, cx| root.mod_view_open_history(Activity::Media, cx));
+            cx.run_until_parked();
+            drain(&mut queue);
+            root.update(cx, |root, cx| root.mod_view_page(3, cx));
+            let extensions = MEDIA_EXTENSIONS
+                .iter()
+                .map(|extension| format!("attachment_extension={extension}"))
+                .collect::<Vec<_>>()
+                .join("&");
+            assert_eq!(
+                searched(&mut queue),
+                [format!(
+                    "/guilds/{GUILD}/messages/search?author_id={MEMBER}&{extensions}&include_nsfw=true&offset=50"
+                )]
+            );
+            cx.run_until_parked();
+            click(cx, "mod-view-back");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+        });
+    }
+
+    #[test]
+    fn the_audit_log_row_counts_merged_entries_and_opens_them() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            root.update(cx, |root, cx| {
+                root.mod_view_fetched(
+                    &format!("{KEY_PREFIX}{GUILD}:{MEMBER}:audit"),
+                    json!({"audit_log_entries": [
+                        {"id": "1300000000000000002", "action_type": 20, "target_id": MEMBER.to_string(),
+                         "user_id": "1", "reason": "spam"},
+                        {"id": "1300000000000000001", "action_type": 24, "target_id": MEMBER.to_string(),
+                         "user_id": "1", "changes": [{"key": "communication_disabled_until",
+                         "new_value": "2030-01-01T00:00:00+00:00"}]}
+                    ], "users": [{"id": "1", "username": "grace"}]}),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            let count = root.read_with(cx, |root, _| {
+                root.mod_view_count(root.mod_view.as_ref().unwrap(), "audit")
+            });
+            assert_eq!(count, 2);
+            click(cx, "mod-view-audit");
+            assert_eq!(panel(&root, cx), Some(Panel::AuditLog));
+            press(cx, "escape");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+        });
+    }
+
+    #[test]
+    fn all_permissions_opens_the_cards_and_a_role_opens_its_settings() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
+            let (root, _queue, cx) = setup(app, granted);
+            click(cx, "mod-view-all-permissions");
+            assert_eq!(panel(&root, cx), Some(Panel::Permissions));
+            press(cx, "escape");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+            click(cx, "mod-view-all-permissions");
+            // Member 7 holds View Channels through `@everyone` only.
+            click(cx, "mod-view-role-1024-1000");
+            let settings = root.read_with(cx, |root, _| {
+                root.server_settings.as_ref().map(|open| (open.guild, open.page, open.role))
+            });
+            assert_eq!(
+                settings,
+                Some((GUILD, crate::ui::server_settings::Page::Roles, Some(GUILD)))
+            );
+            // Server Settings over Mod View takes the Esc key; the panel keeps its view.
+            press(cx, "escape");
+            assert_eq!(panel(&root, cx), Some(Panel::Permissions));
+        });
+    }
+
+    #[test]
+    fn the_esc_key_closes_mod_view() {
+        run(|app| {
+            let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
     }
 }

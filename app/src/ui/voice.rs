@@ -394,6 +394,7 @@ impl Root {
         }
         self.video_call_started(cx);
         self.sync_ptt_hook();
+        self.sync_qos();
         cx.notify();
     }
 
@@ -666,6 +667,7 @@ impl Root {
             }
             self.voice_call_ended();
         }
+        self.sync_qos();
         self.video_stop_frames();
         self.video_release(cx);
         self.clear_go_live_thumbnails(cx);
@@ -1049,6 +1051,7 @@ impl Root {
         if sync_idle {
             self.sync_dm_call_idle_timer(cx);
         }
+        self.sync_qos();
         cx.notify();
     }
 
@@ -1131,6 +1134,7 @@ impl Root {
         call.rtc_state = dc_voice::RtcState::Disconnected;
         self.stores.voice_server = None;
         self.speaking.clear();
+        self.sync_qos();
         cx.notify();
     }
 

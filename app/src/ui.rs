@@ -128,6 +128,7 @@ mod destructive;
 mod dm;
 mod dm_profile;
 mod ds;
+mod echo_watch;
 mod elapsed;
 mod embed;
 #[cfg(feature = "capture")]
@@ -349,6 +350,7 @@ mod profile_other;
 mod profile_theme;
 mod profile_voice;
 mod purchase_waivers;
+mod qos;
 mod quest_bar;
 mod quest_copy;
 mod quests;
@@ -586,6 +588,119 @@ pub(crate) fn theme_surfaces() -> dc_themes::ThemeSurfaces {
         return dc_themes::ThemeSurfaces::default();
     }
     crate::themes::active_surfaces(theme())
+}
+
+/// What the active CSS theme's rules on `.guilds_pog62O`, `.sidebarList_pog62O` and `.panels_pog62O` (795186) give
+/// those boxes when it does not float the panels; a floating-panel theme styles them through
+/// [`theme_layout`].
+pub(crate) fn theme_frame() -> dc_themes::ThemeFrame {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+        || crate::themes::active_layout(theme()).is_some()
+    {
+        return dc_themes::ThemeFrame::default();
+    }
+    crate::themes::active_frame(theme())
+}
+
+/// What the active CSS theme gives a page's own surfaces when it does not float the panels and no colour theme draws
+/// the window; a floating-panel theme styles them through [`theme_layout`].
+fn theme_page_surfaces() -> Option<dc_themes::ThemeSurfaces> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+        || crate::themes::active_layout(theme()).is_some()
+    {
+        return None;
+    }
+    Some(crate::themes::active_surfaces(theme()))
+}
+
+/// The fill the active CSS theme gives a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803): the chat's, the
+/// Friends page's and the safety page's.
+pub(crate) fn theme_header_bar_bg() -> Option<gpui::Rgba> {
+    theme_page_surfaces()?.header_bar_bg.map(rgba)
+}
+
+/// The fill the active CSS theme gives the chat's messages and composer (`.chatContent_z_gUBg`, 264141).
+pub(crate) fn theme_chat_content_bg() -> Option<gpui::Rgba> {
+    theme_page_surfaces()?.chat_content_bg.map(rgba)
+}
+
+/// The fills the active CSS theme gives the composer's box (`.channelTextArea_z_gUBg`, 264141) and the text area box
+/// inside it (`.scrollableContainer_2x8-Qn`, 962953). Official fills both with `--chat-background-default`, so a theme
+/// that fills only the box keeps the stock text area over it.
+fn theme_composer_fills() -> (Option<gpui::Rgba>, Option<gpui::Rgba>) {
+    let Some(surfaces) = theme_page_surfaces() else {
+        return (None, None);
+    };
+    let outer = surfaces.composer_bg.map(rgba);
+    let inner = surfaces
+        .composer_inner_bg
+        .map(rgba)
+        .or_else(|| outer.map(|_| color("--chat-background-default")));
+    (outer, inner)
+}
+
+/// The card the active CSS theme draws a message's text on (`.messageContent_2i8Bfm`, 738015), when no colour theme
+/// draws the window.
+fn theme_message_card() -> Option<dc_themes::MessageCard> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_message_card(theme())
+}
+
+/// The colours the active CSS theme gives text it styles by class, such as a channel's name in the channel list,
+/// when no colour theme draws the window.
+fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return dc_themes::ThemeSurfaces::default();
+    }
+    crate::themes::active_surfaces(theme())
+}
+
+/// The colour the active CSS theme's `<box> svg { color }` or `<box> path { color | fill }` rule gives the icons of
+/// `icon_box`, in every state of the box: the path's own colour wins over the hover and active colours the box
+/// passes down.
+pub(crate) fn theme_icon_tint(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_icon_tints(theme()).get(icon_box).map(gpui::rgba)
+}
+
+/// The colour the active CSS theme gives `icon_box` itself, which its icons take while the box is not hovered, pressed
+/// or selected (`dc_themes::IconTints::box_color`).
+pub(crate) fn theme_icon_box_color(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_icon_tints(theme()).box_color(icon_box).map(gpui::rgba)
+}
+
+/// `.sidebarList_pog62O` (795186): the list's start and, unless a notice sits above it, top border in `token`, with
+/// the 12px top-start corner, or the fill, border and corner the theme gives the list.
+pub(crate) fn sidebar_list_edge(top: bool, token: &str) -> gpui::Div {
+    let frame = theme_frame().sidebar_list;
+    let width = px(frame.border_width.unwrap_or(1.));
+    div()
+        .absolute()
+        .inset_0()
+        .when_some(frame.background, |edge, fill| edge.bg(rgba(fill)))
+        .border_l(width)
+        .when(top, |edge| {
+            edge.border_t(width)
+                .rounded_tl(px(frame.radius.unwrap_or(12.)))
+        })
+        .border_color(frame.border_color.map(rgba).unwrap_or_else(|| color(token)))
 }
 
 /// `.chat_z_gUBg.hasSidebar_z_gUBg` under a colour theme: the column's top and right borders with the 12px corner,
@@ -1022,8 +1137,25 @@ pub(crate) fn color(name: &str) -> Rgba {
     with_saturation(colour)
 }
 
+/// The colour the active CSS theme declares for `name` itself (`themes::declared_color`), saturated as `color` draws
+/// it; none while theme overrides are suspended.
+fn theme_declared(name: &str) -> Option<Rgba> {
+    theme_declared_at(name, saturation())
+}
+
+/// [`theme_declared`] at the saturation `factor`.
+fn theme_declared_at(name: &str, factor: f32) -> Option<Rgba> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    crate::themes::declared_color(name, theme()).map(|colour| saturated(colour, factor))
+}
+
 fn with_saturation(colour: Rgba) -> Rgba {
-    let factor = saturation();
+    saturated(colour, saturation())
+}
+
+fn saturated(colour: Rgba, factor: f32) -> Rgba {
     if factor < 1. {
         desaturated(colour, factor)
     } else {
@@ -1072,6 +1204,17 @@ pub(crate) fn theme_layout() -> Option<dc_themes::ThemeLayout> {
         return None;
     }
     crate::themes::active_layout(theme())
+}
+
+/// The title bar's height and its window buttons' size: `--custom-app-top-bar-height`, 32px in module 419070 unless a
+/// theme sets it.
+pub(crate) fn top_bar_height() -> f32 {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return 32.;
+    }
+    crate::themes::active_top_bar_height(theme()).unwrap_or(32.)
 }
 
 /// Theme geometry is independent of whether the optional floating panel styles are active.
@@ -1747,6 +1890,10 @@ pub struct Root {
     #[cfg(feature = "capture")]
     capture_friend_nickname: bool,
     notification_focused: bool,
+    /// The session's QoS state as the gateway was last told it (`qos.rs`).
+    qos: qos::State,
+    /// Sent messages whose gateway echo is awaited (`echo_watch.rs`).
+    echo_watch: echo_watch::EchoWatch,
     /// Middle-button autoscroll (`autoscroll.rs`).
     autoscroll: autoscroll::Shared,
     /// Smooth wheel scrolling (`smooth_scroll.rs`).
@@ -2787,6 +2934,8 @@ impl Root {
             #[cfg(feature = "capture")]
             capture_friend_nickname: false,
             notification_focused: false,
+            qos: qos::State::default(),
+            echo_watch: echo_watch::EchoWatch::default(),
             autoscroll: autoscroll::Shared::default(),
             smooth_scroll: smooth_scroll::Shared::default(),
             settings_views: settings::Views::default(),
@@ -3433,7 +3582,7 @@ impl Root {
                 .filter(|&w| !thread_side::floating(self.page_width_for(self.viewport.0), w))
                 .unwrap_or(0.)
         };
-        let mod_view = if self.mod_view.is_some() { 480. } else { 0. };
+        let mod_view = if self.mod_view_here() { 480. } else { 0. };
         self.viewport.0
             - self.theme_layout_inset()
             - left_w
@@ -3643,6 +3792,7 @@ impl Root {
             Update::System(event) => self.system_event(event, cx),
             Update::GatewayReset => self.voice_gateway_reset(cx),
             Update::GatewayConnected(connected) => {
+                self.echo_watch_connection(connected);
                 if connected {
                     let was_offline = self.vv.notices.reconnect_at.take().is_some();
                     self.vv.notices.retrying_now = false;
@@ -3756,6 +3906,9 @@ impl Root {
                 total,
             } => self.send_progress(&nonce, index, sent, total, cx),
             Update::Dispatch { name, data } => {
+                if name == "MESSAGE_CREATE" {
+                    self.echo_watch_message(&data);
+                }
                 let plugins_acted = crate::plugins::acted();
                 // Not in the pinned client: KeywordNotify's interceptor (`plugin_hooks/keyword_notify.rs`).
                 let data = self.keyword_notify_dispatch(&name, data);
@@ -5283,10 +5436,11 @@ impl Root {
                     self.live_application_batch_fetched(&key, &body, cx);
                     return;
                 }
-                if key.starts_with("presence-app:") {
+                if let Some(app) = key.strip_prefix("presence-app:").map(str::to_owned) {
                     self.live_application_fetched(&body);
                     self.public_application_answered(&key, &body);
                     self.fetched.insert(key, body);
+                    self.app_widget_record_answered(&app);
                     self.live_fetch_rev = self.live_fetch_rev.wrapping_add(1);
                     cx.notify();
                     return;
@@ -6342,6 +6496,8 @@ impl Root {
         if !same_channel {
             // `EditMessageStore` (module 580745) keeps an unfinished edit per channel; only its list closes.
             self.clear_autocomplete_state();
+            // The `/` list and its filter belong to the channel they were opened in.
+            self.drop_slash_list();
             self.thread_side = None;
             motion::arrival::clear();
             motion::reactions::clear();
@@ -9147,6 +9303,9 @@ impl Root {
         if let Some(text) = self.file_selected_text() {
             return text;
         }
+        if self.closed_profile_selection() {
+            return String::new();
+        }
         let selection = self.selection.borrow();
         if let Some(stamp) = selection.selected_timestamp() {
             return stamp;
@@ -10348,9 +10507,10 @@ impl Root {
         )
     }
 
-    /// Keep popouts 4px below either the 49px chat header or the 32px title bar.
+    /// Keep popouts 4px below either the 49px chat header or the title bar.
     fn title_popout_top(&self) -> f32 {
-        self.chat_title_gap().map_or(36., |gap| gap + 49. + 4.)
+        self.chat_title_gap()
+            .map_or(top_bar_height() + 4., |gap| gap + 49. + 4.)
     }
 
     fn theme_chat_header(
@@ -10493,7 +10653,7 @@ impl Root {
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .relative()
             .flex_none()
-            .h(px(32.))
+            .h(px(top_bar_height()))
             .w_full()
             .flex()
             .justify_end()
@@ -10651,9 +10811,10 @@ impl Root {
             .child(
                 div()
                     .w(px(1.))
-                    .h(px(20.))
+                    // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`,
+                    // `calc(var(--custom-app-top-bar-height) - var(--space-12))` tall.
+                    .h(px((top_bar_height() - 12.).max(0.)))
                     .mr(px(8.))
-                    // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`.
                     .bg(color("--border-subtle")),
             )
             .child(window_controls())
@@ -10943,10 +11104,22 @@ impl Root {
         let reserved = (self.user_panel_height.unwrap_or(px(58.))
             + px(density.space_xs() - 16.))
         .max(px(0.));
+        // `.guilds_pog62O` (795186): the fill, corners and border a theme gives the server list.
+        let frame = theme_frame().guilds;
         div()
             .flex_none()
             .w(px(rail_w))
             .h_full()
+            .when_some(frame.background, |rail, fill| rail.bg(rgba(fill)))
+            .when_some(frame.radius, |rail, radius| rail.rounded(px(radius)))
+            .when_some(frame.border_width.filter(|width| *width > 0.), |rail, width| {
+                rail.border(px(width)).border_color(
+                    frame
+                        .border_color
+                        .map(rgba)
+                        .unwrap_or_else(|| color("--app-frame-border")),
+                )
+            })
             .flex()
             .flex_col()
             .child(
@@ -11206,6 +11379,20 @@ impl Root {
         } else {
             "--channels-default"
         };
+        // A theme's `.name_TNyK-N` and `.modeSelected_TNyK-N .name_TNyK-N` are as strong as official's rules for a
+        // name at rest and selected (f4b2f93f), and lose to its unread, muted and connected ones; its
+        // `.wrapper_TNyK-N:hover .name_TNyK-N` wins on every hovered row.
+        let names = theme_text_surfaces();
+        let name_color = if selected {
+            names.channel_name_selected_color
+        } else if tint == "--channels-default" {
+            names.channel_name_color
+        } else {
+            None
+        }
+        .map(rgba)
+        .unwrap_or_else(|| color(tint));
+        let name_hover = names.channel_name_hover_color.map(rgba);
         let rules = self
             .current_guild()
             .and_then(|guild| guild.rules_channel_id)
@@ -11552,6 +11739,8 @@ impl Root {
                     this.parity("channel-selected")
                         .bg(color("--interactive-background-selected"))
                 })
+                .when(!selected && !voice, |this| this.parity("channel-row"))
+                .when(!selected && voice, |this| this.parity("voice-channel-row"))
                 .when(!selected, |this| {
                     this.hover(|style| style.bg(color("--interactive-background-hover")))
                 })
@@ -11578,6 +11767,8 @@ impl Root {
                                 .when(has_timer, |this| this.parity("voice-channel-name"))
                                 .when(has_user_limit, |this| this.parity("voice-channel-limited-name"))
                                 .parity("channel-name")
+                                .when(selected, |this| this.parity("channel-selected-name"))
+                                .when(!selected && !voice, |this| this.parity("channel-row-name"))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
@@ -11598,12 +11789,14 @@ impl Root {
                                         500.
                                     },
                                 ))
-                                .text_color(color(tint))
+                                .text_color(name_color)
                                 .group_hover(name_group, |style| {
-                                    style.text_color(color(if selected {
-                                        "--text-strong"
-                                    } else {
-                                        "--interactive-text-hover"
+                                    style.text_color(name_hover.unwrap_or_else(|| {
+                                        color(if selected {
+                                            "--text-strong"
+                                        } else {
+                                            "--interactive-text-hover"
+                                        })
                                     }))
                                 })
                                 .child(crate::emoji_font::text(
@@ -11722,7 +11915,10 @@ impl Root {
                                                                 },
                                                             ))
                                                         })
-                                                        .child(icon(name, 16., action_tint));
+                                                        .child(icon(name, 16., action_tint).when_some(
+                                                            theme_icon_tint(dc_themes::IconBox::ChannelAction),
+                                                            |icon, tint| icon.text_color(tint),
+                                                        ));
                                                     // Module 338965 wraps each action in its tooltip: Open Chat,
                                                     // Invite to Voice / Invite to Channel, Edit Channel.
                                                     let tip = match name {
@@ -12458,15 +12654,8 @@ impl Root {
             .flex_col()
             // A floating-panel theme draws the channel list's border round its panel (`crate::ui::theme_panel`).
             .when(theme_layout().is_none(), |sidebar| {
-                sidebar.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_l_1()
-                        .when(!has_top_notice, |d| d.border_t_1().rounded_tl(px(12.)))
-                        // `.sidebarList_pog62O`: start and top borders in `--app-frame-border` (`sidebarListRounded` drops under a top notice).
-                        .border_color(color("--app-frame-border")),
-                )
+                // `sidebarListRounded` drops under a top notice.
+                sidebar.child(sidebar_list_edge(!has_top_notice, "--app-frame-border"))
             })
             .when(!has_top_notice, |sidebar| {
                 sidebar.child(div().flex_none().h(px(1.)))
@@ -12963,11 +13152,12 @@ impl Root {
         };
         // `button_Y-8oZW.enabled:hover`: `--control-secondary-background-hover` and the hovered text colour, over
         // `background-color .2s ease` (718878).
-        let settings_tint = if lottie_icon::hovered("user-panel-settings") {
+        let account_tint = theme_icon_tint(dc_themes::IconBox::AccountButton);
+        let settings_tint = account_tint.unwrap_or(if lottie_icon::hovered("user-panel-settings") {
             color("--interactive-text-hover")
         } else {
             button_idle_icon
-        };
+        });
         let settings_button = div()
             .id("settings-button")
             .size(px(32.))
@@ -13069,11 +13259,11 @@ impl Root {
                 anim,
                 Some(state),
                 20.,
-                match (muted, hovered) {
+                account_tint.unwrap_or(match (muted, hovered) {
                     (true, _) => color("--icon-voice-muted"),
                     (false, true) => color("--interactive-text-hover"),
                     (false, false) => panel_icon_tint,
-                },
+                }),
                 anim == lottie_icon::Anim::Microphone && ptt_indicator,
             ))
             .when(
@@ -13108,8 +13298,10 @@ impl Root {
                 color("--icon-voice-muted")
             } else if open {
                 color("--interactive-text-hover")
-            } else {
+            } else if has_panel_nameplate {
                 panel_icon_tint
+            } else {
+                theme_icon_box_color(dc_themes::IconBox::AccountButton).unwrap_or(panel_icon_tint)
             };
             audio_look(div().id(probe), muted, parent, open, true)
                 .relative()
@@ -13496,7 +13688,12 @@ impl Root {
                     )),
             );
         let layout = theme_layout();
-        let account_border = if layout.is_some() { 0. } else { 1. };
+        let frame = theme_frame().panels;
+        let account_border = if layout.is_some() {
+            0.
+        } else {
+            frame.border_width.unwrap_or(1.)
+        };
         let measured = self.user_panel_height;
         let root = self.weak.clone();
         let measure = gpui::canvas(
@@ -13531,10 +13728,15 @@ impl Root {
             .bottom(px(panels_spacing + rail_inset(true)))
             // Not in the pinned client: BetterFolders' column widens it (`plugin_hooks/better_folders.rs`).
             .w(px(self.user_panel_width()))
-            .rounded(px(theme_radii().sm_or(8.)))
-            .bg(user_panel_card_bg())
-            .border_1()
-            .border_color(color(settings::client_theme::panels_border()))
+            .rounded(px(frame.radius.unwrap_or_else(|| theme_radii().sm_or(8.))))
+            .bg(frame.background.map(rgba).unwrap_or_else(user_panel_card_bg))
+            .border(px(account_border))
+            .border_color(
+                frame
+                    .border_color
+                    .map(rgba)
+                    .unwrap_or_else(|| color(settings::client_theme::panels_border())),
+            )
             // A floating-panel theme: a gap from the window's edges, under the server list and the channel list (the
             // channel list only when the server list runs the full height), the theme's corners and border.
             .when_some(layout, |panel, layout| {
@@ -13845,6 +14047,7 @@ impl Root {
             .channel
             .is_some_and(|channel| self.stores.has_unread_pins(channel));
         let header_fill = color("--background-base-lower");
+        let header_tint = theme_icon_tint(dc_themes::IconBox::HeaderBar);
         let tool = |name: &str| {
             let group = SharedString::from(format!("header-{name}"));
             let active = open_popout(name);
@@ -13861,13 +14064,15 @@ impl Root {
                         .path(format!("icons/{name}.svg"))
                         .size(px(20.))
                         .flex_none()
-                        .text_color(if active {
+                        .text_color(header_tint.unwrap_or(if active {
                             color("--interactive-text-active")
                         } else {
                             color("--text-muted")
-                        })
-                        .group_hover(group, |style| {
-                            style.text_color(color("--interactive-text-default"))
+                        }))
+                        .when(header_tint.is_none(), |icon| {
+                            icon.group_hover(group, |style| {
+                                style.text_color(color("--interactive-text-default"))
+                            })
                         }),
                 )
                 .when(badge, |this| {
@@ -13938,11 +14143,10 @@ impl Root {
                 // The icon sits inside the title wrapper of the official header, so it clips with the title.
                 let mut lead = div();
                 lead.style().flex_shrink = Some(0.001);
-                let lead = lead.min_w(px(0.)).overflow_hidden().child(icon(
-                    name,
-                    20.,
-                    "--channels-default",
-                ));
+                let lead = lead.min_w(px(0.)).overflow_hidden().child(
+                    icon(name, 20., "--channels-default")
+                        .when_some(header_tint, |icon, tint| icon.text_color(tint)),
+                );
                 if one_box {
                     // Icon, 9px, then the nowrap title, all inside the box that clips (`children_ybUK7Z`).
                     let mut boxed = div().id("header-title-box");
@@ -13998,9 +14202,10 @@ impl Root {
                             .flex()
                             .items_center()
                             .child(
-                                div()
-                                    .flex_none()
-                                    .child(icon(name, 20., "--channels-default")),
+                                div().flex_none().child(
+                                    icon(name, 20., "--channels-default")
+                                        .when_some(header_tint, |icon, tint| icon.text_color(tint)),
+                                ),
                             )
                             .child(
                                 div()
@@ -14653,7 +14858,7 @@ impl Root {
                     // captures new-thread and thread-view).
                     .w(px(if self.side_panel_open() {
                         72.
-                    } else if self.mod_view.is_some() {
+                    } else if self.mod_view_here() {
                         // The Mod View panel leaves 80px (menus2/mod-view-self: the box at x 711 to 791).
                         80.
                     } else {
@@ -17523,15 +17728,32 @@ impl Root {
                                 self.compact_lead.set(None);
                                 self.failed_tint.set(false);
                                 self.official_text.set(None);
-                                this.children(earlier).child(
-                                    div()
-                                        .when(
-                                            state == Some(send_state::SendState::Sending)
-                                                && !matches!(message.kind, 20 | 23),
-                                            |this| this.opacity(0.5),
+                                let text = div()
+                                    .parity("message-text")
+                                    .when(
+                                        state == Some(send_state::SendState::Sending)
+                                            && !matches!(message.kind, 20 | 23),
+                                        |this| this.opacity(0.5),
+                                    )
+                                    .child(content);
+                                // A theme's card (Dark+): the text on a box as wide as it needs, up to its widest.
+                                let text = match theme_message_card() {
+                                    Some(card) => div()
+                                        .flex()
+                                        .child(
+                                            text.min_w_0()
+                                                .when_some(card.max_width, |text, width| text.max_w(px(width)))
+                                                .bg(rgba(card.background))
+                                                .rounded(px(card.radius))
+                                                .pt(px(card.padding[0]))
+                                                .pr(px(card.padding[1]))
+                                                .pb(px(card.padding[2]))
+                                                .pl(px(card.padding[3])),
                                         )
-                                        .child(content),
-                                )
+                                        .into_any_element(),
+                                    None => text.into_any_element(),
+                                };
+                                this.children(earlier).child(text)
                             },
                         )
                         // Module 469759 draws AutoMod's notice inside the content's own block, before the
@@ -17558,7 +17780,12 @@ impl Root {
                 let row = div().pr(px(16.));
                 if !*head && !compact {
                     // `.timestamp.alt` with `timestampVisibleOnHover` (stylesheet 738015): the short time in the
-                    // 56px gutter, right-aligned, 11px `--text-muted`, shown while the pointer is on the message.
+                    // 56px gutter, right-aligned, 11px `--text-muted` or a theme's colour for it, shown while the
+                    // pointer is on the message.
+                    let alt_color = theme_text_surfaces()
+                        .timestamp_alt_color
+                        .map(rgba)
+                        .unwrap_or_else(|| color("--text-muted"));
                     let time = pointer.then(|| {
                         self.with_tip(
                             format!("message-alt-time-{id}"),
@@ -17582,7 +17809,7 @@ impl Root {
                                 .text_size(px(11.))
                                 .line_height(px(22.))
                                 .font_weight(FontWeight(500.))
-                                .text_color(color("--text-muted"))
+                                .text_color(alt_color)
                                 .child(self.selectable_timestamp(
                                     id,
                                     settings::prefs::clock(&message.local_time()),
@@ -17996,11 +18223,21 @@ impl Root {
                                                 Side::Top,
                                             )
                                             .after(timestamps::DELAY_MS),
+                                            // `.cozy_2i8Bfm .timestamp_2i8Bfm`: the colour a theme's rule as
+                                            // strong gives it, else `--chat-text-muted` (738015) when a theme
+                                            // sets it; without one the stock colour stays.
                                             div()
+                                                .parity("message-timestamp")
                                                 .text_size(px(12.))
                                                 .line_height(px(22.))
                                                 .font_weight(FontWeight(500.))
-                                                .text_color(color("--channels-default"))
+                                                .text_color(
+                                                    theme_text_surfaces()
+                                                        .timestamp_color
+                                                        .map(rgba)
+                                                        .or_else(|| theme_declared("--chat-text-muted"))
+                                                        .unwrap_or_else(|| color("--channels-default")),
+                                                )
                                                 .child(
                                                     self.selectable_timestamp(
                                                         id,
@@ -18214,7 +18451,13 @@ impl Root {
                 .hover(|style| style.bg(color("--interactive-background-hover")))
                 // `.hoverBarButton:active:not([aria-disabled=true])` (28636).
                 .active(|style| style.bg(color("--interactive-background-active")))
-                .child(motion::messages::icon_box(name, icon(name, 20., tint)))
+                .child(motion::messages::icon_box(
+                    name,
+                    icon(name, 20., tint).when_some(
+                        theme_icon_tint(dc_themes::IconBox::MessageToolbar),
+                        |icon, tint| icon.text_color(tint),
+                    ),
+                ))
                 .child(motion::hover_probe(motion::messages::hover_key(name)))
                 .child(motion::messages::press_probe(name))
         };
@@ -19196,7 +19439,10 @@ impl Root {
                 // `.button_hfM7yP:not(.noHover_hfM7yP):hover`: 8px corners, `--interactive-background-selected` and the
                 // hovered text colour over `.2s`; `.buttonWrapper_hfM7yP:hover` and `:active` the active text colour.
                 .rounded(px(theme_radii().sm_or(8.)))
-                .text_color(color("--interactive-text-default"))
+                .text_color(
+                    theme_icon_box_color(dc_themes::IconBox::ComposerButton)
+                        .unwrap_or_else(|| color("--interactive-text-default")),
+                )
                 .hover(|style| {
                     style
                         .text_color(color("--interactive-text-active"))
@@ -19204,10 +19450,19 @@ impl Root {
                 })
                 .rule(motion::Rule::ComposerButton)
                 .child(
-                    svg()
-                        .path(format!("icons/{name}.svg"))
+                    div()
                         .size(px(size))
-                        .flex_none(),
+                        .flex_none()
+                        .when(name == "attach", |icon| icon.parity("composer-attach-icon"))
+                        .when_some(theme_icon_tint(dc_themes::IconBox::ComposerButton), |icon, tint| {
+                            icon.text_color(tint)
+                        })
+                        .child(
+                            svg()
+                                .path(format!("icons/{name}.svg"))
+                                .size(px(size))
+                                .flex_none(),
+                        ),
                 )
         };
         let tool = |name: &'static str, cx: &mut Context<Self>| tool_sized(name, 20., cx);
@@ -19216,10 +19471,14 @@ impl Root {
                            anim: lottie_icon::Anim,
                            size: f32,
                            cx: &mut Context<Self>| {
-            let tint = color(if lottie_icon::hovered(lottie_id) {
-                "--interactive-text-active"
-            } else {
-                "--interactive-text-default"
+            // Gift, GIF, sticker and apps are icons of `.buttonWrapper_hfM7yP`, as is the attach "+" (`tool_sized`).
+            let tint = theme_icon_tint(dc_themes::IconBox::ComposerButton).unwrap_or_else(|| {
+                if lottie_icon::hovered(lottie_id) {
+                    color("--interactive-text-active")
+                } else {
+                    theme_icon_box_color(dc_themes::IconBox::ComposerButton)
+                        .unwrap_or_else(|| color("--interactive-text-default"))
+                }
             });
             self.header_stop(div().id(name), name, cx)
                 .size(px(32.))
@@ -19729,6 +19988,7 @@ impl Root {
             .when(!overlay, |this| this.child(self.regions.composer_probe()))
             .child({
                 let composer_border = if detached.is_some() { 0. } else { 1. };
+                let (composer_fill, text_area_fill) = theme_composer_fills();
                 let composer_box = div()
                     .parity_with_border("composer", composer_border)
                     .relative()
@@ -19748,7 +20008,7 @@ impl Root {
                     .min_h(px(inner_height + 2.))
                     .rounded(px(theme_radii().sm_or(8.)))
                     .when(settings::client_theme::active().is_none(), |composer| {
-                        composer.bg(color("--chat-background-default"))
+                        composer.bg(composer_fill.unwrap_or_else(|| color("--chat-background-default")))
                     })
                     // `.channelTextArea_2x8-Qn`: `--border-muted`, `--border-subtle` while the text area has focus
                     // (`:focus-within`, measured in the channel DOM dumps); a disabled one never takes it.
@@ -19775,6 +20035,9 @@ impl Root {
                     .child(match self.voice_bar(cx) {
                         Some(bar) => bar,
                         None => div()
+                            .parity("composer-text-area")
+                            // `.scrollableContainer_2x8-Qn`: 8px corners (962953).
+                            .when_some(text_area_fill, |area, fill| area.bg(fill).rounded(px(8.)))
                             .flex()
                             .items_start()
                             .pl(px(11.))
@@ -20484,11 +20747,12 @@ fn window_controls() -> AnyElement {
         } else {
             "--interactive-text-hover"
         };
+        let size = top_bar_height();
         div()
             .id(id)
             .group(id)
-            .w(px(32.))
-            .h(px(32.))
+            .w(px(size))
+            .h(px(size))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -20592,6 +20856,10 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Marked again by this frame's draw of the panel (`mod_view_panel`).
+        if let Some(open) = &self.mod_view {
+            open.drawn.set(false);
+        }
         self.note_popout_layers(cx);
         if crate::latency::enabled() {
             crate::latency::frame_begin(
@@ -20675,6 +20943,12 @@ impl Render for Root {
         if !regions::is_reused(regions::Kind::Messages) {
             self.selection.borrow_mut().begin_frame();
         }
+        if self.closed_profile_selection() {
+            self.selection.borrow_mut().clear();
+        }
+        self.selection
+            .borrow_mut()
+            .retain_profiles(|user, surface| self.profile_surface_shown(user, surface));
         if !regions::is_cached(regions::Kind::Messages) || self.hovered.is_none() {
             hover_bar::begin_frame();
         }
@@ -20943,7 +21217,7 @@ impl Render for Root {
         } else {
             0.
         };
-        let members = if self.mod_view.is_some() {
+        let members = if self.mod_view_here() {
             // The Mod View panel (480) opens beside the member list on wide windows; hide members below 1200px so
             // chat never collapses to zero.
             480. + if !members_collapsed
@@ -22072,7 +22346,9 @@ impl Render for Root {
                 } else if event.keystroke.key == "escape" && this.settings.is_some() {
                     this.settings_escape(cx);
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.escape_chain(window, cx) {
+                } else if event.keystroke.key == "escape"
+                    && (this.mod_view_escape(cx) || this.escape_chain(window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -22120,6 +22396,7 @@ impl Render for Root {
             .line_height(px(22.))
             .text_color(color("--text-default"))
             .bg(frame_background)
+            .parity("app-bg")
             .when(settings::client_theme::previewing(), |root| {
                 root.pr(px(settings::client_theme::panel_width()))
             })
@@ -22577,8 +22854,10 @@ impl Render for Root {
                                                 .flex_col()
                                                 .flex_1()
                                                 .min_h(px(0.))
+                                                .parity("chat-content")
                                                 .when(layout.is_none(), |chat| {
-                                                    chat.bg(color("--background-base-lower"))
+                                                    chat.bg(theme_chat_content_bg()
+                                                        .unwrap_or_else(|| color("--background-base-lower")))
                                                 })
                                                 .flex_row()
                                                 // "Hide chat": the call has the whole column (`.wrapper.noChat`).
@@ -22948,7 +23227,7 @@ impl Render for Root {
                                 )
                                 .when_some(
                                     {
-                                        if self.mod_view.is_some() {
+                                        if self.mod_view_here() {
                                             let frame = motion::side_panel::step(
                                                 motion::side_panel::Slot::ModView,
                                                 true,
@@ -23499,6 +23778,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         motion::set_window_visible(memory_release::window_effectively_visible(window));
         this.notification_focused = initial_active;
         this.window_blurred = !initial_active;
+        this.qos_window_active(initial_active);
         this.start_inventory_idle_timer(cx);
         this.notification_runtime.attach(window);
         this.refresh_notification_badge();
@@ -23509,6 +23789,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             motion::set_window_active(active);
             this.web_frames_activation(active, cx);
             this.notification_focus_changed(active, cx);
+            this.qos_window_active(active);
             // `APP_STATE_UPDATE` to active: the gateway and the call reset their backoff.
             if activation.observe(active, Instant::now()) {
                 this.system_event(dc_gateway::SystemEvent::AppActive, cx);
@@ -23588,6 +23869,8 @@ const PICKER_REACTION_OFFSET: f32 = picker::PICKER_WIDTH + 8.;
 /// the titlebar's drag area (`trailing_3zSH5d`: `-webkit-app-region: no-drag`).
 fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Stateful<gpui::Div> {
     let group = SharedString::from(format!("bar-{id}"));
+    let tint = theme_icon_tint(dc_themes::IconBox::TitleBarButton);
+    let rest = tint.or_else(|| theme_icon_box_color(dc_themes::IconBox::TitleBarButton));
     div()
         .id(id)
         .group(group.clone())
@@ -23604,12 +23887,12 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
                 .id(SharedString::from(format!("{id}-icon")))
                 .size(px(18.))
                 .flex_none()
-                .text_color(color(if selected {
-                    "--interactive-icon-active"
+                .text_color(if selected {
+                    tint.unwrap_or_else(|| color("--interactive-icon-active"))
                 } else {
-                    "--icon-muted"
-                }))
-                .when(!selected, |icon| {
+                    rest.unwrap_or_else(|| color("--icon-muted"))
+                })
+                .when(!selected && tint.is_none(), |icon| {
                     icon.group_hover(group.clone(), |style| {
                         style.text_color(color("--interactive-icon-hover"))
                     })
@@ -25181,6 +25464,70 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_title_bar_is_as_tall_as_the_theme_top_bar_height() {
+        use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
+
+        struct Host {
+            root: Entity<super::Root>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let bar = self
+                    .root
+                    .update(cx, |root, cx| root.titlebar(cx).into_any_element());
+                div().size_full().flex().flex_col().child(bar)
+            }
+        }
+
+        let measure = |css: &'static str| {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let root = app.new(|cx| super::Root::new(requests, updates, cx));
+                    crate::parity::clear();
+                    let shown = root.clone();
+                    let (_host, cx) = app.add_window_view(|_, cx| {
+                        cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                        Host { root: shown }
+                    });
+                    cx.run_until_parked();
+                    let bar = crate::parity::snapshot()
+                        .into_iter()
+                        .find(|(id, _)| id == "titlebar")
+                        .map(|(_, bounds)| bounds)
+                        .expect("titlebar parity probe");
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                    bar[3]
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+
+        // Module 419070's default.
+        assert_eq!(measure(":root { --text-muted: #777777; }"), 32.);
+        // T1.
+        assert_eq!(measure(":root { --custom-app-top-bar-height: 28px; }"), 28.);
+        // Discord Mica.
+        assert_eq!(
+            measure(".theme-dark { --custom-app-top-bar-height: calc(24px + var(--space-sm)); }"),
+            36.
+        );
+        // midnight and system24 outside the chat, where their bar is the gap between the panels.
+        assert_eq!(
+            measure("body { --top-bar-height: 12px; --custom-app-top-bar-height: var(--top-bar-height); }"),
+            12.
+        );
+    }
+
     #[test]
     fn user_panel_card_follows_only_the_panel_variables_a_theme_declares() {
         let base = super::rgba(super::theme().color("--background-base-low"));
@@ -25358,6 +25705,1113 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// A theme that sets only the legacy `--background-secondary` leaves the header bar stock: the official
+    /// `--background-base-lower` (952007) never reads it.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn legacy_secondary_leaves_the_header_bar_fill_stock() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let stock = gpui::rgba(super::theme().color("--background-base-lower"));
+                let _guard = crate::themes::TestQuickCssGuard::install(":root { --background-secondary: #2f3136; }");
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let header = bounds["chat-header"];
+                let fill = quads
+                    .iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - header[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - header[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - header[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - header[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from)
+                    .expect("the header bar fill");
+                let near = |a: gpui::Rgba, b: gpui::Rgba| {
+                    [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                        .iter()
+                        .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+                };
+                assert!(near(fill, stock), "header bar fill {fill:?}, stock {stock:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The fill painted at the bounds of the parity probe `probe` under the theme `css`, in a text channel or on the
+    /// Friends page: the last quad there that is not transparent.
+    #[cfg(feature = "capture")]
+    fn painted_fill(css: &'static str, friends: bool, probe: &'static str) -> Option<gpui::Rgba> {
+        quads_at(css, friends, probe)
+            .iter()
+            .rfind(|quad| !quad.background.is_transparent())
+            .and_then(|quad| quad.background.as_solid())
+            .map(gpui::Rgba::from)
+    }
+
+    /// The quads painted at the bounds of the parity probe `probe` under the theme `css`, in a text channel or on the
+    /// Friends page, in paint order.
+    #[cfg(feature = "capture")]
+    fn quads_at(css: &'static str, friends: bool, probe: &'static str) -> Vec<gpui::Quad> {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "channels": [{"id": "701", "type": 0, "name": "general", "position": 0}],
+                                "roles": [{"id": "700", "name": "@everyone", "position": 0, "permissions": "3072"}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    if friends {
+                        root.select_home(None);
+                    } else {
+                        root.select(700, Some(701));
+                    }
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let at = bounds[probe];
+                let quads: Vec<gpui::Quad> = quads
+                    .into_iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                    })
+                    .collect();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                quads
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A header bar takes the fill a theme gives `.container_ybUK7Z.themed_ybUK7Z` (436803), or one of its classes as
+    /// strongly as official's `.theme-dark .themed_ybUK7Z`; the chat below it the fill of `.chatContent_z_gUBg`
+    /// (264141). A transparent one paints nothing of its own.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_header_bar_and_the_chat_take_the_fill_a_theme_gives_them() {
+        let near = |a: Option<gpui::Rgba>, b: u32| {
+            let b = gpui::rgba(b);
+            a.is_some_and(|a| {
+                [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            })
+        };
+        let stock = super::theme().color("--background-base-lower");
+        let dark_plus = ".container_ybUK7Z.themed_ybUK7Z { background: #212121; }";
+        let fill = painted_fill(dark_plus, false, "chat-header");
+        assert!(near(fill, 0x2121_21ff), "chat header bar {fill:?}");
+        let fill = painted_fill(dark_plus, true, "chat-header");
+        assert!(near(fill, 0x2121_21ff), "Friends header bar {fill:?}");
+        // A lone class loses to official's rule.
+        let fill = painted_fill(".themed_ybUK7Z { background: #ff0000; }", false, "chat-header");
+        assert!(near(fill, stock), "chat header bar under a lone class {fill:?}");
+        let fill = painted_fill(".chatContent_z_gUBg { background: #4a0000; }", false, "chat-content");
+        assert!(near(fill, 0x4a00_00ff), "chat {fill:?}");
+        let clear = ".bg_Fd0FEH, .themed_ybUK7Z, .chatContent_z_gUBg { background: transparent !important; }";
+        assert_eq!(painted_fill(clear, false, "chat-header"), None, "a cleared header bar");
+        assert_eq!(painted_fill(clear, false, "chat-content"), None, "a cleared chat");
+    }
+
+    /// A theme that sets only the legacy `--background-modifier-accent`, which nothing official reads, leaves the
+    /// channel list's frame border `--app-frame-border` (795186).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn legacy_modifier_accent_leaves_the_channel_list_border_stock() {
+        let stock = gpui::rgba(super::theme().color("--app-frame-border"));
+        let border = quads_at(":root { --background-modifier-accent: #ff0000; }", false, "sidebar")
+            .iter()
+            .rfind(|quad| quad.border_widths.top.0 > 0. && !quad.border_color.is_transparent())
+            .map(|quad| gpui::Rgba::from(quad.border_color))
+            .expect("the channel list's top border");
+        assert!(
+            [(border.r, stock.r), (border.g, stock.g), (border.b, stock.b), (border.a, stock.a)]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "channel list border {border:?}, stock {stock:?}"
+        );
+    }
+
+    /// A probe's text colour, its bounds and the quads painted at them in paint order.
+    #[cfg(feature = "capture")]
+    type ProbeDraw = (Option<[f32; 4]>, [f32; 4], Vec<gpui::Quad>);
+
+    /// Channel 701 with two messages from one author a moment apart, the second grouped under the first, drawn under
+    /// the theme `css`: what each of `probes` drew.
+    #[cfg(feature = "capture")]
+    fn chat_with_messages(css: &'static str, probes: &'static [&'static str]) -> Vec<ProbeDraw> {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "channels": [{"id": "701", "type": 0, "name": "general", "position": 0}],
+                                "roles": [{"id": "700", "name": "@everyone", "position": 0, "permissions": "68608"}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(700, Some(701));
+                    let message = |id: u64, content: &str| {
+                        json!({
+                            "id": id.to_string(), "channel_id": "701", "content": content, "type": 0,
+                            "timestamp": "2026-12-12T10:00:00.000000+00:00",
+                            "author": {"id": "2", "username": "other", "discriminator": "0"},
+                            "attachments": [], "embeds": [], "mentions": [],
+                        })
+                    };
+                    root.stores.load_messages(701, &json!([message(902, "second"), message(901, "first")]));
+                    root.rebuild_rows();
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let colours: Vec<_> = probes.iter().map(|probe| crate::parity::text_color(probe)).collect();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let drawn = probes
+                    .iter()
+                    .zip(colours)
+                    .map(|(probe, colour)| {
+                        let at = bounds.get(*probe).copied().unwrap_or([f32::NAN; 4]);
+                        let quads = quads
+                            .iter()
+                            .filter(|quad| {
+                                let b = quad.bounds;
+                                (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                                    && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                                    && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                                    && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                            })
+                            .copied()
+                            .collect();
+                        (colour, at, quads)
+                    })
+                    .collect();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                drawn
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A local theme with settings gets a cog on its card and one with nothing to set does not; the cog unfolds the
+    /// settings, and a stored colour shows in the setting's swatch.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_theme_with_settings_gets_a_cog_that_unfolds_them() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install("");
+                let stored = crate::storage::get("custom_themes");
+                // The settings layer fades in on the motion clock, which only moves when told to.
+                super::motion::freeze(Some(0.));
+                let dir = crate::themes::themes_dir().expect("a themes folder");
+                let id = std::process::id();
+                let (with, without) = (format!("cog-{id}.theme.css"), format!("plain-{id}.theme.css"));
+                std::fs::write(
+                    dir.join(&with),
+                    "@property --accent { syntax: '<color>'; inherits: true; initial-value: #112233; \
+                     name: 'Accent'; }\n",
+                )
+                .expect("the theme with a setting");
+                std::fs::write(dir.join(&without), ".x { color: red; }\n").expect("the theme without");
+                crate::themes::reload_all_local();
+                let selector =
+                    |file: &str| -> &'static str { Box::leak(format!("theme-settings-{file}").into_boxed_str()) };
+
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(900.)));
+                root.update(cx, |root, cx| {
+                    root.ready = true;
+                    root.open_settings_page("themes", cx);
+                });
+                cx.run_until_parked();
+                assert!(cx.debug_bounds(selector(&without)).is_none(), "a theme with nothing to set has no cog");
+                assert!(cx.debug_bounds("theme-settings-panel").is_none());
+                let cog = cx.debug_bounds(selector(&with)).expect("the cog");
+                cx.simulate_click(cog.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("theme-settings-panel").is_some(), "the cog unfolds the settings");
+
+                crate::themes::set_theme_value(&with, "--accent", Some("#00ff00"));
+                for ms in [1000., 3000.] {
+                    super::motion::freeze(Some(ms));
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                }
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let at = bounds["theme-value-colour"];
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let fill = quads
+                    .into_iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from);
+                crate::themes::reset_theme_values(&with);
+                let _ = std::fs::remove_file(dir.join(&with));
+                let _ = std::fs::remove_file(dir.join(&without));
+                crate::themes::reload_all_local();
+                match stored {
+                    Some(stored) => crate::storage::set("custom_themes", stored),
+                    None => crate::storage::remove("custom_themes"),
+                }
+                super::motion::freeze(None);
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                let fill = fill.expect("the swatch's fill");
+                assert!(
+                    (fill.r - 0.).abs() < 0.01 && (fill.g - 1.).abs() < 0.01 && (fill.b - 0.).abs() < 0.01,
+                    "swatch {fill:?}"
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A link typed into a theme setting's text box one character at a time is stored once, on Enter, so the theme
+    /// compiles once and not on every key; leaving the box afterwards stores nothing new, a box only clicked into and
+    /// left stores nothing, so the theme's own link isn't pinned, and a link typed and left without Enter is stored.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_typed_theme_value_is_stored_on_enter_not_on_every_key() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install("");
+                let stored = crate::storage::get("custom_themes");
+                super::motion::freeze(Some(0.));
+                let dir = crate::themes::themes_dir().expect("a themes folder");
+                let file = format!("typed-link-{}.theme.css", std::process::id());
+                std::fs::write(
+                    dir.join(&file),
+                    "@property --picture { syntax: '<url>'; inherits: true; initial-value: url(\"data:,\"); \
+                     name: 'Picture'; }\n\
+                     @property --logo { syntax: '<url>'; inherits: true; \
+                     initial-value: url(\"https://example.org/a.png\"); name: 'Logo'; }\n",
+                )
+                .expect("the theme file");
+                crate::themes::reload_all_local();
+                let value_of = |property: &str| {
+                    crate::themes::config_snapshot()
+                        .theme_values
+                        .get(&file)
+                        .and_then(|values| values.get(property).cloned())
+                };
+                let picture = || value_of("--picture");
+
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(900.)));
+                // A box hears that it lost the focus only in the active window.
+                cx.update(|window, _| window.activate_window());
+                root.update(cx, |root, cx| {
+                    root.ready = true;
+                    root.open_settings_page("themes", cx);
+                });
+                cx.run_until_parked();
+                let cog: &'static str = Box::leak(format!("theme-settings-{file}").into_boxed_str());
+                let cog = cx.debug_bounds(cog).expect("the cog");
+                cx.simulate_click(cog.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                let click = |cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+                    cx.simulate_click(at, gpui::Modifiers::none());
+                    cx.run_until_parked();
+                };
+                // The box loses the focus, as when another control takes it; the blur reaches its listener at the
+                // next frame.
+                let leave = |cx: &mut gpui::VisualTestContext| {
+                    cx.update(|window, cx| window.blur(cx));
+                    cx.run_until_parked();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                };
+
+                // Both before anything is stored, which would move the logo's box.
+                let before = crate::themes::generation();
+                let logo = cx.debug_bounds("theme-value-text---logo").expect("the logo's text box").center();
+                click(cx, logo);
+                leave(cx);
+                let only_clicked = (value_of("--logo"), crate::themes::generation() - before);
+                click(cx, logo);
+                cx.simulate_input("x");
+                cx.run_until_parked();
+                leave(cx);
+                let typed_and_left = (value_of("--logo").is_some(), crate::themes::generation() - before);
+
+                // The blank picture shows as an empty link.
+                let text = cx.debug_bounds("theme-value-text---picture").expect("the link's text box");
+                click(cx, text.center());
+
+                let before = crate::themes::generation();
+                for c in "https://example.org/b.png".chars() {
+                    cx.simulate_input(&c.to_string());
+                }
+                cx.run_until_parked();
+                let while_typing = (picture(), crate::themes::generation() - before);
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                let on_enter = (picture(), crate::themes::generation() - before);
+                leave(cx);
+                let after_leaving = (picture(), crate::themes::generation() - before);
+
+                crate::themes::reset_theme_values(&file);
+                let _ = std::fs::remove_file(dir.join(&file));
+                crate::themes::reload_all_local();
+                match stored {
+                    Some(stored) => crate::storage::set("custom_themes", stored),
+                    None => crate::storage::remove("custom_themes"),
+                }
+                super::motion::freeze(None);
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                let want = Some("url(\"https://example.org/b.png\")".to_owned());
+                assert_eq!(only_clicked, (None, 0), "a box only clicked into stores nothing");
+                assert_eq!(typed_and_left, (true, 1), "a link typed and left is stored as its box loses the focus");
+                assert_eq!(while_typing, (None, 0), "nothing is stored while typing");
+                assert_eq!(on_enter, (want.clone(), 1), "Enter stores the link and compiles once");
+                assert_eq!(after_leaving, (want, 1), "leaving the box stores nothing new");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme's rule as strong as official's `.cozy_2i8Bfm .timestamp_2i8Bfm` colours a message's header timestamp.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamp_takes_the_colour_a_theme_gives_it() {
+        let css = ".visual-refresh .cozy_2i8Bfm .timestamp_2i8Bfm { color: #bb86fc; }";
+        let drawn = chat_with_messages(css, &["message-timestamp"]);
+        let colour = drawn[0].0.expect("the first message's timestamp");
+        let want = gpui::rgba(0xbb86_fcff);
+        assert!(
+            colour.iter().zip([want.r, want.g, want.b, want.a]).all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "header timestamp {colour:?}"
+        );
+    }
+
+    /// The selected Friends link takes the fill a theme gives the list item's selected class (`.selected_nl_k3a`,
+    /// 884848), as strong as official's own rule.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_selected_friends_link_takes_the_fill_a_theme_gives_it() {
+        let fill = painted_fill(".selected_nl_k3a { background-color: #302f2f; }", true, "friends-link");
+        let want = gpui::rgba(0x302f_2fff);
+        assert!(
+            fill.is_some_and(|fill| {
+                [(fill.r, want.r), (fill.g, want.g), (fill.b, want.b), (fill.a, want.a)]
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            }),
+            "selected Friends link {fill:?}"
+        );
+    }
+
+    /// A theme's `.messageContent_2i8Bfm` fill puts a message's text on a card with its corners, as wide as the text
+    /// (Dark+).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_message_card_takes_the_fill_and_corners_a_theme_gives_it() {
+        let css = ".contents_2i8Bfm .messageContent_2i8Bfm {
+                background-color: #302f2f; max-width: 650px; padding: 8px; border-radius: 15px;
+            }";
+        let drawn = chat_with_messages(css, &["message-text"]);
+        let (_, bounds, quads) = &drawn[0];
+        let card = quads
+            .iter()
+            .rfind(|quad| !quad.background.is_transparent())
+            .expect("the card behind the text");
+        let fill = card.background.as_solid().map(gpui::Rgba::from).expect("a solid card");
+        let want = gpui::rgba(0x302f_2fff);
+        assert!(
+            [(fill.r, want.r), (fill.g, want.g), (fill.b, want.b), (fill.a, want.a)]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "card {fill:?}"
+        );
+        let scale = card.bounds.size.width.as_f32() / bounds[2];
+        assert!((card.corner_radii.top_left.as_f32() / scale - 15.).abs() < 0.5, "card corners {card:?}");
+        assert!(bounds[2] < 200., "a card as wide as a short text, not the chat: {bounds:?}");
+    }
+
+    /// The composer's box and the text area box inside it take the fills a theme gives `.channelTextArea_z_gUBg`
+    /// (264141) and `.scrollableContainer_2x8-Qn` (962953); a box the theme fills alone keeps the stock text area.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_composer_takes_the_fills_a_theme_gives_it() {
+        let near = |a: Option<gpui::Rgba>, b: gpui::Rgba| {
+            a.is_some_and(|a| {
+                [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            })
+        };
+        let dark_plus = ".form_z_gUBg .channelTextArea_z_gUBg { background-color: transparent; }
+            .scrollableContainer_2x8-Qn { background-color: #302f2f; }";
+        assert_eq!(painted_fill(dark_plus, false, "composer"), None, "a clear composer box");
+        let area = painted_fill(dark_plus, false, "composer-text-area");
+        assert!(near(area, gpui::rgba(0x302f_2fff)), "text area {area:?}");
+        let outer_only = ".channelTextArea_2x8-Qn { background-color: #ff0000; }";
+        let outer = painted_fill(outer_only, false, "composer");
+        assert!(near(outer, gpui::rgba(0xff00_00ff)), "composer box {outer:?}");
+        let area = painted_fill(outer_only, false, "composer-text-area");
+        let stock = gpui::rgba(super::theme().color("--chat-background-default"));
+        assert!(near(area, stock), "text area {area:?}, stock {stock:?}");
+    }
+
+    /// A message's header timestamp takes the `--chat-text-muted` a theme sets (`.cozy_2i8Bfm .timestamp_2i8Bfm`,
+    /// 738015), not the channel list's `--channels-default`.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamp_takes_the_chat_muted_text_colour() {
+        let css = ":root { --chat-text-muted: #ff0000; --channels-default: #00ff00; }";
+        let drawn = chat_with_messages(css, &["message-timestamp"]);
+        let colour = drawn[0].0.expect("the first message's timestamp");
+        assert!(
+            colour.iter().zip([1., 0., 0., 1.]).all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "header timestamp {colour:?}"
+        );
+    }
+
+    /// The `--chat-text-muted` a theme declares for the header timestamp goes through the saturation setting as `color`
+    /// does, and is left out while theme overrides are suspended for the login screen.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamps_theme_colour_follows_saturation_and_suspension() {
+        use std::sync::atomic::Ordering;
+
+        let _guard = crate::themes::TestQuickCssGuard::install(":root { --chat-text-muted: #ff0000; }");
+        assert_eq!(super::theme_declared_at("--chat-text-muted", 1.), Some(gpui::rgba(0xff00_00ff)));
+        // The saturation as a value, not the setting other tests' windows set at the start of every frame.
+        let grey = super::theme_declared_at("--chat-text-muted", 0.).expect("the declared colour at saturation 0");
+        assert!((grey.r - grey.g).abs() < 0.01 && (grey.g - grey.b).abs() < 0.01, "desaturated {grey:?}");
+        let was = super::THEME_OVERRIDES_SUSPENDED.swap(true, Ordering::Relaxed);
+        let suspended = super::theme_declared_at("--chat-text-muted", 1.);
+        super::THEME_OVERRIDES_SUSPENDED.store(was, Ordering::Relaxed);
+        assert_eq!(suspended, None, "suspended for the login screen");
+    }
+
+    /// The text colours of channel 802's name at rest and hovered and of the selected channel 801's name under the
+    /// theme `css`.
+    #[cfg(feature = "capture")]
+    fn channel_name_colours(css: &'static str) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        use gpui::{Modifiers, TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Name Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 0, "name": "second", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "user_1"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let rest = crate::parity::text_color("channel-row-name").expect("the second channel's name");
+                let selected = crate::parity::text_color("channel-selected-name").expect("the selected name");
+                let _ = crate::parity::snapshot();
+                let row = root
+                    .update(cx, |root, _| root.tip_anchors.borrow().get("capture-channel-802").copied())
+                    .expect("the second channel's row");
+                crate::parity::clear();
+                cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                cx.run_until_parked();
+                let hovered = crate::parity::text_color("channel-row-name").expect("the hovered name");
+                let _ = crate::parity::snapshot();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                (rest, selected, hovered)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A theme's `.name_TNyK-N` and `.modeSelected_TNyK-N .name_TNyK-N` colour a channel's name at rest and selected,
+    /// as strongly as official's own rules (f4b2f93f); official's hover rule is stronger than the first, and a
+    /// theme's `.wrapper_TNyK-N:hover .name_TNyK-N` as strong.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn channel_names_take_the_colours_a_theme_gives_them() {
+        let is = |got: [f32; 4], want: gpui::Rgba| {
+            [want.r, want.g, want.b, want.a]
+                .iter()
+                .zip(got)
+                .all(|(want, got)| (want - got).abs() < 0.01)
+        };
+        let hover = gpui::rgba(super::theme().color("--interactive-text-hover"));
+        let (rest, selected, hovered) = channel_name_colours(
+            ".name_TNyK-N { color: #bb86fc; } .modeSelected_TNyK-N .name_TNyK-N { color: #cdaef3; }",
+        );
+        assert!(is(rest, gpui::rgba(0xbb86_fcff)), "name at rest {rest:?}");
+        assert!(is(selected, gpui::rgba(0xcdae_f3ff)), "selected name {selected:?}");
+        assert!(is(hovered, hover), "hovered name {hovered:?}, stock {hover:?}");
+        let (_, _, hovered) = channel_name_colours(".wrapper_TNyK-N:hover .name_TNyK-N { color: #ff0000; }");
+        assert!(is(hovered, gpui::rgba(0xff00_00ff)), "hovered name under a hover rule {hovered:?}");
+    }
+
+    /// A hovered channel name keeps official's `--interactive-text-hover` (`.wrapper_TNyK-N:hover .name_TNyK-N`,
+    /// f4b2f93f) under a theme that sets only the legacy `--interactive-hover`, which nothing official reads.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_hovered_channel_name_ignores_the_legacy_hover_colour() {
+        use gpui::{Modifiers, TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let stock = gpui::rgba(super::theme().color("--interactive-text-hover"));
+                let _guard = crate::themes::TestQuickCssGuard::install(":root { --interactive-hover: #ff0000; }");
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Hover Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 0, "name": "second", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "user_1"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let row = root
+                    .update(cx, |root, _| root.tip_anchors.borrow().get("capture-channel-802").copied())
+                    .expect("the second channel's row");
+                crate::parity::clear();
+                cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                cx.run_until_parked();
+                let name = crate::parity::text_color("channel-row-name").expect("the hovered channel name");
+                let _ = crate::parity::snapshot();
+                assert!(
+                    [stock.r, stock.g, stock.b, stock.a]
+                        .iter()
+                        .zip(name)
+                        .all(|(want, got)| (want - got).abs() < 0.01),
+                    "hovered name {name:?}, stock {stock:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme that sets only the legacy `--background-secondary-alt` / `--background-tertiary` leaves the window fill
+    /// under the server list stock: the official `--background-base-lowest` and `--app-frame-background` (952007)
+    /// never read them.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn legacy_background_names_leave_the_window_fill_stock() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let stock = gpui::rgba(super::theme().color("--background-base-lowest"));
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ":root { --background-solid: #161921; }
+                     .theme-dark { --background-secondary-alt: var(--background-solid); --background-tertiary: var(--background-solid); }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let window_fill = bounds["app-bg"];
+                let fill = quads
+                    .iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - window_fill[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - window_fill[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - window_fill[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - window_fill[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from)
+                    .expect("the window fill");
+                let near = |a: gpui::Rgba, b: gpui::Rgba| {
+                    [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                        .iter()
+                        .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+                };
+                assert!(near(fill, stock), "window fill {fill:?}, stock {stock:?}");
+                assert!(bounds.contains_key("rail"), "the server list is drawn");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme that does not float the panels still gives the account panel, the channel list and the server list
+    /// the fill, corner and border of its `.panels_pog62O`, `.sidebarList_pog62O` and `.guilds_pog62O` rules (795186).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn frame_rules_draw_without_floating_panels() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ".panels_pog62O { background: rgba(16, 32, 48, 0.5); border: 2px solid #bb86fc; border-radius: 0; }
+                     .sidebarList_pog62O { background-color: #304050; border: none; border-top-left-radius: 10px; }
+                     .guilds_pog62O { background-color: #506070; }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                // The fill and the border of a box can be painted as separate quads.
+                let at_bounds = |rect: [f32; 4]| {
+                    quads.iter().filter(move |quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - rect[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - rect[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - rect[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - rect[3]).abs() < 1.5
+                    })
+                };
+                let at = |rect: [f32; 4]| {
+                    at_bounds(rect)
+                        .rfind(|quad| !quad.background.is_transparent())
+                        .cloned()
+                };
+                let border_at = |rect: [f32; 4]| {
+                    at_bounds(rect)
+                        .rfind(|quad| quad.border_widths.top.as_f32() > 0.)
+                        .cloned()
+                };
+                let solid = |quad: &gpui::Quad| gpui::Rgba::from(quad.background.as_solid().expect("a solid fill"));
+                let near = |got: gpui::Rgba, want: [f32; 4]| {
+                    [got.r * 255., got.g * 255., got.b * 255., got.a]
+                        .iter()
+                        .zip(want)
+                        .all(|(got, want)| (got - want).abs() < if want <= 1. { 0.02 } else { 1. })
+                };
+
+                let panel = at(bounds["user-panel"]).expect("the account panel's fill");
+                assert!(near(solid(&panel), [16., 32., 48., 0.5]), "{:?}", solid(&panel));
+                assert_eq!(panel.corner_radii.top_left.as_f32(), 0.);
+                let edge = border_at(bounds["user-panel"]).expect("the account panel's border");
+                assert_eq!(edge.border_widths.top.as_f32() / scale, 2.);
+                assert!(near(gpui::Rgba::from(edge.border_color), [187., 134., 252., 1.]));
+
+                let list = at(bounds["sidebar"]).expect("the channel list's fill");
+                assert!(near(solid(&list), [48., 64., 80., 1.]), "{:?}", solid(&list));
+                assert_eq!(list.border_widths.top.as_f32(), 0.);
+                assert_eq!(list.border_widths.left.as_f32(), 0.);
+                assert_eq!(list.corner_radii.top_left.as_f32() / scale, 10.);
+
+                let rail = bounds["rail"];
+                assert!(
+                    quads.iter().any(|quad| {
+                        (quad.bounds.origin.x.as_f32() / scale - rail[0]).abs() < 1.5
+                            && (quad.bounds.size.width.as_f32() / scale - rail[2]).abs() < 1.5
+                            && quad.background.as_solid().is_some_and(|fill| {
+                                near(gpui::Rgba::from(fill), [80., 96., 112., 1.])
+                            })
+                    }),
+                    "the server list's fill"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A home link row carries the colour its text and icon inherit: `--text-muted`, or `--text-default` when selected
+    /// (`.interactive_zln_tS`, `.interactiveSelected_zln_tS`, module 834050).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn home_link_rows_carry_the_official_text_colour() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let row = crate::parity::text_color("dm-item").expect("an unselected home link");
+                let selected = crate::parity::text_color("friends-link").expect("the selected Friends link");
+                let _ = crate::parity::snapshot();
+                let same = |got: [f32; 4], token: &str| {
+                    let want = super::color(token);
+                    [want.r, want.g, want.b, want.a]
+                        .iter()
+                        .zip(got)
+                        .all(|(want, got)| (want - got).abs() < 0.01)
+                };
+                assert!(same(row, "--text-muted"), "{row:?}");
+                assert!(same(selected, "--text-default"), "{selected:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme's `.linkButtonIcon_zln_tS path { color }` colours the Home link icons and leaves the row's text alone
+    /// (Dark+ gives them its accent this way).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn home_link_icons_take_the_colour_a_theme_gives_their_path() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ":root { --darkplus-sec: #bb86fc; } .linkButtonIcon_zln_tS path { color: var(--darkplus-sec); }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let icon = crate::parity::text_color("home-link-icon").expect("a home link icon");
+                let selected = crate::parity::text_color("friends-link").expect("the selected Friends link");
+                let _ = crate::parity::snapshot();
+                let near = |got: [f32; 4], want: [f32; 4]| got.iter().zip(want).all(|(got, want)| (got - want).abs() < 0.01);
+                assert!(near(icon, [187. / 255., 134. / 255., 252. / 255., 1.]), "{icon:?}");
+                let text = super::color("--text-default");
+                assert!(near(selected, [text.r, text.g, text.b, text.a]), "{selected:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_attach_plus_takes_the_colour_a_theme_gives_the_composer_button_or_its_svg() {
+        use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
+
+        struct Host {
+            root: Entity<super::Root>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let composer = self
+                    .root
+                    .update(cx, |root, cx| root.composer_bar(cx).into_any_element());
+                div().size_full().flex().flex_col().justify_end().child(composer)
+            }
+        }
+
+        let plus = |css: &'static str| {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let root = app.new(|cx| super::Root::new(requests, updates, cx));
+                    root.update(&mut app, |root, cx| {
+                        root.channel = Some(42);
+                        cx.notify();
+                    });
+                    crate::parity::clear();
+                    let shown = root.clone();
+                    let (_host, cx) = app.add_window_view(|_, cx| {
+                        cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                        Host { root: shown }
+                    });
+                    cx.run_until_parked();
+                    let plus = crate::parity::text_color("composer-attach-icon").expect("the attach button's plus");
+                    let _ = crate::parity::snapshot();
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                    plus
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let near = |got: [f32; 4], want: [f32; 4]| got.iter().zip(want).all(|(got, want)| (got - want).abs() < 0.01);
+        // Dark+: `.buttonWrapper_hfM7yP svg { color }` reaches the plus; its own `fill` loses to official's
+        // `.attachButton_7TM4SO .attachButtonPlus_7TM4SO { fill: currentColor !important }`.
+        let tinted = plus(
+            ":root { --darkplus-sec: #bb86fc; } .buttonWrapper_hfM7yP svg { color: var(--darkplus-sec); }",
+        );
+        assert!(near(tinted, [187. / 255., 134. / 255., 252. / 255., 1.]), "{tinted:?}");
+        // `.button_hfM7yP { color }` reaches it at rest.
+        let boxed = plus(".button_hfM7yP { color: #bb86fc; }");
+        assert!(near(boxed, [187. / 255., 134. / 255., 252. / 255., 1.]), "{boxed:?}");
+        let stock = plus(".attachButtonPlus_7TM4SO { fill: #bb86fc; }");
+        let text = super::color("--interactive-text-default");
+        assert!(near(stock, [text.r, text.g, text.b, text.a]), "{stock:?}");
     }
 
     /// The Family Center row's close button ends 24px inside the row: the link's `--space-16` end padding plus the

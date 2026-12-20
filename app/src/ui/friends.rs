@@ -795,6 +795,7 @@ impl Root {
         let group = SharedString::from(format!("friend-{}", user.id));
         let menu_open = self.friend_menu.is_some_and(|menu| menu.user == id);
         // `actionButton_5GqXgh`: base-lower, the lowest base while the row is hovered or its menu is open.
+        let action_tint = super::theme_icon_tint(dc_themes::IconBox::FriendsAction);
         let action = |name: &'static str, key: String, tint: &'static str| {
             div()
                 .id(SharedString::from(key))
@@ -828,7 +829,8 @@ impl Root {
                     gpui::svg()
                         .path(format!("icons/{name}.svg"))
                         .size(px(20.))
-                        .flex_none(),
+                        .flex_none()
+                        .when_some(action_tint, |icon, tint| icon.text_color(tint)),
                 )
         };
         let subtitle = match kind {
@@ -1123,6 +1125,7 @@ impl Root {
                 })
         };
         let adding = current == FriendsTab::Add;
+        let header_tint = super::theme_icon_tint(dc_themes::IconBox::HeaderBar);
         div()
             .parity_below("chat-header", 1.)
             .flex_none()
@@ -1138,7 +1141,11 @@ impl Root {
             .pr(px(8.))
             .flex()
             .items_center()
-            .child(icon("friends_header", 20., "--channels-default").flex_none())
+            .child(
+                icon("friends_header", 20., "--channels-default")
+                    .flex_none()
+                    .when_some(header_tint, |icon, tint| icon.text_color(tint)),
+            )
             .child(
                 div()
                     .flex_none()
@@ -1235,14 +1242,14 @@ impl Root {
                                     this.tip = None;
                                     this.open_group_dm_picker(window, cx);
                                 }))
-                                .child(
-                                    icon("new_group", 20., "--text-muted").group_hover(
-                                        "new-group-dm",
-                                        |style| {
+                                .child(icon("new_group", 20., "--text-muted").map(|icon| {
+                                    match header_tint {
+                                        Some(tint) => icon.text_color(tint),
+                                        None => icon.group_hover("new-group-dm", |style| {
                                             style.text_color(color("--interactive-text-default"))
-                                        },
-                                    ),
-                                ),
+                                        }),
+                                    }
+                                })),
                             cx,
                         ),
                     )

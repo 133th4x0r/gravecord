@@ -197,6 +197,10 @@ pub enum Request {
     Spotify(crate::spotify::Command),
     /// A system event for the gateway socket (expedited heartbeat or backoff reset).
     System(dc_gateway::SystemEvent),
+    /// The session's QoS state for the gateway's heartbeats (`handleActiveStateChange`, module 890662).
+    Qos(dc_proto::qos::Qos),
+    /// A probe heartbeat with this deadline for reading anything: a sent message's echo is late (`ui::echo_watch`).
+    GatewayExpedite(std::time::Duration),
     /// Op 3 `PRESENCE_UPDATE` with the account's status and activities (`presenceUpdate` in module 868). Refused in
     /// a harness run (`games::presence_refused`).
     Presence {
@@ -1376,6 +1380,15 @@ static LOGIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 pub static GATEWAY_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub static GATEWAY_DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Whether the window was active when the session's QoS state was last reported (`ui::qos`), for the IDENTIFY of
+/// the next login. Before the window first reports it is unknown, and no state counts as inactive
+/// (`getIsUserActive`, module 890662).
+static QOS_FOREGROUNDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn note_qos_foregrounded(foregrounded: bool) {
+    QOS_FOREGROUNDED.store(foregrounded, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub(crate) fn login_refused() -> bool {
     LOGIN_REFUSED.load(std::sync::atomic::Ordering::Relaxed)
@@ -1628,6 +1641,8 @@ impl Request {
         match self {
             Request::Spotify(_) => "Spotify",
             Request::System(_) => "System",
+            Request::Qos(_) => "Qos",
+            Request::GatewayExpedite(_) => "GatewayExpedite",
             Request::Presence { .. } => "Presence",
             Request::VoiceState { .. } => "VoiceState",
             Request::StreamOp { .. } => "StreamOp",
@@ -1760,7 +1775,7 @@ impl Request {
                     Inert::Deny
                 }
             }
-            Request::System(_) => Inert::Allow,
+            Request::System(_) | Request::Qos(_) | Request::GatewayExpedite(_) => Inert::Allow,
             // Not in the pinned client: a plugin service's reads pass; its writes and the token trade do not.
             Request::PluginService {
                 method, exchange, ..
@@ -3928,6 +3943,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
         identity,
         state: IdentifyState {
             installation_id,
+            // No call is connected before the session opens.
+            qos: dc_proto::qos::Qos {
+                foregrounded: QOS_FOREGROUNDED.load(std::sync::atomic::Ordering::Relaxed),
+                rtc_connected: false,
+            },
             ..IdentifyState::default()
         },
     });
@@ -5415,6 +5435,12 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             }
             Request::System(event) => {
                 let _ = commands.send(Command::System(event));
+            }
+            Request::Qos(qos) => {
+                let _ = commands.send(Command::SetQos(qos));
+            }
+            Request::GatewayExpedite(timeout) => {
+                let _ = commands.send(Command::Expedite(timeout));
             }
             Request::Presence {
                 status,

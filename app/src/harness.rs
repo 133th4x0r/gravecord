@@ -1631,6 +1631,97 @@ pub async fn run(
                 });
                 let _ = writeln!(output, "quick-css: {line}");
             }
+            // Capture only: the base theme of `cargo xtask parity --custom-theme` by its Appearance name (Ash, Dark,
+            // Onyx, Light; `darker` and `midnight` are the palette names of Dark and Onyx).
+            ["base-theme", name] => {
+                let parsed = match name.to_ascii_lowercase().as_str() {
+                    "ash" => Some(dc_tokens::Theme::Dark),
+                    "dark" | "darker" => Some(dc_tokens::Theme::Darker),
+                    "onyx" | "midnight" => Some(dc_tokens::Theme::Midnight),
+                    "light" => Some(dc_tokens::Theme::Light),
+                    _ => None,
+                };
+                if let Some(base) = parsed {
+                    crate::ui::set_theme(base);
+                    root.update(cx, |_, cx| {
+                        cx.refresh_windows();
+                        cx.notify();
+                    });
+                    let _ = writeln!(output, "base-theme: {base:?}");
+                } else {
+                    let _ = writeln!(output, "base-theme: unknown {name}");
+                }
+            }
+            // Capture only: `custom-theme <path>` applies a `.theme.css` file for this run without storing it (the
+            // path may hold spaces); `custom-theme off` removes it.
+            ["custom-theme", rest @ ..] if !rest.is_empty() => {
+                let arg = rest.join(" ");
+                let line = if arg == "off" {
+                    crate::themes::script_quick_css(None);
+                    "off".to_owned()
+                } else {
+                    match std::fs::read_to_string(&arg) {
+                        Ok(body) => {
+                            crate::themes::script_quick_css(Some(body));
+                            "applied".to_owned()
+                        }
+                        Err(error) => error.to_string(),
+                    }
+                };
+                root.update(cx, |_, cx| {
+                    cx.refresh_windows();
+                    cx.notify();
+                });
+                let _ = writeln!(output, "custom-theme: {line}");
+            }
+            // Capture only: `dump-surfaces <view> <path>` draws a frame and merges the painted style of the view's
+            // surfaces into `surfaces.json` (`parity::write_surfaces`).
+            ["dump-surfaces", view, rest @ ..] if !rest.is_empty() => {
+                let path = PathBuf::from(rest.join(" "));
+                let view = (*view).to_owned();
+                let _ = cx.update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        crate::parity::clear();
+                        crate::ui::regions::prepare_hand_draw(window, cx);
+                        window.draw(cx).clear(cx);
+                        crate::parity::write_surfaces(&path, &view, window, crate::ui::theme());
+                    })
+                });
+                let _ = writeln!(output, "dump-surfaces: {view} -> {}", path.display());
+            }
+            // Capture only: `dump-tokens <path>` writes the base palette with the active theme's tokens over it.
+            ["dump-tokens", rest @ ..] if !rest.is_empty() => {
+                let path = PathBuf::from(rest.join(" "));
+                let tokens = crate::themes::dump_tokens(crate::ui::theme());
+                if let Ok(text) = serde_json::to_string_pretty(&tokens) {
+                    let _ = std::fs::write(&path, text);
+                }
+                let _ = writeln!(output, "dump-tokens: {} -> {}", tokens.len(), path.display());
+            }
+            // Capture only: `hover-probe <id>` moves the pointer to the centre of the element that drew the probe
+            // `id` in the last frame.
+            ["hover-probe", id] => {
+                let found = cx
+                    .update(|cx| {
+                        window.update(cx, |_, window, cx| {
+                            crate::parity::clear();
+                            crate::ui::regions::prepare_hand_draw(window, cx);
+                            window.draw(cx).clear(cx);
+                            crate::parity::locate(id)
+                        })
+                    })
+                    .ok()
+                    .flatten();
+                let line = match found {
+                    Some([x, y, width, height]) => {
+                        let position = point(px(x + width / 2.), px(y + height / 2.));
+                        cx.update(|cx| dispatch(cx, window, moved(position, None)));
+                        format!("hover-probe: {id} at {}, {}", x + width / 2., y + height / 2.)
+                    }
+                    None => format!("hover-probe: {id} not drawn"),
+                };
+                let _ = writeln!(output, "{line}");
+            }
             // Capture only: a markdown file as the running version's release notes (Settings > Gravecord).
             ["release-notes", path] => {
                 let line = match std::fs::read_to_string(path) {
@@ -2912,6 +3003,17 @@ pub async fn run(
             }
             ["content", rest @ ..] => {
                 let line = root.update(cx, |root, cx| root.script_content(rest, cx));
+                let _ = writeln!(output, "{line}");
+            }
+            // Capture only: `modview open|seed|panel <name>` (see `ui/mod_view.rs`).
+            ["modview", rest @ ..] => {
+                let line = cx
+                    .update(|cx| {
+                        window.update(cx, |_, window, cx| {
+                            root.update(cx, |root, cx| root.script_mod_view(rest, window, cx))
+                        })
+                    })
+                    .unwrap_or_default();
                 let _ = writeln!(output, "{line}");
             }
             // Capture only: `members sim <guild id> <member count>` (see `ui/member_subscriptions.rs`).
