@@ -6,6 +6,7 @@
 //! `design/dom/channel/autocomplete-slash-darker-cozy.json` and `apps-launcher-darker-cozy.json`.
 
 use super::motion::Transitions as _;
+use super::settings::ScrollSpring;
 use super::tooltip::{Body, Side, Tip};
 use super::{Root, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
@@ -16,7 +17,8 @@ use gpui::{
     ScrollHandle, SharedString, Window, div, img, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// `ApplicationCommandOptionType`.
 pub(in crate::ui) const SUB_COMMAND: u64 = 1;
@@ -44,6 +46,11 @@ const SECTION_GAP: f32 = 16.;
 /// How far below the scroll position a section's top may be and still count as the one in view (`scrollOffset` of
 /// module 255397's `Fk` call).
 const IN_VIEW_SLACK: f32 = 20.;
+/// The rail (module 255397's `ei` over the list of module 318845): `listPadding` top, and each icon's row
+/// (`categoryHeight`), 32 px and the 8 under it, 8 more over the separator before the built-ins.
+const RAIL_TOP: f32 = 16.;
+const RAIL_ROW: f32 = 40.;
+const RAIL_SEPARATOR: f32 = 8.;
 /// The rail's squircle (`svg-mask-squircle` of module 573435) drawn as a rounded square: the official corner passes
 /// 0.0849 of the size in from both sides at its middle, as a circle of 0.29 of the size does.
 const SQUIRCLE_CORNER: f32 = 0.29;
@@ -1008,6 +1015,10 @@ pub(super) struct List {
     active: Cell<usize>,
     /// Where the list was when `active` was worked out; none before that, or since the commands changed.
     active_at: Cell<Option<Pixels>>,
+    /// The rail's scroller.
+    pub rail: ScrollHandle,
+    /// The rail's animated scroll (module 354730's spring) to the section in view.
+    rail_spring: Rc<RefCell<ScrollSpring>>,
 }
 
 impl List {
@@ -1056,19 +1067,68 @@ impl List {
         in_view
     }
 
-    /// The section in view as a place in the rail (`activeCategoryIndex` of module 850992's store). Worked out again
-    /// only once the list moved or got other commands, as the official does on its scroll event and on new commands:
-    /// a filter set or cleared where the list already is leaves it.
+    /// The application of each section of the rail (`sectionDescriptors`): every section, filtered or not.
+    fn sections(&self) -> Vec<&str> {
+        let mut sections: Vec<&str> = self.commands.iter().map(group_key).collect();
+        sections.dedup();
+        sections
+    }
+
+    /// The section in view as a place in the rail (`activeCategoryIndex` of module 850992's store), which the rail
+    /// follows. Worked out again only once the list moved or got other commands, as the official does on its scroll
+    /// event and on new commands: a filter set or cleared where the list already is leaves it. As in `Fk`, the place
+    /// of the section in view among the sections shown is checked against the stored place, which counts every
+    /// section: a filtered list shows its one section at 0, so a stored 0 stays.
     fn active_section(&self) -> usize {
         let at = self.scroll.offset().y;
         if self.active_at.replace(Some(at)) != Some(at) {
+            let mut shown: Vec<&str> = self.shown().map(group_key).collect();
+            shown.dedup();
             let in_view = self.section_in_view();
-            let mut sections: Vec<&str> = self.commands.iter().map(group_key).collect();
-            sections.dedup();
-            let index = sections.iter().position(|&app| Some(app) == in_view);
-            self.active.set(index.unwrap_or(0));
+            let local = shown.iter().position(|&app| Some(app) == in_view).unwrap_or(0);
+            if local != self.active.get() {
+                let app = shown.get(local);
+                let index = app.and_then(|app| self.sections().iter().position(|each| each == app));
+                if let Some(index) = index {
+                    let before = self.active.replace(index);
+                    if index != before {
+                        self.follow_rail(index, index > before);
+                    }
+                }
+            }
         }
         self.active.get()
+    }
+
+    /// Brings rail icon `index` into view as module 318845 does for a new `activeCategoryIndex`: module 962125's
+    /// `scrollRowIntoView`, animated, with module 255397's `getScrollOffsetForIndex` as the offset (`down` when the
+    /// index grew).
+    fn follow_rail(&self, index: usize, down: bool) {
+        let sections = self.sections();
+        let separated = |at: usize| sections.get(at + 1) == Some(&BUILT_IN_APP);
+        let height = |at: usize| RAIL_ROW + if separated(at) { RAIL_SEPARATOR } else { 0. };
+        let top = RAIL_TOP + (0..index).map(height).sum::<f32>();
+        let bottom = top + height(index);
+        let offset = match down {
+            true if separated(index) => 0.,
+            false if index == 0 => 0.,
+            _ => 8.,
+        };
+        let scroll = -f32::from(self.rail.offset().y);
+        let view = f32::from(self.rail.bounds().size.height);
+        let to = if top - offset <= scroll {
+            if index == 0 { 0. } else { top - offset }
+        } else if bottom + offset >= scroll + view {
+            bottom + offset - view
+        } else {
+            return;
+        };
+        let to = to.clamp(0., f32::from(self.rail.max_offset().y).max(0.));
+        if (to - scroll).abs() > 0.5 {
+            self.rail_spring
+                .borrow_mut()
+                .aim(f64::from(scroll), f64::from(to));
+        }
     }
 }
 
@@ -1200,6 +1260,8 @@ impl Root {
                 filter: None,
                 active: Cell::new(0),
                 active_at: Cell::new(None),
+                rail: ScrollHandle::new(),
+                rail_spring: Rc::default(),
             },
         };
         self.slash.list = Some(list);
@@ -2118,6 +2180,29 @@ fn group_key(command: &Cmd) -> &str {
     &command.app_id
 }
 
+/// Paints nothing: moves the rail along its animated scroll each frame, before the rail is drawn. A wheel over the
+/// rail lets the spring go.
+fn rail_driver(rail: ScrollHandle, spring: Rc<RefCell<ScrollSpring>>) -> impl IntoElement {
+    gpui::canvas(
+        move |_, window, _| {
+            let mut spring = spring.borrow_mut();
+            if !spring.is_animating() {
+                return;
+            }
+            if let Some(position) = spring.frame(super::motion::now()) {
+                let max = f32::from(rail.max_offset().y).max(0.);
+                let position = (position as f32).clamp(0., max);
+                rail.set_offset(gpui::point(px(0.), px(-position)));
+            }
+            if spring.is_animating() {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+}
+
 impl Root {
     fn command_icon(&self, command: &Cmd, size: f32) -> AnyElement {
         let picture = command.icon.as_ref().and_then(|hash| {
@@ -2171,15 +2256,16 @@ impl Root {
     pub(super) fn slash_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.slash.list.as_ref()?;
         let active = list.active_section();
+        let mut firsts: Vec<&Cmd> = list.commands.iter().collect();
+        firsts.dedup_by(|command, last| group_key(command) == group_key(last));
         let mut rail: Vec<AnyElement> = Vec::new();
-        let mut last: Option<&str> = None;
-        for command in &list.commands {
-            if last == Some(group_key(command)) {
-                continue;
-            }
-            last = Some(group_key(command));
-            let section = rail.len();
+        for (section, &command) in firsts.iter().enumerate() {
             let app = group_key(command).to_owned();
+            // A line between the last application and the built-ins (`builtInSeparator`).
+            let separated = app != BUILT_IN_APP
+                && firsts
+                    .get(section + 1)
+                    .is_some_and(|next| group_key(next) == BUILT_IN_APP);
             // `isSelected` of module 255397's rail: the filtering application, else the section in view.
             let marked = match &list.filter {
                 Some(filter) => *filter == app,
@@ -2213,9 +2299,18 @@ impl Root {
             let tip = Tip::body(Body::Text(command.app_name.clone().into()), Side::Right);
             rail.push(
                 self.with_tip(format!("slash-rail-tip-{section}"), tip, item, cx)
-                    .mb(px(8.))
+                    .when(!separated, |item| item.mb(px(8.)))
                     .into_any_element(),
             );
+            if separated {
+                rail.push(
+                    div()
+                        .h(px(1.))
+                        .my(px(8.))
+                        .bg(color("--border-subtle"))
+                        .into_any_element(),
+                );
+            }
         }
         let shown: Vec<&Cmd> = list.shown().collect();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -2315,15 +2410,25 @@ impl Root {
                 .overflow_hidden()
                 .bg(color("--background-surface-high"))
                 .flex()
-                .child(
+                .child(rail_driver(list.rail.clone(), list.rail_spring.clone()))
+                .child({
+                    let spring = list.rail_spring.clone();
+                    // `hideScrollbar`: the rail scrolls without a bar. Under the last icon are its row's 8 px and the
+                    // `listPadding` bottom 8.
                     div()
+                        .id("slash-rail-scroll")
+                        .debug_selector(|| "slash-rail-scroll".to_owned())
                         .w(px(48.))
                         .flex_none()
                         .bg(color("--background-base-lowest"))
-                        .p(px(8.))
-                        .pt(px(16.))
-                        .children(rail),
-                )
+                        .overflow_y_scroll()
+                        .track_scroll(&list.rail)
+                        .on_scroll(move |_, _, _| spring.borrow_mut().abort())
+                        .pt(px(RAIL_TOP))
+                        .px(px(8.))
+                        .pb(px(16.))
+                        .children(rail)
+                })
                 .child(
                     div()
                         .id("slash-scroll")
@@ -3666,9 +3771,9 @@ mod window_tests {
         });
     }
 
-    /// Wheels the list `dy` pixels down.
-    fn wheel_list(dy: f32, cx: &mut VisualTestContext) {
-        let scroller = cx.debug_bounds("slash-scroll").expect("the list is drawn");
+    /// Wheels the scroller drawn with `selector` `dy` pixels down.
+    fn wheel(selector: &'static str, dy: f32, cx: &mut VisualTestContext) {
+        let scroller = cx.debug_bounds(selector).expect("the scroller is drawn");
         cx.simulate_event(gpui::ScrollEvent {
             position: scroller.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-dy))),
@@ -3705,9 +3810,9 @@ mod window_tests {
             let expected = LIST_TOP + 2. * HEADER_HEIGHT + 3. * ROW_HEIGHT + SECTION_GAP;
             assert_eq!(beta.top() - scroller.top(), px(expected));
             assert_eq!(marked_icon(cx), Some(0));
-            wheel_list(203., cx);
+            wheel("slash-scroll", 203., cx);
             assert_eq!(marked_icon(cx), Some(0));
-            wheel_list(1., cx);
+            wheel("slash-scroll", 1., cx);
             assert_eq!(marked_icon(cx), Some(1));
 
             // Gamma's filter takes the list back to its top: the section in view is worked out again, on the filtered
@@ -3718,7 +3823,26 @@ mod window_tests {
             root.update(cx, |root, cx| root.press_rail_section("702", cx));
             cx.run_until_parked();
             assert_eq!(marked_icon(cx), Some(2));
-            wheel_list(1., cx);
+            wheel("slash-scroll", 1., cx);
+            assert_eq!(marked_icon(cx), Some(0));
+        });
+    }
+
+    /// `Fk` checks the section's place among the sections shown against the stored place among all of them: with the
+    /// first section in view the stored place is 0, and a filter's one section is also at 0, so Gamma's filter leaves
+    /// it. Cleared where the list already is, the rail marks the first section again.
+    #[test]
+    fn a_filter_pressed_from_the_first_section_leaves_the_first_section_marked_once_cleared() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, rail_index(), cx);
+            wheel("slash-scroll", 10., cx);
+            assert_eq!(marked_icon(cx), Some(0));
+            root.update(cx, |root, cx| root.press_rail_section("702", cx));
+            cx.run_until_parked();
+            assert_eq!(marked_icon(cx), Some(2));
+            root.update(cx, |root, cx| root.press_rail_section("702", cx));
+            cx.run_until_parked();
             assert_eq!(marked_icon(cx), Some(0));
         });
     }
@@ -3767,6 +3891,109 @@ mod window_tests {
                 assert_eq!(tip.key(), "slash-rail-tip-1");
                 assert_eq!(tip.text(), Some("Beta"));
             });
+        });
+    }
+
+    /// `count` applications with one command each, named `app-00` and on.
+    fn many_apps_index(count: usize) -> Value {
+        let applications: Vec<Value> = (0..count)
+            .map(|n| json!({"id": (700 + n).to_string(), "name": format!("App {n:02}")}))
+            .collect();
+        let commands: Vec<Value> = (0..count)
+            .map(|n| {
+                json!({
+                    "id": (800 + n).to_string(),
+                    "application_id": (700 + n).to_string(),
+                    "version": "1",
+                    "type": 1,
+                    "name": format!("app-{n:02}"),
+                    "description": "Does a thing",
+                    "contexts": [0],
+                    "integration_types": [0]
+                })
+            })
+            .collect();
+        json!({"applications": applications, "application_commands": commands})
+    }
+
+    /// A mouse wheel glides the list (the smooth wheel layer). The rail glides after the sections that come into
+    /// view, 9 onwards here, and leaves the list's glide going: the list ends where the wheel sent it, 800 px and
+    /// then 9 lines of 100 / 3 px.
+    #[test]
+    fn the_rail_following_a_wheeled_list_leaves_its_glide_going() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            crate::ui::motion::force_reduced(Some(false));
+            open_slash(&root, many_apps_index(16), cx);
+            wheel("slash-scroll", 800., cx);
+            let list = cx.debug_bounds("slash-scroll").unwrap();
+            cx.simulate_mouse_move(list.center(), None, gpui::Modifiers::default());
+            cx.simulate_event(gpui::ScrollEvent {
+                position: list.center(),
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., -9.)),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            let offsets = |cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, _| {
+                    let list = root.slash.list.as_ref().unwrap();
+                    (list.scroll.offset().y, list.rail.offset().y)
+                })
+            };
+            for _ in 0..2000 {
+                if offsets(cx).0 <= px(-1099.5) {
+                    break;
+                }
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+            }
+            let (list, rail) = offsets(cx);
+            assert!(rail < px(0.), "the rail follows the list");
+            assert!((list + px(1100.)).abs() < px(0.5), "the list stopped at {list:?}");
+        });
+    }
+
+    /// Module 318845's list scrolls the rail when its icons do not fit.
+    #[test]
+    fn a_rail_with_more_applications_than_fit_scrolls() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, many_apps_index(12), cx);
+            wheel("slash-rail-scroll", 100., cx);
+            root.read_with(cx, |root, _| {
+                let list = root.slash.list.as_ref().unwrap();
+                assert_eq!(list.rail.offset().y, px(-100.));
+            });
+        });
+    }
+
+    /// Module 318845 follows a new section in view: wheeled to its end, the list shows the built-ins, the 13th
+    /// section, and the rail glides (module 354730's spring) to their row, 16 + 11 * 40 + 48 = 504 to 544 px, with
+    /// `getScrollOffsetForIndex` 8 px under it: 544 + 8 - 420 = 132 px down.
+    #[test]
+    fn the_rail_follows_the_section_in_view() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            crate::ui::motion::freeze(Some(1000.));
+            open_slash(&root, many_apps_index(12), cx);
+            wheel("slash-scroll", 5000., cx);
+            let rail = |cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, _| root.slash.list.as_ref().unwrap().rail.offset().y)
+            };
+            assert_eq!(rail(cx), px(0.), "the glide starts on the next frame");
+            crate::ui::motion::freeze(Some(1100.));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            let gliding = rail(cx);
+            assert!(gliding < px(0.) && gliding > px(-132.), "{gliding:?} is on the way");
+            crate::ui::motion::freeze(Some(3000.));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            assert_eq!(rail(cx), px(-132.));
+            let built_ins = cx.debug_bounds("slash-rail-12").expect("the built-ins' icon");
+            let view = cx.debug_bounds("slash-rail-scroll").unwrap();
+            assert!(built_ins.top() >= view.top() && built_ins.bottom() <= view.bottom());
         });
     }
 
