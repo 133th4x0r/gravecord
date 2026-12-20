@@ -233,11 +233,59 @@ struct CompiledCache {
     fills: PanelFills,
     server_list: Option<dc_themes::layout::HorizontalServerList>,
     pending_fetches: Vec<PendingFetch>,
+    fonts: FontFiles,
 }
 
+/// The compiled theme's `@font-face` files for the font pass that runs every frame: each one's cache file, worked out
+/// once per compile so no frame hashes a link, and once every file is registered or has failed, the families left
+/// with a usable face, after which the pass has nothing to do until the next compile.
+struct FontFiles {
+    /// By the index of the face in `ResolvedTheme::font_faces`; `None` for a source the engine doesn't load.
+    paths: Vec<Option<PathBuf>>,
+    settled: Option<HashSet<String>>,
+}
+
+/// The wallpaper or gradient drawn for one compile and what it was drawn from. A frame of the same compile takes it
+/// as it is; a new compile that draws the same picture with the same blur takes it over without drawing it again.
 struct BackdropCache {
-    key: String,
-    image: Arc<RenderImage>,
+    generation: u64,
+    base_theme: Theme,
+    source: BackdropSource,
+    image: Option<Arc<RenderImage>>,
+}
+
+#[derive(PartialEq)]
+enum BackdropSource {
+    Picture { url: String, blur_key: i32 },
+    Gradient(GradientSpec),
+}
+
+impl BackdropSource {
+    fn of(bg: &ThemeBackground) -> Option<Self> {
+        Some(match &bg.image_url {
+            Some(url) => Self::Picture { url: url.clone(), blur_key: blur_key(bg) },
+            None => Self::Gradient(bg.gradient.clone()?),
+        })
+    }
+
+    fn draws(&self, bg: &ThemeBackground) -> bool {
+        match (self, &bg.image_url) {
+            (Self::Picture { url, blur_key: blur }, Some(image_url)) => url == image_url && *blur == blur_key(bg),
+            (Self::Gradient(gradient), None) => bg.gradient.as_ref() == Some(gradient),
+            _ => false,
+        }
+    }
+}
+
+fn blur_key(bg: &ThemeBackground) -> i32 {
+    (bg.blur_px * 10.0).round() as i32
+}
+
+/// The theme wallpaper for one frame.
+pub struct Backdrop {
+    pub image: Arc<RenderImage>,
+    pub opacity: f32,
+    pub shading: Option<u32>,
 }
 
 struct ThemeRuntime {
@@ -306,7 +354,15 @@ fn cache_subdir(sub: &str) -> Option<PathBuf> {
     Some(dir)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many links [`url_hash`] has hashed on this thread.
+    static URL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn url_hash(url: &str) -> String {
+    #[cfg(test)]
+    URL_HASHES.with(|count| count.set(count.get() + 1));
     let mut hasher = Sha256::new();
     hasher.update(url.as_bytes());
     let digest = hasher.finalize();
@@ -853,15 +909,13 @@ fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     .ok()
 }
 
-/// Writes the font or picture a `data:` URL carries into the cache fetched ones land in, so both load the same way.
-fn store_data_url(rt: &mut ThemeRuntime, url: &str, kind: &FetchKind) {
-    let (path, limit) = match kind {
-        FetchKind::Font => (cached_font_path(url), MAX_FONT_BYTES),
-        FetchKind::Background => (cached_bg_path(url), MAX_BG_BYTES),
+/// Writes the font or picture a `data:` URL carries into `path`, its file in the cache fetched ones land in, so both
+/// load the same way.
+fn store_data_url(rt: &mut ThemeRuntime, url: &str, path: &Path, kind: &FetchKind) {
+    let limit = match kind {
+        FetchKind::Font => MAX_FONT_BYTES,
+        FetchKind::Background => MAX_BG_BYTES,
         FetchKind::Css => return,
-    };
-    let Some(path) = path else {
-        return;
     };
     if path.is_file() || rt.failed_urls.contains_key(url) {
         return;
@@ -872,7 +926,7 @@ fn store_data_url(rt: &mut ThemeRuntime, url: &str, kind: &FetchKind) {
             FetchKind::Font => decode_font_bytes(&bytes),
             _ => Some(bytes),
         })
-        .is_some_and(|bytes| write_atomic(&path, &bytes).is_ok());
+        .is_some_and(|bytes| write_atomic(path, &bytes).is_ok());
     if !stored {
         rt.failed_urls.insert(
             url.to_owned(),
@@ -1039,18 +1093,24 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
     let resolved = Arc::new(compile_stylesheets(&refs, base_theme));
 
     // Queue missing `@font-face` files (Phase 4) and wallpaper images (Phase 5)
+    let mut font_paths = Vec::with_capacity(resolved.font_faces.len());
     for face in &resolved.font_faces {
-        if is_data_url(&face.url) {
-            store_data_url(rt, &face.url, &FetchKind::Font);
-        } else if is_safe_https_url(&face.url)
-            && !rt.failed_urls.contains_key(&face.url)
-            && cached_font_path(&face.url).is_some_and(|p| !p.is_file())
-        {
-            pending.push(PendingFetch {
-                kind: FetchKind::Font,
-                url: face.url.clone(),
-            });
+        let path = if is_theme_asset_url(&face.url) {
+            cached_font_path(&face.url)
+        } else {
+            None
+        };
+        if let Some(path) = &path {
+            if is_data_url(&face.url) {
+                store_data_url(rt, &face.url, path, &FetchKind::Font);
+            } else if !rt.failed_urls.contains_key(&face.url) && !path.is_file() {
+                pending.push(PendingFetch {
+                    kind: FetchKind::Font,
+                    url: face.url.clone(),
+                });
+            }
         }
+        font_paths.push(path);
     }
     let tile_url = match &resolved.home_fill {
         Some(dc_themes::parser::HomeFill::Image { url, .. }) if home_image_url(url) => Some(url),
@@ -1058,7 +1118,9 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
     };
     for img_url in resolved.background.image_url.iter().chain(tile_url) {
         if is_data_url(img_url) {
-            store_data_url(rt, img_url, &FetchKind::Background);
+            if let Some(path) = cached_bg_path(img_url) {
+                store_data_url(rt, img_url, &path, &FetchKind::Background);
+            }
         } else if is_safe_https_url(img_url)
             && !rt.failed_urls.contains_key(img_url)
             && cached_bg_path(img_url).is_some_and(|p| !p.is_file())
@@ -1087,6 +1149,10 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
                 .map(String::as_str),
         ),
         pending_fetches: pending,
+        fonts: FontFiles {
+            paths: font_paths,
+            settled: None,
+        },
     });
     resolved
 }
@@ -1172,6 +1238,9 @@ pub fn has_font_faces_for(base_theme: Theme, family: &str) -> bool {
     }
     let mut rt = lock_rt();
     let resolved = ensure_compiled_locked(&mut rt, base_theme);
+    if let Some(usable) = rt.compiled.as_ref().and_then(|c| c.fonts.settled.as_ref()) {
+        return usable.contains(&family.to_ascii_lowercase());
+    }
     has_usable_font_face(&resolved.font_faces, family, &rt.failed_urls)
 }
 
@@ -1350,28 +1419,44 @@ pub fn take_pending_fetches(base_theme: Theme) -> Vec<PendingFetch> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum FamilyFontReady {
+enum FamilyFontReady<F> {
     Wait {
         started: Instant,
         remaining: Duration,
     },
     Ready {
-        faces: Vec<FontFaceSpec>,
+        faces: Vec<F>,
         still_pending: bool,
     },
 }
 
+/// A compiled `@font-face` and where it sits in `ResolvedTheme::font_faces`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FaceAt<'a> {
+    index: usize,
+    face: &'a FontFaceSpec,
+}
+
+impl std::borrow::Borrow<FontFaceSpec> for FaceAt<'_> {
+    fn borrow(&self) -> &FontFaceSpec {
+        self.face
+    }
+}
+
 /// Decides whether a font family's cached faces can be registered now or should wait briefly so
 /// Basic Latin upright faces register ahead of non-Latin and italic subsets.
-fn select_ready_family_faces(
-    family_faces: &[FontFaceSpec],
-    is_failed: impl Fn(&str) -> bool,
-    is_cached: impl Fn(&str) -> bool,
+fn select_ready_family_faces<F: std::borrow::Borrow<FontFaceSpec> + Clone>(
+    family_faces: &[F],
+    is_failed: impl Fn(&F) -> bool,
+    is_cached: impl Fn(&F) -> bool,
     wait_started: Option<Instant>,
     now: Instant,
-) -> FamilyFontReady {
+) -> FamilyFontReady<F> {
+    fn spec<F: std::borrow::Borrow<FontFaceSpec>>(face: &F) -> &FontFaceSpec {
+        face.borrow()
+    }
     let has_pending = family_faces.iter().any(|face| {
-        is_theme_asset_url(&face.url) && !is_failed(&face.url) && !is_cached(&face.url)
+        is_theme_asset_url(&spec(face).url) && !is_cached(face) && !is_failed(face)
     });
     if has_pending {
         let started = wait_started.unwrap_or(now);
@@ -1383,13 +1468,14 @@ fn select_ready_family_faces(
             };
         }
     }
-    let mut ready: Vec<FontFaceSpec> = family_faces
+    let mut ready: Vec<F> = family_faces
         .iter()
-        .filter(|face| is_theme_asset_url(&face.url) && is_cached(&face.url))
+        .filter(|face| is_theme_asset_url(&spec(*face).url) && is_cached(*face))
         .cloned()
         .collect();
     // Register Basic Latin ahead of non-Latin subsets, upright ahead of italic, closest to 400 first.
     ready.sort_by_key(|f| {
+        let f = spec(f);
         (
             !f.covers_basic_latin,
             f.italic,
@@ -1411,15 +1497,23 @@ pub fn take_unregistered_font_bytes(base_theme: Theme) -> (Vec<Vec<u8>>, Option<
     if !ACTIVE.load(Ordering::Relaxed) {
         return (Vec::new(), None);
     }
-    let mut rt = lock_rt();
-    let resolved = ensure_compiled_locked(&mut rt, base_theme);
-    let faces: Vec<FontFaceSpec> = resolved.font_faces.clone();
-    let mut by_family: HashMap<String, Vec<FontFaceSpec>> = HashMap::new();
-    for face in faces {
+    let mut guard = lock_rt();
+    let resolved = ensure_compiled_locked(&mut guard, base_theme);
+    let rt = &mut *guard;
+    let Some(compiled) = rt.compiled.as_ref() else {
+        return (Vec::new(), None);
+    };
+    if compiled.fonts.settled.is_some() {
+        return (Vec::new(), None);
+    }
+    let paths = &compiled.fonts.paths;
+    let faces = &resolved.font_faces;
+    let mut by_family: HashMap<String, Vec<FaceAt<'_>>> = HashMap::new();
+    for (index, face) in faces.iter().enumerate() {
         by_family
             .entry(face.family.to_ascii_lowercase())
             .or_default()
-            .push(face);
+            .push(FaceAt { index, face });
     }
     rt.font_wait_started
         .retain(|family, _| by_family.contains_key(family));
@@ -1431,8 +1525,8 @@ pub fn take_unregistered_font_bytes(base_theme: Theme) -> (Vec<Vec<u8>>, Option<
         let wait_started = rt.font_wait_started.get(&family_key).copied();
         let decision = select_ready_family_faces(
             &family_faces,
-            |url| rt.failed_urls.contains_key(url),
-            |url| cached_font_path(url).is_some_and(|p| p.is_file()),
+            |at| rt.failed_urls.contains_key(&at.face.url),
+            |at| paths[at.index].as_ref().is_some_and(|p| p.is_file()),
             wait_started,
             now,
         );
@@ -1452,26 +1546,42 @@ pub fn take_unregistered_font_bytes(base_theme: Theme) -> (Vec<Vec<u8>>, Option<
                 faces
             }
         };
-        for face in ready_faces {
-            let Some(path) = cached_font_path(&face.url) else {
+        for at in ready_faces {
+            let Some(path) = &paths[at.index] else {
                 continue;
             };
-            if !path.is_file() || rt.registered_font_paths.contains(&path) {
+            if !path.is_file() || rt.registered_font_paths.contains(path) {
                 continue;
             }
-            if let Ok(raw) = std::fs::read(&path) {
+            if let Ok(raw) = std::fs::read(path) {
                 if let Some(bytes) = decode_font_bytes(&raw) {
                     if bytes.as_slice() != raw.as_slice() {
-                        let _ = write_atomic(&path, &bytes);
+                        let _ = write_atomic(path, &bytes);
                     }
-                    rt.registered_font_paths.insert(path);
+                    rt.registered_font_paths.insert(path.clone());
                     out.push(bytes);
                 } else {
                     rt.failed_urls
-                        .insert(face.url.clone(), "Cached font decode failed".to_owned());
-                    let _ = std::fs::remove_file(&path);
+                        .insert(at.face.url.clone(), "Cached font decode failed".to_owned());
+                    let _ = std::fs::remove_file(path);
                 }
             }
+        }
+    }
+    // Once every file is registered or has failed, nothing changes for the pass until the next compile.
+    let settled = faces.iter().zip(paths).all(|(face, path)| {
+        path.as_ref().is_none_or(|path| {
+            rt.registered_font_paths.contains(path) || rt.failed_urls.contains_key(&face.url)
+        })
+    });
+    if settled {
+        let usable = faces
+            .iter()
+            .filter(|face| is_theme_asset_url(&face.url) && !rt.failed_urls.contains_key(&face.url))
+            .map(|face| face.family.to_ascii_lowercase())
+            .collect();
+        if let Some(compiled) = rt.compiled.as_mut() {
+            compiled.fonts.settled = Some(usable);
         }
     }
     if !out.is_empty() {
@@ -1605,45 +1715,52 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
 }
 
 /// Builds or returns the cached `RenderImage` for the active CSS wallpaper or `linear-gradient(...)`.
-pub fn backdrop_image(base_theme: Theme) -> Option<(Arc<RenderImage>, ThemeBackground)> {
+pub fn backdrop_image(base_theme: Theme) -> Option<Backdrop> {
     if !ACTIVE.load(Ordering::Relaxed) {
         return None;
     }
-    let mut rt = lock_rt();
-    let resolved = ensure_compiled_locked(&mut rt, base_theme);
-    let bg = resolved.background.clone();
+    let mut guard = lock_rt();
+    let resolved = ensure_compiled_locked(&mut guard, base_theme);
+    let rt = &mut *guard;
+    let bg = &resolved.background;
     if !bg.is_active() {
         return None;
     }
-
-    let blur_key = (bg.blur_px * 10.0).round() as i32;
-    let cache_key = if let Some(ref url) = bg.image_url {
-        format!("img:{url}:b{blur_key}")
-    } else {
-        let grad = bg.gradient.as_ref()?;
-        format!("grad:{:.1}:{:?}", grad.angle_deg, grad.stops)
+    let generation = rt.compiled.as_ref().map_or(0, |c| c.generation);
+    let shown = |image: &Arc<RenderImage>| Backdrop {
+        image: image.clone(),
+        opacity: bg.opacity,
+        shading: bg.shading,
     };
-
-    if let Some(cache) = &rt.backdrop_cache
-        && cache.key == cache_key
-    {
-        return Some((cache.image.clone(), bg));
+    if let Some(cache) = &mut rt.backdrop_cache {
+        if cache.generation == generation && cache.base_theme == base_theme {
+            return cache.image.as_ref().map(shown);
+        }
+        // Once per compile: a picture drawn before is kept when this compile draws the same one.
+        if let Some(image) = &cache.image
+            && cache.source.draws(bg)
+        {
+            cache.generation = generation;
+            cache.base_theme = base_theme;
+            return Some(shown(image));
+        }
     }
 
-    let rendered = if let Some(ref url) = bg.image_url {
-        let path = cached_bg_path(url)?;
-        let bytes = std::fs::read(&path).ok()?;
-        build_wallpaper_render_image(&bytes, bg.blur_px)?
+    let image = if let Some(ref url) = bg.image_url {
+        cached_bg_path(url)
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| build_wallpaper_render_image(&bytes, bg.blur_px))
     } else {
-        let grad = bg.gradient.as_ref()?;
-        build_gradient_render_image::<256>(grad)?
+        bg.gradient.as_ref().and_then(build_gradient_render_image::<256>)
     };
-
-    rt.backdrop_cache = Some(BackdropCache {
-        key: cache_key,
-        image: rendered.clone(),
+    // A picture that isn't there yet is tried again when its fetch lands, which starts a new compile.
+    rt.backdrop_cache = BackdropSource::of(bg).map(|source| BackdropCache {
+        generation,
+        base_theme,
+        source,
+        image: image.clone(),
     });
-    Some((rendered, bg))
+    image.as_ref().map(shown)
 }
 
 /// Only explicit HTTPS raster backgrounds enter the existing public
@@ -2212,6 +2329,15 @@ impl Drop for TestQuickCssGuard {
 mod tests {
     use super::*;
 
+    /// Deletes a file a test wrote when the test ends, passed or failed.
+    struct RemoveOnDrop(PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     /// A theme's stored values come after every theme and before QuickCSS, and a theme without stored values adds
     /// no stylesheet.
     #[test]
@@ -2622,6 +2748,51 @@ mod tests {
         let _ = std::fs::remove_file(&png_path);
     }
 
+    /// The font pass and the wallpaper work out each file's place in the cache once per compile: the frames after
+    /// that hash no link, however long an embedded one is.
+    #[test]
+    fn frames_after_a_compile_hash_no_links() {
+        use base64::Engine as _;
+        let font = [0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0x5c, 0x1e];
+        let font_url = format!(
+            "data:font/ttf;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(font)
+        );
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 50, 60, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let png_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        let css = format!(
+            r#"@font-face {{ font-family: 'HashOnce'; src: url("{font_url}"); }}
+:root {{ --font-primary: 'HashOnce'; }}
+.bg_Fd0FEH {{ background-image: url("{png_url}"); }}"#
+        );
+        let font_path = cached_font_path(&font_url).unwrap();
+        let _font_file = RemoveOnDrop(font_path.clone());
+        let _png_file = RemoveOnDrop(cached_bg_path(&png_url).unwrap());
+        let _guard = TestQuickCssGuard::install(&css);
+        let frame = || {
+            let _ = take_pending_fetches(Theme::Darker);
+            let fonts = take_unregistered_font_bytes(Theme::Darker).0;
+            assert!(has_font_faces_for(Theme::Darker, "HashOnce"));
+            assert!(backdrop_image(Theme::Darker).is_some());
+            fonts
+        };
+        assert_eq!(frame(), vec![font.to_vec()]);
+        // Registering the font starts a new generation, so the next frame compiles once more.
+        assert!(frame().is_empty());
+        URL_HASHES.with(|count| count.set(0));
+        for _ in 0..3 {
+            assert!(frame().is_empty());
+        }
+        assert_eq!(URL_HASHES.with(std::cell::Cell::get), 0);
+        lock_rt().registered_font_paths.remove(&font_path);
+    }
+
     #[test]
     fn imports_past_thirty_two_load_and_a_sheet_past_the_budget_is_left_out_without_a_refetch() {
         let url = |i: usize| format!("https://example.org/import-walk-{i}.css");
@@ -2703,7 +2874,7 @@ mod tests {
         let t0 = Instant::now();
 
         // While one face is still downloading and within the wait bound, hold registration.
-        let cached_subset = |u: &str| u != "https://example.org/bold-ext.woff2";
+        let cached_subset = |f: &FontFaceSpec| f.url != "https://example.org/bold-ext.woff2";
         let d0 = select_ready_family_faces(&faces, |_| false, cached_subset, None, t0);
         assert_eq!(
             d0,
@@ -2758,7 +2929,7 @@ mod tests {
         // When the slow face either fails or finishes, the family is no longer pending.
         let d3 = select_ready_family_faces(
             &faces,
-            |u| u == "https://example.org/bold-ext.woff2",
+            |f: &FontFaceSpec| f.url == "https://example.org/bold-ext.woff2",
             cached_subset,
             Some(t0),
             t0 + Duration::from_millis(100),

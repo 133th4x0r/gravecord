@@ -1219,7 +1219,7 @@ impl Root {
 
     /// The gradient or CSS theme wallpaper behind the app, painted first in the window.
     pub(in crate::ui) fn theme_backdrop(&self, width: f32, height: f32) -> Option<AnyElement> {
-        if let Some((picture, bg)) = crate::themes::backdrop_image(theme()) {
+        if let Some(bg) = crate::themes::backdrop_image(theme()) {
             let mut backdrop = div()
                 .absolute()
                 .top_0()
@@ -1227,7 +1227,7 @@ impl Root {
                 .size_full()
                 .bg(rgba(theme().color("--background-base-lowest")))
                 .child(
-                    img(picture)
+                    img(bg.image)
                         .size_full()
                         .object_fit(gpui::ObjectFit::Cover)
                         .opacity(bg.opacity),
