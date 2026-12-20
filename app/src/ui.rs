@@ -97,6 +97,9 @@ mod conjure_workspace;
 #[cfg(feature = "capture")]
 mod content_demo;
 mod context_menu;
+mod deletion;
+#[cfg(all(test, feature = "capture"))]
+mod deletion_tests;
 mod desktop_tabs;
 #[cfg(feature = "capture")]
 mod crawl_reset;
@@ -4072,6 +4075,10 @@ impl Root {
                         .map(|state| state.acked)
                 });
                 self.stores.dispatch(&name, &data);
+                // `CHANNEL_DELETE` and `THREAD_DELETE`, also those the stores send themselves (`DELETED_ENTITY_IDS`,
+                // the threads of a deleted channel).
+                let deleted = self.stores.take_deleted_channels();
+                self.channels_deleted(&deleted, cx);
                 if let Some(channel) = acked_channel {
                     self.open_channel_acked(channel, acked_before);
                 }
@@ -4278,15 +4285,15 @@ impl Root {
                 if name == "GUILD_MEMBER_UPDATE" {
                     self.guide_member_updated(&data, cx);
                 }
-                // The server in view is gone (left, removed from it, or deleted): back to Home, as the official
-                // client goes. An outage keeps the server and the view.
+                // The server in view is gone (left, removed from it, or deleted): Friends takes its place in the
+                // history (SelectedGuildStore 967198 `p`, `bG` of 976860). An outage keeps the server and the view.
                 // A geo-restricted server (module 543897) goes from the store too, so the view leaves it.
                 if name == "GUILD_DELETE"
                     && (data["unavailable"] != true || data["geo_restricted"] == true)
                     && let Some(guild) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
                 {
                     if self.guild == Some(guild) {
-                        self.select_home(None);
+                        self.replace_route(None, None);
                     } else {
                         let anchor = self.scroll_anchor();
                         self.rebuild_rows();

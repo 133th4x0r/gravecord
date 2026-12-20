@@ -1,0 +1,216 @@
+//! What the app does when the channel, thread, DM or server it shows is deleted, or when access to it is lost. Each
+//! test names the official store it follows.
+
+use crate::net::{RequestQueue, Update, request_channel};
+use crate::ui::Root;
+use dc_state::Id;
+use gpui::{AppContext, Entity, TestAppContext};
+use serde_json::{Value, json};
+
+const ME: Id = 1;
+const OWNER: Id = 2;
+const OTHER: Id = 3;
+const GUILD: Id = 100;
+/// The server's default channel: the first text channel in sidebar order.
+const GENERAL: Id = 101;
+const SECOND: Id = 102;
+const THIRD: Id = 103;
+const VOICE: Id = 104;
+/// A public thread of `SECOND` the account joined.
+const THREAD: Id = 105;
+/// A private thread of `SECOND` the account joined; `@everyone` has no Manage Threads.
+const PRIVATE: Id = 106;
+const DM: Id = 200;
+
+fn ready() -> Value {
+    let channel = |id: Id, kind: u64, position: u64| {
+        json!({"id": id.to_string(), "type": kind, "name": format!("c{id}"), "position": position})
+    };
+    let thread = |id: Id, kind: u64| {
+        json!({"id": id.to_string(), "guild_id": GUILD.to_string(), "parent_id": SECOND.to_string(),
+            "type": kind, "name": format!("t{id}"), "thread_metadata": {"archived": false},
+            "member": {"id": id.to_string(), "user_id": ME.to_string(), "flags": 0,
+                "join_timestamp": "2026-11-01T00:00:00+00:00"}})
+    };
+    json!({
+        "user": {"id": ME.to_string(), "username": "me"},
+        "guilds": [{
+            "id": GUILD.to_string(),
+            "properties": {"name": "server", "owner_id": OWNER.to_string()},
+            // View Channel and Send Messages.
+            "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": "3072"}],
+            "channels": [channel(GENERAL, 0, 0), channel(SECOND, 0, 1), channel(THIRD, 0, 2),
+                channel(VOICE, 2, 3)],
+            "threads": [thread(THREAD, 11), thread(PRIVATE, 12)],
+            "members": [{"user": {"id": ME.to_string(), "username": "me"}, "roles": []}],
+        }],
+        "private_channels": [{"id": DM.to_string(), "type": 1, "recipients": [
+            {"id": OTHER.to_string(), "username": "other"}]}],
+        // An account with default settings: the favourites can be written.
+        "user_settings_proto": "",
+    })
+}
+
+/// The test body runs on a thread with room for the root view's depth in a debug build.
+fn run(test: impl FnOnce(&mut TestAppContext) + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(move || {
+            let mut app = TestAppContext::single();
+            test(&mut app);
+            app.run_until_parked();
+            app.update(|cx| cx.quit());
+            app.run_until_parked();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn root(app: &mut TestAppContext) -> (Entity<Root>, RequestQueue) {
+    let (requests, queue) = request_channel();
+    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+    let root = app.new(|cx| Root::new(requests, updates, cx));
+    root.update(app, |root, _| {
+        root.stores.drafts = dc_state::draft::DraftStore::initialize(None, None);
+        root.stores.dispatch("READY", &ready());
+    });
+    (root, queue)
+}
+
+fn gw(root: &Entity<Root>, app: &mut impl AppContext, name: &str, data: Value) {
+    root.update(app, |root, cx| {
+        root.update(
+            Update::Dispatch {
+                name: name.to_owned(),
+                data,
+            },
+            cx,
+        )
+    });
+}
+
+fn channel_delete(channel: Id) -> Value {
+    json!({"id": channel.to_string(), "guild_id": GUILD.to_string(), "type": 0})
+}
+
+fn place(root: &Entity<Root>, app: &mut TestAppContext) -> (Option<Id>, Option<Id>) {
+    root.read_with(app, |root, _| (root.guild, root.channel))
+}
+
+/// Module 309010 `V`: the deleted channel in view is replaced (`bG`, history.replace) by the server's default channel,
+/// not by the channel visited before it.
+#[test]
+fn a_deleted_channel_in_view_lands_on_the_default_channel_without_a_dead_back_step() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            root.select(GUILD, Some(GENERAL));
+            root.select(GUILD, Some(SECOND));
+            root.select(GUILD, Some(THIRD));
+        });
+        gw(&root, app, "CHANNEL_DELETE", channel_delete(THIRD));
+        assert_eq!(place(&root, app), (Some(GUILD), Some(GENERAL)));
+        root.update(app, |root, cx| root.go_back(cx));
+        assert_eq!(place(&root, app), (Some(GUILD), Some(SECOND)));
+    });
+}
+
+/// Module 309010 `H` on `THREAD_DELETE`: a deleted thread in view goes to its parent.
+#[test]
+fn a_deleted_thread_in_view_goes_to_its_parent() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            root.select(GUILD, Some(GENERAL));
+            root.select(GUILD, Some(THREAD));
+        });
+        gw(
+            &root,
+            app,
+            "THREAD_DELETE",
+            json!({"id": THREAD.to_string(), "guild_id": GUILD.to_string(),
+                "parent_id": SECOND.to_string(), "type": 11}),
+        );
+        assert_eq!(place(&root, app), (Some(GUILD), Some(SECOND)));
+    });
+}
+
+/// Module 74362: `DELETED_ENTITY_IDS` turns a channel the server no longer lists into a `CHANNEL_DELETE`, which
+/// moves the view as any other delete does.
+#[test]
+fn a_channel_missing_from_deleted_entity_ids_moves_the_view() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| root.select(GUILD, Some(THIRD)));
+        gw(
+            &root,
+            app,
+            "DELETED_ENTITY_IDS",
+            json!({"guild_id": GUILD.to_string(), "channels": [
+                GENERAL.to_string(), SECOND.to_string(), VOICE.to_string()]}),
+        );
+        assert_eq!(place(&root, app), (Some(GUILD), Some(GENERAL)));
+    });
+}
+
+/// Module 444261 `handleChannelDelete`: the threads of a deleted channel are deleted with it, and a thread in view
+/// leaves for a channel that still exists.
+#[test]
+fn a_deleted_parent_takes_its_threads_and_the_thread_in_view() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| root.select(GUILD, Some(THREAD)));
+        gw(&root, app, "CHANNEL_DELETE", channel_delete(SECOND));
+        root.read_with(app, |root, _| {
+            let guild = root.stores.guild(GUILD).unwrap();
+            assert!(guild.threads.iter().all(|thread| thread.parent_id != SECOND));
+        });
+        assert_eq!(place(&root, app), (Some(GUILD), Some(GENERAL)));
+    });
+}
+
+/// Back onto a channel that was deleted since does not open it again.
+#[test]
+fn back_onto_a_deleted_channel_opens_the_default_channel() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            root.select(GUILD, Some(GENERAL));
+            root.select(GUILD, Some(SECOND));
+            root.select(GUILD, Some(THIRD));
+        });
+        gw(&root, app, "CHANNEL_DELETE", channel_delete(SECOND));
+        assert_eq!(place(&root, app), (Some(GUILD), Some(THIRD)));
+        root.update(app, |root, cx| root.go_back(cx));
+        assert_eq!(place(&root, app), (Some(GUILD), Some(GENERAL)));
+    });
+}
+
+/// Module 309010 `V` with no guild: the deleted DM in view goes to Friends (`/channels/@me`).
+#[test]
+fn a_deleted_dm_in_view_goes_to_friends() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| root.select_home(Some(DM)));
+        gw(&root, app, "CHANNEL_DELETE", json!({"id": DM.to_string(), "type": 1}));
+        assert_eq!(place(&root, app), (None, None));
+    });
+}
+
+/// SelectedGuildStore (module 967198 `m`) replaces the removed server's route with `/channels/@me` (976860 `bG`):
+/// Back goes to where the account was before the server.
+#[test]
+fn a_removed_server_leaves_no_back_step_onto_it() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            root.select_home(Some(DM));
+            root.select(GUILD, Some(GENERAL));
+        });
+        gw(&root, app, "GUILD_DELETE", json!({"id": GUILD.to_string()}));
+        assert_eq!(place(&root, app), (None, None));
+        root.update(app, |root, cx| root.go_back(cx));
+        assert_eq!(place(&root, app), (None, Some(DM)));
+    });
+}
