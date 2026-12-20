@@ -235,6 +235,8 @@ struct CompiledCache {
     fills: PanelFills,
     server_list: Option<dc_themes::layout::HorizontalServerList>,
     pending_fetches: Vec<PendingFetch>,
+    /// The import walk held stylesheets back for lack of budget, so a sheet that fails makes room for them.
+    imports_held_back: bool,
     fonts: FontFiles,
 }
 
@@ -957,23 +959,25 @@ fn resolve_import_url(raw: &str, parent_url: Option<&str>) -> Option<String> {
     None
 }
 
-/// The stylesheets an import walk has reached, the bytes it has taken in, its own sheets included, and the fetches it
-/// has queued.
+/// The stylesheets an import walk has reached, the bytes it has taken in, its own sheets included, the fetches it
+/// has queued, and whether it held one back for lack of budget.
 #[derive(Default)]
 struct ImportWalk {
     visited: HashSet<String>,
     bytes: usize,
     queued: usize,
+    held_back: bool,
 }
 
 impl ImportWalk {
     /// Takes a stylesheet fetch out of the budget: a sheet of [`MAX_CSS_BYTES`], since its size isn't known yet, and
     /// one of the [`MAX_QUEUED_CSS_FETCHES`]. `false` when either has run out; the sheet waits for a later compile,
-    /// when the ones fetched now count at their own size.
+    /// when the ones fetched now count at their own size and the ones that failed count nothing.
     fn reserve_fetch(&mut self) -> bool {
         if self.queued >= MAX_QUEUED_CSS_FETCHES
             || self.bytes.saturating_add(MAX_CSS_BYTES) > MAX_IMPORTED_CSS_BYTES
         {
+            self.held_back = true;
             return false;
         }
         self.queued += 1;
@@ -1177,6 +1181,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
                 .map(String::as_str),
         ),
         pending_fetches: pending,
+        imports_held_back: walk.held_back,
         fonts: FontFiles {
             paths: font_paths,
             settled: None,
@@ -1672,6 +1677,18 @@ fn is_sfnt_font(bytes: &[u8]) -> bool {
 /// Handles a completed `Request::PluginFetchBytes` response for `theme:css:`, `theme:font:`, or `theme:bg:`.
 /// Returns `Ok(true)` if the key belonged to themes and updated state, `Ok(false)` if not a theme key.
 pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) -> bool {
+    handle_fetched_bytes_locked(&mut lock_rt(), key, bytes, err)
+}
+
+/// A stylesheet that failed frees its share of the import budget: when the compile held imports back for lack of it,
+/// the next compile queues them.
+fn css_fetch_failed_locked(rt: &mut ThemeRuntime) {
+    if rt.compiled.as_ref().is_some_and(|c| c.imports_held_back) {
+        rt.fetched_since_compile = true;
+    }
+}
+
+fn handle_fetched_bytes_locked(rt: &mut ThemeRuntime, key: &str, bytes: Option<&[u8]>, err: Option<&str>) -> bool {
     let (kind, url) = if let Some(u) = key.strip_prefix("theme:css:") {
         (FetchKind::Css, u)
     } else if let Some(u) = key.strip_prefix("theme:font:") {
@@ -1681,8 +1698,6 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
     } else {
         return false;
     };
-
-    let mut rt = lock_rt();
     rt.in_flight.remove(key);
 
     let Some(data) = bytes.filter(|b| !b.is_empty()) else {
@@ -1690,6 +1705,9 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
             url.to_owned(),
             err.unwrap_or("Failed to fetch theme asset").to_owned(),
         );
+        if matches!(kind, FetchKind::Css) {
+            css_fetch_failed_locked(rt);
+        }
         return true;
     };
 
@@ -1705,6 +1723,7 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
             } else {
                 rt.failed_urls
                     .insert(url.to_owned(), "CSS file invalid or too large".to_owned());
+                css_fetch_failed_locked(rt);
             }
         }
         FetchKind::Font => {
@@ -2821,6 +2840,17 @@ mod tests {
         lock_rt().registered_font_paths.remove(&font_path);
     }
 
+    /// The stylesheet fetches the compile asks for, read before another test's window that draws while the theme is
+    /// on can hand them out.
+    fn queued_urls() -> Vec<String> {
+        let mut rt = lock_rt();
+        ensure_compiled_locked(&mut rt, Theme::Darker);
+        rt.compiled
+            .as_ref()
+            .map(|c| c.pending_fetches.iter().map(|fetch| fetch.url.clone()).collect())
+            .unwrap_or_default()
+    }
+
     /// Imports not fetched yet each count as a sheet of the largest size, so a theme with hundreds of them asks for
     /// no more at once than the budget holds; the rest wait until those land.
     #[test]
@@ -2835,6 +2865,30 @@ mod tests {
         assert!(budget < MAX_QUEUED_CSS_FETCHES);
         let urls: Vec<String> = fetches.iter().map(|fetch| fetch.url.clone()).collect();
         assert_eq!(urls, (0..budget).map(url).collect::<Vec<_>>());
+    }
+
+    /// Imports held back by the budget are fetched as the earlier ones land or fail, a few per compile.
+    #[test]
+    fn imports_held_back_are_fetched_as_earlier_ones_land_or_fail() {
+        let url = |i: usize| format!("https://example.org/import-rounds-{}-{i}.css", std::process::id());
+        let _files: Vec<RemoveOnDrop> = (0..2).map(|i| RemoveOnDrop(cached_css_path(&url(i)).unwrap())).collect();
+        let css: String = (0..8).map(|i| format!("@import url(\"{}\");\n", url(i))).collect();
+        let _guard = TestQuickCssGuard::install(&css);
+        let land = |i: usize, sheet: Option<&str>| {
+            let key = format!("theme:css:{}", url(i));
+            assert!(handle_fetched_bytes(&key, sheet.map(str::as_bytes), sheet.is_none().then_some("unreachable")));
+        };
+        assert_eq!(queued_urls(), (0..3).map(url).collect::<Vec<_>>());
+        // Two land and one fails: the next compile asks for the next three.
+        land(0, Some(":root { --round-0: 1px; }"));
+        land(1, Some(":root { --round-1: 1px; }"));
+        land(2, None);
+        assert_eq!(queued_urls(), (3..6).map(url).collect::<Vec<_>>());
+        // All three fail: the last two are asked for all the same.
+        for i in 3..6 {
+            land(i, None);
+        }
+        assert_eq!(queued_urls(), (6..8).map(url).collect::<Vec<_>>());
     }
 
     /// Sheets that land before the next compile are applied by that one compile, not one compile each.
