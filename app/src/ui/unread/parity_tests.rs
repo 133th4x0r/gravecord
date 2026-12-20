@@ -1930,3 +1930,55 @@ fn rendered_tests_show_the_default_locale() {
         });
     });
 }
+
+/// The session QoS states queued for the gateway since the last drain.
+fn qos_sent(queue: &mut RequestQueue) -> Vec<dc_proto::qos::Qos> {
+    drain(queue)
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::Qos(qos) => Some(qos),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_session_qos_follows_the_window_focus_and_the_call() {
+    use dc_proto::qos::Qos;
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            drain(&mut queue);
+            let focused = Qos {
+                foregrounded: true,
+                rtc_connected: false,
+            };
+            let in_call = Qos {
+                foregrounded: false,
+                rtc_connected: true,
+            };
+            // Nothing is reported before the window's activation is known.
+            root.sync_qos();
+            assert_eq!(qos_sent(&mut queue), Vec::<Qos>::new());
+            // Module 903063 `Z`: every change of focus goes to the gateway, and only a change.
+            root.qos_window_active(true);
+            assert_eq!(qos_sent(&mut queue), [focused]);
+            root.qos_window_active(true);
+            assert_eq!(qos_sent(&mut queue), Vec::<Qos>::new());
+            root.qos_window_active(false);
+            assert_eq!(qos_sent(&mut queue), [Qos::default()]);
+            root.qos_window_active(true);
+            assert_eq!(qos_sent(&mut queue), [focused]);
+            root.qos_window_active(false);
+            assert_eq!(qos_sent(&mut queue), [Qos::default()]);
+            // `J`: a call's RTC connection keeps the session active without focus.
+            root.fake_dm_call(DM, cx);
+            root.on_voice_event(0, dc_voice::Event::Ping { ms: 20.0 }, cx);
+            assert_eq!(qos_sent(&mut queue), [in_call]);
+            root.qos_window_active(true);
+            assert_eq!(qos_sent(&mut queue), [focused.merged(in_call)]);
+            root.end_voice_for_session_end(cx);
+            assert_eq!(qos_sent(&mut queue), [focused]);
+        });
+    });
+}

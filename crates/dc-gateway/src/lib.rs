@@ -9,6 +9,7 @@ use backoff::Backoff;
 use compression::{Compression, Inflater};
 use dc_proto::identity::{IdentifyState, Identity};
 use dc_proto::op::Op;
+use dc_proto::qos::Qos;
 use dc_proto::secrets::Token;
 use dc_proto::{etf, pin};
 use futures_util::{SinkExt, StreamExt};
@@ -118,7 +119,8 @@ pub enum Command {
         op: Op,
         data: Value,
     },
-    SetActive(bool),
+    /// The session's QoS state changed (`handleActiveStateChange`, module 890662).
+    SetQos(Qos),
     /// The account's token was renewed: the next identify or resume uses it.
     SetToken(Token),
     /// The network came or went, the machine woke, the app became active.
@@ -148,13 +150,15 @@ struct Session {
     session_id: Option<String>,
     resume_url: Option<String>,
     last_ack: Option<Instant>,
-    active: bool,
+    qos: QosState,
     identified: bool,
     pending_sends: VecDeque<(Op, Value)>,
     /// `nextReconnectIsImmediate`: set by a backoff reset, the next reconnect does not wait.
     immediate: bool,
     /// READY or RESUMED came on this socket (`SESSION_ESTABLISHED`).
     established: bool,
+    /// A RESUME went out on this socket (`RESUMING`).
+    resuming: bool,
     /// The last op 4 that put this account in a voice channel or call, until one takes it out. A shutdown sends
     /// the leave itself: a call left open at exit stays open on the service for minutes (a DM call's message then
     /// reads "lasted 2 minutes" for a call that ended at once).
@@ -182,6 +186,52 @@ pub fn gateway_url(base: &str) -> String {
     )
 }
 
+/// `heartbeatQOSState` of module 890662: the payload the next heartbeat sends, and the state reported after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QosState {
+    current: Qos,
+    upcoming: Option<Qos>,
+}
+
+impl QosState {
+    /// The first report. `handleActiveStateChange` on a null `currentPayload` makes it the current and the upcoming
+    /// payload at once, one object, which the next heartbeat consumes as one.
+    fn new(first: Qos) -> Self {
+        Self {
+            current: first,
+            upcoming: None,
+        }
+    }
+
+    /// `handleActiveStateChange`: an active state marks the current payload active at once, the reasons merged; if
+    /// it was not active and the session is established or resuming, that payload is the heartbeat to send now. An
+    /// inactive state waits for the heartbeat that consumes it. Neither touches the ack flag or the heartbeat timer.
+    fn report(&mut self, next: Qos, established: bool) -> Option<Qos> {
+        let was_inactive = !self.current.active();
+        let mut now = None;
+        if next.active() {
+            self.current = self.current.merged(next);
+            if was_inactive && established {
+                now = Some(self.consume());
+            }
+        }
+        self.upcoming = Some(next);
+        now
+    }
+
+    /// `_consumeQOSPayload`: the payload a heartbeat sends; the upcoming state becomes the current one.
+    fn consume(&mut self) -> Qos {
+        let sent = self.current;
+        self.current = self.upcoming.take().unwrap_or(sent);
+        sent
+    }
+
+    /// The state `getIsUserActive` reads for IDENTIFY: the upcoming one first.
+    fn identifying(&self) -> Qos {
+        self.upcoming.unwrap_or(self.current)
+    }
+}
+
 /// Runs on the current tokio runtime until `Shutdown` or an authentication failure.
 pub fn spawn(
     config: Config,
@@ -191,29 +241,42 @@ pub fn spawn(
 ) {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::unbounded_channel();
-    let session = Session {
-        active: config.state.active,
-        identified: false,
-        pending_sends: VecDeque::new(),
-        immediate: false,
-        established: false,
-        config,
-        events: event_tx,
-        commands: command_rx,
-        backoff: Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
-        seq: 0,
-        session_id: None,
-        resume_url: None,
-        last_ack: None,
-        voice: None,
-        socket_json: false,
-        compression: Compression::ZstdStream,
-    };
-    tokio::spawn(session.run());
+    tokio::spawn(Session::new(config, event_tx, command_rx).run());
     (command_tx, event_rx)
 }
 
 impl Session {
+    fn new(
+        config: Config,
+        events: mpsc::UnboundedSender<Event>,
+        commands: mpsc::UnboundedReceiver<Command>,
+    ) -> Self {
+        Self {
+            qos: QosState::new(config.state.qos),
+            identified: false,
+            pending_sends: VecDeque::new(),
+            immediate: false,
+            established: false,
+            resuming: false,
+            config,
+            events,
+            commands,
+            backoff: Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
+            seq: 0,
+            session_id: None,
+            resume_url: None,
+            last_ack: None,
+            voice: None,
+            socket_json: false,
+            compression: Compression::ZstdStream,
+        }
+    }
+
+    /// `isSessionEstablished`: `SESSION_ESTABLISHED` or `RESUMING`.
+    fn session_established(&self) -> bool {
+        self.established || self.resuming
+    }
+
     fn emit(&self, event: Event) {
         let _ = self.events.send(event);
     }
@@ -276,7 +339,9 @@ impl Session {
                 () = tokio::time::sleep_until(until) => return Next::Reconnect,
                 command = self.commands.recv() => match command {
                     None | Some(Command::Shutdown) => return Next::Stop,
-                    Some(Command::SetActive(active)) => self.active = active,
+                    Some(Command::SetQos(qos)) => {
+                        self.qos.report(qos, false);
+                    }
                     Some(Command::SetToken(token)) => self.config.token = token,
                     Some(Command::Send { op, data }) => {
                         if op == Op::VoiceStateUpdate {
@@ -363,6 +428,7 @@ impl Session {
             let session_id = self.session_id.clone();
             info!("gateway resuming at seq {}", self.seq);
             let data = json!({"token": self.config.token.expose(), "session_id": session_id, "seq": self.seq});
+            self.resuming = true;
             self.send(socket, Op::Resume, data).await?;
         } else {
             self.identify(socket).await?;
@@ -374,20 +440,27 @@ impl Session {
     async fn identify(&mut self, socket: &mut Socket) -> Result<(), tungstenite::Error> {
         self.seq = 0;
         self.session_id = None;
+        self.resuming = false;
         info!("gateway identifying");
-        let data = self
-            .config
-            .identity
-            .identify(&self.config.token, &self.config.state);
+        let state = IdentifyState {
+            qos: self.qos.identifying(),
+            ..self.config.state.clone()
+        };
+        let data = self.config.identity.identify(&self.config.token, &state);
         self.send(socket, Op::Identify, data).await
     }
 
-    async fn heartbeat(&self, socket: &mut Socket) -> Result<(), tungstenite::Error> {
-        let qos = json!({"active": self.active, "ver": pin::QOS_HEARTBEAT_VERSION, "reasons": []});
+    /// `_sendHeartbeat`: every heartbeat consumes the QoS state.
+    async fn heartbeat(&mut self, socket: &mut Socket) -> Result<(), tungstenite::Error> {
+        let qos = self.qos.consume();
+        self.send_heartbeat(socket, qos).await
+    }
+
+    async fn send_heartbeat(&self, socket: &mut Socket, qos: Qos) -> Result<(), tungstenite::Error> {
         self.send(
             socket,
             Op::QosHeartbeat,
-            json!({"seq": self.seq, "qos": qos}),
+            json!({"seq": self.seq, "qos": qos.payload()}),
         )
         .await
     }
@@ -428,6 +501,7 @@ impl Session {
     async fn drive(&mut self, mut socket: Socket, hello_by: tokio::time::Instant) -> Next {
         self.identified = false;
         self.established = false;
+        self.resuming = false;
         self.immediate = false;
         let mut inflater = match Inflater::new(self.compression) {
             Ok(inflater) => inflater,
@@ -489,7 +563,13 @@ impl Session {
                         let _ = close(&mut socket, 1000).await;
                         return Next::Stop;
                     }
-                    Some(Command::SetActive(active)) => self.active = active,
+                    Some(Command::SetQos(qos)) => {
+                        if let Some(now) = self.qos.report(qos, self.session_established())
+                            && self.send_heartbeat(&mut socket, now).await.is_err()
+                        {
+                            return Next::Reconnect;
+                        }
+                    }
                     Some(Command::SetToken(token)) => self.config.token = token,
                     Some(Command::System(event)) => match event.expedite() {
                         Some(expedite) if hello_seen => {
@@ -699,6 +779,107 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A session that has been ready once: it has a session id to resume.
+    fn test_session(
+        events: mpsc::UnboundedSender<Event>,
+        commands: mpsc::UnboundedReceiver<Command>,
+    ) -> Session {
+        let config = Config {
+            token: Token::new("t"),
+            identity: Identity::new(),
+            state: IdentifyState::default(),
+        };
+        let mut session = Session::new(config, events, commands);
+        session.session_id = Some("s".into());
+        session
+    }
+
+    const INACTIVE: Qos = Qos {
+        foregrounded: false,
+        rtc_connected: false,
+    };
+    const FOCUSED: Qos = Qos {
+        foregrounded: true,
+        rtc_connected: false,
+    };
+    const IN_CALL: Qos = Qos {
+        foregrounded: false,
+        rtc_connected: true,
+    };
+
+    #[test]
+    fn becoming_active_on_an_established_session_sends_one_heartbeat_now() {
+        let mut qos = QosState::new(INACTIVE);
+        assert_eq!(qos.report(FOCUSED, true), Some(FOCUSED));
+        // Toggling within the same interval: the current payload stays active until a heartbeat consumes the blur.
+        assert_eq!(qos.report(INACTIVE, true), None);
+        assert_eq!(qos.report(FOCUSED, true), None);
+        assert_eq!(qos.consume(), FOCUSED);
+        assert_eq!(qos.consume(), FOCUSED);
+    }
+
+    #[test]
+    fn becoming_active_before_the_session_is_established_waits_for_the_heartbeat() {
+        let mut qos = QosState::new(INACTIVE);
+        assert_eq!(qos.report(FOCUSED, false), None);
+        assert_eq!(qos.consume(), FOCUSED);
+    }
+
+    #[test]
+    fn going_inactive_shows_in_the_heartbeat_after_the_next() {
+        let mut qos = QosState::new(FOCUSED);
+        assert_eq!(qos.report(INACTIVE, true), None);
+        assert_eq!(qos.consume(), FOCUSED);
+        assert_eq!(qos.consume(), INACTIVE);
+        assert_eq!(qos.consume(), INACTIVE);
+    }
+
+    #[test]
+    fn an_active_report_merges_its_reasons_into_the_payload_on_its_way() {
+        let mut qos = QosState::new(FOCUSED);
+        assert_eq!(qos.report(IN_CALL, true), None);
+        assert_eq!(qos.consume(), FOCUSED.merged(IN_CALL));
+        assert_eq!(qos.consume(), IN_CALL);
+    }
+
+    #[test]
+    fn a_report_left_waiting_behind_the_immediate_heartbeat_goes_out_next() {
+        // Module 890662 sends the immediate heartbeat before it stores the new state as upcoming, so an inactive
+        // state still waiting then becomes the current payload, and the periodic heartbeat after it says inactive.
+        let mut qos = QosState::new(INACTIVE);
+        assert_eq!(qos.report(INACTIVE, true), None);
+        assert_eq!(qos.report(FOCUSED, true), Some(FOCUSED));
+        // A blur and focus before the periodic heartbeat send again: the current payload is that inactive state.
+        assert_eq!(qos.report(INACTIVE, true), None);
+        assert_eq!(qos.report(FOCUSED, true), Some(FOCUSED));
+        assert_eq!(qos.consume(), INACTIVE);
+        assert_eq!(qos.consume(), FOCUSED);
+    }
+
+    #[test]
+    fn identify_reads_the_upcoming_state_first() {
+        let mut qos = QosState::new(FOCUSED);
+        assert!(qos.identifying().active());
+        qos.report(INACTIVE, false);
+        assert!(!qos.identifying().active());
+        let mut qos = QosState::new(INACTIVE);
+        qos.report(IN_CALL, false);
+        assert_eq!(qos.identifying(), IN_CALL);
+    }
+
+    #[test]
+    fn a_resume_counts_as_established_for_the_immediate_heartbeat() {
+        let (events, _rx) = mpsc::unbounded_channel();
+        let (_tx, commands) = mpsc::unbounded_channel();
+        let mut session = test_session(events, commands);
+        assert!(!session.session_established());
+        session.resuming = true;
+        assert!(session.session_established());
+        session.resuming = false;
+        session.established = true;
+        assert!(session.session_established());
+    }
+
     #[test]
     fn shutdown_leaves_a_dm_call_with_a_null_channel_and_null_guild() {
         let joined = json!({"guild_id": null, "channel_id": "5", "self_mute": false, "self_deaf": false, "self_video": true});
@@ -726,28 +907,7 @@ mod tests {
     async fn a_backoff_wait_ends_on_a_reset_and_keeps_sends() {
         let (events, _rx) = mpsc::unbounded_channel();
         let (commands_tx, commands) = mpsc::unbounded_channel();
-        let mut session = Session {
-            config: Config {
-                token: Token::new("t"),
-                identity: Identity::new(),
-                state: IdentifyState::default(),
-            },
-            events,
-            commands,
-            backoff: Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
-            seq: 0,
-            session_id: Some("s".into()),
-            resume_url: None,
-            last_ack: None,
-            active: true,
-            identified: false,
-            pending_sends: VecDeque::new(),
-            immediate: false,
-            established: false,
-            voice: None,
-            socket_json: false,
-            compression: Compression::ZstdStream,
-        };
+        let mut session = test_session(events, commands);
         session.backoff.fail(&mut rand::rng());
         commands_tx
             .send(Command::Send {
@@ -781,28 +941,8 @@ mod tests {
     fn a_reset_forgets_the_session_and_says_so_once() {
         let (events, mut rx) = mpsc::unbounded_channel();
         let (_tx, commands) = mpsc::unbounded_channel();
-        let mut session = Session {
-            config: Config {
-                token: Token::new("t"),
-                identity: Identity::new(),
-                state: IdentifyState::default(),
-            },
-            events,
-            commands,
-            backoff: Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
-            seq: 9,
-            session_id: Some("s".into()),
-            resume_url: None,
-            last_ack: None,
-            active: true,
-            identified: false,
-            pending_sends: VecDeque::new(),
-            immediate: false,
-            established: false,
-            voice: None,
-            socket_json: false,
-            compression: Compression::ZstdStream,
-        };
+        let mut session = test_session(events, commands);
+        session.seq = 9;
         session.reset();
         session.reset();
         assert_eq!((session.session_id.clone(), session.seq), (None, 0));
@@ -851,28 +991,8 @@ mod tests {
     fn zstd_failure_switches_session_to_zlib_stream_once() {
         let (events, _rx) = mpsc::unbounded_channel();
         let (_tx, commands) = mpsc::unbounded_channel();
-        let mut session = Session {
-            config: Config {
-                token: Token::new("t"),
-                identity: Identity::new(),
-                state: IdentifyState::default(),
-            },
-            events,
-            commands,
-            backoff: Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
-            seq: 4,
-            session_id: Some("s".into()),
-            resume_url: None,
-            last_ack: None,
-            active: true,
-            identified: false,
-            pending_sends: VecDeque::new(),
-            immediate: false,
-            established: false,
-            voice: None,
-            socket_json: false,
-            compression: Compression::ZstdStream,
-        };
+        let mut session = test_session(events, commands);
+        session.seq = 4;
         let err = std::io::Error::new(std::io::ErrorKind::InvalidData, "corrupt zstd frame");
         assert_eq!(session.on_decompression_error(&err), Next::ReconnectNow);
         assert_eq!(session.compression, Compression::ZlibStream);
