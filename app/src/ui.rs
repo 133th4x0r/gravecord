@@ -101,6 +101,8 @@ mod desktop_tabs;
 #[cfg(feature = "capture")]
 mod crawl_reset;
 mod create_channel;
+#[cfg(feature = "capture")]
+mod crowd_fixture;
 mod dangerous_link;
 #[cfg(windows)]
 pub(crate) mod render_health;
@@ -2642,6 +2644,7 @@ impl Root {
             editor.set_spellcheck(true);
             editor.set_markdown_preview(true);
             editor.set_ellipsis_placeholder(true);
+            editor.set_undoable_send(true);
             editor
         });
         cx.subscribe(&composer, |this, composer, event, cx| match event {
@@ -4614,6 +4617,16 @@ impl Root {
                 self.window_loaded(spec, page, cx);
             }
             Update::MessagesFailed { channel } => {
+                // A window that is loaded and loads nothing more keeps its page: what fails then is the refresh asked
+                // behind a held page already drawn, or a request a newer one replaced.
+                if self
+                    .stores
+                    .windows
+                    .get(&channel)
+                    .is_some_and(|window| window.ready && !window.loading_more)
+                {
+                    return;
+                }
                 self.stores.messages_failed(channel);
                 self.send_pump();
                 // The open channel's first page failed: the first content is as in as it will get, so the
@@ -4625,6 +4638,9 @@ impl Root {
                     self.schedule_messages_retry(channel, cx);
                 }
                 cx.notify();
+            }
+            Update::MessagesRateLimited { channel, wait } => {
+                self.first_page_rate_limited(channel, wait, cx);
             }
             Update::Voice(generation, event) => self.on_voice_event(generation, event, cx),
             Update::Stream {
@@ -6146,7 +6162,7 @@ impl Root {
                             if first_ready {
                                 self.reopen_at_first_ready(chan);
                             }
-                            let _ = self.requests.send(Request::LoadMessages { channel: chan });
+                            self.reload_newest_page(chan);
                         }
                         self.rebuild_rows();
                         self.restore_scroll_anchor(anchor);
@@ -6166,7 +6182,7 @@ impl Root {
                         if first_ready {
                             self.reopen_at_first_ready(dm_id);
                         }
-                        let _ = self.requests.send(Request::LoadMessages { channel: dm_id });
+                        self.reload_newest_page(dm_id);
                         self.stores.calls.connect_channel(dm_id, true, false);
                         self.calls_after_dispatch_effects();
                         self.rebuild_rows();
@@ -8560,10 +8576,12 @@ impl Root {
     }
 
     fn begin_messages_retry(&mut self, channel: Id, cx: &mut Context<Self>) {
+        self.forget_failed_jump(channel);
         let window = self.stores.windows.entry(channel).or_default();
         window.error = false;
         window.loading_more = true;
-        let _ = self.requests.send(Request::LoadMessages { channel });
+        self.load_newest_page(channel);
+        self.watch_first_pages(cx);
         regions::wake_kinds(cx, &[regions::Kind::Messages]);
         cx.notify();
     }
@@ -9005,10 +9023,12 @@ impl Root {
             .map(|user| user.id.to_string())
     }
 
-    /// Harness only: the open channel's message request fails (`LOAD_MESSAGES_FAILURE`).
+    /// Harness only: the open channel's message request fails (`LOAD_MESSAGES_FAILURE`). A loaded window is first
+    /// given a request on its way, as only one it waits for can fail it.
     #[cfg(feature = "capture")]
     pub(crate) fn script_messages_failed(&mut self, cx: &mut Context<Self>) {
         if let Some(channel) = self.channel {
+            self.stores.windows.entry(channel).or_default().loading_more = true;
             self.update(crate::net::Update::MessagesFailed { channel }, cx);
         }
     }
@@ -12298,8 +12318,14 @@ impl Root {
                                     extra_h += strip_h;
                                 }
                             } else {
-                                let members = self.voice_members(guild.id, row.id, cx);
-                                extra_h += 32. * (members.len() as f32);
+                                // The rows start under the channel's own: `y` is past it here.
+                                let (members, members_h) = self.voice_member_rows(
+                                    guild.id,
+                                    row.id,
+                                    near.map(|(from, to)| (from - y, to - y)),
+                                    cx,
+                                );
+                                extra_h += members_h;
                                 children.extend(members);
                             }
                             let activity_rows = self.voice_activity_rows(row.id, cx);
@@ -18945,6 +18971,18 @@ impl Root {
     }
 
     fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.composer_bar_in(false, cx)
+    }
+
+    /// The composer; `overlay` for the one the overlay's Chat widget draws in its own window. That one measures its
+    /// box under its own anchor, so each condenses its buttons by its own width (each `ChannelTextAreaContainer`
+    /// observes its own text area, module 255397 in live-1204), and leaves the main view's composer region alone.
+    fn composer_bar_in(&self, overlay: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let anchor = if overlay {
+            "overlay-composer-box"
+        } else {
+            "composer-box"
+        };
         // A thread's composer quotes its name: Message "name".
         // Module 480870: "Message {channel}" (`8lzR/R`, a DM's `4c+CAx`) with the channel's name as module 47167
         // writes it (`#name`, `@name`, `"thread"`).
@@ -19232,7 +19270,7 @@ impl Root {
         let measured = self
             .tip_anchors
             .borrow()
-            .get("composer-box")
+            .get(anchor)
             .map(|bounds| f32::from(bounds.size.width) + composer_border * 2.);
         let condensed = composer_buttons_condensed(bot_dm, measured);
         // Module 307069 (`ChannelPremiumGiftButton`) + Module 620301/990820 unified Gift options popover:
@@ -19688,14 +19726,14 @@ impl Root {
             }))
             .children(self.find_reply_navigator_bar(cx))
             .children(self.guide_channel_action_bar(false, cx))
-            .child(self.regions.composer_probe())
+            .when(!overlay, |this| this.child(self.regions.composer_probe()))
             .child({
                 let composer_border = if detached.is_some() { 0. } else { 1. };
                 let composer_box = div()
                     .parity_with_border("composer", composer_border)
                     .relative()
                     .children(settings::client_theme::cover(8.))
-                    .child(self.composer_box_probe(composer_border))
+                    .child(self.composer_box_probe(composer_border, anchor))
                     .children(self.autocomplete_popup(cx))
                     .children(self.slash_popup(cx))
                     .children(self.option_popup(cx))
@@ -19966,10 +20004,10 @@ fn composer_buttons_condensed(bot_dm: bool, border_box_width: Option<f32>) -> bo
 }
 
 impl Root {
-    /// The composer box's `composer-box` anchor, inside its border (`1px` normally, `0px` when a
-    /// detached theme panel paints an overlay border). Like the official resize observer it redraws
-    /// once more when the measured width crosses the condensing width.
-    fn composer_box_probe(&self, border: f32) -> impl IntoElement {
+    /// The composer box's `anchor` (`composer-box` in the main window), inside its border (`1px` normally, `0px`
+    /// when a detached theme panel paints an overlay border). Like the official resize observer it redraws once more
+    /// when the measured width crosses the condensing width.
+    fn composer_box_probe(&self, border: f32, anchor: &'static str) -> impl IntoElement {
         let anchors = self.tip_anchors.clone();
         canvas(
             move |bounds, window, _| {
@@ -19979,10 +20017,10 @@ impl Root {
                         Some(f32::from(bounds.size.width) + border * 2.),
                     )
                 };
-                let before = anchors.borrow().get("composer-box").is_some_and(condensed);
+                let before = anchors.borrow().get(anchor).is_some_and(condensed);
                 anchors
                     .borrow_mut()
-                    .insert(SharedString::new_static("composer-box"), bounds);
+                    .insert(SharedString::new_static(anchor), bounds);
                 if before != condensed(&bounds) {
                     regions::notify_root_next_frame(window);
                 }
@@ -20588,6 +20626,7 @@ impl Render for Root {
         self.home_link_frame();
         self.customize_frame(cx);
         self.drafts_frame(cx);
+        self.watch_first_pages(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
             self.back_to_login(cx);
         }
