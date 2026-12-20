@@ -100,6 +100,14 @@ pub(super) struct PermissionSearch {
     _events: gpui::Subscription,
 }
 
+/// `el` of module 956972: the audit log entries about the member, 50 at most.
+fn audit_request(guild: Id, user: Id) -> Request {
+    Request::Fetch {
+        key: format!("{KEY_PREFIX}{guild}:{user}:audit"),
+        route: format!("/guilds/{guild}/audit-logs?limit=50&target_id={user}"),
+    }
+}
+
 /// `t6` of module 956972: whether `text` holds `query`, case aside.
 fn holds(text: &str, query: &str) -> bool {
     text.to_lowercase().contains(&query.to_lowercase())
@@ -732,6 +740,19 @@ impl Root {
         cx.notify();
     }
 
+    /// The Audit Log row (`onNavigate(AUDIT_LOG)`): `eF` mounts its own `el`, which starts loading with no entries
+    /// and asks for them again.
+    fn mod_view_open_audit_log(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.mod_view.as_mut() else {
+            return;
+        };
+        open.panel = Panel::AuditLog;
+        open.audit = None;
+        let (guild, user) = (open.guild, open.user);
+        let _ = self.requests.send(audit_request(guild, user));
+        cx.notify();
+    }
+
     /// A Server Activity row (`G` of `tp`): its messages in the history view, from the first page.
     fn mod_view_open_history(&mut self, kind: Activity, cx: &mut Context<Self>) {
         let Some(open) = self.mod_view.as_mut() else {
@@ -940,17 +961,17 @@ impl Root {
                         serde_json::json!({"total_results": total, "messages": messages}),
                     );
                 }
+                // A timeout the account gave, and the member joined through an invite of the account's.
+                let me = self.stores.current_user.as_ref().map(|me| me.id.to_string());
                 self.mod_view_fetched(
                     &format!("{prefix}audit"),
                     serde_json::json!({"audit_log_entries": [
                         {"id": "1300000000000000000", "action_type": 24, "target_id": user.to_string(),
-                         "user_id": "1", "changes": [{"key": "communication_disabled_until",
+                         "user_id": me, "changes": [{"key": "communication_disabled_until",
                          "new_value": "2030-01-01T00:00:00+00:00"}], "reason": "spam"}
                     ]}),
                     cx,
                 );
-                // Joined through an invite of the account's.
-                let me = self.stores.current_user.as_ref().map(|me| me.id.to_string());
                 self.fetched.insert(
                     format!("{prefix}supplemental"),
                     serde_json::json!({"ok": true, "status": 200, "body": [{
@@ -976,10 +997,7 @@ impl Root {
             route: format!("/guilds/{guild}/messages/search/tabs"),
             body: Some(counts_payload(user)),
         });
-        let _ = self.requests.send(Request::Fetch {
-            key: format!("{KEY_PREFIX}{guild}:{user}:audit"),
-            route: format!("/guilds/{guild}/audit-logs?limit=50&target_id={user}"),
-        });
+        let _ = self.requests.send(audit_request(guild, user));
         // Module 11541 `vk`: the member's join source, inviter and integration.
         let _ = self.requests.send(Request::Rest {
             key: Some(format!("{KEY_PREFIX}{guild}:{user}:supplemental")),
@@ -1390,7 +1408,7 @@ impl Root {
     /// `eF`/`eP` of module 956972: "Moderator Action Log" over the entries about the member in one rounded group;
     /// each row (`ex`) has its title and context, its date, and under them the moderator with the reason, or the
     /// roles that changed. A failed request shows "This is Awkward".
-    fn mod_view_audit_log(&self, open: &ModView) -> AnyElement {
+    fn mod_view_audit_log(&self, open: &ModView, cx: &mut Context<Self>) -> AnyElement {
         let failed = open.audit.as_ref().is_some_and(|audit| audit.failed);
         let (entries, users) = open
             .audit
@@ -1407,6 +1425,25 @@ impl Root {
                 .child(text)
         };
         let mut rows = div().flex().flex_col().gap(px(1.));
+        if open.audit.is_none() {
+            // `ep` while `el` loads with no entries: the 32px `SPINNING_CIRCLE` in the middle of a `modInfoItem`
+            // (`spinningCircle_3H5mjG` is the row's width), 12px around.
+            rows = rows.child(
+                div()
+                    .id("mod-view-audit-loading")
+                    .debug_selector(|| "mod-view-audit-loading".into())
+                    .flex()
+                    .p(px(12.))
+                    .bg(tone(ITEM))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .child(super::command_popout::spinning_circle(32.)),
+                    ),
+            );
+        }
         if failed {
             rows = rows.child(
                 div()
@@ -1466,14 +1503,23 @@ impl Root {
                         .child(line(500., "--text-strong", date).self_end()),
                 )
                 .children(secondary.map(|text| {
+                    // `G`: the moderator under "View Profile" (`mvsi9n`), `username_fMOQCt` with the pointer; a
+                    // click opens the profile of a moderator who is a member (`eS.Ko`).
                     let name = moderator.as_ref().map(|user| {
+                        let member = self.stores.members.get(open.guild, user.id);
                         let tint = self
                             .stores
                             .guild(open.guild)
-                            .zip(self.stores.members.get(open.guild, user.id))
+                            .zip(member)
                             .and_then(|(known, member)| known.role_color(&member.roles))
                             .map_or_else(|| color("--text-default"), gpui::rgb);
-                        div()
+                        let key = format!("mod-view-moderator-{}", entry.id());
+                        let selector = key.clone();
+                        let user_id = user.id;
+                        let name = div()
+                            .id(gpui::ElementId::Name(key.clone().into()))
+                            .debug_selector(move || selector.clone())
+                            .cursor_pointer()
                             .mr(px(4.))
                             .text_size(px(14.))
                             .line_height(px(18.))
@@ -1483,6 +1529,21 @@ impl Root {
                                 "@{}",
                                 self.guild_display_name_in(Some(open.guild), user)
                             ))
+                            .when(member.is_some(), |name| {
+                                name.on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_full_profile_modal(user_id, cx);
+                                }))
+                            });
+                        self.with_tip(
+                            key,
+                            super::tooltip::Tip::text(
+                                dc_intl::t("mvsi9n"),
+                                super::tooltip::Side::Top,
+                            ),
+                            name,
+                            cx,
+                        )
                     });
                     div()
                         .flex()
@@ -2170,10 +2231,7 @@ impl Root {
                         ))
                         .when(audit > 0, |row| {
                             row.on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = this.mod_view.as_mut() {
-                                    open.panel = Panel::AuditLog;
-                                }
-                                cx.notify();
+                                this.mod_view_open_audit_log(cx);
                             }))
                         })
                 })
@@ -2551,7 +2609,7 @@ impl Root {
                     .child(self.mod_view_history(open, cx)),
                 Panel::AuditLog => sections
                     .child(Self::mod_view_back_header(cx))
-                    .child(self.mod_view_audit_log(open)),
+                    .child(self.mod_view_audit_log(open, cx)),
                 Panel::Permissions => sections
                     .child(Self::mod_view_back_header(cx))
                     .child(self.mod_view_permissions(open, window, cx)),
@@ -3162,6 +3220,51 @@ mod window_tests {
             assert_eq!(panel(&root, cx), Some(Panel::AuditLog));
             press(cx, "escape");
             assert_eq!(panel(&root, cx), Some(Panel::Info));
+        });
+    }
+
+    #[test]
+    fn the_audit_view_asks_again_under_a_spinner_and_a_member_moderator_opens_their_profile() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            let key = format!("{KEY_PREFIX}{GUILD}:{MEMBER}:audit");
+            // Moderator 8 is a member; moderator 9 is not.
+            let answer = json!({"audit_log_entries": [
+                {"id": "1300000000000000002", "action_type": 20, "target_id": MEMBER.to_string(),
+                 "user_id": "8", "reason": "spam"},
+                {"id": "1300000000000000001", "action_type": 20, "target_id": MEMBER.to_string(),
+                 "user_id": "9", "reason": "spam again"}
+            ], "users": [{"id": "8", "username": "lin"}, {"id": "9", "username": "kai"}]});
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_MEMBERS_CHUNK",
+                    &json!({"guild_id": GUILD.to_string(), "members": [
+                        {"user": {"id": "8", "username": "lin"}, "roles": []}
+                    ]}),
+                );
+                root.mod_view_fetched(&key, answer.clone(), cx);
+            });
+            cx.run_until_parked();
+            drain(&mut queue);
+            click(cx, "mod-view-audit");
+            assert_eq!(panel(&root, cx), Some(Panel::AuditLog));
+            assert_eq!(
+                searched(&mut queue),
+                [format!("/guilds/{GUILD}/audit-logs?limit=50&target_id={MEMBER}")],
+                "the view asks for the entries again"
+            );
+            assert!(cx.debug_bounds("mod-view-audit-loading").is_some());
+            assert!(cx.debug_bounds("mod-view-moderator-1300000000000000002").is_none());
+            root.update(cx, |root, cx| root.mod_view_fetched(&key, answer, cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("mod-view-audit-loading").is_none());
+            let profile = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, _| root.full_profile.as_ref().map(|open| open.user))
+            };
+            click(cx, "mod-view-moderator-1300000000000000001");
+            assert_eq!(profile(&root, cx), None, "no profile for a moderator who left");
+            click(cx, "mod-view-moderator-1300000000000000002");
+            assert_eq!(profile(&root, cx), Some(8));
         });
     }
 
