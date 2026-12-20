@@ -20105,7 +20105,9 @@ impl Root {
                                     })
                                     .child(tool("attach", cx).on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            if plugin_hooks::better_upload_button() {
+                                            if plugin_hooks::better_upload_button()
+                                                && this.can_pick_files()
+                                            {
                                                 this.pick_files(cx);
                                             } else {
                                                 this.toggle_plus_menu(cx);
