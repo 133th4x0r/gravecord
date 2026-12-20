@@ -5,8 +5,9 @@
 use crate::aliases::expand_aliases;
 use crate::color::{eval_numeric, parse_color, split_top_level, split_ws_top_level};
 use crate::layout::{
-    LABEL_PROPS, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot, PanelLabels, ThemeFrame,
-    ThemeLayout, ThemeRadii, ThemeSurfaces, derive_frame, derive_layout, derive_radii,
+    IconBox, IconPart, IconTints, LABEL_PROPS, PANEL_PROPS, Panel, PanelLabel, PanelLabelSlot, PanelLabels,
+    ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, derive_frame, derive_icon_tints, derive_layout, derive_radii,
+    icon_box_of_class,
     derive_surfaces,
     discord_length_default, eval_length, expand_box_shorthand, panel_of_class, parse_css_content,
     parse_font_weight,
@@ -136,6 +137,8 @@ pub struct ResolvedTheme {
     pub surfaces: ThemeSurfaces,
     /// Fill, corner and border of the server list, channel list and account panel from their class rules.
     pub frame: ThemeFrame,
+    /// Icon colours from `svg` and `path` rules inside the boxes of [`IconBox`].
+    pub icons: IconTints,
     /// A theme can style the direct messages tile independently of the window.
     pub home_fill: Option<HomeFill>,
     /// Diagnostic counts & warnings for the user.
@@ -359,6 +362,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let panel_labels = derive_panel_labels(&extra_labels, &resolved_vars, base_theme);
     let surfaces = derive_surfaces(&resolved_panel_props);
     let frame = derive_frame(&resolved_panel_props);
+    let icons = derive_icon_tints(&resolved_panel_props);
     // Only a theme's own value: `resolved_vars` also holds the defaults its `var()`s read. Official takes any length,
     // midnight and system24 give 12px; a negative one is dropped and the height kept below 96px.
     let top_bar = "--custom-app-top-bar-height";
@@ -390,6 +394,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         panel_labels,
         surfaces,
         frame,
+        icons,
         diagnostics: ThemeDiagnostics {
             total_rules: state.total_rules,
             matched_rules: state.matched_rules,
@@ -1393,6 +1398,8 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
                     &segments[..segments.len() - count],
                     10u16 * count as u16,
                 )
+            } else if let Some((panel, count, specificity)) = icon_selector(&segments) {
+                (panel, &segments[..segments.len() - count], specificity)
             } else {
                 let Some((last, scopes)) = segments.split_last() else {
                     continue;
@@ -1421,6 +1428,40 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
         }
     }
     out
+}
+
+/// `<box> svg`, `<box> path` or `<box> svg path`, the box one of [`icon_box_of_class`] or the account panel's
+/// `button.button_Y-8oZW .lottieIcon_69Onuk`: the icon panel, how many trailing segments it takes and their
+/// specificity.
+fn icon_selector(segments: &[&str]) -> Option<(Panel, usize, u16)> {
+    let (&last, mut rest) = segments.split_last()?;
+    let part = match last {
+        "svg" => IconPart::Svg,
+        "path" => IconPart::Path,
+        _ => return None,
+    };
+    let (mut count, mut specificity) = (1usize, 1u16);
+    if part == IconPart::Path
+        && let Some((&"svg", before)) = rest.split_last()
+    {
+        rest = before;
+        count += 1;
+        specificity += 1;
+    }
+    let (&container, before) = rest.split_last()?;
+    let class = container.strip_prefix('.')?;
+    if let Some(icon_box) = icon_box_of_class(class) {
+        return Some((Panel::Icon(icon_box, part), count + 1, specificity + 10));
+    }
+    if class == "lottieIcon_69Onuk" {
+        let button = match before.last() {
+            Some(&"button.button_Y-8oZW") => 11,
+            Some(&".button_Y-8oZW") => 10,
+            _ => return None,
+        };
+        return Some((Panel::Icon(IconBox::AccountButton, part), count + 2, specificity + 10 + button));
+    }
+    None
 }
 
 fn match_single_selector(sel: &str, base_theme: Theme) -> Option<ScopeMatch> {
@@ -2649,6 +2690,7 @@ mod tests {
         compile_stylesheets, eval_length, expand_var_expr, extract_css_url, extract_imports,
         parse_linear_gradient,
     };
+    use crate::layout::{IconBox, IconTints};
     use dc_tokens::Theme;
     use std::collections::{HashMap, HashSet};
 
@@ -3542,6 +3584,48 @@ body {
         let off = format!("{css}\n:root {{ --colors: off; }}");
         let res = compile_stylesheets(&[&off], Theme::Darker);
         assert_ne!(res.tokens.get("--background-brand"), Some(&0x1234_56ff));
+    }
+
+    #[test]
+    fn icons_take_the_colour_their_box_gives_the_svg_or_the_path() {
+        let icons = |css: &str| compile_stylesheets(&[css], Theme::Darker).icons;
+        // Dark+: `color` on the path, `fill` on it, and `color` on the svg.
+        let dark_plus = icons(
+            ":root { --darkplus-sec: #bb86fc; }
+            .iconWrapper_ybUK7Z path { color: var(--darkplus-sec); }
+            .linkButtonIcon_zln_tS path { color: var(--darkplus-sec); }
+            .actionButton_5GqXgh path { color: var(--darkplus-sec); }
+            .actionIcon_Wx6SnQ path { fill: var(--darkplus-sec); }
+            .button_Z0MHyc path { fill: var(--darkplus-sec); }
+            .buttonWrapper_hfM7yP svg { color: var(--darkplus-sec); }
+            button.button_Y-8oZW .lottieIcon_69Onuk svg path { fill: var(--darkplus-sec) !important; }",
+        );
+        let purple = Some(0xbb86_fcff);
+        for icon_box in [
+            IconBox::HeaderBar,
+            IconBox::HomeLink,
+            IconBox::FriendsAction,
+            IconBox::ChannelAction,
+            IconBox::MessageToolbar,
+            IconBox::ComposerButton,
+            IconBox::AccountButton,
+        ] {
+            assert_eq!(dark_plus.get(icon_box), purple, "{icon_box:?}");
+        }
+        // The path's own fill wins over the colour the svg passes down, whatever their weight.
+        let both = icons(
+            ".theme-dark .button_Z0MHyc svg { color: #ff0000; } .button_Z0MHyc > path { fill: #0000ff; }",
+        );
+        assert_eq!(both.message_toolbar, Some(0x0000_ffff));
+        // `fill` on the svg loses to the path's `fill="currentColor"`; `fill: currentColor` on the path keeps `color`.
+        assert_eq!(icons(".linkButtonIcon_zln_tS svg { fill: #ff0000; }").home_link, None);
+        let current = icons(".actionButton_5GqXgh path { fill: currentColor; color: #00ff00; }");
+        assert_eq!(current.friends_action, Some(0x00ff_00ff));
+        // A box under a class the build does not have, or the lottie icon outside the account panel button, is not
+        // styled.
+        assert_eq!(icons(".container-2cd8Mz .iconWrapper_ybUK7Z path { color: #ff0000; }").header_bar, None);
+        assert_eq!(icons(".lottieIcon_69Onuk svg path { fill: #ff0000; }").account_button, None);
+        assert_eq!(IconTints::default(), icons(""));
     }
 
     #[test]

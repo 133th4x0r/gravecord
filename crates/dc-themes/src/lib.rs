@@ -12,7 +12,8 @@ pub mod meta;
 pub mod parser;
 
 pub use layout::{
-    FrameBox, PanelLabel, PanelLabelSlot, PanelLabels, ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces,
+    FrameBox, IconBox, IconTints, PanelLabel, PanelLabelSlot, PanelLabels, ThemeFrame, ThemeLayout, ThemeRadii,
+    ThemeSurfaces,
 };
 pub use meta::{ThemeMeta, parse_meta};
 pub use parser::{

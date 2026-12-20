@@ -603,6 +603,18 @@ pub(crate) fn theme_frame() -> dc_themes::ThemeFrame {
     crate::themes::active_frame(theme())
 }
 
+/// The colour the active CSS theme's `<box> svg { color }` or `<box> path { color | fill }` rule gives the icons of
+/// `icon_box`, in every state of the box: the path's own colour wins over the hover and active colours the box
+/// passes down.
+pub(crate) fn theme_icon_tint(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_icon_tints(theme()).get(icon_box).map(gpui::rgba)
+}
+
 /// `.sidebarList_pog62O` (795186): the list's start and, unless a notice sits above it, top border in `token`, with
 /// the 12px top-start corner, or the fill, border and corner the theme gives the list.
 pub(crate) fn sidebar_list_edge(top: bool, token: &str) -> gpui::Div {
@@ -11741,7 +11753,10 @@ impl Root {
                                                                 },
                                                             ))
                                                         })
-                                                        .child(icon(name, 16., action_tint));
+                                                        .child(icon(name, 16., action_tint).when_some(
+                                                            theme_icon_tint(dc_themes::IconBox::ChannelAction),
+                                                            |icon, tint| icon.text_color(tint),
+                                                        ));
                                                     // Module 338965 wraps each action in its tooltip: Open Chat,
                                                     // Invite to Voice / Invite to Channel, Edit Channel.
                                                     let tip = match name {
@@ -12975,11 +12990,12 @@ impl Root {
         };
         // `button_Y-8oZW.enabled:hover`: `--control-secondary-background-hover` and the hovered text colour, over
         // `background-color .2s ease` (718878).
-        let settings_tint = if lottie_icon::hovered("user-panel-settings") {
+        let account_tint = theme_icon_tint(dc_themes::IconBox::AccountButton);
+        let settings_tint = account_tint.unwrap_or(if lottie_icon::hovered("user-panel-settings") {
             color("--interactive-text-hover")
         } else {
             button_idle_icon
-        };
+        });
         let settings_button = div()
             .id("settings-button")
             .size(px(32.))
@@ -13081,11 +13097,11 @@ impl Root {
                 anim,
                 Some(state),
                 20.,
-                match (muted, hovered) {
+                account_tint.unwrap_or(match (muted, hovered) {
                     (true, _) => color("--icon-voice-muted"),
                     (false, true) => color("--interactive-text-hover"),
                     (false, false) => panel_icon_tint,
-                },
+                }),
                 anim == lottie_icon::Anim::Microphone && ptt_indicator,
             ))
             .when(
@@ -13867,6 +13883,7 @@ impl Root {
             .channel
             .is_some_and(|channel| self.stores.has_unread_pins(channel));
         let header_fill = color("--background-base-lower");
+        let header_tint = theme_icon_tint(dc_themes::IconBox::HeaderBar);
         let tool = |name: &str| {
             let group = SharedString::from(format!("header-{name}"));
             let active = open_popout(name);
@@ -13883,13 +13900,15 @@ impl Root {
                         .path(format!("icons/{name}.svg"))
                         .size(px(20.))
                         .flex_none()
-                        .text_color(if active {
+                        .text_color(header_tint.unwrap_or(if active {
                             color("--interactive-text-active")
                         } else {
                             color("--text-muted")
-                        })
-                        .group_hover(group, |style| {
-                            style.text_color(color("--interactive-text-default"))
+                        }))
+                        .when(header_tint.is_none(), |icon| {
+                            icon.group_hover(group, |style| {
+                                style.text_color(color("--interactive-text-default"))
+                            })
                         }),
                 )
                 .when(badge, |this| {
@@ -13960,11 +13979,10 @@ impl Root {
                 // The icon sits inside the title wrapper of the official header, so it clips with the title.
                 let mut lead = div();
                 lead.style().flex_shrink = Some(0.001);
-                let lead = lead.min_w(px(0.)).overflow_hidden().child(icon(
-                    name,
-                    20.,
-                    "--channels-default",
-                ));
+                let lead = lead.min_w(px(0.)).overflow_hidden().child(
+                    icon(name, 20., "--channels-default")
+                        .when_some(header_tint, |icon, tint| icon.text_color(tint)),
+                );
                 if one_box {
                     // Icon, 9px, then the nowrap title, all inside the box that clips (`children_ybUK7Z`).
                     let mut boxed = div().id("header-title-box");
@@ -14020,9 +14038,10 @@ impl Root {
                             .flex()
                             .items_center()
                             .child(
-                                div()
-                                    .flex_none()
-                                    .child(icon(name, 20., "--channels-default")),
+                                div().flex_none().child(
+                                    icon(name, 20., "--channels-default")
+                                        .when_some(header_tint, |icon, tint| icon.text_color(tint)),
+                                ),
                             )
                             .child(
                                 div()
@@ -18238,7 +18257,13 @@ impl Root {
                 .hover(|style| style.bg(color("--interactive-background-hover")))
                 // `.hoverBarButton:active:not([aria-disabled=true])` (28636).
                 .active(|style| style.bg(color("--interactive-background-active")))
-                .child(motion::messages::icon_box(name, icon(name, 20., tint)))
+                .child(motion::messages::icon_box(
+                    name,
+                    icon(name, 20., tint).when_some(
+                        theme_icon_tint(dc_themes::IconBox::MessageToolbar),
+                        |icon, tint| icon.text_color(tint),
+                    ),
+                ))
                 .child(motion::hover_probe(motion::messages::hover_key(name)))
                 .child(motion::messages::press_probe(name))
         };
@@ -19240,11 +19265,14 @@ impl Root {
                            anim: lottie_icon::Anim,
                            size: f32,
                            cx: &mut Context<Self>| {
-            let tint = color(if lottie_icon::hovered(lottie_id) {
-                "--interactive-text-active"
-            } else {
-                "--interactive-text-default"
-            });
+            // Gift, GIF, sticker and apps are the icons of `.buttonWrapper_hfM7yP`; the attach button is not one.
+            let tint = theme_icon_tint(dc_themes::IconBox::ComposerButton).unwrap_or(color(
+                if lottie_icon::hovered(lottie_id) {
+                    "--interactive-text-active"
+                } else {
+                    "--interactive-text-default"
+                },
+            ));
             self.header_stop(div().id(name), name, cx)
                 .size(px(32.))
                 .flex_none()
@@ -25659,6 +25687,59 @@ mod tests {
                 };
                 assert!(same(row, "--text-muted"), "{row:?}");
                 assert!(same(selected, "--text-default"), "{selected:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme's `.linkButtonIcon_zln_tS path { color }` colours the Home link icons and leaves the row's text alone
+    /// (Dark+ gives them its accent this way).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn home_link_icons_take_the_colour_a_theme_gives_their_path() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ":root { --darkplus-sec: #bb86fc; } .linkButtonIcon_zln_tS path { color: var(--darkplus-sec); }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let icon = crate::parity::text_color("home-link-icon").expect("a home link icon");
+                let selected = crate::parity::text_color("friends-link").expect("the selected Friends link");
+                let _ = crate::parity::snapshot();
+                let near = |got: [f32; 4], want: [f32; 4]| got.iter().zip(want).all(|(got, want)| (got - want).abs() < 0.01);
+                assert!(near(icon, [187. / 255., 134. / 255., 252. / 255., 1.]), "{icon:?}");
+                let text = super::color("--text-default");
+                assert!(near(selected, [text.r, text.g, text.b, text.a]), "{selected:?}");
 
                 app.update(|cx| cx.quit());
                 app.run_until_parked();

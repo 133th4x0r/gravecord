@@ -1115,6 +1115,15 @@ pub fn active_frame(base_theme: Theme) -> dc_themes::ThemeFrame {
     ensure_compiled_locked(&mut rt, base_theme).frame
 }
 
+/// The icon colours the active CSS theme gives inside the boxes of [`dc_themes::IconBox`].
+pub fn active_icon_tints(base_theme: Theme) -> dc_themes::IconTints {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return dc_themes::IconTints::default();
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).icons
+}
+
 /// Active border label for a main-window panel slot (`::before`/`::after { content }`), if any.
 pub fn active_panel_label(base_theme: Theme, slot: PanelLabelSlot) -> Option<PanelLabel> {
     if !ACTIVE.load(Ordering::Relaxed) {

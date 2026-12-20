@@ -568,7 +568,17 @@ impl Root {
                     // `.interactive_zln_tS:hover` and `:active` (834050) override `.interactiveSelected_zln_tS`.
                     .hover(|style| style.bg(color("--interactive-background-hover")))
                     .active(|style| style.bg(color("--interactive-background-selected")))
-                    .child(icon(name, 20., tint).text_color(tint_color).flex_none())
+                    // `.linkButtonIcon_zln_tS`: the icon takes the row's colour unless the theme colours it.
+                    .child(
+                        div()
+                            .parity("home-link-icon")
+                            .size(px(20.))
+                            .flex_none()
+                            .text_color(
+                                super::theme_icon_tint(dc_themes::IconBox::HomeLink).unwrap_or(tint_color),
+                            )
+                            .child(gpui::svg().path(format!("icons/{name}.svg")).size(px(20.))),
+                    )
                     .child(
                         div()
                             .flex_1()

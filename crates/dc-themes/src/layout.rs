@@ -84,6 +84,98 @@ pub(crate) enum Panel {
     Inbox,
     Toolbar,
     Suggestions,
+    /// The `svg` or the `path` of an icon inside one of the boxes of [`IconBox`].
+    Icon(IconBox, IconPart),
+}
+
+/// A box whose icons a theme colours with `<box> svg { color }` or `<box> path { color | fill }`. Official icons draw
+/// their paths with `fill="currentColor"`, so `color` on the `svg` or the `path`, or `fill` on the `path`, reaches
+/// them; `fill` on the `svg` loses to the path's own attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IconBox {
+    /// `.iconWrapper_ybUK7Z`: a header bar icon, the channel's or the page's own and each toolbar button's (436803).
+    HeaderBar,
+    /// `.linkButtonIcon_zln_tS`: the icon of a Home link (Friends, Nitro, Shop) (834050).
+    HomeLink,
+    /// `.actionButton_5GqXgh`: a Friends row action (message, more).
+    FriendsAction,
+    /// `.buttonWrapper_hfM7yP`: a composer button (gift, GIF, sticker, emoji).
+    ComposerButton,
+    /// `button.button_Y-8oZW .lottieIcon_69Onuk`: an account panel button (mute, deafen, settings) (484555).
+    AccountButton,
+    /// `.button_Z0MHyc`: a message hover toolbar button.
+    MessageToolbar,
+    /// `.actionIcon_Wx6SnQ`: a channel row action (invite, settings) (338965).
+    ChannelAction,
+}
+
+/// Which element of an icon a rule styles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum IconPart {
+    Svg,
+    Path,
+}
+
+pub(crate) fn icon_box_of_class(class: &str) -> Option<IconBox> {
+    Some(match class {
+        "iconWrapper_ybUK7Z" => IconBox::HeaderBar,
+        "linkButtonIcon_zln_tS" => IconBox::HomeLink,
+        "actionButton_5GqXgh" => IconBox::FriendsAction,
+        "buttonWrapper_hfM7yP" => IconBox::ComposerButton,
+        "button_Z0MHyc" => IconBox::MessageToolbar,
+        "actionIcon_Wx6SnQ" => IconBox::ChannelAction,
+        _ => return None,
+    })
+}
+
+/// The colour a theme gives the icons of each [`IconBox`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IconTints {
+    pub header_bar: Option<u32>,
+    pub home_link: Option<u32>,
+    pub friends_action: Option<u32>,
+    pub composer_button: Option<u32>,
+    pub account_button: Option<u32>,
+    pub message_toolbar: Option<u32>,
+    pub channel_action: Option<u32>,
+}
+
+impl IconTints {
+    pub fn get(&self, icon_box: IconBox) -> Option<u32> {
+        match icon_box {
+            IconBox::HeaderBar => self.header_bar,
+            IconBox::HomeLink => self.home_link,
+            IconBox::FriendsAction => self.friends_action,
+            IconBox::ComposerButton => self.composer_button,
+            IconBox::AccountButton => self.account_button,
+            IconBox::MessageToolbar => self.message_toolbar,
+            IconBox::ChannelAction => self.channel_action,
+        }
+    }
+}
+
+/// A path's own `fill`, else its own `color`, else the `color` it inherits from the `svg`. `fill: currentColor` names
+/// no colour of its own and falls through to `color`.
+pub(crate) fn derive_icon_tints(props: &HashMap<(Panel, String), String>) -> IconTints {
+    let tint = |icon_box: IconBox| {
+        let get = |part: IconPart, prop: &str| {
+            props
+                .get(&(Panel::Icon(icon_box, part), prop.to_owned()))
+                .and_then(|value| parse_color(value))
+        };
+        get(IconPart::Path, "fill")
+            .or_else(|| get(IconPart::Path, "color"))
+            .or_else(|| get(IconPart::Svg, "color"))
+    };
+    IconTints {
+        header_bar: tint(IconBox::HeaderBar),
+        home_link: tint(IconBox::HomeLink),
+        friends_action: tint(IconBox::FriendsAction),
+        composer_button: tint(IconBox::ComposerButton),
+        account_button: tint(IconBox::AccountButton),
+        message_toolbar: tint(IconBox::MessageToolbar),
+        channel_action: tint(IconBox::ChannelAction),
+    }
 }
 
 pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
