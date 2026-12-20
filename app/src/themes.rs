@@ -26,8 +26,10 @@ const MAX_IMPORT_DEPTH: usize = 4;
 const MAX_IMPORTS_TOTAL: usize = 256;
 /// One stylesheet: EmojiReplace's emoji sheet, imported by several themes, is 2.7 MB.
 const MAX_CSS_BYTES: usize = 8 * 1024 * 1024;
-/// The active themes' stylesheets and their imports together.
+/// The active themes' stylesheets and their imports together. A sheet not fetched yet counts as [`MAX_CSS_BYTES`].
 const MAX_IMPORTED_CSS_BYTES: usize = 32 * 1024 * 1024;
+/// The most stylesheet fetches one compile starts; the rest wait for a compile after those land.
+const MAX_QUEUED_CSS_FETCHES: usize = 16;
 const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BG_BYTES: usize = 12 * 1024 * 1024;
 const FONT_FAMILY_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -299,6 +301,9 @@ struct ThemeRuntime {
     font_wait_started: HashMap<String, Instant>,
     registered_font_paths: HashSet<PathBuf>,
     backdrop_cache: Option<BackdropCache>,
+    /// A fetched stylesheet, font or picture landed since the last compile. The next compile starts a new
+    /// generation, so files that land together cost one compile.
+    fetched_since_compile: bool,
     store_catalog: Option<Arc<[StoreEntry]>>,
     store_loading: bool,
     store_error: Option<String>,
@@ -322,6 +327,7 @@ impl Default for ThemeRuntime {
             font_wait_started: HashMap::new(),
             registered_font_paths: HashSet::new(),
             backdrop_cache: None,
+            fetched_since_compile: false,
             store_catalog: None,
             store_loading: false,
             store_error: None,
@@ -425,6 +431,7 @@ fn persist_locked(rt: &ThemeRuntime) {
 fn bump_generation_locked(rt: &mut ThemeRuntime) {
     rt.compiled = None;
     rt.backdrop_cache = None;
+    rt.fetched_since_compile = false;
     GENERATION.fetch_add(1, Ordering::Relaxed);
     sync_flags_locked(rt);
 }
@@ -950,11 +957,29 @@ fn resolve_import_url(raw: &str, parent_url: Option<&str>) -> Option<String> {
     None
 }
 
-/// The stylesheets an import walk has reached and the bytes it has taken in, its own sheets included.
+/// The stylesheets an import walk has reached, the bytes it has taken in, its own sheets included, and the fetches it
+/// has queued.
 #[derive(Default)]
 struct ImportWalk {
     visited: HashSet<String>,
     bytes: usize,
+    queued: usize,
+}
+
+impl ImportWalk {
+    /// Takes a stylesheet fetch out of the budget: a sheet of [`MAX_CSS_BYTES`], since its size isn't known yet, and
+    /// one of the [`MAX_QUEUED_CSS_FETCHES`]. `false` when either has run out; the sheet waits for a later compile,
+    /// when the ones fetched now count at their own size.
+    fn reserve_fetch(&mut self) -> bool {
+        if self.queued >= MAX_QUEUED_CSS_FETCHES
+            || self.bytes.saturating_add(MAX_CSS_BYTES) > MAX_IMPORTED_CSS_BYTES
+        {
+            return false;
+        }
+        self.queued += 1;
+        self.bytes += MAX_CSS_BYTES;
+        true
+    }
 }
 
 fn collect_with_imports(
@@ -982,7 +1007,7 @@ fn collect_with_imports(
                 continue;
             };
             if !path.is_file() {
-                if !failed.contains_key(&abs_url) {
+                if !failed.contains_key(&abs_url) && walk.reserve_fetch() {
                     pending.push(PendingFetch {
                         kind: FetchKind::Css,
                         url: abs_url,
@@ -1013,6 +1038,9 @@ fn collect_with_imports(
 
 fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<ResolvedTheme> {
     ensure_loaded_locked(rt);
+    if rt.fetched_since_compile {
+        bump_generation_locked(rt);
+    }
     let current_gen = GENERATION.load(Ordering::Relaxed);
     if let Some(cache) = &rt.compiled
         && cache.generation == current_gen
@@ -1063,7 +1091,7 @@ fn ensure_compiled_locked(rt: &mut ThemeRuntime, base_theme: Theme) -> Arc<Resol
                     &mut pending,
                     &rt.failed_urls,
                 );
-            } else if !rt.failed_urls.contains_key(url) {
+            } else if !rt.failed_urls.contains_key(url) && walk.reserve_fetch() {
                 pending.push(PendingFetch {
                     kind: FetchKind::Css,
                     url: url.clone(),
@@ -1673,7 +1701,7 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
                 && write_atomic(&path, text.as_bytes()).is_ok()
             {
                 rt.failed_urls.remove(url);
-                bump_generation_locked(&mut rt);
+                rt.fetched_since_compile = true;
             } else {
                 rt.failed_urls
                     .insert(url.to_owned(), "CSS file invalid or too large".to_owned());
@@ -1687,7 +1715,7 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
                     && write_atomic(&path, &font_bytes).is_ok()
                 {
                     rt.failed_urls.remove(url);
-                    bump_generation_locked(&mut rt);
+                    rt.fetched_since_compile = true;
                 } else {
                     rt.failed_urls
                         .insert(url.to_owned(), "Font decode failed".to_owned());
@@ -1704,7 +1732,7 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
             {
                 rt.failed_urls.remove(url);
                 rt.backdrop_cache = None;
-                bump_generation_locked(&mut rt);
+                rt.fetched_since_compile = true;
             } else {
                 rt.failed_urls
                     .insert(url.to_owned(), "Background image too large".to_owned());
@@ -2791,6 +2819,41 @@ mod tests {
         }
         assert_eq!(URL_HASHES.with(std::cell::Cell::get), 0);
         lock_rt().registered_font_paths.remove(&font_path);
+    }
+
+    /// Imports not fetched yet each count as a sheet of the largest size, so a theme with hundreds of them asks for
+    /// no more at once than the budget holds; the rest wait until those land.
+    #[test]
+    fn a_theme_with_hundreds_of_imports_fetches_no_more_than_the_budget_holds() {
+        let url = |i: usize| format!("https://example.org/import-budget-{}-{i}.css", std::process::id());
+        let css: String = (0..MAX_IMPORTS_TOTAL)
+            .map(|i| format!("@import url(\"{}\");\n", url(i)))
+            .collect();
+        let _guard = TestQuickCssGuard::install(&css);
+        let fetches = take_pending_fetches(Theme::Darker);
+        let budget = (MAX_IMPORTED_CSS_BYTES - css.len()) / MAX_CSS_BYTES;
+        assert!(budget < MAX_QUEUED_CSS_FETCHES);
+        let urls: Vec<String> = fetches.iter().map(|fetch| fetch.url.clone()).collect();
+        assert_eq!(urls, (0..budget).map(url).collect::<Vec<_>>());
+    }
+
+    /// Sheets that land before the next compile are applied by that one compile, not one compile each.
+    #[test]
+    fn sheets_that_land_together_start_one_generation() {
+        let url = |i: usize| format!("https://example.org/landing-together-{}-{i}.css", std::process::id());
+        let _files: Vec<RemoveOnDrop> = (0..2).map(|i| RemoveOnDrop(cached_css_path(&url(i)).unwrap())).collect();
+        let css = format!("@import url(\"{}\");\n@import url(\"{}\");", url(0), url(1));
+        let _guard = TestQuickCssGuard::install(&css);
+        let fetches = take_pending_fetches(Theme::Darker);
+        assert_eq!(fetches.len(), 2);
+        let before = generation();
+        for (i, fetch) in fetches.iter().enumerate() {
+            let sheet = format!(":root {{ --landed-{i}: #00000{i}; }}");
+            assert!(handle_fetched_bytes(&fetch.request_key(), Some(sheet.as_bytes()), None));
+        }
+        let vars = ensure_compiled_locked(&mut lock_rt(), Theme::Darker).vars.clone();
+        assert_eq!(generation() - before, 1);
+        assert!(vars.contains_key("--landed-0") && vars.contains_key("--landed-1"));
     }
 
     #[test]
