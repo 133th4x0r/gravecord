@@ -168,7 +168,7 @@ fn protip_part(which: usize) -> String {
 /// Decides whether Quick Switcher should issue a Gateway Op 8 `REQUEST_GUILD_MEMBERS` query
 /// (`174768`, `290676`, `695184`), returning `(guild_scope, query_lower)`:
 /// - `Some(guild_id)` searches only that guild (`@query` inside a guild).
-/// - `None` searches all joined guilds (`@query` in Home, `@@query`, or general mode when no non-user category matched).
+/// - `None` searches all joined guilds (`@query` in Home, `@@query`, or general mode with only user matches).
 fn switcher_member_request_target(
     raw_query: &str,
     current_guild: Option<Id>,
@@ -186,11 +186,11 @@ fn switcher_member_request_target(
         Some(QueryMode::User) => current_guild,
         Some(QueryMode::UserGlobal) => None,
         None => {
-            let has_non_user = rows
-                .iter()
-                .filter_map(SwitcherRow::destination)
-                .any(|dest| !matches!(dest, Destination::User(_)));
-            if has_non_user {
+            // 290676 refetches only a single nonempty result category. An arbitrary
+            // unmatched local search must not become a member lookup across all guilds.
+            let mut destinations = rows.iter().filter_map(SwitcherRow::destination).peekable();
+            destinations.peek()?;
+            if destinations.any(|dest| !matches!(dest, Destination::User(_))) {
                 return None;
             }
             None
@@ -3425,7 +3425,7 @@ mod tests {
         );
         assert_eq!(
             switcher_member_request_target("Zorblax", Some(100), &[], false),
-            Some((None, "zorblax".to_owned()))
+            None
         );
         assert_eq!(
             switcher_member_request_target(
@@ -3706,11 +3706,20 @@ mod capture_tests {
                 vec![(vec![100, 200], "zorblax".to_owned(), 100, Vec::new())]
             );
 
-            // General mode with an uncached shared-guild user starts with 0 results and no selection,
-            // sends Op 8 across joined guilds, and updates rows/selection/avatars on GUILD_MEMBERS_CHUNK.
+            // Only an explicit user search should send this otherwise unmatched query.
             root.update(cx, |root, cx| {
                 root.sync_switcher_query("Kestrel".to_owned(), cx);
                 assert!(root.compute_switcher_rows("Kestrel").is_empty());
+            });
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            assert!(!drain_requests(&mut queue).iter().any(|req| matches!(req, Request::GuildMembers { .. })));
+
+            // Global user mode with an uncached shared-guild user starts with 0 results and no selection,
+            // sends Op 8 across joined guilds, and updates rows/selection/avatars on GUILD_MEMBERS_CHUNK.
+            root.update(cx, |root, cx| {
+                root.sync_switcher_query("@@Kestrel".to_owned(), cx);
+                assert!(root.compute_switcher_rows("@@Kestrel").is_empty());
                 assert_eq!(root.quick_switcher.as_ref().unwrap().selected, None);
             });
             cx.executor().advance_clock(Duration::from_millis(200));
