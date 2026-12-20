@@ -1821,6 +1821,11 @@ impl Root {
 
     /// A click on a toast (`handleMouseClick` of module 376113): its scale springs to 0.975 from where it is.
     pub(super) fn overlay_toast_press_start(&mut self, id: u64, now: f64) {
+        // No press under reduced motion: its spring would only snap, and the same card would be drawn again every
+        // frame until the override went 300 ms later.
+        if super::motion::reduced() {
+            return;
+        }
         let config = SpringConfig::new(300., 8.).mass(1.);
         let mut spring = self
             .overlay
@@ -1841,13 +1846,13 @@ impl Root {
     /// A toast's `scaleOverride` at `now`, while it has one: at its first rest the spring heads back to 1 and the
     /// override goes 300 ms later, wherever the spring is then.
     pub(super) fn overlay_toast_press_scale(&mut self, id: u64, now: f64) -> Option<f32> {
-        let reduced = super::motion::reduced();
-        let press = self.overlay.toast_press.get_mut(&id)?;
-        if reduced {
-            press.spring.snap(press.spring.target(), now);
-        } else {
-            press.spring.step_to(now);
+        // A press from before motion was reduced goes at once.
+        if super::motion::reduced() {
+            self.overlay.toast_press.remove(&id);
+            return None;
         }
+        let press = self.overlay.toast_press.get_mut(&id)?;
+        press.spring.step_to(now);
         if press.clear_at.is_none() && press.spring.is_done() {
             press.spring.retarget(1., now);
             press.clear_at = Some(now + TOAST_PRESS_HOLD_MS);

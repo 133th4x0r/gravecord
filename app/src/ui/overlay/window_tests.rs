@@ -1104,6 +1104,71 @@ fn text_notifications_stack_leave_and_press_as_module_57019_and_376113() {
     });
 }
 
+/// Under reduced motion a click does not press the card: its spring would only snap, and the overlay would draw the
+/// same frame again until the override went 300 ms later.
+#[test]
+fn under_reduced_motion_a_toast_click_draws_no_press() {
+    window_test(|app| {
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let root = app.new(|cx| Root::new(requests, updates, cx));
+        let toast = root.update(app, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{
+                        "id": "10",
+                        "name": "Guild",
+                        "channels": [{"id": "100", "type": 0, "name": "general"}]
+                    }],
+                    "users": [{"id": "2", "username": "alice", "global_name": "Alice"}]
+                }),
+            );
+            root.overlay_change_layout(|layout| {
+                layout.reset(&mut super::new_widget_id);
+                true
+            });
+            root.overlay.locked = true;
+            root.overlay.shown = Some((
+                dc_overlay::decision::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                true,
+            ));
+            text_notice(root, 501, "a message", cx)
+        });
+        let shown = root.clone();
+        let (_, cx) = app.add_window_view(|_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Host(shown)
+        });
+        cx.simulate_resize(size(px(1280.), px(720.)));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        root.update(cx, |root, _| settle_springs(root));
+        cx.refresh().unwrap();
+        assert!(
+            !root.read_with(cx, |root, _| root.overlay.animating),
+            "nothing moves once the toast is in"
+        );
+
+        crate::ui::motion::force_reduced(Some(true));
+        crate::ui::motion::begin_frame(false);
+        root.update(cx, |root, cx| root.overlay_toast_card_click(toast, None, cx));
+        cx.refresh().unwrap();
+        root.read_with(cx, |root, _| {
+            assert!(root.overlay.toast_press.is_empty(), "the click presses nothing");
+            assert!(!root.overlay.animating, "and asks for no frame after this one");
+        });
+        crate::ui::motion::force_reduced(None);
+        crate::ui::motion::begin_frame(false);
+    });
+}
+
 #[test]
 fn the_text_toast_body_is_the_message_markup() {
     window_test(|app| {
