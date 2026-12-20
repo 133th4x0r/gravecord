@@ -63,6 +63,43 @@ pub(super) enum Panel {
     History(Activity),
     /// The audit log entries about the member (`AUDIT_LOG`, `eF`).
     AuditLog,
+    /// Every permission the member holds and what grants it (`PERMISSIONS`, `t3`).
+    Permissions,
+}
+
+/// `tG` of module 956972 over the guild spec (`t3`): each permission the member holds, in the spec's order, with
+/// what grants it: their roles that have it or Administrator, `@everyone` when it does, and their own id when they
+/// own the server.
+fn granted_by(guild: &dc_state::Guild, user: Id, roles: &[Id]) -> Vec<(u64, Vec<Id>)> {
+    let total = member_permissions(guild, user, roles);
+    let grants = |role: Id, flag: u64| {
+        guild
+            .role_permissions
+            .get(&role)
+            .is_some_and(|bits| bits & permissions::ADMINISTRATOR != 0 || bits & flag == flag)
+    };
+    let mut out = Vec::new();
+    for section in permission_spec::GUILD {
+        for permission in section.permissions {
+            let flag = permission.flag;
+            if total & flag != flag {
+                continue;
+            }
+            let mut ids: Vec<Id> = roles
+                .iter()
+                .copied()
+                .filter(|role| guild.roles.contains_key(role) && grants(*role, flag))
+                .collect();
+            if grants(guild.id, flag) {
+                ids.push(guild.id);
+            }
+            if guild.owner_id == Some(user) {
+                ids.push(user);
+            }
+            out.push((flag, ids));
+        }
+    }
+    out
 }
 
 /// `getSimpleAuditLogTitleFromChange` (`J` of module 898472): "Timed Out" for a timeout change, else the action's
@@ -1301,6 +1338,198 @@ impl Root {
             .into_any_element()
     }
 
+    /// `t3`/`t1` of module 956972: "All Granted Permissions", one card per permission the member holds with its
+    /// title, its category and the Elevated mark, how many grant it, its description and the roles among them
+    /// (`getManyRoles` drops the owner's own id, which only counts). With Manage Roles a role opens Server Settings
+    /// on it.
+    fn mod_view_permissions(&self, open: &ModView, cx: &mut Context<Self>) -> AnyElement {
+        let text = |size: f32, line: f32, weight: f32, tint: &str, value: String| {
+            div()
+                .text_size(px(size))
+                .line_height(px(line))
+                .font_weight(FontWeight(weight))
+                .text_color(color(tint))
+                .child(value)
+        };
+        // `permissionsItemContainer_6JOTb4`: a column, 12px between.
+        let mut list = div().flex().flex_col().gap(px(12.));
+        let guild = self.stores.guild(open.guild);
+        match (guild, self.stores.members.get(open.guild, open.user)) {
+            (Some(guild), Some(member)) => {
+                let granted = granted_by(guild, open.user, &member.roles);
+                if granted.is_empty() {
+                    list = list.child(text(
+                        14.,
+                        18.,
+                        400.,
+                        "--text-default",
+                        dc_intl::t("DEBGqA").to_owned(),
+                    ));
+                }
+                let manage = self.my_permission(open.guild, None, permissions::MANAGE_ROLES);
+                for (flag, ids) in granted {
+                    let Some((section, permission)) =
+                        permission_spec::GUILD.iter().find_map(|section| {
+                            let known = section.permissions.iter().find(|known| known.flag == flag)?;
+                            Some((section, known))
+                        })
+                    else {
+                        continue;
+                    };
+                    let elevated = ELEVATED.contains(&flag);
+                    // `permissionItemRoleContainer_6JOTb4`: wrapped, 8px apart.
+                    let mut chips = div().flex().flex_wrap().items_center().gap(px(8.));
+                    for &id in &ids {
+                        let Some(name) = guild.roles.get(&id).cloned() else {
+                            continue;
+                        };
+                        // `tn.A` over module 417454's role: the role's colour at 0x27 behind it (Primary 300 for a
+                        // role without one), `roleChiplet_6JOTb4` 4px around with 4px corners.
+                        let info = guild.role_info.get(&id).copied().unwrap_or_default();
+                        let tint = if info.color == 0 {
+                            color("--primary-300")
+                        } else {
+                            gpui::rgb(info.color)
+                        };
+                        let back = Rgba {
+                            a: 0x27 as f32 / 255.,
+                            ..tint
+                        };
+                        let guild_id = open.guild;
+                        let key = format!("mod-view-role-{flag}-{id}");
+                        chips = chips.child(
+                            div()
+                                .id(gpui::ElementId::Name(key.clone().into()))
+                                .debug_selector(move || key.clone())
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .p(px(4.))
+                                .rounded(px(4.))
+                                .bg(back)
+                                .child(div().size(px(12.)).rounded_full().bg(tint))
+                                .child(text(12., 16., 500., "--text-default", name).mr(px(4.)))
+                                // `editable_6JOTb4`: the pointer for every role but `@everyone`; the click opens
+                                // the settings on any of them.
+                                .when(manage && id != guild_id, |chip| chip.cursor_pointer())
+                                .when(manage, |chip| {
+                                    chip.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_server_settings_at(
+                                            guild_id,
+                                            super::server_settings::Page::Roles,
+                                            cx,
+                                        );
+                                        this.select_role(id, cx);
+                                    }))
+                                }),
+                        );
+                    }
+                    // `permissionItemSubheader_6JOTb4`: the category, then a 4px dot and the shield with
+                    // "Elevated" (`elevatedPermissionContainer_6JOTb4`, 2px apart) under its tooltip.
+                    let subheader = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(text(12., 16., 400., "--text-muted", section.title.to_owned()))
+                        .when(elevated, |line| {
+                            let mark = div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(icon("mod_chip_shield", 12., "--text-brand"))
+                                .child(text(
+                                    12.,
+                                    16.,
+                                    400.,
+                                    "--text-brand",
+                                    dc_intl::t("k7Kqj7").to_owned(),
+                                ));
+                            line.child(div().size(px(4.)).rounded_full().bg(color("--icon-muted")))
+                                .child(self.with_tip(
+                                    format!("mod-view-elevated-{flag}"),
+                                    super::tooltip::Tip::text(
+                                        dc_intl::t("GZvXuP"),
+                                        super::tooltip::Side::Top,
+                                    ),
+                                    mark,
+                                    cx,
+                                ))
+                        });
+                    let count = dc_intl::format("KmJI4A", &[("roleCount", ids.len().into())]);
+                    list = list.child(
+                        // `permissionItemContainer_6JOTb4`: `--background-base-lower`, 8px corners, 12px around
+                        // and between; an elevated one adds `--elevation-stroke`.
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .p(px(12.))
+                            .rounded(px(8.))
+                            .bg(color("--background-base-lower"))
+                            .when(elevated, |card| {
+                                card.shadow(vec![super::timeout_banner::elevation_stroke()])
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w(px(0.))
+                                            .child(text(
+                                                16.,
+                                                20.,
+                                                500.,
+                                                "--text-strong",
+                                                permission.title.to_owned(),
+                                            ))
+                                            .child(subheader),
+                                    )
+                                    .child(text(14., 18., 500., "--text-default", count)),
+                            )
+                            .child(text(
+                                14.,
+                                18.,
+                                400.,
+                                "--text-subtle",
+                                permission.description.to_owned(),
+                            ))
+                            .child(chips),
+                    );
+                }
+            }
+            (Some(_), None) => {
+                list = list.child(text(
+                    14.,
+                    18.,
+                    400.,
+                    "--text-muted",
+                    dc_intl::t("UsD2YP").to_owned(),
+                ));
+            }
+            (None, _) => {}
+        }
+        div()
+            .id("mod-view-permissions")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            // `permissionsGroupContainer_6JOTb4`: 16px around.
+            .p(px(16.))
+            .bg(tone(SCROLLER))
+            .child(
+                // The fieldset's legend (module 270003): `body-lg/medium`, 12px over the list.
+                text(20., 24., 500., "--text-strong", dc_intl::t("BBWnpr").to_owned()).mb(px(12.)),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
     /// The panel itself, beside the chat in place of the member list.
     pub(super) fn mod_view_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.mod_view.as_ref()?;
@@ -1695,6 +1924,15 @@ impl Root {
                     )
                     .child(
                         div()
+                            .id("mod-view-all-permissions")
+                            .debug_selector(|| "mod-view-all-permissions".into())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(open) = this.mod_view.as_mut() {
+                                    open.panel = Panel::Permissions;
+                                }
+                                cx.notify();
+                            }))
                             .flex()
                             .items_center()
                             // `viewAllPermissions_whSvVg`: `body-sm/medium`, 14px.
@@ -1986,6 +2224,9 @@ impl Root {
                 Panel::AuditLog => sections
                     .child(Self::mod_view_back_header(cx))
                     .child(self.mod_view_audit_log(open)),
+                Panel::Permissions => sections
+                    .child(Self::mod_view_back_header(cx))
+                    .child(self.mod_view_permissions(open, cx)),
             });
 
         Some(
@@ -2110,6 +2351,31 @@ mod tests {
         let kick = entry(serde_json::json!({"id": "1300000000000000000", "action_type": 20}));
         assert_eq!(audit_context(&kick), None);
         assert!(audit_title(&kick).is_some());
+    }
+
+    #[test]
+    fn permissions_list_what_grants_them() {
+        let mut guild = dc_state::Guild {
+            id: 10,
+            ..Default::default()
+        };
+        guild.roles.insert(10, "@everyone".to_owned());
+        guild.roles.insert(20, "Mods".to_owned());
+        guild.roles.insert(30, "Admins".to_owned());
+        guild.role_permissions.insert(10, permissions::VIEW_CHANNEL);
+        guild.role_permissions.insert(20, permissions::KICK_MEMBERS);
+        guild.role_permissions.insert(30, permissions::ADMINISTRATOR);
+        let granted = granted_by(&guild, 7, &[20]);
+        assert!(granted.contains(&(permissions::KICK_MEMBERS, vec![20])));
+        assert!(granted.contains(&(permissions::VIEW_CHANNEL, vec![10])));
+        assert!(!granted.iter().any(|(flag, _)| *flag == permissions::BAN_MEMBERS));
+        let admin = granted_by(&guild, 7, &[20, 30]);
+        assert!(admin.contains(&(permissions::KICK_MEMBERS, vec![20, 30])));
+        assert!(admin.contains(&(permissions::BAN_MEMBERS, vec![30])));
+        guild.owner_id = Some(7);
+        let owned = granted_by(&guild, 7, &[20]);
+        assert!(owned.contains(&(permissions::BAN_MEMBERS, vec![7])));
+        assert!(owned.contains(&(permissions::KICK_MEMBERS, vec![20, 7])));
     }
 
     #[test]
@@ -2502,6 +2768,31 @@ mod window_tests {
             assert_eq!(panel(&root, cx), Some(Panel::AuditLog));
             press(cx, "escape");
             assert_eq!(panel(&root, cx), Some(Panel::Info));
+        });
+    }
+
+    #[test]
+    fn all_permissions_opens_the_cards_and_a_role_opens_its_settings() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
+            let (root, _queue, cx) = setup(app, granted);
+            click(cx, "mod-view-all-permissions");
+            assert_eq!(panel(&root, cx), Some(Panel::Permissions));
+            press(cx, "escape");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+            click(cx, "mod-view-all-permissions");
+            // Member 7 holds View Channels through `@everyone` only.
+            click(cx, "mod-view-role-1024-1000");
+            let settings = root.read_with(cx, |root, _| {
+                root.server_settings.as_ref().map(|open| (open.guild, open.page, open.role))
+            });
+            assert_eq!(
+                settings,
+                Some((GUILD, crate::ui::server_settings::Page::Roles, Some(GUILD)))
+            );
+            // Server Settings over Mod View takes the Esc key; the panel keeps its view.
+            press(cx, "escape");
+            assert_eq!(panel(&root, cx), Some(Panel::Permissions));
         });
     }
 
