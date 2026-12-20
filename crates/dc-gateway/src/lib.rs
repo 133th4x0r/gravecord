@@ -163,6 +163,9 @@ struct Session {
     established: bool,
     /// A RESUME went out on this socket (`RESUMING`).
     resuming: bool,
+    /// The counts of the `gateway minute:` line, and when it is due.
+    pulse: Pulse,
+    minute_due: tokio::time::Instant,
     /// The last op 4 that put this account in a voice channel or call, until one takes it out. A shutdown sends
     /// the leave itself: a call left open at exit stays open on the service for minutes (a DM call's message then
     /// reads "lasted 2 minutes" for a call that ended at once).
@@ -236,6 +239,119 @@ impl QosState {
     }
 }
 
+/// Past this without a frame, the minute's line goes out at info level too.
+const LONG_GAP: Duration = Duration::from_secs(20);
+/// How often the gateway's counts are logged.
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// The counts behind the `gateway minute:` line: what the socket delivered, the longest time without a frame, and
+/// how the heartbeats fared. Counts, durations and one flag only, nothing of what the frames say.
+#[derive(Debug, Default)]
+struct Pulse {
+    minute: MinuteCounts,
+    /// When the last frame came, kept across minutes so a silence spanning two of them is measured whole.
+    last_frame: Option<Instant>,
+    /// When the heartbeat now waiting for its ACK went out.
+    heartbeat_sent: Option<Instant>,
+    /// The QoS `active` of the last heartbeat sent.
+    qos_active: Option<bool>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct MinuteCounts {
+    frames: u32,
+    dispatches: u32,
+    longest_gap: Duration,
+    acks: u32,
+    ack_rtt_total: Duration,
+    ack_rtt_max: Duration,
+    timer_late_max: Duration,
+}
+
+/// One minute of [`Pulse`].
+#[derive(Debug, PartialEq)]
+struct MinuteReport {
+    counts: MinuteCounts,
+    qos_active: Option<bool>,
+}
+
+impl Pulse {
+    /// A frame was read; `dispatch` for op 0.
+    fn frame(&mut self, now: Instant, dispatch: bool) {
+        if let Some(last) = self.last_frame {
+            let gap = now.saturating_duration_since(last);
+            self.minute.longest_gap = self.minute.longest_gap.max(gap);
+        }
+        self.last_frame = Some(now);
+        self.minute.frames += 1;
+        self.minute.dispatches += u32::from(dispatch);
+    }
+
+    fn heartbeat_sent(&mut self, now: Instant, qos_active: bool) {
+        self.heartbeat_sent = Some(now);
+        self.qos_active = Some(qos_active);
+    }
+
+    /// An ACK: the round trip of the heartbeat it answers.
+    fn ack(&mut self, now: Instant) {
+        if let Some(sent) = self.heartbeat_sent.take() {
+            let rtt = now.saturating_duration_since(sent);
+            self.minute.acks += 1;
+            self.minute.ack_rtt_total += rtt;
+            self.minute.ack_rtt_max = self.minute.ack_rtt_max.max(rtt);
+        }
+    }
+
+    /// The periodic heartbeat's timer fired `late` after its deadline: the drive loop was not polled meanwhile.
+    fn timer_fired(&mut self, late: Duration) {
+        self.minute.timer_late_max = self.minute.timer_late_max.max(late);
+    }
+
+    /// The minute ends: its counts, which start again. A silence still running counts as a gap so far.
+    fn roll(&mut self, now: Instant) -> MinuteReport {
+        let mut counts = std::mem::take(&mut self.minute);
+        if let Some(last) = self.last_frame {
+            counts.longest_gap = counts.longest_gap.max(now.saturating_duration_since(last));
+        }
+        MinuteReport {
+            counts,
+            qos_active: self.qos_active,
+        }
+    }
+}
+
+impl MinuteReport {
+    fn long_gap(&self) -> bool {
+        self.counts.longest_gap > LONG_GAP
+    }
+}
+
+impl std::fmt::Display for MinuteReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let counts = &self.counts;
+        let average = counts
+            .ack_rtt_total
+            .checked_div(counts.acks)
+            .unwrap_or_default();
+        let qos = match self.qos_active {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "none",
+        };
+        write!(
+            f,
+            "frames={} dispatches={} longest_gap={:.1}s ack_rtt_max={}ms ack_rtt_avg={}ms heartbeat_late_max={}ms \
+             qos_active={qos}",
+            counts.frames,
+            counts.dispatches,
+            counts.longest_gap.as_secs_f64(),
+            counts.ack_rtt_max.as_millis(),
+            average.as_millis(),
+            counts.timer_late_max.as_millis(),
+        )
+    }
+}
+
 /// Runs on the current tokio runtime until `Shutdown` or an authentication failure.
 pub fn spawn(
     config: Config,
@@ -262,6 +378,8 @@ impl Session {
             immediate: false,
             established: false,
             resuming: false,
+            pulse: Pulse::default(),
+            minute_due: tokio::time::Instant::now() + MINUTE,
             config,
             events,
             commands,
@@ -461,7 +579,12 @@ impl Session {
         self.send_heartbeat(socket, qos).await
     }
 
-    async fn send_heartbeat(&self, socket: &mut Socket, qos: Qos) -> Result<(), tungstenite::Error> {
+    async fn send_heartbeat(
+        &mut self,
+        socket: &mut Socket,
+        qos: Qos,
+    ) -> Result<(), tungstenite::Error> {
+        self.pulse.heartbeat_sent(Instant::now(), qos.active());
         self.send(
             socket,
             Op::QosHeartbeat,
@@ -527,6 +650,8 @@ impl Session {
         let expedited = tokio::time::sleep_until(far);
         tokio::pin!(expedited);
         let mut expediting = false;
+        let minute = tokio::time::sleep_until(self.minute_due);
+        tokio::pin!(minute);
 
         loop {
             tokio::select! {
@@ -543,7 +668,21 @@ impl Session {
                         return Next::Reconnect;
                     }
                 }
+                () = &mut minute => {
+                    let report = self.pulse.roll(Instant::now());
+                    debug!("gateway minute: {report}");
+                    if report.long_gap() {
+                        info!(
+                            "gateway went {:.1} s without a frame ({report})",
+                            report.counts.longest_gap.as_secs_f64()
+                        );
+                    }
+                    self.minute_due = tokio::time::Instant::now() + MINUTE;
+                    minute.as_mut().reset(self.minute_due);
+                }
                 () = &mut heartbeat => {
+                    let late = tokio::time::Instant::now().saturating_duration_since(heartbeat.deadline());
+                    self.pulse.timer_fired(late);
                     if !acked {
                         // `_doHeartbeatInterval`: a pending expedited heartbeat has its own deadline.
                         if expediting {
@@ -671,6 +810,7 @@ impl Session {
                         None => return self.on_close(1006, "stream ended".to_owned()),
                     };
                     dc_proto::replay::record_gateway_recv(decoding, &payload);
+                    self.pulse.frame(decoding, payload["op"].as_u64() == Some(Op::Dispatch as u64));
                     if payload["t"] == "READY" {
                         // Where the READY frame's time went: read off the socket, inflated, unpacked (`start_trace`).
                         dc_proto::replay::stage("gw_ready_read", decoding.elapsed());
@@ -699,6 +839,7 @@ impl Session {
                             }
                         }
                         Some(Op::HeartbeatAck) => {
+                            self.pulse.ack(Instant::now());
                             acked = true;
                             if std::mem::take(&mut expediting) {
                                 debug!("gateway expedited heartbeat succeeded");
@@ -1085,6 +1226,60 @@ mod tests {
             .unwrap();
         assert_eq!(next, Next::Stop);
         assert_eq!(seen.recv().await, Some(Seen::Closed(1000)));
+    }
+
+    #[test]
+    fn a_minute_counts_frames_gaps_and_heartbeats() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut pulse = Pulse::default();
+        pulse.frame(at(0), true);
+        // An ACK with no heartbeat out is not a round trip.
+        pulse.ack(at(500));
+        pulse.heartbeat_sent(at(1_000), true);
+        pulse.frame(at(1_050), false);
+        pulse.ack(at(1_050));
+        pulse.frame(at(26_050), true);
+        pulse.heartbeat_sent(at(42_000), false);
+        pulse.frame(at(42_150), false);
+        pulse.ack(at(42_150));
+        pulse.timer_fired(Duration::from_millis(30));
+        pulse.timer_fired(Duration::from_millis(5));
+        let report = pulse.roll(at(50_000));
+        assert_eq!(report.counts.frames, 4);
+        assert_eq!(report.counts.dispatches, 2);
+        assert_eq!(report.counts.longest_gap, Duration::from_secs(25));
+        assert!(report.long_gap());
+        assert_eq!(
+            report.to_string(),
+            "frames=4 dispatches=2 longest_gap=25.0s ack_rtt_max=150ms ack_rtt_avg=100ms heartbeat_late_max=30ms \
+             qos_active=false"
+        );
+        // The next minute starts from nothing but the silence still running.
+        let quiet = pulse.roll(at(112_150));
+        assert_eq!(quiet.counts.frames, 0);
+        assert_eq!(quiet.counts.longest_gap, Duration::from_secs(70));
+        assert_eq!(
+            quiet.to_string(),
+            "frames=0 dispatches=0 longest_gap=70.0s ack_rtt_max=0ms ack_rtt_avg=0ms heartbeat_late_max=0ms \
+             qos_active=false"
+        );
+    }
+
+    #[test]
+    fn a_silence_across_the_minute_is_measured_whole() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut pulse = Pulse::default();
+        assert_eq!(pulse.roll(at(0)).qos_active, None);
+        pulse.frame(at(0), false);
+        let first = pulse.roll(at(18_000));
+        assert_eq!(first.counts.longest_gap, Duration::from_secs(18));
+        assert!(!first.long_gap());
+        pulse.frame(at(35_000), true);
+        let second = pulse.roll(at(60_000));
+        assert_eq!(second.counts.longest_gap, Duration::from_secs(35));
+        assert!(second.long_gap());
     }
 
     #[test]
