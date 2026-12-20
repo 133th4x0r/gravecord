@@ -9,13 +9,14 @@
 //! `tabs` request of module 956972 `eZ`, read here as the three GETs the search panel already uses) and the Audit
 //! Log count from `/guilds/{id}/audit-logs?limit=50&target_id={user}` (`el`).
 
-use super::{Root, avatar_source, color, icon, permission_spec};
+use super::{Root, avatar_source, color, editor_style, icon, permission_spec};
+use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use dc_state::{Id, permissions};
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba,
-    StatefulInteractiveElement, Styled, div, img, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder, px,
+    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, Window, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
 };
 
 /// The key prefix of the panel's fetches: `modview:{guild}:{user}:{what}`.
@@ -39,6 +40,8 @@ pub(super) struct ModView {
     pub jump: Option<super::search_pager::Jump>,
     /// Drawn on the last frame: the panel shows only beside its own server's chat, and only then takes Esc.
     pub drawn: std::cell::Cell<bool>,
+    /// The Permissions view's search field: made when the view opens, dropped when it closes.
+    pub permission_search: Option<PermissionSearch>,
 }
 
 impl ModView {
@@ -53,8 +56,23 @@ impl ModView {
             show_blocked: false,
             jump: None,
             drawn: std::cell::Cell::new(false),
+            permission_search: None,
         }
     }
+}
+
+/// `t3`'s search field (module 683438 at size `sm`) and the text it filters the cards by.
+pub(super) struct PermissionSearch {
+    pub editor: Entity<Editor>,
+    /// `N`: the field's text 300 ms after the last edit (lodash `debounce`, trailing); empty at once on clear.
+    pub query: String,
+    debounce: Option<gpui::Task<()>>,
+    _events: gpui::Subscription,
+}
+
+/// `t6` of module 956972: whether `text` holds `query`, case aside.
+fn holds(text: &str, query: &str) -> bool {
+    text.to_lowercase().contains(&query.to_lowercase())
 }
 
 /// The views of the panel (`F.g` of module 486974); `t5` of module 956972 switches between them.
@@ -548,7 +566,7 @@ impl Root {
 
     /// The panel's Esc key (module 956972 `t5`: a global keybind while it is open): a sub-view goes back to the
     /// member's info, the info closes Mod View.
-    pub(super) fn mod_view_escape(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn mod_view_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(panel) = self
             .mod_view
             .as_ref()
@@ -557,6 +575,7 @@ impl Root {
         else {
             return false;
         };
+        self.mod_view_release_focus(window, cx);
         match panel {
             Panel::Info => self.close_mod_view(),
             _ => self.mod_view_back(cx),
@@ -587,7 +606,99 @@ impl Root {
         if let Some(open) = self.mod_view.as_mut() {
             open.panel = Panel::Info;
             open.jump = None;
+            open.permission_search = None;
         }
+        cx.notify();
+    }
+
+    /// `All (n)` (`onNavigate(PERMISSIONS)`): the Permissions view, its search field empty.
+    fn mod_view_open_permissions(&mut self, cx: &mut Context<Self>) {
+        if self.mod_view.is_none() {
+            return;
+        }
+        let editor = cx.new(|cx| {
+            let mut style = editor_style();
+            style.size = 14.;
+            style.line_height = 18.;
+            style.text = "--input-text-default".into();
+            style.caret = "--input-text-default".into();
+            style.placeholder = "--input-placeholder-text-default".into();
+            let mut editor = Editor::new(style, cx);
+            editor.set_scrolling_single_line();
+            editor.set_placeholder(dc_intl::t("yD9+dN").to_owned());
+            editor.set_reports_all_edits(true);
+            editor
+        });
+        let events = cx.subscribe(&editor, Self::mod_view_permission_search_event);
+        if let Some(open) = self.mod_view.as_mut() {
+            open.panel = Panel::Permissions;
+            open.permission_search = Some(PermissionSearch {
+                editor,
+                query: String::new(),
+                debounce: None,
+                _events: events,
+            });
+        }
+        cx.notify();
+    }
+
+    /// `m`: the field shows the text at once, the cards follow 300 ms after the last edit. Esc is the panel's own
+    /// global key (`comboKeysBindGlobal`): the root takes it before the field does.
+    fn mod_view_permission_search_event(
+        &mut self,
+        editor: Entity<Editor>,
+        event: &EditorEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(event, EditorEvent::Edited) {
+            return;
+        }
+        let text = editor.read(cx).text().to_owned();
+        let debounce = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(search) = this.mod_view_permission_search() {
+                    search.query = text;
+                    search.debounce = None;
+                }
+                cx.notify();
+            });
+        });
+        if let Some(search) = self.mod_view_permission_search() {
+            search.debounce = Some(debounce);
+        }
+        cx.notify();
+    }
+
+    /// The root takes the focus the Permissions view's search field holds, before the field goes: a field dropped
+    /// with the focus keeps it, and no key would reach the panel's Esc.
+    fn mod_view_release_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self
+            .mod_view
+            .as_ref()
+            .and_then(|open| open.permission_search.as_ref())
+            .is_some_and(|search| search.editor.focus_handle(cx).is_focused(window));
+        if focused {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn mod_view_permission_search(&mut self) -> Option<&mut PermissionSearch> {
+        self.mod_view.as_mut()?.permission_search.as_mut()
+    }
+
+    /// `D`, the field's clear button: the field and the cards empty of the search at once, the field focused.
+    fn mod_view_clear_permission_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.mod_view_permission_search() else {
+            return;
+        };
+        search.debounce = None;
+        search.query.clear();
+        let editor = search.editor.clone();
+        editor.update(cx, |editor, _| editor.set_text(""));
+        window.focus(&editor.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1137,11 +1248,16 @@ impl Root {
                             .text_color(color("--text-strong"))
                             .child(dc_intl::t("13/7kX").to_owned()),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.mod_view_back(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.mod_view_release_focus(window, cx);
+                        this.mod_view_back(cx);
+                    })),
             )
             .child(
-                esc_chip("mod-view-back-esc")
-                    .on_click(cx.listener(|this, _, _, cx| this.mod_view_back(cx))),
+                esc_chip("mod-view-back-esc").on_click(cx.listener(|this, _, window, cx| {
+                    this.mod_view_release_focus(window, cx);
+                    this.mod_view_back(cx);
+                })),
             )
             .into_any_element()
     }
@@ -1375,7 +1491,12 @@ impl Root {
     /// title, its category and the Elevated mark, how many grant it, its description and the roles among them
     /// (`getManyRoles` drops the owner's own id, which only counts). With Manage Roles a role opens Server Settings
     /// on it.
-    fn mod_view_permissions(&self, open: &ModView, cx: &mut Context<Self>) -> AnyElement {
+    fn mod_view_permissions(
+        &self,
+        open: &ModView,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let text = |size: f32, line: f32, weight: f32, tint: &str, value: String| {
             div()
                 .text_size(px(size))
@@ -1389,6 +1510,15 @@ impl Root {
         let guild = self.stores.guild(open.guild);
         match (guild, self.stores.members.get(open.guild, open.user)) {
             (Some(guild), Some(member)) => {
+                list = list.children(
+                    open.permission_search
+                        .as_ref()
+                        .map(|search| Self::mod_view_permission_field(search, window, cx)),
+                );
+                let query = open
+                    .permission_search
+                    .as_ref()
+                    .map_or("", |search| search.query.as_str());
                 let granted = granted_by(guild, open.user, &member.roles);
                 if granted.is_empty() {
                     list = list.child(text(
@@ -1410,6 +1540,25 @@ impl Root {
                         continue;
                     };
                     let elevated = ELEVATED.contains(&flag);
+                    // `t1`'s mark after the category: "Elevated", else "Moderator" for the rest of `tT`.
+                    let moderator = !elevated && LISTED.contains(&flag);
+                    // A search keeps the cards whose title, description, category or mark holds it.
+                    if !query.is_empty() {
+                        let mark = if elevated {
+                            Some(dc_intl::t("k7Kqj7"))
+                        } else if moderator {
+                            Some(dc_intl::t("IfqUEM"))
+                        } else {
+                            None
+                        };
+                        let found = holds(permission.title, query)
+                            || holds(permission.description, query)
+                            || holds(section.title, query)
+                            || mark.is_some_and(|mark| holds(mark, query));
+                        if !found {
+                            continue;
+                        }
+                    }
                     // `permissionItemRoleContainer_6JOTb4`: wrapped, 8px apart.
                     let mut chips = div().flex().flex_wrap().items_center().gap(px(8.));
                     for &id in &ids {
@@ -1487,6 +1636,16 @@ impl Root {
                                     mark,
                                     cx,
                                 ))
+                        })
+                        .when(moderator, |line| {
+                            line.child(div().size(px(4.)).rounded_full().bg(color("--icon-muted")))
+                                .child(text(
+                                    12.,
+                                    16.,
+                                    400.,
+                                    "--text-muted",
+                                    dc_intl::t("IfqUEM").to_owned(),
+                                ))
                         });
                     let count = dc_intl::format("KmJI4A", &[("roleCount", ids.len().into())]);
                     list = list.child(
@@ -1563,8 +1722,93 @@ impl Root {
             .into_any_element()
     }
 
+    /// `t3`'s search field, module 683438 at size `sm`: 32 tall with 8px corners and a 1px `--input-border-default`
+    /// (`--input-border-hover` under the pointer, the 2px `--input-border-active` ring with focus), the 16px
+    /// magnifying glass in a 22px box, the text at `body-sm/normal`, and while it holds text the clear button (16px
+    /// `CircleXIcon`, `--icon-subtle`, `--icon-strong` under the pointer).
+    fn mod_view_permission_field(
+        search: &PermissionSearch,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editor = search.editor.clone();
+        let focused = editor.read(cx).focus_handle(cx).is_focused(window);
+        let filled = !editor.read(cx).text().is_empty();
+        let border = if focused { 2. } else { 1. };
+        div()
+            .id("mod-view-permission-search")
+            .debug_selector(|| "mod-view-permission-search".into())
+            .flex_none()
+            .h(px(32.))
+            .rounded(px(8.))
+            .border(px(border))
+            .border_color(color(if focused {
+                "--input-border-active"
+            } else {
+                "--input-border-default"
+            }))
+            .when(!focused, |field| {
+                field.hover(|style| style.border_color(color("--input-border-hover")))
+            })
+            .bg(color("--input-background-default"))
+            // 4px inside the 1px border at the start; at the end 4px only before the clear button, else the
+            // text's own 12px.
+            .pl(px(5. - border))
+            .pr(px(if filled { 5. - border } else { 0. }))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                div()
+                    .size(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("search", 16., "--input-icon-default")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(18.))
+                    .overflow_hidden()
+                    .when(!filled, |input| input.pr(px(13. - border)))
+                    .child(editor),
+            )
+            .when(filled, |field| {
+                field.child(
+                    div()
+                        .id("mod-view-permission-search-clear")
+                        .debug_selector(|| "mod-view-permission-search-clear".into())
+                        .group("mod-view-permission-search-clear")
+                        .size(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon("circle_x_small", 16., "--icon-subtle").group_hover(
+                            "mod-view-permission-search-clear",
+                            |style| style.text_color(color("--icon-strong")),
+                        ))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.mod_view_clear_permission_search(window, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
     /// The panel itself, beside the chat in place of the member list.
-    pub(super) fn mod_view_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn mod_view_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let open = self.mod_view.as_ref()?;
         let (guild_id, user_id) = (open.guild, open.user);
         // The panel belongs to its server (official keeps one per server): beside another server's chat it waits.
@@ -1689,7 +1933,8 @@ impl Root {
                     .p(px(4.))
                     .cursor_pointer()
                     .child(icon("mod_close", 24., "--text-strong"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.mod_view_release_focus(window, cx);
                         this.close_mod_view();
                         cx.notify();
                     })),
@@ -1966,10 +2211,7 @@ impl Root {
                             .debug_selector(|| "mod-view-all-permissions".into())
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(open) = this.mod_view.as_mut() {
-                                    open.panel = Panel::Permissions;
-                                }
-                                cx.notify();
+                                this.mod_view_open_permissions(cx);
                             }))
                             .flex()
                             .items_center()
@@ -2283,7 +2525,7 @@ impl Root {
                     .child(self.mod_view_audit_log(open)),
                 Panel::Permissions => sections
                     .child(Self::mod_view_back_header(cx))
-                    .child(self.mod_view_permissions(open, cx)),
+                    .child(self.mod_view_permissions(open, window, cx)),
             });
 
         Some(
@@ -2916,6 +3158,103 @@ mod window_tests {
             // Server Settings over Mod View takes the Esc key; the panel keeps its view.
             press(cx, "escape");
             assert_eq!(panel(&root, cx), Some(Panel::Permissions));
+        });
+    }
+
+    /// Which of the Permissions view's cards show, by a chip of each: View Channels (`@everyone`), Kick, Send
+    /// Messages and Mention @everyone (the member's role).
+    fn cards(cx: &mut VisualTestContext) -> [bool; 4] {
+        [
+            "mod-view-role-1024-1000",
+            "mod-view-role-2-3000",
+            "mod-view-role-2048-3000",
+            "mod-view-role-131072-3000",
+        ]
+        .map(|selector| cx.debug_bounds(selector).is_some())
+    }
+
+    #[test]
+    fn the_permission_search_filters_the_cards_300_ms_after_typing_and_clears_at_once() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
+            let (root, _queue, cx) = setup(app, granted);
+            let held = permissions::KICK_MEMBERS | 2048 | 131072;
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_ROLE_UPDATE",
+                    &json!({"guild_id": GUILD.to_string(), "role": {
+                        "id": MEMBER_ROLE.to_string(), "name": "Members",
+                        "permissions": held.to_string(), "position": 1
+                    }}),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let before: Vec<gpui::EntityId> = root.read_with(cx, |root, _| {
+                root.open_editors().iter().map(Entity::entity_id).collect()
+            });
+            click(cx, "mod-view-all-permissions");
+            assert_eq!(cards(cx), [true; 4]);
+            let field = root
+                .read_with(cx, |root, _| {
+                    root.open_editors()
+                        .into_iter()
+                        .find(|editor| !before.contains(&editor.entity_id()))
+                })
+                .expect("the Permissions view has a search field");
+            assert!(cx.debug_bounds("mod-view-permission-search").is_some());
+            cx.update(|window, cx| window.focus(&field.read(cx).focus_handle(cx), cx));
+            cx.run_until_parked();
+            cx.simulate_input("elevated");
+            assert_eq!(cards(cx), [true; 4], "the cards wait for the 300 ms debounce");
+            cx.executor().advance_clock(std::time::Duration::from_millis(299));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [true; 4]);
+            cx.executor().advance_clock(std::time::Duration::from_millis(1));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [false, true, false, false], "\"Elevated\" marks Kick");
+            click(cx, "mod-view-permission-search-clear");
+            assert_eq!(cards(cx), [true; 4], "clearing shows every card at once");
+            assert!(field.read_with(cx, |editor, _| editor.text().is_empty()));
+            cx.simulate_input("moderator");
+            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [false, false, false, true], "\"Moderator\" marks Mention");
+            // A category's title finds its cards; a search that finds none leaves only the field.
+            field.update(cx, |editor, _| editor.set_text(""));
+            cx.simulate_input("text channel");
+            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [false, false, true, true]);
+            field.update(cx, |editor, _| editor.set_text(""));
+            cx.simulate_input("nothing like it");
+            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            assert_eq!(cards(cx), [false; 4]);
+            assert!(cx.debug_bounds("mod-view-permission-search").is_some());
+            // Esc in the field goes back to the info, as it does anywhere in the panel; the field goes with the
+            // view and the next Esc closes the panel.
+            cx.simulate_keystrokes("escape");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+            // So does Esc after Back is clicked with the field focused.
+            root.update(cx, |root, cx| root.open_mod_view(GUILD, MEMBER, cx));
+            cx.run_until_parked();
+            click(cx, "mod-view-all-permissions");
+            let field = root
+                .read_with(cx, |root, _| {
+                    root.open_editors()
+                        .into_iter()
+                        .find(|editor| !before.contains(&editor.entity_id()))
+                })
+                .expect("the search field again");
+            cx.update(|window, cx| window.focus(&field.read(cx).focus_handle(cx), cx));
+            cx.run_until_parked();
+            click(cx, "mod-view-back");
+            assert_eq!(panel(&root, cx), Some(Panel::Info));
+            press(cx, "escape");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
         });
     }
 

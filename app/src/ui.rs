@@ -10242,6 +10242,12 @@ impl Root {
         }
         list.extend(self.forum_editors());
         list.extend(self.group_dm.as_ref().map(|picker| picker.search.clone()));
+        list.extend(
+            self.mod_view
+                .as_ref()
+                .and_then(|open| open.permission_search.as_ref())
+                .map(|search| search.editor.clone()),
+        );
         list.extend(self.discover_editors());
         list.extend(
             self.quick_switcher
@@ -22282,7 +22288,7 @@ impl Render for Root {
                     this.settings_escape(cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape"
-                    && (this.mod_view_escape(cx) || this.escape_chain(window, cx))
+                    && (this.mod_view_escape(window, cx) || this.escape_chain(window, cx))
                 {
                     cx.stop_propagation();
                 }
@@ -23169,7 +23175,7 @@ impl Render for Root {
                                                 480.,
                                             );
                                             frame.and_then(|frame| {
-                                                self.mod_view_panel(cx)
+                                                self.mod_view_panel(window, cx)
                                                     .map(|panel| (frame, panel))
                                             })
                                         } else {
