@@ -2037,12 +2037,31 @@ impl Root {
                     ),
             );
         }
+        // With Manage Roles, the "+" (`addRoleContainer_4sPjw-`) under its "Add Role" tooltip: `Cy` of module 189552
+        // opens `guild-moderation-roles` (module 414506) where it was clicked.
         if self.my_permission(guild_id, None, permissions::MANAGE_ROLES) {
-            role_row = role_row.child(div().id("mod-view-add-role").cursor_pointer().child(icon(
-                "mod_add_role",
-                20.,
-                "--interactive-icon-default",
-            )));
+            let add = div()
+                .id("mod-view-add-role")
+                .debug_selector(|| "mod-view-add-role".into())
+                .cursor_pointer()
+                .child(icon("mod_add_role", 20., "--interactive-text-default"))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_context_menu(
+                        super::context_menu::Target::ModerationRoles {
+                            guild: guild_id,
+                            user: user_id,
+                        },
+                        event.position(),
+                        cx,
+                    );
+                }));
+            role_row = role_row.child(self.with_tip(
+                "mod-view-add-role",
+                super::tooltip::Tip::text(dc_intl::t("ljnBlo"), super::tooltip::Side::Top),
+                add,
+                cx,
+            ));
         }
         let roles_section = Self::mod_view_section(
             "Roles",
@@ -2897,6 +2916,125 @@ mod window_tests {
             // Server Settings over Mod View takes the Esc key; the panel keeps its view.
             press(cx, "escape");
             assert_eq!(panel(&root, cx), Some(Panel::Permissions));
+        });
+    }
+
+    /// The open context menu's rows as (label, checked, disabled).
+    fn menu_rows(
+        root: &Entity<Root>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<(String, Option<bool>, bool)> {
+        root.read_with(cx, |root, _| {
+            root.context
+                .open
+                .as_ref()
+                .map(|open| {
+                    open.items
+                        .iter()
+                        .filter_map(|entry| match entry {
+                            crate::ui::context_menu::Entry::Row(row) => {
+                                Some((row.label.clone(), row.check, row.disabled))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    /// Clicks the open context menu's row `index`.
+    fn click_menu_row(root: &Entity<Root>, cx: &mut VisualTestContext, index: usize) {
+        let bounds = root
+            .read_with(cx, |root, _| {
+                root.tip_anchors
+                    .borrow()
+                    .get(format!("context-row-{index}").as_str())
+                    .copied()
+            })
+            .unwrap_or_else(|| panic!("menu row {index} is not drawn"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// The roles of the PATCHes to member 7 in the queue.
+    fn role_patches(queue: &mut RequestQueue) -> Vec<serde_json::Value> {
+        drain(queue)
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Rest {
+                    method,
+                    route,
+                    body: Some(body),
+                    ..
+                } if method == reqwest::Method::PATCH
+                    && route == format!("/guilds/{GUILD}/members/{MEMBER}") =>
+                {
+                    Some(body["roles"].clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_add_role_button_lists_the_roles_as_check_boxes_that_give_and_take_them() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
+            let (root, mut queue, cx) = setup(app, granted);
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_ROLE_CREATE",
+                    &json!({"guild_id": GUILD.to_string(), "role": {
+                        "id": "3002", "name": "Helpers", "permissions": "0", "position": 1
+                    }}),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click(cx, "mod-view-add-role");
+            let target = root.read_with(cx, |root, _| {
+                root.context.open.as_ref().map(|open| open.target)
+            });
+            assert!(
+                matches!(
+                    target,
+                    Some(crate::ui::context_menu::Target::ModerationRoles {
+                        guild: GUILD,
+                        user: MEMBER
+                    })
+                ),
+                "the + opens guild-moderation-roles: {target:?}"
+            );
+            // Mods is ours: not below our highest role and not held, so it is left out.
+            assert_eq!(
+                menu_rows(&root, cx),
+                [
+                    ("Members".to_owned(), Some(true), false),
+                    ("Helpers".to_owned(), Some(false), false)
+                ]
+            );
+            drain(&mut queue);
+            click_menu_row(&root, cx, 1);
+            assert_eq!(role_patches(&mut queue), [json!(["3000", "3002"])]);
+            assert!(
+                root.read_with(cx, |root, _| root.context.open.is_some()),
+                "a check box keeps the menu open"
+            );
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_MEMBER_UPDATE",
+                    &json!({
+                        "guild_id": GUILD.to_string(),
+                        "user": {"id": MEMBER.to_string(), "username": "ada"},
+                        "roles": ["3000", "3002"]
+                    }),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click_menu_row(&root, cx, 0);
+            assert_eq!(role_patches(&mut queue), [json!(["3002"])]);
         });
     }
 
