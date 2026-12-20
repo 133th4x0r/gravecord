@@ -1,5 +1,9 @@
 [alias]
 xtask = "run --quiet --package xtask --"
 
+# rust-lld is in the pinned toolchain, so no LLVM install is needed; it links much faster than MSVC link.exe.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
 # Release builds for distribution (`cargo xtask package`) are made with `-C target-feature=+crt-static`, set by
 # xtask for that one build into target/dist, so debug builds and the normal release cache keep their flags.

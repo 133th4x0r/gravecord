@@ -95,13 +95,10 @@ dc-winaudio = { path = "crates/dc-winaudio" }
 
 [profile.dev]
 debug = "limited"
-incremental = false
-
-[profile.test]
-incremental = false
 
 [profile.dev.package."*"]
-opt-level = 1
+debug = false
+opt-level = 0
 
 # The sticker player renders Lottie frames in real time, even in debug builds.
 [profile.dev.package.rasterlottie]
