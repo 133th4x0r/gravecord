@@ -439,14 +439,14 @@ pub(in crate::ui) fn app_frame_layer() -> Option<Rgba> {
 /// `--background-gradient-lowest` in a light one (a chat's own header points that at `--background-gradient-chat`,
 /// 264141, the same value under a client theme). Under `.custom-client-theme` (419070) both are the window's gradient
 /// under `0.51 + amount * 0.4 * 0.85`, darker than the chat surface below the header in a dark theme. Without a colour
-/// theme, `--__header-bar-background`: `--background-base-lower`.
+/// theme, the fill a CSS theme gives the bar, else `--__header-bar-background`: `--background-base-lower`.
 pub(in crate::ui) fn header_bar_background() -> Rgba {
     match active() {
         Some(swatch) => layer(
             header_bar_opacity(custom_mix_amount().unwrap_or(1.)),
             is_light(swatch),
         ),
-        None => color("--background-base-lower"),
+        None => crate::ui::theme_header_bar_bg().unwrap_or_else(|| color("--background-base-lower")),
     }
 }
 

@@ -27,6 +27,11 @@ pub(crate) enum Panel {
     Page,
     /// `.subtitleContainer_z_gUBg`: the chat's title bar.
     ChatHeader,
+    /// `.container_ybUK7Z.themed_ybUK7Z`: a header bar, the chat's or a page's such as Friends (436803).
+    HeaderBar,
+    /// `.themed_ybUK7Z` or `.container_ybUK7Z` with nothing but `html` or `body` in front: weaker than official's
+    /// `.theme-dark .themed_ybUK7Z` fill (436803), so it reaches the header bar only with `!important`.
+    HeaderBarWeak,
     /// `.chatContent_z_gUBg`: the messages and the composer.
     ChatContent,
     /// `.messagesWrapper_8AE1Qq`: the message list when the input is a separate panel.
@@ -229,6 +234,7 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "panels_pog62O" => Panel::Panels,
         "page_pog62O" => Panel::Page,
         "subtitleContainer_z_gUBg" => Panel::ChatHeader,
+        "container_ybUK7Z.themed_ybUK7Z" | "themed_ybUK7Z.container_ybUK7Z" => Panel::HeaderBar,
         "chatContent_z_gUBg" => Panel::ChatContent,
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" | "membersWrap_86es0b" => Panel::Members,
@@ -457,6 +463,10 @@ pub struct ThemeSurfaces {
     pub settings_item_active_color: Option<u32>,
     pub dm_item_color: Option<u32>,
     pub dm_item_selected_color: Option<u32>,
+    /// The fill of a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803).
+    pub header_bar_bg: Option<u32>,
+    /// The fill of the chat's messages and composer (`.chatContent_z_gUBg`, 264141).
+    pub chat_content_bg: Option<u32>,
 }
 
 pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> ThemeSurfaces {
@@ -465,6 +475,13 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
             .get(&(panel, prop.to_owned()))
             .and_then(|v| parse_color(v))
     };
+    // A `background` shorthand without a colour (`0 0`, `none`), like a value that resolves to nothing, leaves the
+    // box transparent.
+    let fill = |panel: Panel| {
+        props
+            .get(&(panel, "background-color".to_owned()))
+            .map(|v| crate::parser::shorthand_fill(v))
+    };
     ThemeSurfaces {
         settings_sidebar_bg: color(Panel::SettingsSidebar, "background-color"),
         settings_search_bg: color(Panel::SettingsSearch, "background-color"),
@@ -472,6 +489,8 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         settings_item_active_color: color(Panel::SettingsItemActive, "color"),
         dm_item_color: color(Panel::DmItem, "color"),
         dm_item_selected_color: color(Panel::DmItemSelected, "color"),
+        header_bar_bg: fill(Panel::HeaderBar),
+        chat_content_bg: fill(Panel::ChatContent),
     }
 }
 
@@ -514,7 +533,8 @@ pub(crate) fn derive_frame(props: &HashMap<(Panel, String), String>) -> ThemeFra
             .or_else(|| get(panel, "border-radius"))
             .and_then(first_length);
         FrameBox {
-            background: get(panel, "background-color").and_then(parse_color),
+            // A `background` shorthand without a colour (`0 0`, `none`) leaves the box transparent.
+            background: get(panel, "background-color").map(crate::parser::shorthand_fill),
             radius: radius.map(|n| n.clamp(0., 64.)),
             border_width: border_width.map(|n| n.clamp(0., 16.)),
             border_color,

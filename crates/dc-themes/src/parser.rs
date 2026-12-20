@@ -537,11 +537,8 @@ fn parse_rule_list(
                 }
                 state.total_rules += 1;
                 let scope = match_selector_scope(&selector, base_theme);
-                let panels = if scope.is_none() {
-                    match_panel_selectors(&selector, base_theme)
-                } else {
-                    Vec::new()
-                };
+                // A list such as `.appMount_gEkNtR, .chatContent_z_gUBg { … }` styles the panels it names too.
+                let panels = match_panel_selectors(&selector, base_theme);
                 let label_targets = if scope.is_none() && panels.is_empty() {
                     match_panel_label_selectors(&selector, base_theme)
                 } else {
@@ -556,6 +553,9 @@ fn parse_rule_list(
                     if let Some(scope) = scope {
                         state.matched_rules += 1;
                         let decls = parse_declaration_block(nested);
+                        if !panels.is_empty() {
+                            push_panel_decls(&panels, decls.clone(), state, &mut active_container);
+                        }
                         for (name, value, important) in decls {
                             state.order_seq += 1;
                             let order = state.order_seq;
@@ -1053,13 +1053,25 @@ fn push_panel_decls(
         }
         for (longhand, side) in expand_box_shorthand(&name, &value) {
             for &(panel, specificity) in panels {
+                let panel = match panel {
+                    Panel::HeaderBarWeak if important => Panel::HeaderBar,
+                    Panel::HeaderBarWeak => continue,
+                    panel => panel,
+                };
                 state.order_seq += 1;
                 // The shorthand in popup and sidebar rules is a solid fill. Put it on the
                 // same cascade as background-color, leaving panel images and gradients to
-                // the regular background code. On the frame boxes only a value without an
-                // image is a fill.
+                // the regular background code. On the frame boxes, the header bar and the
+                // chat only a value without an image is a fill.
                 let name = if longhand == "background" {
-                    let frame_fill = matches!(panel, Panel::Guilds | Panel::SidebarList | Panel::Panels)
+                    let frame_fill = matches!(
+                        panel,
+                        Panel::Guilds
+                            | Panel::SidebarList
+                            | Panel::Panels
+                            | Panel::HeaderBar
+                            | Panel::ChatContent
+                    )
                         && !side.to_ascii_lowercase().contains("url(")
                         && !side.to_ascii_lowercase().contains("gradient(");
                     if !frame_fill
@@ -1400,12 +1412,15 @@ fn match_panel_label_selectors(
 fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, u16)> {
     let cleaned = strip_css_comments(selector_list);
     let mut out: Vec<(Panel, u16)> = Vec::new();
-    for raw_sel in split_top_level(&cleaned, ',') {
+    let branches = split_top_level(&cleaned, ',')
+        .into_iter()
+        .flat_map(|sel| expand_selector_lists(sel.trim()));
+    for raw_sel in branches {
         let segments: Vec<&str> = raw_sel
             .split(|c: char| c.is_ascii_whitespace() || c == '>')
             .filter(|s| !s.is_empty())
             .collect();
-        let (panel, scopes, mut specificity) =
+        let (mut panel, scopes, mut specificity) =
             if let Some((panel, count)) = interaction_selector(&segments) {
                 (
                     panel,
@@ -1418,15 +1433,21 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
                 let Some((last, scopes)) = segments.split_last() else {
                     continue;
                 };
-                let Some(panel) = last.strip_prefix('.').and_then(panel_of_class) else {
-                    continue;
-                };
-                (panel, scopes, 10u16)
+                match *last {
+                    ".themed_ybUK7Z" | ".container_ybUK7Z" => (Panel::HeaderBarWeak, scopes, 10u16),
+                    _ => {
+                        let Some(panel) = last.strip_prefix('.').and_then(panel_of_class) else {
+                            continue;
+                        };
+                        (panel, scopes, if panel == Panel::HeaderBar { 20 } else { 10 })
+                    }
+                }
             };
         let mut scoped = true;
+        let mut scope_specificity = 0u16;
         for seg in scopes {
             match match_single_selector(seg, base_theme) {
-                Some(m) => specificity = specificity.saturating_add(m.specificity),
+                Some(m) => scope_specificity = scope_specificity.saturating_add(m.specificity),
                 None => {
                     scoped = false;
                     break;
@@ -1436,6 +1457,12 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
         if !scoped {
             continue;
         }
+        // Official fills the bar with `.theme-dark .themed_ybUK7Z` (436803), two classes' worth: a class, attribute,
+        // id or `:root` in front of a lone header bar class makes up the second, `html` and `body` do not.
+        if panel == Panel::HeaderBarWeak && scope_specificity >= 5 {
+            panel = Panel::HeaderBar;
+        }
+        specificity = specificity.saturating_add(scope_specificity);
         match out.iter_mut().find(|(p, _)| *p == panel) {
             Some(entry) => entry.1 = entry.1.max(specificity),
             None => out.push((panel, specificity)),
@@ -2569,7 +2596,7 @@ fn background_picture(value: &str) -> Option<(Option<String>, Option<GradientSpe
 }
 
 /// What a `background` shorthand leaves as the box's colour: the colour it names, else transparent.
-fn shorthand_fill(value: &str) -> u32 {
+pub(crate) fn shorthand_fill(value: &str) -> u32 {
     if let Some(color) = parse_color(value) {
         return color;
     }
@@ -3812,6 +3839,52 @@ body {
         let svg = icons(".clickable_fErCLM svg { color: #00ff00; }");
         assert_eq!(svg.get(IconBox::TitleBarButton), Some(0x00ff_00ff));
         assert_eq!(svg.box_color(IconBox::TitleBarButton), None);
+    }
+
+    #[test]
+    fn a_header_bar_takes_a_theme_fill_as_strong_as_officials() {
+        let header = |css: &str| compile_stylesheets(&[css], Theme::Darker).surfaces.header_bar_bg;
+        let red = Some(0xff00_00ff);
+        // Dark+: both of the bar's classes.
+        assert_eq!(header(".container_ybUK7Z.themed_ybUK7Z { background: #212121; }"), Some(0x2121_21ff));
+        // One class with a class, `:root` or id in front of it, as official's `.theme-dark .themed_ybUK7Z`.
+        assert_eq!(header(".theme-dark .themed_ybUK7Z { background-color: #ff0000; }"), red);
+        assert_eq!(header(":root .container_ybUK7Z { background-color: #ff0000; }"), red);
+        assert_eq!(header("#app-mount .themed_ybUK7Z { background-color: #ff0000; }"), red);
+        // A lone class, or one behind `html` and `body` only, loses to official's rule unless `!important`.
+        assert_eq!(header(".themed_ybUK7Z { background: #ff0000; }"), None);
+        assert_eq!(header("html body .container_ybUK7Z { background-color: #ff0000; }"), None);
+        assert_eq!(header(".container_ybUK7Z { background-color: #ff0000 !important; }"), red);
+        // A shorthand without a colour clears the bar.
+        assert_eq!(header(".themed_ybUK7Z { background: 0 0 !important; }"), Some(0));
+        // ClearVision: a relative colour, behind a theme list.
+        let clear_vision = ":root { --hsl-background-shading: hsl(0 0% 0%); --background-shading-percent: 1; }
+            :is(.theme-dark, .theme-light) .themed_ybUK7Z {
+                background: hsl(from var(--hsl-background-shading) h s l / calc(var(--background-shading-percent) * 0.5));
+            }";
+        assert_eq!(header(clear_vision), Some(0x0000_0080));
+        // A list that also names root boxes styles the bar it names.
+        assert_eq!(header(".app_QbT-Jy, .themed_ybUK7Z { background: transparent !important; }"), Some(0));
+        // A box the bar sits in that is not a root scope, a picture, or the Friends page's own header rule.
+        assert_eq!(header(".container_ZTJWQo .container_ybUK7Z.themed_ybUK7Z { background-color: #ff0000; }"), None);
+        assert_eq!(header(".container_ybUK7Z.themed_ybUK7Z { background: url('https://example.com/a.png'); }"), None);
+        assert_eq!(header(".container_zrUwGA > .container_ybUK7Z { background-color: #ff0000; }"), None);
+    }
+
+    #[test]
+    fn the_chat_takes_the_fill_a_theme_gives_it() {
+        let resolved = |css: &str| compile_stylesheets(&[css], Theme::Darker);
+        let chat = |css: &str| resolved(css).surfaces.chat_content_bg;
+        assert_eq!(chat(".chatContent_z_gUBg { background: #ff0000; }"), Some(0xff00_00ff));
+        assert_eq!(chat(".chatContent_z_gUBg { background: 0 0; }"), Some(0));
+        assert_eq!(chat(".chatContent_z_gUBg { background: url('https://example.com/a.png'); }"), None);
+        // Translucence-style list: the chat is cleared along with the root boxes, and the root boxes still are.
+        let list = resolved(".bg_Fd0FEH, .chatContent_z_gUBg { background: transparent !important; }");
+        assert_eq!(list.surfaces.chat_content_bg, Some(0));
+        assert_eq!(list.layout, None);
+        // An account panel in such a list is cleared by a shorthand without a colour.
+        let panels = resolved(".app_QbT-Jy, .panels_pog62O { background: 0 0 !important; }");
+        assert_eq!(panels.frame.panels.background, Some(0));
     }
 
     #[test]

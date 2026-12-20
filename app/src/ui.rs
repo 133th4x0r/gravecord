@@ -603,6 +603,29 @@ pub(crate) fn theme_frame() -> dc_themes::ThemeFrame {
     crate::themes::active_frame(theme())
 }
 
+/// What the active CSS theme gives a page's own surfaces when it does not float the panels and no colour theme draws
+/// the window; a floating-panel theme styles them through [`theme_layout`].
+fn theme_page_surfaces() -> Option<dc_themes::ThemeSurfaces> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+        || crate::themes::active_layout(theme()).is_some()
+    {
+        return None;
+    }
+    Some(crate::themes::active_surfaces(theme()))
+}
+
+/// The fill the active CSS theme gives a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803): the chat's, the
+/// Friends page's and the safety page's.
+pub(crate) fn theme_header_bar_bg() -> Option<gpui::Rgba> {
+    theme_page_surfaces()?.header_bar_bg.map(rgba)
+}
+
+/// The fill the active CSS theme gives the chat's messages and composer (`.chatContent_z_gUBg`, 264141).
+pub(crate) fn theme_chat_content_bg() -> Option<gpui::Rgba> {
+    theme_page_surfaces()?.chat_content_bg.map(rgba)
+}
+
 /// The colour the active CSS theme's `<box> svg { color }` or `<box> path { color | fill }` rule gives the icons of
 /// `icon_box`, in every state of the box: the path's own colour wins over the hover and active colours the box
 /// passes down.
@@ -22654,7 +22677,8 @@ impl Render for Root {
                                                 .min_h(px(0.))
                                                 .parity("chat-content")
                                                 .when(layout.is_none(), |chat| {
-                                                    chat.bg(color("--background-base-lower"))
+                                                    chat.bg(theme_chat_content_bg()
+                                                        .unwrap_or_else(|| color("--background-base-lower")))
                                                 })
                                                 .flex_row()
                                                 // "Hide chat": the call has the whole column (`.wrapper.noChat`).
@@ -25559,6 +25583,105 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// The fill painted at the bounds of the parity probe `probe` under the theme `css`, in a text channel or on the
+    /// Friends page: the last quad there that is not transparent.
+    #[cfg(feature = "capture")]
+    fn painted_fill(css: &'static str, friends: bool, probe: &'static str) -> Option<gpui::Rgba> {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "channels": [{"id": "701", "type": 0, "name": "general", "position": 0}],
+                                "roles": [{"id": "700", "name": "@everyone", "position": 0, "permissions": "3072"}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    if friends {
+                        root.select_home(None);
+                    } else {
+                        root.select(700, Some(701));
+                    }
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let at = bounds[probe];
+                let fill = quads
+                    .iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from);
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                fill
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A header bar takes the fill a theme gives `.container_ybUK7Z.themed_ybUK7Z` (436803), or one of its classes as
+    /// strongly as official's `.theme-dark .themed_ybUK7Z`; the chat below it the fill of `.chatContent_z_gUBg`
+    /// (264141). A transparent one paints nothing of its own.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_header_bar_and_the_chat_take_the_fill_a_theme_gives_them() {
+        let near = |a: Option<gpui::Rgba>, b: u32| {
+            let b = gpui::rgba(b);
+            a.is_some_and(|a| {
+                [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            })
+        };
+        let stock = super::theme().color("--background-base-lower");
+        let dark_plus = ".container_ybUK7Z.themed_ybUK7Z { background: #212121; }";
+        let fill = painted_fill(dark_plus, false, "chat-header");
+        assert!(near(fill, 0x2121_21ff), "chat header bar {fill:?}");
+        let fill = painted_fill(dark_plus, true, "chat-header");
+        assert!(near(fill, 0x2121_21ff), "Friends header bar {fill:?}");
+        // A lone class loses to official's rule.
+        let fill = painted_fill(".themed_ybUK7Z { background: #ff0000; }", false, "chat-header");
+        assert!(near(fill, stock), "chat header bar under a lone class {fill:?}");
+        let fill = painted_fill(".chatContent_z_gUBg { background: #4a0000; }", false, "chat-content");
+        assert!(near(fill, 0x4a00_00ff), "chat {fill:?}");
+        let clear = ".bg_Fd0FEH, .themed_ybUK7Z, .chatContent_z_gUBg { background: transparent !important; }";
+        assert_eq!(painted_fill(clear, false, "chat-header"), None, "a cleared header bar");
+        assert_eq!(painted_fill(clear, false, "chat-content"), None, "a cleared chat");
     }
 
     /// A theme that sets only the legacy `--background-secondary-alt` / `--background-tertiary` leaves the window fill
