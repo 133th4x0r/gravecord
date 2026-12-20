@@ -6955,7 +6955,6 @@ impl Root {
     }
 
     /// Module 945896 (`image-context` for `<a href>`): open standalone link-only native context menu.
-    #[allow(dead_code)]
     pub(super) fn open_link_context_menu(
         &mut self,
         href: String,
@@ -6982,7 +6981,6 @@ impl Root {
     }
 
     /// Module 898811 (`text-context`): open standalone text-selection context menu.
-    #[allow(dead_code)]
     pub(super) fn open_text_selection_menu(
         &mut self,
         text: String,

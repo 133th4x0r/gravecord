@@ -700,6 +700,7 @@ impl Root {
                 max_width: (width - bubble_left - 16.).clamp(42., 181.),
                 prompt: Some(prompt),
                 click_to_edit: true,
+                select: None,
             },
             window,
             cx,
@@ -1130,7 +1131,12 @@ impl Root {
                         .flex_col()
                         .gap(px(8.))
                         .child(bio_heading)
-                        .child(self.bio(&preview_bio, palette.token("--text-muted").into(), cx))
+                        .child(self.bio(
+                            &preview_bio,
+                            palette.token("--text-muted").into(),
+                            None,
+                            cx,
+                        ))
                         .into_any_element()
                 })
             } else {
@@ -1159,7 +1165,7 @@ impl Root {
                         .italic()
                         .into_any_element()
                     } else {
-                        self.bio(&preview_bio, palette.token("--text-default").into(), cx)
+                        self.bio(&preview_bio, palette.token("--text-default").into(), None, cx)
                             .into_any_element()
                     };
                     let bio_target = bio.clone();
@@ -1237,6 +1243,7 @@ impl Root {
                     hide_personal_info: self.streamer_hides_personal(),
                     view_full_bio_disabled: true,
                     close_popout: false,
+                    surface: None,
                 },
                 cx,
             )
@@ -1273,6 +1280,7 @@ impl Root {
                 user.id,
                 profile_body.as_ref(),
                 &palette,
+                None,
                 cx,
             );
             // Module 927071: existing connected accounts, then the button that opens Add Connection (`tQ`).

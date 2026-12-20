@@ -9249,6 +9249,9 @@ impl Root {
         if let Some(text) = self.file_selected_text() {
             return text;
         }
+        if self.closed_profile_selection() {
+            return String::new();
+        }
         let selection = self.selection.borrow();
         if let Some(stamp) = selection.selected_timestamp() {
             return stamp;
@@ -20875,6 +20878,12 @@ impl Render for Root {
         if !regions::is_reused(regions::Kind::Messages) {
             self.selection.borrow_mut().begin_frame();
         }
+        if self.closed_profile_selection() {
+            self.selection.borrow_mut().clear();
+        }
+        self.selection
+            .borrow_mut()
+            .retain_profiles(|user, surface| self.profile_surface_shown(user, surface));
         if !regions::is_cached(regions::Kind::Messages) || self.hovered.is_none() {
             hover_bar::begin_frame();
         }
