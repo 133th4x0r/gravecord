@@ -2327,11 +2327,11 @@ impl Root {
             .into_iter()
             .filter(|widget| widget.data.is_valid())
             .enumerate()
-            .map(|(index, widget)| {
+            .filter_map(|(index, widget)| {
                 let title = widget_data_title(&widget.data);
                 let key = widget.data.unique_key();
                 let open = expanded.contains(&key);
-                // An application widget with its config and identity read draws edge to edge in its card.
+                // An application widget draws edge to edge in its card.
                 let mut embedded = false;
                 let content: AnyElement = match &widget.data {
                     // `ns` / `na` of module 720060: game detail cards, Games in Rotation cut to two.
@@ -2400,73 +2400,19 @@ impl Root {
                             })
                             .into_any_element()
                     }
+                    // 591410 draws no card until the app's config with both surfaces arrived.
                     WidgetData::Application { application_id } => {
-                        let ch = super::app_widget::ch_per_px(window);
-                        let header = self.app_widget_header(application_id);
-                        let picture = header
-                            .icon_url
-                            .as_deref()
-                            .and_then(|url| self.images.get(url).cloned());
-                        if let Some(laid_out) = self.app_widget_body(
+                        let ch = super::app_widget::ch_per_px(window.text_system());
+                        let laid_out = self.app_widget_body(
                             user,
                             application_id,
                             content_width + 32.,
                             ch,
                             palette,
-                        ) {
-                            embedded = true;
-                            laid_out
-                        } else {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .size(px(48.))
-                                        .flex_none()
-                                        .rounded(px(super::theme_radii().sm_or(8.)))
-                                        .overflow_hidden()
-                                        .bg(tile_bg)
-                                        .children(picture.map(|picture| {
-                                            img(picture)
-                                                .size(px(48.))
-                                                .rounded(px(super::theme_radii().sm_or(8.)))
-                                                .object_fit(gpui::ObjectFit::Cover)
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(match header.name {
-                                            Some(name) => div()
-                                                .text_size(px(16.))
-                                                .line_height(px(20.))
-                                                .font_weight(FontWeight(600.))
-                                                .text_color(strong)
-                                                .child(name)
-                                                .into_any_element(),
-                                            None => super::app_widget::text_placeholder(
-                                                15. * ch * 16.,
-                                                20.,
-                                                palette,
-                                            )
-                                            .into_any_element(),
-                                        })
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .line_height(px(16.))
-                                                .text_color(subtle)
-                                                .child(dc_intl::t!("EKR8Ps")),
-                                        ),
-                                )
-                                .into_any_element()
-                        }
+                            cx,
+                        )?;
+                        embedded = true;
+                        laid_out
                     }
                     WidgetData::Personal { sections, .. } => {
                         let rendered: Vec<AnyElement> = sections
@@ -2563,7 +2509,7 @@ impl Root {
                         .child(dc_intl::t!("pb2Was", numClips = clips.len()))
                         .into_any_element(),
                 };
-                self.board_widget_frame(
+                Some(self.board_widget_frame(
                     user,
                     index,
                     widget.id.as_deref(),
@@ -2573,7 +2519,7 @@ impl Root {
                     content,
                     palette,
                     cx,
-                )
+                ))
             })
             .collect()
     }

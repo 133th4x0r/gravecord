@@ -122,7 +122,8 @@ pub(super) enum Target {
     /// A soundboard sound of the picker or of a server's Soundboard page (`sound-button-context`, module 923819);
     /// the sound is kept in `State::picker_sound`.
     PickerSound,
-    /// The Widget Actions button of a Board widget on someone else's profile (module 40989 `Y`): Report Widget.
+    /// The Widget Actions button of a Board widget on someone else's profile (module 40989 `Y`): View Game Profile for
+    /// an application widget with a game, then Report Widget.
     ProfileWidget {
         user: Id,
         widget: Id,
@@ -1939,13 +1940,22 @@ pub(super) struct ComposerMenu {
 /// have.
 /// `m` in module 586193: Report App (danger, a flag), then Copy Application ID in its own group when developer mode is on
 /// (`devmode-copy-id`, module 50268). The page's Copy Link button covers the wide layout, so the menu has no such row.
-/// `Y` of module 40989 (`user-profile-widget-context-menu`): Report Widget, danger, with a flag.
-pub(super) fn profile_widget_items() -> Vec<Entry> {
-    vec![Entry::Row(
+/// `Y` of module 40989 (`user-profile-widget-context-menu`): the widget's own rows, for an application widget whose
+/// app has a game View Game Profile (`view-game-profile` of module 591410, a game controller), then Report Widget,
+/// danger, with a flag.
+pub(super) fn profile_widget_items(game: bool) -> Vec<Entry> {
+    let mut out = Vec::new();
+    if game {
+        out.push(Entry::Row(
+            Row::new(Act::ViewGameProfile, dc_intl::t!("ajHoOr")).icon("bot_game_controller"),
+        ));
+    }
+    out.push(Entry::Row(
         Row::new(Act::ReportWidget, dc_intl::t!("D4GvHE"))
             .icon("menu_flag")
             .danger(),
-    )]
+    ));
+    out
 }
 
 /// The activity popout's "..." menu (`content-inventory-context`, module 315246): Profile and, for a game with a
@@ -5578,7 +5588,9 @@ impl Root {
             Target::LauncherApp(_) => launcher_app_items(developer),
             Target::GameProfile(_) => game_profile_items(developer),
             Target::GameAddToProfile(game) => self.game_widget_items(game),
-            Target::ProfileWidget { .. } => profile_widget_items(),
+            Target::ProfileWidget { user, widget } => {
+                profile_widget_items(self.profile_widget_game(user, widget).is_some())
+            }
             Target::RtcChannel { guild, channel } => self.rtc_channel_items(guild, channel),
             Target::Favorites => favorites_items(),
             Target::ChannelMention(_) => channel_mention_items(developer),
@@ -7947,6 +7959,11 @@ impl Root {
             }
             (Act::ReportWidget, Target::ProfileWidget { user, widget }) => {
                 self.open_report_widget(user, widget, cx);
+            }
+            (Act::ViewGameProfile, Target::ProfileWidget { user, widget }) => {
+                if let Some(game) = self.profile_widget_game(user, widget) {
+                    self.open_app_widget_game(game, cx);
+                }
             }
             (Act::InventoryAbout, Target::InventoryFeed | Target::InventoryFeedAtPointer) => {
                 self.inventory.about = true
