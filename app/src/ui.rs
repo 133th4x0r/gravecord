@@ -20801,6 +20801,7 @@ impl Render for Root {
         if let Some(open) = &self.mod_view {
             open.drawn.set(false);
         }
+        self.refresh_moderation_role_menu();
         self.note_popout_layers(cx);
         if crate::latency::enabled() {
             crate::latency::frame_begin(

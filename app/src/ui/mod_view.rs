@@ -658,6 +658,12 @@ impl Root {
             open.jump = None;
             open.permission_search = None;
             open.history_retry = None;
+            // The info view mounts its own `el` again, which asks again: a failed answer is not kept.
+            if open.audit.as_ref().is_some_and(|audit| audit.failed) {
+                open.audit = None;
+                let (guild, user) = (open.guild, open.user);
+                let _ = self.requests.send(audit_request(guild, user));
+            }
         }
         cx.notify();
     }
@@ -776,10 +782,11 @@ impl Root {
         if open.history_attempts > 5 {
             return;
         }
+        // Held to a minute, as dc-http holds a rate limit's `retry_after`.
         let wait = body["retry_after"]
             .as_f64()
-            .filter(|wait| *wait > 0.)
-            .unwrap_or(5.);
+            .filter(|wait| wait.is_finite() && *wait > 0.)
+            .map_or(5., |wait| wait.min(60.));
         open.history_retry = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs_f64(wait))
@@ -3692,6 +3699,72 @@ mod window_tests {
             cx.run_until_parked();
             click_menu_row(&root, cx, 0);
             assert_eq!(role_patches(&mut queue), [json!(["3002"])]);
+        });
+    }
+
+    #[test]
+    fn a_role_box_follows_the_member_store_and_a_failed_change_says_so() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS | permissions::MANAGE_ROLES;
+            let (root, mut queue, cx) = setup(app, granted);
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_ROLE_CREATE",
+                    &json!({"guild_id": GUILD.to_string(), "role": {
+                        "id": "3002", "name": "Helpers", "permissions": "0", "position": 1
+                    }}),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click(cx, "mod-view-add-role");
+            drain(&mut queue);
+            // No member update between the clicks: the box keeps what the store says, so the second click asks
+            // for the same role list again instead of showing a role the member does not have.
+            click_menu_row(&root, cx, 1);
+            assert_eq!(
+                menu_rows(&root, cx)[1],
+                ("Helpers".to_owned(), Some(false), false)
+            );
+            click_menu_row(&root, cx, 1);
+            assert_eq!(
+                role_patches(&mut queue),
+                [json!(["3000", "3002"]), json!(["3000", "3002"])]
+            );
+            // Someone else's change shows in the open menu at once.
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "GUILD_MEMBER_UPDATE",
+                    &json!({
+                        "guild_id": GUILD.to_string(),
+                        "user": {"id": MEMBER.to_string(), "username": "ada"},
+                        "roles": ["3002"]
+                    }),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                menu_rows(&root, cx),
+                [
+                    ("Members".to_owned(), Some(false), false),
+                    ("Helpers".to_owned(), Some(true), false)
+                ]
+            );
+            // A change the server refuses says so.
+            root.update(cx, |root, cx| {
+                let key = crate::ui::member_actions::role_key(GUILD, MEMBER);
+                assert!(root.member_action_fetched(&key, &json!({"ok": false, "status": 403}), cx));
+            });
+            let toast = root.read_with(cx, |root, _| {
+                root.app_toast
+                    .as_ref()
+                    .map(|toast| (toast.message.clone(), toast.critical))
+            });
+            assert_eq!(
+                toast,
+                Some((dc_intl::t("fEptJP").to_owned(), true))
+            );
         });
     }
 

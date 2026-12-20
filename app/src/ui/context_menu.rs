@@ -4961,12 +4961,30 @@ impl Root {
             roles.push(role);
         }
         let list: Vec<String> = roles.iter().map(ToString::to_string).collect();
-        let _ = self.requests.send(super::member_actions::member_patch(
+        let _ = self.requests.send(super::member_actions::member_patch_keyed(
             guild,
             user,
             "roles",
             json!(list),
+            super::member_actions::role_key(guild, user),
         ));
+    }
+
+    /// The open `guild-moderation-roles` menu follows the member store, as module 180798's rows do (`checked:
+    /// M.includes(t.id)`, drawn again from the store): a box shows what the server gave the member, and another
+    /// moderator's change shows at once.
+    pub(super) fn refresh_moderation_role_menu(&mut self) {
+        let Some(Target::ModerationRoles { guild, user }) =
+            self.context.open.as_ref().map(|open| open.target)
+        else {
+            return;
+        };
+        let items = self.moderation_role_items(guild, user);
+        if let Some(open) = self.context.open.as_mut()
+            && !items.is_empty()
+        {
+            open.items = items;
+        }
     }
 
     /// Module 252726: the voice channels a person can be moved to: not the one they are in, where we may move
@@ -11017,10 +11035,12 @@ impl Root {
                         }
                     }
                 }
-            } else if let Some(open) = this.context.open.as_mut()
+            } else if !matches!(act, Act::MemberRole(_))
+                && let Some(open) = this.context.open.as_mut()
                 && let Some(Entry::Row(entry)) = open.items.get_mut(index)
                 && let Some(checked) = entry.check.as_mut()
             {
+                // A role's box is not flipped here: it follows the member store (`refresh_moderation_role_menu`).
                 *checked = !*checked;
             }
             this.run_context(act, target, window, cx);
