@@ -115,6 +115,13 @@ fn voice_states_sent(queue: &mut RequestQueue) -> usize {
         .count()
 }
 
+/// `@everyone` loses View Channel in `channel` (an overwrite of the `@everyone` role).
+fn hide(channel: Id, kind: u64) -> Value {
+    json!({"id": channel.to_string(), "guild_id": GUILD.to_string(), "type": kind,
+        "name": format!("c{channel}"), "position": 2,
+        "permission_overwrites": [{"id": GUILD.to_string(), "type": 0, "allow": "0", "deny": "1024"}]})
+}
+
 /// Module 309010 `V`: the deleted channel in view is replaced (`bG`, history.replace) by the server's default channel,
 /// not by the channel visited before it.
 #[test]
@@ -307,6 +314,87 @@ fn the_thread_beside_closes_when_its_thread_is_deleted() {
         );
         root.read_with(app, |root, _| assert!(root.thread_side.is_none()));
         assert_eq!(place(&root, app), (Some(GUILD), Some(SECOND)));
+    });
+}
+
+/// ChannelSectionStore (module 799704 `W`, synced with PermissionStore): the sidebar closes once its thread is no
+/// longer viewable, as a private thread is after the account is removed from it (488926 `x`).
+#[test]
+fn the_thread_beside_closes_when_the_private_thread_is_lost() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, cx| {
+            root.select(GUILD, Some(SECOND));
+            root.open_thread_side(PRIVATE, cx);
+            assert!(root.thread_side.is_some());
+        });
+        gw(
+            &root,
+            app,
+            "THREAD_MEMBERS_UPDATE",
+            json!({"id": PRIVATE.to_string(), "guild_id": GUILD.to_string(), "member_count": 0,
+                "removed_member_ids": [ME.to_string()]}),
+        );
+        root.read_with(app, |root, _| assert!(root.thread_side.is_none()));
+    });
+}
+
+/// SelectedChannelStore (module 309010) has no `THREAD_MEMBERS_UPDATE` handler: the private thread in view stays
+/// until the next permission event (`K` on `GUILD_ROLE_UPDATE`), which takes it to its parent (`W`).
+#[test]
+fn a_lost_private_thread_in_view_goes_to_its_parent_on_the_next_permission_event() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| root.select(GUILD, Some(PRIVATE)));
+        gw(
+            &root,
+            app,
+            "THREAD_MEMBERS_UPDATE",
+            json!({"id": PRIVATE.to_string(), "guild_id": GUILD.to_string(), "member_count": 0,
+                "removed_member_ids": [ME.to_string()]}),
+        );
+        assert_eq!(place(&root, app), (Some(GUILD), Some(PRIVATE)));
+        gw(
+            &root,
+            app,
+            "GUILD_ROLE_UPDATE",
+            json!({"guild_id": GUILD.to_string(), "role": {"id": GUILD.to_string(),
+                "name": "@everyone", "permissions": "3072"}}),
+        );
+        assert_eq!(place(&root, app), (Some(GUILD), Some(SECOND)));
+    });
+}
+
+/// Module 309010 `W`: losing View Channel in the open channel goes to the default channel, not the one visited before.
+#[test]
+fn losing_view_of_the_open_channel_goes_to_the_default_channel() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            root.select(GUILD, Some(GENERAL));
+            root.select(GUILD, Some(SECOND));
+            root.select(GUILD, Some(THIRD));
+        });
+        gw(&root, app, "CHANNEL_UPDATE", hide(THIRD, 0));
+        assert_eq!(place(&root, app), (Some(GUILD), Some(GENERAL)));
+    });
+}
+
+/// Module 309010 `W` calls `V(..., !1)`: the view leaves a channel it can no longer see even while connected to it,
+/// and the call is not touched.
+#[test]
+fn losing_view_of_the_call_channel_leaves_the_view_and_keeps_the_call() {
+    run(|app| {
+        let (root, _queue) = root(app);
+        root.update(app, |root, _| {
+            root.select(GUILD, Some(VOICE));
+            root.fake_guild_call(GUILD, VOICE);
+        });
+        gw(&root, app, "CHANNEL_UPDATE", hide(VOICE, 2));
+        assert_eq!(place(&root, app), (Some(GUILD), Some(GENERAL)));
+        root.read_with(app, |root, _| {
+            assert!(root.call.as_ref().is_some_and(|call| call.channel == VOICE));
+        });
     });
 }
 

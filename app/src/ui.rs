@@ -4158,6 +4158,9 @@ impl Root {
                 {
                     cx.notify();
                 }
+                // SelectedChannelStore (module 309010 `W`, `K`): the channel in view that can no longer be seen gives way,
+                // a thread to its parent while that can be seen, anything else to the server's default channel. Being
+                // in a call there does not keep it.
                 if matches!(
                     name.as_str(),
                     "CHANNEL_UPDATE"
@@ -4165,15 +4168,37 @@ impl Root {
                         | "GUILD_ROLE_DELETE"
                         | "GUILD_MEMBER_UPDATE"
                         | "GUILD_UPDATE"
+                        | "DELETED_ENTITY_IDS"
                 ) && let (Some(guild_id), Some(ch_id)) = (self.guild, self.channel)
-                    && !self.call.as_ref().is_some_and(|c| c.channel == ch_id)
                     && self
                         .stores
                         .guild(guild_id)
                         .is_some_and(|g| !self.can_select_guild_channel(g, ch_id))
                 {
-                    let next = self.last_channel_of(guild_id);
-                    self.select(guild_id, next);
+                    let parent = self.current_thread().map(|thread| thread.parent_id);
+                    let next = self.channel_in_place_of(guild_id, parent);
+                    self.replace_route(Some(guild_id), next);
+                    cx.notify();
+                }
+                // ChannelSectionStore (module 799704 `W`, synced with PermissionStore): the thread beside closes once it
+                // can no longer be seen, as a private thread the account was taken out of.
+                if matches!(
+                    name.as_str(),
+                    "CHANNEL_UPDATE"
+                        | "GUILD_ROLE_UPDATE"
+                        | "GUILD_ROLE_DELETE"
+                        | "GUILD_MEMBER_UPDATE"
+                        | "GUILD_UPDATE"
+                        | "DELETED_ENTITY_IDS"
+                        | "THREAD_UPDATE"
+                        | "THREAD_LIST_SYNC"
+                        | "THREAD_MEMBER_UPDATE"
+                        | "THREAD_MEMBERS_UPDATE"
+                ) && let Some(side) = self.thread_side.as_ref()
+                    && let Some(guild) = self.stores.guild_of_channel(side.channel)
+                    && !self.can_select_guild_channel(guild, side.channel)
+                {
+                    self.thread_side = None;
                     cx.notify();
                 }
                 if name == "SPOTIFY_ACCOUNT_ACCESS_TOKEN" {
