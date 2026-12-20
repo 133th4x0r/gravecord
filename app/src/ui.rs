@@ -2436,6 +2436,8 @@ pub struct Root {
     /// Kick, Ban, Timeout and Remove Timeout of a member's menu.
     member_action: Option<member_actions::Dialog>,
     quick_switcher: Option<quickswitcher::QuickSwitcher>,
+    /// Quick Switcher Op 8 member-search dedupe cache (`695184`: 60s TTL, cleared on `READY`).
+    switcher_member_searches: HashMap<(Option<Id>, String), Instant>,
     activity_shelf: Option<activity_shelf::ActivityShelf>,
     activities: activity_launch::Activities,
     notify_open: bool,
@@ -3276,6 +3278,7 @@ impl Root {
             group_transfer_owner: None,
             member_action: None,
             quick_switcher: None,
+            switcher_member_searches: HashMap::new(),
             activity_shelf: None,
             activities: Default::default(),
             notify_open: false,
@@ -4208,6 +4211,7 @@ impl Root {
                 self.spotify_loading_changed();
                 if name == "READY" {
                     self.blocked_in_voice.reset();
+                    self.switcher_member_searches.clear();
                     self.keep_start_member_presences();
                 }
                 if let Some((guild, user, old)) = voice_mover {
@@ -4457,8 +4461,23 @@ impl Root {
                 }
                 if name == "GUILD_MEMBERS_CHUNK" {
                     self.refresh_autocomplete(true, cx);
+                    self.refresh_quick_switcher();
                     self.request_role_popout_images();
                     self.request_private_access_avatars();
+                } else if self.quick_switcher.is_some()
+                    && matches!(
+                        name.as_str(),
+                        "READY"
+                            | "READY_SUPPLEMENTAL"
+                            | "GUILD_CREATE"
+                            | "GUILD_MEMBER_ADD"
+                            | "GUILD_MEMBER_UPDATE"
+                            | "GUILD_MEMBER_LIST_UPDATE"
+                            | "PASSIVE_UPDATE_V1"
+                            | "PASSIVE_UPDATE_V2"
+                    )
+                {
+                    self.refresh_quick_switcher();
                 }
                 self.soundboard_dispatch(&name, &data, cx);
                 match name.as_str() {
