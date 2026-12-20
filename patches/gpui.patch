@@ -5622,6 +5622,19 @@ index 4e2e1a7..72b62a4 100644
  
          self.refresh();
  
+@@ -3119,6 +3674,12 @@ impl Window {
+         self.rendered_frame.scene.underlines.clone()
+     }
+ 
++    /// Returns the shadows in the most recently rendered frame's scene.
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn painted_shadows(&self) -> Vec<Shadow> {
++        self.rendered_frame.scene.shadows.clone()
++    }
++
+     /// Set the content size of the window.
+     pub fn resize(&mut self, size: Size<Pixels>) {
+         self.platform_window.resize(size);
 @@ -3205,6 +3760,13 @@ impl Window {
          self.active.get()
      }

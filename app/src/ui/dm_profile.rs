@@ -2116,20 +2116,26 @@ impl Root {
         });
         let overlay = palette.token("--user-profile-overlay-background");
         let hover = palette.token("--user-profile-overlay-background-hover");
+        // `253781`: `.theme-light :where(.overlay_P1YEjQ) { border: 1px solid var(--border-muted) }`.
+        let overlay_edge = (!super::settings::client_theme::high_contrast_enabled() && light_card)
+            .then(|| palette.token("--border-muted"));
         let card = div()
             .id(SharedString::from(format!("{place}-game-collection")))
-            .parity("dm-profile-game-collection")
+            .debug_selector(|| "dm-profile-game-collection-card".to_owned())
+            .parity_with_border(
+                "dm-profile-game-collection",
+                if overlay_edge.is_some() { 1. } else { 0. },
+            )
             .relative()
             .cursor_pointer()
             .h(px(metrics.height))
             .p(px(metrics.pad))
             .rounded(px(8.))
+            .when_some(overlay_edge, |this, edge| {
+                this.border_1().border_color(edge)
+            })
             .bg(overlay)
             .hover(move |this| this.bg(hover))
-            // `--shadow-low` on the first of several cards.
-            .when(cards > 1, |this| {
-                this.shadow(vec![super::shadow_low_in(light_card)])
-            })
             .flex()
             .items_center()
             .justify_between()
@@ -2152,26 +2158,26 @@ impl Root {
                 this.status_popout = None;
                 this.open_full_profile_tab(user, super::full_profile::Tab::Board, window, cx);
             }));
-        // `container_M2WrKU`: with more than one card a background card peeks 8px under the first.
-        Some(
-            div()
-                .relative()
-                .when(cards > 1, |this| this.pb(px(8.)))
-                .when(cards > 1, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .left(px(8.))
-                            .right(px(8.))
-                            .bottom_0()
-                            .h(px(8.))
-                            .rounded_b(px(8.))
-                            .bg(overlay),
-                    )
-                })
-                .child(card)
-                .into_any_element(),
-        )
+        // `container_M2WrKU` (`80330` / `242187`): with more than one card a background card peeks 8px under the first.
+        Some(if cards > 1 {
+            super::live_activity::profile_card_stack(
+                card,
+                super::live_activity::ProfileCardStack {
+                    id_prefix: SharedString::from(format!("{place}-game-collection-stack-{user}")),
+                    back_debug_selector: "dm-profile-game-collection-back",
+                    light_profile: light_card,
+                    card_background: overlay,
+                    card_hover: hover,
+                    overlay_edge,
+                },
+                cx.listener(move |this, _, window, cx| {
+                    this.status_popout = None;
+                    this.open_full_profile_tab(user, super::full_profile::Tab::Board, window, cx);
+                }),
+            )
+        } else {
+            card.into_any_element()
+        })
     }
 
     /// The wishlist breadcrumb (`of` of module 289287): "Wishlist", "View All" past three items, and up to three
