@@ -397,6 +397,7 @@ mod server_monetization;
 mod server_shop;
 pub(crate) mod shop;
 mod slash;
+mod slash_rank;
 mod slowmode;
 mod smooth_scroll;
 mod soundboard_echo;

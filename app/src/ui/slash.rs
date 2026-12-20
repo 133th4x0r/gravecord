@@ -7,6 +7,7 @@
 
 use super::motion::Transitions as _;
 use super::settings::ScrollSpring;
+use super::slash_rank::{self, FREQUENT, FREQUENT_NAME};
 use super::tooltip::{Body, Side, Tip};
 use super::{Root, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
@@ -35,12 +36,14 @@ pub(in crate::ui) const NUMBER: u64 = 10;
 pub(in crate::ui) const ATTACHMENT: u64 = 11;
 
 /// The id the official gives the built-in "application".
-const BUILT_IN_APP: &str = "-1";
+pub(super) const BUILT_IN_APP: &str = "-1";
 /// The picture of an application without an icon (asset 532406, the last choice of module 486020's
 /// `getApplicationIconURL`), under the web app's `/assets/`; also its key among the images.
 const DEFAULT_APP_ICON: &str = "aa9bb230adf0286f.png";
 /// Rows the list shows before it scrolls (`MAX_LIST_HEIGHT` 420 in the capture).
 const LIST_HEIGHT: f32 = 420.;
+/// How tall a query's list grows before it scrolls: the composer's autocomplete card (`autocomplete_popup`).
+const QUERY_LIST_HEIGHT: f32 = 490.;
 /// The list's measures (module 962125 as module 255397 sets it up): `listPadding` top, `sectionHeaderHeight`,
 /// `rowHeight`, and the `sectionMarginBottom` under every section but the last.
 const LIST_TOP: f32 = 8.;
@@ -163,6 +166,8 @@ pub(super) struct Cmd {
     pub description: String,
     pub app_id: String,
     pub app_name: String,
+    /// The application's description, which a query also matches (module 264322's `ea`).
+    pub app_description: String,
     pub icon: Option<String>,
     pub built_in: Option<Builtin>,
     pub options: Vec<Opt>,
@@ -195,6 +200,7 @@ pub(in crate::ui) fn built_in(
         description: description.to_owned(),
         app_id: BUILT_IN_APP.to_owned(),
         app_name: "Built-In".to_owned(),
+        app_description: String::new(),
         icon: None,
         built_in: Some(which),
         options,
@@ -569,6 +575,10 @@ fn cmd_from_index_entry(
                     .filter(|s| !s.is_empty())
                     .or_else(|| application["bot"]["username"].as_str())
             })
+            .unwrap_or_default()
+            .to_owned(),
+        app_description: application
+            .and_then(|application| application["description"].as_str())
             .unwrap_or_default()
             .to_owned(),
         icon: application
@@ -1007,7 +1017,10 @@ pub(super) struct Choice {
 }
 
 pub(super) struct List {
+    /// The rows: with a query, module 131057's list; without one, the Frequently Used rows, then every section.
     pub commands: Vec<Cmd>,
+    /// How many of the first rows are the Frequently Used section (`XC` of module 264322).
+    pub frequent: usize,
     /// The highlighted row, counted in the rows shown.
     pub selected: usize,
     pub scroll: ScrollHandle,
@@ -1026,22 +1039,40 @@ pub(super) struct List {
 }
 
 impl List {
-    /// The rows listed: every command, or only the filtered application's.
-    pub(super) fn shown(&self) -> impl Iterator<Item = &Cmd> {
-        self.commands.iter().filter(|command| {
-            self.filter
-                .as_deref()
-                .is_none_or(|app| group_key(command) == app)
-        })
+    /// Module 131057's list for the text after the slash: one title over every row, no sections and no rail.
+    pub(super) fn flat(&self) -> bool {
+        !self.query.is_empty()
     }
 
-    /// The child of the list's scroller that draws shown row `row`: each application's header comes before its rows.
+    /// The section row `at` is in: the Frequently Used section, else its application's.
+    fn section(&self, at: usize) -> &str {
+        if at < self.frequent {
+            FREQUENT
+        } else {
+            group_key(&self.commands[at])
+        }
+    }
+
+    /// The rows listed, each with its section: every row, or only the filtered application's section.
+    pub(super) fn shown(&self) -> impl Iterator<Item = (&str, &Cmd)> {
+        self.commands
+            .iter()
+            .enumerate()
+            .map(|(at, command)| (self.section(at), command))
+            .filter(|(section, _)| self.filter.as_deref().is_none_or(|app| *section == app))
+    }
+
+    /// The child of the list's scroller that draws shown row `row`: each section's header comes before its rows, the
+    /// one title before every row of a query's list.
     fn child_of(&self, row: usize) -> usize {
+        if self.flat() {
+            return row + 1;
+        }
         let mut last = None;
         let headers = self
             .shown()
             .take(row + 1)
-            .filter(|command| last.replace(group_key(command)) != Some(group_key(command)))
+            .filter(|(section, _)| last.replace(*section) != Some(*section))
             .count();
         row + headers
     }
@@ -1053,8 +1084,7 @@ impl List {
         let mut top = LIST_TOP;
         let mut in_view = None;
         let mut last = None;
-        for command in self.shown() {
-            let app = group_key(command);
+        for (app, _) in self.shown() {
             if last != Some(app) {
                 if last.is_some() {
                     top += SECTION_GAP;
@@ -1073,7 +1103,9 @@ impl List {
 
     /// The application of each section of the rail (`sectionDescriptors`): every section, filtered or not.
     fn sections(&self) -> Vec<&str> {
-        let mut sections: Vec<&str> = self.commands.iter().map(group_key).collect();
+        let mut sections: Vec<&str> = (0..self.commands.len())
+            .map(|at| self.section(at))
+            .collect();
         sections.dedup();
         sections
     }
@@ -1086,7 +1118,7 @@ impl List {
     fn active_section(&self) -> usize {
         let at = self.scroll.offset().y;
         if self.active_at.replace(Some(at)) != Some(at) {
-            let mut shown: Vec<&str> = self.shown().map(group_key).collect();
+            let mut shown: Vec<&str> = self.shown().map(|(section, _)| section).collect();
             shown.dedup();
             let in_view = self.section_in_view();
             let local = shown.iter().position(|&app| Some(app) == in_view).unwrap_or(0);
@@ -1149,6 +1181,9 @@ pub(super) struct State {
     pub launcher: Option<Launcher>,
     /// Applications whose commands were used, newest first (the launcher's Recents).
     pub recents: Vec<(String, Option<String>, String)>,
+    /// This client's command uses by key (module 26909's `pendingUsages`, added up), for the account in `uses_for`.
+    pub uses: Vec<(String, dc_state::frecency::Usage)>,
+    pub uses_for: Option<Id>,
     /// A reason the last Enter did not run the command.
     pub notice: Option<String>,
     /// `/gif` ran: the key handler opens the picker on its GIF tab, which needs the window.
@@ -1216,6 +1251,69 @@ impl Root {
         commands
     }
 
+    /// This account's own command uses, read from local storage once per account (module 26909 keeps its
+    /// `pendingUsages` in a persisted store).
+    fn load_command_uses(&mut self) {
+        let me = self.stores.current_user.as_ref().map(|user| user.id);
+        if self.slash.uses_for == me {
+            return;
+        }
+        self.slash.uses_for = me;
+        self.slash.uses = match me {
+            // Tests share one storage map: a use recorded by one would reach the lists of the others.
+            Some(me) if !cfg!(test) => crate::storage::read(slash_rank::USES_KEY, |stored| {
+                slash_rank::uses_from_json(&stored[me.to_string()])
+            }),
+            _ => Vec::new(),
+        };
+    }
+
+    /// `APPLICATION_COMMAND_USED` (module 545152, for every command run): one more use under module 26909's key, kept
+    /// in local storage. It is not written to the account's settings, as this client writes none of its frecency maps.
+    fn record_command_use(&mut self, command: &Cmd, path: &[&str]) {
+        self.load_command_uses();
+        let Some(me) = self.slash.uses_for else {
+            return;
+        };
+        let key = slash_rank::usage_key(command, path, self.guild);
+        slash_rank::track(&mut self.slash.uses, key, super::elapsed::now_ms());
+        if !cfg!(test) {
+            let mut stored = crate::storage::get(slash_rank::USES_KEY)
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            stored[me.to_string()] = slash_rank::uses_to_json(&self.slash.uses);
+            crate::storage::set(slash_rank::USES_KEY, stored);
+        }
+    }
+
+    /// Module 26909's history here: the synced `applicationCommandFrecency` with this account's own uses on top.
+    fn command_frecency(&self) -> slash_rank::Frecency {
+        let synced = self
+            .fetched
+            .get(super::actions::FRECENCY_KEY)
+            .and_then(|body| body["settings"].as_str())
+            .map(|settings| {
+                dc_proto::frecency::emoji_map(settings, slash_rank::APPLICATION_COMMAND_FRECENCY)
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(key, item)| {
+                let usage = dc_state::frecency::Usage {
+                    total_uses: item.total_uses,
+                    recent_uses: item.recent_uses,
+                };
+                (key, usage)
+            })
+            .collect();
+        let me = self.stores.current_user.as_ref().map(|user| user.id);
+        let own: &[_] = if self.slash.uses_for == me {
+            &self.slash.uses
+        } else {
+            &[]
+        };
+        slash_rank::Frecency::new(synced, own, super::elapsed::now_ms())
+    }
+
     /// Rebuilds the `/` list for what is typed. Called by the autocomplete refresh with the text after the slash.
     pub(super) fn refresh_slash(&mut self, query: Option<&str>, cx: &mut Context<Self>) {
         let query = query.filter(|_| self.slash.pending.is_none());
@@ -1227,7 +1325,14 @@ impl Root {
             return;
         };
         self.request_command_index();
-        let commands = matching(&self.all_commands(), query);
+        self.load_command_uses();
+        let frecency = self.command_frecency();
+        let all = self.all_commands();
+        let (commands, frequent) = if query.is_empty() {
+            slash_rank::discovery(&all, &frecency, self.guild)
+        } else {
+            (slash_rank::ranked(&all, query, &frecency, self.guild), 0)
+        };
         for command in &commands {
             self.request_command_icon(command);
         }
@@ -1249,10 +1354,12 @@ impl Root {
             Some(old) if old.query == query => {
                 // A filter stays while the commands load; an application gone from them takes it along. The filtered
                 // list goes back to its top when its commands change (the layout effect on `[E, y]` in module 255397).
-                let changed = old.commands != commands;
-                let filter = old
-                    .filter
-                    .filter(|app| commands.iter().any(|command| group_key(command) == app));
+                let changed = old.commands != commands || old.frequent != frequent;
+                let filter = old.filter.filter(|app| {
+                    commands[frequent..]
+                        .iter()
+                        .any(|command| group_key(command) == app)
+                });
                 if filter.is_some() && changed {
                     old.scroll.set_offset(gpui::Point::default());
                 }
@@ -1262,12 +1369,14 @@ impl Root {
                 List {
                     selected: old.selected.min(commands.len() - 1),
                     commands,
+                    frequent,
                     filter,
                     ..old
                 }
             }
             _ => List {
                 commands,
+                frequent,
                 selected: 0,
                 scroll: ScrollHandle::new(),
                 query: query.to_owned(),
@@ -1283,17 +1392,18 @@ impl Root {
     }
 
     /// A press on an application's icon in the rail (`onSectionClick` of module 255397): the list shows only that
-    /// application's commands, or every command again when its icon was the one filtering, from its top. The
-    /// highlighted row keeps its number.
+    /// application's commands, or every command again when its icon was the one filtering or is the Frequently Used
+    /// one, from its top. The highlighted row keeps its number.
     pub(super) fn press_rail_section(&mut self, app: &str, cx: &mut Context<Self>) {
         let Some(list) = self.slash.list.as_mut() else {
             return;
         };
-        // The icon was drawn for the list before this one, which may no longer have the application.
-        if !list.commands.iter().any(|command| group_key(command) == app) {
+        // The icon was drawn for the list before this one, which may no longer have the section.
+        if !list.sections().contains(&app) {
             return;
         }
-        list.filter = if list.filter.as_deref() == Some(app) {
+        // The Frequently Used icon never filters: it clears the filter and goes to the top.
+        list.filter = if list.filter.as_deref() == Some(app) || app == FREQUENT {
             None
         } else {
             Some(app.to_owned())
@@ -1724,6 +1834,12 @@ impl Root {
         let Some(channel) = self.channel else {
             return;
         };
+        let path: Vec<&str> = filled
+            .iter()
+            .filter(|step| matches!(step.opt.kind, SUB_COMMAND | SUB_COMMAND_GROUP))
+            .map(|step| step.opt.name.as_str())
+            .collect();
+        self.record_command_use(&cmd, &path);
         let entry = (cmd.app_id.clone(), cmd.icon.clone(), cmd.app_name.clone());
         self.slash.recents.retain(|known| known.0 != entry.0);
         self.slash.recents.insert(0, entry);
@@ -2048,7 +2164,7 @@ impl Root {
             .slash
             .list
             .as_ref()
-            .and_then(|list| list.shown().nth(index).cloned())
+            .and_then(|list| list.shown().nth(index).map(|(_, command)| command.clone()))
         else {
             return;
         };
@@ -2285,28 +2401,52 @@ impl Root {
         self.images.get(&key).cloned()
     }
 
-    /// The built-ins' icon (module 834968): the slash box in `--interactive-text-default`, `--interactive-text-hover`
-    /// under the pointer (the `group` of its rail item) and `--interactive-text-active` when marked
-    /// (`--primary-500` in the light theme).
-    fn built_in_icon(size: f32, marked: bool, group: Option<SharedString>) -> gpui::Svg {
+    /// The icon of the built-ins' or the Frequently Used section (module 834968: the slash box or the clock) in
+    /// `--interactive-text-default`, `--interactive-text-hover` under the pointer (the `group` of its rail item) and
+    /// `--interactive-text-active` when marked (`--primary-500` in the light theme).
+    fn section_glyph(
+        glyph: &'static str,
+        size: f32,
+        marked: bool,
+        group: Option<SharedString>,
+    ) -> gpui::Svg {
         let tint = match (marked, super::theme() == dc_tokens::Theme::Light) {
             (true, true) => "--primary-500",
             (true, false) => "--interactive-text-active",
             (false, _) => "--interactive-text-default",
         };
-        let slash_box = icon("slash_box", size, tint);
+        let glyph = icon(glyph, size, tint);
         match group.filter(|_| !marked) {
-            Some(group) => slash_box.group_hover(group, |style| {
+            Some(group) => glyph.group_hover(group, |style| {
                 style.text_color(color("--interactive-text-hover"))
             }),
-            None => slash_box,
+            None => glyph,
         }
     }
 
-    /// A section's icon in the list's header, 16 px: the built-ins' box, else the application's picture, a circle.
-    fn header_icon(&self, command: &Cmd) -> AnyElement {
-        if command.app_id == BUILT_IN_APP {
-            return Self::built_in_icon(16., false, None).into_any_element();
+    /// The glyph of a section that is not an application's, with the rail's selector for it.
+    fn glyph_of(section: &str) -> Option<(&'static str, &'static str)> {
+        match section {
+            BUILT_IN_APP => Some(("slash_box", "slash-rail-built-in")),
+            FREQUENT => Some(("picker_cat_recent", "slash-rail-frequent")),
+            _ => None,
+        }
+    }
+
+    /// A section's name: the Frequently Used section's (`+cGVV6`), else its application's.
+    fn section_name(section: &str, command: &Cmd) -> String {
+        if section == FREQUENT {
+            FREQUENT_NAME.to_owned()
+        } else {
+            command.app_name.clone()
+        }
+    }
+
+    /// A section's icon in the list's header, 16 px: the built-ins' box or the clock, else the application's picture,
+    /// a circle.
+    fn header_icon(&self, section: &str, command: &Cmd) -> AnyElement {
+        if let Some((glyph, _)) = Self::glyph_of(section) {
+            return Self::section_glyph(glyph, 16., false, None).into_any_element();
         }
         match self.app_picture(command) {
             Some(picture) => img(picture)
@@ -2318,17 +2458,23 @@ impl Root {
         }
     }
 
-    /// A section's icon in the rail (module 255397's `et.Rg`): the built-ins' box, 24 px in 4 px of padding; else the
-    /// application's picture (module 213404), a circle (`AVATAR_DEFAULT`), the squircle while marked or under the
-    /// pointer (the `group` of its rail item).
-    fn rail_icon(&self, command: &Cmd, marked: bool, group: SharedString) -> AnyElement {
-        if command.app_id == BUILT_IN_APP {
+    /// A section's icon in the rail (module 255397's `et.Rg`): the built-ins' box or the clock, 24 px in 4 px of
+    /// padding; else the application's picture (module 213404), a circle (`AVATAR_DEFAULT`), the squircle while marked
+    /// or under the pointer (the `group` of its rail item).
+    fn rail_icon(
+        &self,
+        section: &str,
+        command: &Cmd,
+        marked: bool,
+        group: SharedString,
+    ) -> AnyElement {
+        if let Some((glyph, selector)) = Self::glyph_of(section) {
             return div()
                 .size(px(32.))
                 .p(px(4.))
                 .child(
-                    Self::built_in_icon(24., marked, Some(group))
-                        .debug_selector(|| "slash-rail-built-in".to_owned()),
+                    Self::section_glyph(glyph, 24., marked, Some(group))
+                        .debug_selector(move || selector.to_owned()),
                 )
                 .into_any_element();
         }
@@ -2344,30 +2490,65 @@ impl Root {
             .into_any_element()
     }
 
-    /// The `/` list: the rail of applications on the left, the commands by application on the right.
+    /// A row's picture (`showImage` of module 927659's command row), 32 px, `align-self: flex-start`, 4 px down and
+    /// 16 px before the name: its application's icon (`et.Rg` of its section), the built-ins' box or the application's
+    /// picture, a circle.
+    fn row_picture(&self, index: usize, command: &Cmd) -> AnyElement {
+        let picture = if command.app_id == BUILT_IN_APP {
+            Self::section_glyph("slash_box", 32., false, None).into_any_element()
+        } else {
+            match self.app_picture(command) {
+                Some(picture) => img(picture)
+                    .size(px(32.))
+                    .rounded(px(16.))
+                    .into_any_element(),
+                None => self.command_icon(command, 32.),
+            }
+        };
+        div()
+            .debug_selector(move || format!("slash-row-picture-{index}"))
+            .flex_none()
+            .self_start()
+            .mt(px(4.))
+            .mr(px(16.))
+            .child(picture)
+            .into_any_element()
+    }
+
+    /// The `/` list: module 131057's list for the text after the slash, else module 255397's, with the rail of
+    /// sections on the left and the commands by section on the right.
     pub(super) fn slash_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.slash.list.as_ref()?;
+        if list.flat() {
+            return Some(self.query_popup(list, cx));
+        }
         let active = list.active_section();
-        let mut firsts: Vec<&Cmd> = list.commands.iter().collect();
-        firsts.dedup_by(|command, last| group_key(command) == group_key(last));
+        let mut firsts: Vec<(&str, &Cmd)> = list
+            .commands
+            .iter()
+            .enumerate()
+            .map(|(at, command)| (list.section(at), command))
+            .collect();
+        firsts.dedup_by(|(section, _), (last, _)| section == last);
         let mut rail: Vec<AnyElement> = Vec::new();
-        for (section, &command) in firsts.iter().enumerate() {
-            let app = group_key(command).to_owned();
+        for (index, &(section, command)) in firsts.iter().enumerate() {
+            let app = section.to_owned();
             let app_key = app.clone();
-            // A line between the last application and the built-ins (`builtInSeparator`).
-            let separated = app != BUILT_IN_APP
-                && firsts
-                    .get(section + 1)
-                    .is_some_and(|next| group_key(next) == BUILT_IN_APP);
+            // A line between the last application and the built-ins (`builtInSeparator`). The Frequently Used
+            // section, a built-in one, is as tall before them (`categoryHeight`) but has no line.
+            let before_built_ins = firsts
+                .get(index + 1)
+                .is_some_and(|(next, _)| *next == BUILT_IN_APP);
+            let separated = before_built_ins && Self::glyph_of(section).is_none();
             // `isSelected` of module 255397's rail: the filtering application, else the section in view.
             let marked = match &list.filter {
                 Some(filter) => *filter == app,
-                None => section == active,
+                None => index == active,
             };
-            let group = SharedString::from(format!("slash-rail-{section}"));
+            let group = SharedString::from(format!("slash-rail-{index}"));
             let item = div()
-                .id(("slash-rail", section))
-                .debug_selector(move || format!("slash-rail-{section}"))
+                .id(("slash-rail", index))
+                .debug_selector(move || format!("slash-rail-{index}"))
                 .group(group.clone())
                 .size(px(32.))
                 .rounded(px(8.))
@@ -2383,16 +2564,20 @@ impl Root {
                         .when(marked, |icon| {
                             icon.debug_selector(|| "slash-rail-marked".to_owned())
                         })
-                        .child(self.rail_icon(command, marked, group)),
+                        .child(self.rail_icon(section, command, marked, group)),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.press_rail_section(&app, cx);
                 }));
-            // The application's name, to the right (`X.m` with `text: i.name, position: "right"`).
-            let tip = Tip::body(Body::Text(command.app_name.clone().into()), Side::Right);
+            // The section's name, to the right (`X.m` with `text: i.name, position: "right"`).
+            let tip = Tip::body(
+                Body::Text(Self::section_name(section, command).into()),
+                Side::Right,
+            );
+            let gap = if before_built_ins { 16. } else { 8. };
             rail.push(
                 self.with_tip(format!("{RAIL_TIP}{app_key}"), tip, item, cx)
-                    .when(!separated, |item| item.mb(px(8.)))
+                    .when(!separated, |item| item.mb(px(gap)))
                     .into_any_element(),
             );
             if separated {
@@ -2405,15 +2590,15 @@ impl Root {
                 );
             }
         }
-        let shown: Vec<&Cmd> = list.shown().collect();
+        let shown: Vec<(&str, &Cmd)> = list.shown().collect();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last: Option<&str> = None;
-        for (index, &command) in shown.iter().enumerate() {
+        for (index, &(section, command)) in shown.iter().enumerate() {
             let ends_section = shown
                 .get(index + 1)
-                .is_some_and(|next| group_key(next) != group_key(command));
-            if last != Some(group_key(command)) {
-                last = Some(group_key(command));
+                .is_some_and(|(next, _)| *next != section);
+            if last != Some(section) {
+                last = Some(section);
                 rows.push(
                     div()
                         .h(px(HEADER_HEIGHT))
@@ -2421,19 +2606,21 @@ impl Root {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(self.header_icon(command))
+                        .child(self.header_icon(section, command))
                         .child(
                             div()
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-default"))
-                                .child(command.app_name.clone()),
+                                .child(Self::section_name(section, command)),
                         )
                         .into_any_element(),
                 );
             }
             let selected = index == list.selected;
+            // `showImage`: a row under another section than its application's (the Frequently Used one).
+            let picture = (section != group_key(command)).then(|| self.row_picture(index, command));
             rows.push(
                 div()
                     .id(("slash-row", index))
@@ -2449,25 +2636,27 @@ impl Root {
                     .flex()
                     .justify_between()
                     .child(
-                        div()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--text-strong"))
-                                    .child(format!("/{}", command.display_name())),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(4.))
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(color("--text-muted"))
-                                    .overflow_hidden()
-                                    .child(command.description.clone()),
-                            ),
+                        div().flex().min_w(px(0.)).children(picture).child(
+                            div()
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .line_height(px(20.))
+                                        .font_weight(FontWeight(500.))
+                                        .text_color(color("--text-strong"))
+                                        .child(format!("/{}", command.display_name())),
+                                )
+                                .child(
+                                    div()
+                                        .mt(px(4.))
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(color("--text-muted"))
+                                        .overflow_hidden()
+                                        .child(command.description.clone()),
+                                ),
+                        ),
                     )
                     .child(
                         div()
@@ -2552,6 +2741,149 @@ impl Root {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// Module 131057's list for the text after the slash, in the composer's autocomplete card (`.autocomplete_CAMiwx`,
+    /// as its other lists): the title "Commands matching /text" (`HFRoZR`, as plain text), then each command's row
+    /// (module 927659's `NewCommand` with `showImage`): its application's picture, its name and description, its
+    /// application to the right. The pointer moves the highlight, as in the other lists.
+    fn query_popup(&self, list: &List, cx: &mut Context<Self>) -> AnyElement {
+        let title = format!("Commands matching /{}", slash_rank::query(&list.query).text);
+        let mut children: Vec<AnyElement> = vec![
+            div()
+                .debug_selector(|| "slash-title".to_owned())
+                .px(px(8.))
+                .pt(px(8.))
+                .pb(px(8.))
+                .child(
+                    div()
+                        .py(px(4.))
+                        .text_size(px(14.))
+                        .line_height(px(18.6667))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--interactive-text-default"))
+                        .child(title),
+                )
+                .into_any_element(),
+        ];
+        for (index, (_, command)) in list.shown().enumerate() {
+            let selected = index == list.selected;
+            let content = div()
+                .h(px(40.))
+                .flex()
+                .items_center()
+                .child(self.row_picture(index, command))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(16.))
+                                .line_height(px(20.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--interactive-text-active"))
+                                .child(format!("/{}", command.display_name())),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(color("--interactive-text-default"))
+                                .child(command.description.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .ml(px(16.))
+                        .max_w(relative(0.4))
+                        .truncate()
+                        .text_right()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(color("--interactive-text-default"))
+                        .child(command.app_name.clone()),
+                );
+            children.push(
+                div()
+                    .id(("slash-row", index))
+                    .debug_selector(move || format!("slash-row-{index}"))
+                    .px(px(8.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .p(px(8.))
+                            .rounded(px(3.))
+                            .when(selected, |row| {
+                                row.bg(color("--interactive-background-hover"))
+                            })
+                            .child(content),
+                    )
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if let Some(list) = this.slash.list.as_mut()
+                            && list.selected != index
+                        {
+                            list.selected = index;
+                            this.redraw_composer(cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.accept_command(index, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        // `.autocomplete_rg6La1`: `border-radius: 5px; overflow: hidden;` with `--shadow-border` and `--shadow-high`,
+        // placed and measured as `autocomplete_popup` places the composer's other lists.
+        div()
+            .id("slash-popup")
+            .debug_selector(|| "slash-query".to_owned())
+            .absolute()
+            .left(px(8.))
+            .right(px(16.))
+            .bottom(relative(1.))
+            .mb(px(8.))
+            .occlude()
+            .overflow_hidden()
+            .rounded(px(5.))
+            .bg(color("--background-surface-high"))
+            .when_some(
+                super::theme_interactions::Popup::Autocomplete.surface(),
+                |panel, surface| surface.paint(panel),
+            )
+            .shadow(vec![
+                super::shadow_border(),
+                gpui::BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.24),
+                    offset: gpui::point(px(0.), px(12.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ])
+            .pb(px(8.))
+            .pr(px(8.))
+            .child(
+                div()
+                    .id("slash-scroll")
+                    .debug_selector(|| "slash-scroll".to_owned())
+                    .max_h(px(QUERY_LIST_HEIGHT))
+                    .overflow_y_scroll()
+                    .track_scroll(&list.scroll)
+                    .children(children),
+            )
+            .into_any_element()
     }
 
     /// The chips in front of the editor: the command, then each option as `name value`.
@@ -2752,6 +3084,7 @@ impl Root {
                                 description: String::new(),
                                 app_id: app.clone(),
                                 app_name: name.clone(),
+                                app_description: String::new(),
                                 icon: icon.clone(),
                                 built_in: None,
                                 options: Vec::new(),
@@ -3772,7 +4105,9 @@ mod window_tests {
     fn shown_names(root: &Entity<Root>, cx: &mut VisualTestContext) -> Vec<String> {
         root.read_with(cx, |root, _| {
             let list = root.slash.list.as_ref().expect("the list is open");
-            list.shown().map(|command| command.name.clone()).collect()
+            list.shown()
+                .map(|(_, command)| command.name.clone())
+                .collect()
         })
     }
 
@@ -4358,6 +4693,264 @@ mod window_tests {
                     "/users/@me/application-command-index".to_owned(),
                 )]
             );
+        });
+    }
+
+    /// Four applications whose command names hold "down" in different ways (#302).
+    fn down_index() -> Value {
+        let apps = [
+            ("701", "Saver"),
+            ("702", "Sentinel"),
+            ("703", "Arcade"),
+            ("704", "Notes"),
+        ];
+        let commands = [
+            ("801", "701", "download"),
+            ("802", "701", "upload"),
+            ("803", "702", "lockdown"),
+            ("804", "702", "unlockdown"),
+            ("805", "702", "slowmode"),
+            ("806", "703", "cooldowns"),
+            ("807", "703", "daily"),
+            ("808", "704", "countdown"),
+        ];
+        json!({
+            "applications": apps.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
+            "application_commands": commands.iter().map(|(id, app, name)| json!({
+                "id": id, "application_id": app, "version": "1", "type": 1, "name": name,
+                "description": "Does a thing", "contexts": [0], "integration_types": [0],
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Settings-proto 2 holding `applicationCommandFrecency` (field 7, module 803805): each key with as many uses as
+    /// given, an hour apart, the newest now.
+    fn frecency_settings(entries: &[(&str, u64)]) -> Value {
+        use base64::Engine as _;
+        fn varint(mut value: u64, out: &mut Vec<u8>) {
+            while value >= 0x80 {
+                out.push(value as u8 | 0x80);
+                value >>= 7;
+            }
+            out.push(value as u8);
+        }
+        fn field(number: u64, payload: &[u8], out: &mut Vec<u8>) {
+            varint(number << 3 | 2, out);
+            varint(payload.len() as u64, out);
+            out.extend_from_slice(payload);
+        }
+        let now = super::super::elapsed::now_ms();
+        let mut map = Vec::new();
+        for (key, uses) in entries {
+            let mut times = Vec::new();
+            for n in 0..*uses {
+                varint(now - n * 3_600_000, &mut times);
+            }
+            let mut item = Vec::new();
+            varint(1 << 3, &mut item);
+            varint(*uses, &mut item);
+            field(2, &times, &mut item);
+            let mut entry = Vec::new();
+            field(1, key.as_bytes(), &mut entry);
+            field(2, &item, &mut entry);
+            field(1, &entry, &mut map);
+        }
+        let mut settings = Vec::new();
+        field(7, &map, &mut settings);
+        json!({"settings": base64::engine::general_purpose::STANDARD.encode(settings)})
+    }
+
+    fn deliver_frecency(root: &Entity<Root>, entries: &[(&str, u64)], cx: &mut VisualTestContext) {
+        root.update(cx, |root, cx| {
+            root.update(
+                Update::Fetched {
+                    key: super::super::actions::FRECENCY_KEY.to_owned(),
+                    body: frecency_settings(entries),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    fn type_text(root: &Entity<Root>, text: &'static str, cx: &mut VisualTestContext) {
+        root.update(cx, |root, cx| {
+            root.composer.update(cx, |ed, cx| {
+                ed.set_text(text);
+                cx.notify();
+            });
+            root.refresh_autocomplete(true, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// #302 and module 131057: `/down` lists the command named by the prefix first, then the names that hold it, as one
+    /// list under its title, without the rail.
+    #[test]
+    fn down_lists_download_before_the_commands_that_hold_it() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, down_index(), cx);
+            type_text(&root, "/down", cx);
+            let shown = shown_names(&root, cx);
+            assert_eq!(
+                shown[..5],
+                [
+                    "download",
+                    "cooldowns",
+                    "countdown",
+                    "lockdown",
+                    "unlockdown"
+                ]
+            );
+            assert!(
+                cx.debug_bounds("slash-title").is_some(),
+                "the list has its title"
+            );
+            assert!(
+                cx.debug_bounds("slash-rail-0").is_none(),
+                "a query's list has no rail"
+            );
+            assert!(
+                cx.debug_bounds("slash-row-picture-0").is_some(),
+                "each row shows its application's picture"
+            );
+            // Enter takes the first row.
+            press_key(&root, "enter", cx);
+            root.read_with(cx, |root, _| {
+                let pending = root.slash.pending.as_ref().map(|p| p.cmd.name.as_str());
+                assert_eq!(pending, Some("download"));
+            });
+        });
+    }
+
+    /// `P.sort` of module 264322: with the same score, the command with more recent uses comes first.
+    #[test]
+    fn with_the_same_score_the_more_used_command_comes_first() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            deliver_frecency(&root, &[("804", 3), ("803", 1)], cx);
+            open_slash(&root, down_index(), cx);
+            type_text(&root, "/down", cx);
+            let shown = shown_names(&root, cx);
+            assert_eq!(
+                shown[..5],
+                [
+                    "download",
+                    "unlockdown",
+                    "lockdown",
+                    "cooldowns",
+                    "countdown"
+                ]
+            );
+        });
+    }
+
+    /// `XC`: without a query, the five most used listed commands come first, each with its application's picture, and
+    /// the rail starts with the clock.
+    #[test]
+    fn the_frequently_used_section_lists_the_five_most_used() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            deliver_frecency(
+                &root,
+                &[
+                    ("801", 1),
+                    ("802", 2),
+                    ("803", 3),
+                    ("804", 4),
+                    ("806", 5),
+                    ("807", 6),
+                    ("999", 9),
+                ],
+                cx,
+            );
+            open_slash(&root, down_index(), cx);
+            let shown = shown_names(&root, cx);
+            assert_eq!(
+                shown[..5],
+                ["daily", "cooldowns", "unlockdown", "lockdown", "upload"]
+            );
+            assert_eq!(shown[5..8], ["cooldowns", "daily", "countdown"]);
+            root.read_with(cx, |root, _| {
+                assert_eq!(root.slash.list.as_ref().unwrap().frequent, 5);
+            });
+            assert!(
+                cx.debug_bounds("slash-rail-frequent").is_some(),
+                "the rail starts with the clock"
+            );
+            assert!(cx.debug_bounds("slash-row-picture-4").is_some());
+            assert!(
+                cx.debug_bounds("slash-row-picture-5").is_none(),
+                "a row under its own application shows no picture"
+            );
+        });
+    }
+
+    /// Without any use there is no Frequently Used section.
+    #[test]
+    fn without_uses_there_is_no_frequently_used_section() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, down_index(), cx);
+            root.read_with(cx, |root, _| {
+                assert_eq!(root.slash.list.as_ref().unwrap().frequent, 0);
+            });
+            assert!(cx.debug_bounds("slash-rail-frequent").is_none());
+            assert_eq!(shown_names(&root, cx)[0], "cooldowns");
+        });
+    }
+
+    /// Module 255397's `j`: an application's icon filters to its own section, without the Frequently Used copies; the
+    /// clock clears the filter.
+    #[test]
+    fn a_filter_leaves_out_the_frequently_used_rows_and_the_clock_clears_it() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            deliver_frecency(&root, &[("801", 2)], cx);
+            open_slash(&root, down_index(), cx);
+            assert_eq!(shown_names(&root, cx)[..2], ["download", "cooldowns"]);
+            // The rail: the clock, Arcade, Notes, Saver, Sentinel, Built-In.
+            let saver = cx
+                .debug_bounds("slash-rail-3")
+                .expect("the rail draws Saver's icon");
+            cx.simulate_click(saver.center(), gpui::Modifiers::none());
+            assert_eq!(shown_names(&root, cx), ["download", "upload"]);
+            let clock = cx.debug_bounds("slash-rail-0").unwrap();
+            cx.simulate_click(clock.center(), gpui::Modifiers::none());
+            root.read_with(cx, |root, _| {
+                let list = root.slash.list.as_ref().unwrap();
+                assert_eq!(list.filter, None);
+                assert_eq!(list.scroll.offset().y, px(0.));
+            });
+            assert_eq!(shown_names(&root, cx)[..2], ["download", "cooldowns"]);
+        });
+    }
+
+    /// `APPLICATION_COMMAND_USED`: a command run is counted under module 26909's key and comes first in the list.
+    #[test]
+    fn a_command_run_is_counted_and_comes_first() {
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            open_slash(&root, down_index(), cx);
+            type_text(&root, "/shrug ", cx);
+            press_key(&root, "enter", cx);
+            root.read_with(cx, |root, _| {
+                assert!(root.slash.pending.is_none(), "the command ran");
+                let uses: Vec<(&str, u32)> = root
+                    .slash
+                    .uses
+                    .iter()
+                    .map(|(key, usage)| (key.as_str(), usage.total_uses))
+                    .collect();
+                assert_eq!(uses, [("-1", 1)]);
+            });
+            type_text(&root, "/", cx);
+            root.read_with(cx, |root, _| {
+                let list = root.slash.list.as_ref().unwrap();
+                assert_eq!(list.frequent, 1);
+                assert_eq!(list.commands[0].name, "shrug");
+            });
         });
     }
 }
