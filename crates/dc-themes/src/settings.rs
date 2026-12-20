@@ -6,11 +6,20 @@
 //! BetterDiscord's `bd-theme-settings` tag does, and a variable's on each selector the theme sets it on, so it wins
 //! there by coming later.
 
-/// A rule that encloses a scanned item, from the outermost in.
+use crate::MAX_NESTING;
+
+/// A rule that encloses a scanned item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ScanContext {
     AtRule { name: String },
     Style { selector: String },
+}
+
+/// A rule the scanner entered, and the one around it. The frames form one stack that blocks push onto and pop off,
+/// and each scanned item points at the frame it sits in, so no level copies the rules around it.
+struct ScanFrame {
+    parent: Option<usize>,
+    context: ScanContext,
 }
 
 struct ScannedPropertyRule {
@@ -19,7 +28,7 @@ struct ScannedPropertyRule {
     /// value.
     descriptors: Vec<(String, String)>,
     line: usize,
-    context: Vec<ScanContext>,
+    frame: Option<usize>,
 }
 
 impl ScannedPropertyRule {
@@ -34,7 +43,7 @@ struct ScannedDeclaration {
     value: String,
     important: bool,
     line: usize,
-    context: Vec<ScanContext>,
+    frame: Option<usize>,
     /// The byte where the declaration starts and the byte after its value.
     start: usize,
     end: usize,
@@ -47,6 +56,7 @@ struct Scanner<'a> {
     source: &'a str,
     bytes: &'a [u8],
     line_starts: Vec<usize>,
+    frames: Vec<ScanFrame>,
     properties: Vec<ScannedPropertyRule>,
     declarations: Vec<ScannedDeclaration>,
 }
@@ -60,7 +70,33 @@ impl<'a> Scanner<'a> {
         let bytes = source.as_bytes();
         let mut line_starts = vec![0];
         line_starts.extend(bytes.iter().enumerate().filter(|(_, byte)| **byte == b'\n').map(|(index, _)| index + 1));
-        Self { source, bytes, line_starts, properties: Vec::new(), declarations: Vec::new() }
+        Self {
+            source,
+            bytes,
+            line_starts,
+            frames: Vec::new(),
+            properties: Vec::new(),
+            declarations: Vec::new(),
+        }
+    }
+
+    /// The rules around an item in `frame`, from the innermost out.
+    fn enclosing(&self, frame: Option<usize>) -> impl Iterator<Item = &ScanContext> {
+        std::iter::successors(frame, move |index| self.frames[*index].parent)
+            .map(move |index| &self.frames[index].context)
+    }
+
+    /// The selectors of the style rules around an item in `frame`, from the innermost out.
+    fn selectors(&self, frame: Option<usize>) -> impl Iterator<Item = &str> {
+        self.enclosing(frame).filter_map(|c| match c {
+            ScanContext::Style { selector } => Some(selector.as_str()),
+            ScanContext::AtRule { .. } => None,
+        })
+    }
+
+    fn in_keyframes(&self, frame: Option<usize>) -> bool {
+        self.enclosing(frame)
+            .any(|c| matches!(c, ScanContext::AtRule { name } if name == "keyframes" || name.ends_with("-keyframes")))
     }
 
     fn byte(&self, index: usize) -> u8 {
@@ -189,8 +225,9 @@ impl<'a> Scanner<'a> {
         (text, end, None)
     }
 
-    /// Reads a block's contents, or the whole sheet when `context` is empty, and returns the index after its `}`.
-    fn read_block(&mut self, mut index: usize, context: &[ScanContext]) -> usize {
+    /// Reads a block's contents, or the whole sheet when `frame` is `None`, and returns the index after its `}`.
+    /// `depth` counts the blocks around this one.
+    fn read_block(&mut self, mut index: usize, frame: Option<usize>, depth: usize) -> usize {
         while index < self.bytes.len() {
             index = self.skip_blank(index);
             if index >= self.bytes.len() {
@@ -198,17 +235,29 @@ impl<'a> Scanner<'a> {
             }
             match self.bytes[index] {
                 // A stray `}` at the top is skipped, as the browser does.
-                b'}' if context.is_empty() => index += 1,
+                b'}' if frame.is_none() => index += 1,
                 b'}' => return index + 1,
                 b';' => index += 1,
-                b'@' => index = self.read_at_rule(index, context),
-                _ => index = self.read_rule_or_declaration(index, context),
+                b'@' => index = self.read_at_rule(index, frame, depth),
+                _ => index = self.read_rule_or_declaration(index, frame, depth),
             }
         }
         index
     }
 
-    fn read_at_rule(&mut self, start: usize, context: &[ScanContext]) -> usize {
+    /// Reads the block whose `{` is just before `index` inside a new frame, or skips it whole once the blocks
+    /// around it reach [`MAX_NESTING`], so the scan never recurses deeper than that.
+    fn enter_block(&mut self, index: usize, parent: Option<usize>, depth: usize, context: ScanContext) -> usize {
+        if depth >= MAX_NESTING {
+            let (_, end, stop) = self.read_until(index, b"}", true);
+            return if stop.is_some() { end + 1 } else { end };
+        }
+        self.frames.push(ScanFrame { parent, context });
+        let frame = self.frames.len() - 1;
+        self.read_block(index, Some(frame), depth + 1)
+    }
+
+    fn read_at_rule(&mut self, start: usize, frame: Option<usize>, depth: usize) -> usize {
         let mut index = start + 1;
         while index < self.bytes.len()
             && (self.bytes[index].is_ascii_alphanumeric() || matches!(self.bytes[index], b'_' | b'-'))
@@ -222,20 +271,12 @@ impl<'a> Scanner<'a> {
             return if stop == Some(b';') { end + 1 } else { end };
         }
         if name == "property" {
-            return self.read_property_rule(start, prelude.trim().to_owned(), end + 1, context);
+            return self.read_property_rule(start, prelude.trim().to_owned(), end + 1, frame);
         }
-        let mut inner = context.to_vec();
-        inner.push(ScanContext::AtRule { name });
-        self.read_block(end + 1, &inner)
+        self.enter_block(end + 1, frame, depth, ScanContext::AtRule { name })
     }
 
-    fn read_property_rule(
-        &mut self,
-        start: usize,
-        property: String,
-        mut index: usize,
-        context: &[ScanContext],
-    ) -> usize {
+    fn read_property_rule(&mut self, start: usize, property: String, mut index: usize, frame: Option<usize>) -> usize {
         let mut descriptors: Vec<(String, String)> = Vec::new();
         while index < self.bytes.len() {
             let (item, end, stop) = self.read_until(index, b";}", false);
@@ -251,12 +292,7 @@ impl<'a> Scanner<'a> {
                 break;
             }
         }
-        self.properties.push(ScannedPropertyRule {
-            property,
-            descriptors,
-            line: self.line_at(start),
-            context: context.to_vec(),
-        });
+        self.properties.push(ScannedPropertyRule { property, descriptors, line: self.line_at(start), frame });
         index
     }
 
@@ -280,10 +316,10 @@ impl<'a> Scanner<'a> {
 
     /// Reads a style rule or a declaration, which only shows at the first `{`, `;` or `}`, except that a custom
     /// property's value may hold braces.
-    fn read_rule_or_declaration(&mut self, index: usize, context: &[ScanContext]) -> usize {
+    fn read_rule_or_declaration(&mut self, index: usize, frame: Option<usize>, depth: usize) -> usize {
         if let Some(head) = self.custom_property_head(index) {
             let (value, end, stop) = self.read_until(index + head, b";}", true);
-            if !context.is_empty() {
+            if frame.is_some() {
                 let property = self.source[index..index + head - 1].trim().to_owned();
                 let mut value = value.trim().to_owned();
                 let important = strip_important(&mut value);
@@ -292,7 +328,7 @@ impl<'a> Scanner<'a> {
                     value,
                     important,
                     line: self.line_at(index),
-                    context: context.to_vec(),
+                    frame,
                     start: index,
                     end,
                 });
@@ -301,9 +337,7 @@ impl<'a> Scanner<'a> {
         }
         let (item, end, stop) = self.read_until(index, b"{;}", false);
         if stop == Some(b'{') {
-            let mut inner = context.to_vec();
-            inner.push(ScanContext::Style { selector: item.trim().to_owned() });
-            return self.read_block(end + 1, &inner);
+            return self.enter_block(end + 1, frame, depth, ScanContext::Style { selector: item.trim().to_owned() });
         }
         // An ordinary declaration, which settings have no use for. A `}` belongs to the enclosing block.
         if stop == Some(b';') { end + 1 } else { end }
@@ -672,7 +706,7 @@ const SKIPPED: &str = "so the rule is ignored";
 /// Reads a theme's settings, the warnings about rules that cannot be one, and its variables.
 pub fn read_customisation(source: &str) -> ThemeCustomisation {
     let mut scanner = Scanner::new(source);
-    scanner.read_block(0, &[]);
+    scanner.read_block(0, None, 0);
     let mut warnings = Vec::new();
 
     let mut names: Vec<&str> = Vec::new();
@@ -688,7 +722,7 @@ pub fn read_customisation(source: &str) -> ThemeCustomisation {
         if !copies.iter().any(|index| scanner.properties[*index].descriptor("name").is_some()) {
             continue;
         }
-        if let Some(winner) = pick_winner(&scanner.properties, &copies, &mut warnings) {
+        if let Some(winner) = pick_winner(&scanner, &copies, &mut warnings) {
             winners.push(winner);
         }
     }
@@ -701,7 +735,7 @@ pub fn read_customisation(source: &str) -> ThemeCustomisation {
         let Some(mut setting) = validate_rule(rule, &mut warnings) else {
             continue;
         };
-        let places = override_places(&setting.property, &scanner.declarations, is_weak_selector);
+        let places = override_places(&scanner, &setting.property, is_weak_selector);
         if !places.is_empty() {
             warnings.push(SettingWarning {
                 property: setting.property.clone(),
@@ -719,8 +753,8 @@ pub fn read_customisation(source: &str) -> ThemeCustomisation {
             .iter()
             .rfind(|d| {
                 d.property == setting.property
-                    && override_reason(d, is_weak_selector).is_none()
-                    && !in_keyframes(d)
+                    && override_reason(&scanner, d, is_weak_selector).is_none()
+                    && !scanner.in_keyframes(d.frame)
                     && collapse_whitespace(&d.value) != collapse_whitespace(&setting.initial_value)
             })
             .map(|d| d.value.clone());
@@ -736,14 +770,12 @@ pub fn read_customisation(source: &str) -> ThemeCustomisation {
 /// The copy of a property the browser registers: the last one at the top or inside `@layer` or `@scope`. A copy
 /// inside a style rule is ignored, and one inside `@media`, `@supports` or another condition only counts while it
 /// matches, so no copy is reliable then.
-fn pick_winner(rules: &[ScannedPropertyRule], copies: &[usize], warnings: &mut Vec<SettingWarning>) -> Option<usize> {
+fn pick_winner(scanner: &Scanner<'_>, copies: &[usize], warnings: &mut Vec<SettingWarning>) -> Option<usize> {
+    let rules = &scanner.properties;
     let mut registered = Vec::new();
     for index in copies {
         let copy = &rules[*index];
-        if let Some(selector) = copy.context.iter().find_map(|c| match c {
-            ScanContext::Style { selector } => Some(selector),
-            ScanContext::AtRule { .. } => None,
-        }) {
+        if let Some(selector) = scanner.selectors(copy.frame).last() {
             warnings.push(SettingWarning {
                 property: copy.property.clone(),
                 line: copy.line,
@@ -751,10 +783,14 @@ fn pick_winner(rules: &[ScannedPropertyRule], copies: &[usize], warnings: &mut V
             });
             continue;
         }
-        if let Some(name) = copy.context.iter().find_map(|c| match c {
-            ScanContext::AtRule { name } if name != "layer" && name != "scope" => Some(name),
-            _ => None,
-        }) {
+        if let Some(name) = scanner
+            .enclosing(copy.frame)
+            .filter_map(|c| match c {
+                ScanContext::AtRule { name } if name != "layer" && name != "scope" => Some(name),
+                _ => None,
+            })
+            .last()
+        {
             warnings.push(SettingWarning {
                 property: copy.property.clone(),
                 line: copy.line,
@@ -1064,29 +1100,16 @@ fn is_variable_selector(selector: &str) -> bool {
     })
 }
 
-fn in_keyframes(declaration: &ScannedDeclaration) -> bool {
-    declaration
-        .context
-        .iter()
-        .any(|c| matches!(c, ScanContext::AtRule { name } if name == "keyframes" || name.ends_with("-keyframes")))
-}
-
 /// Why a declaration beats a later rule on the weak selectors: `!important`, `@scope`, nesting, or a stronger or
 /// different selector. `None` for a plain declaration on a weak selector.
-fn override_reason(declaration: &ScannedDeclaration, weak: fn(&str) -> bool) -> Option<String> {
+fn override_reason(scanner: &Scanner<'_>, declaration: &ScannedDeclaration, weak: fn(&str) -> bool) -> Option<String> {
     if declaration.important {
         return Some("`!important`".to_owned());
     }
-    let selectors: Vec<&str> = declaration
-        .context
-        .iter()
-        .filter_map(|c| match c {
-            ScanContext::Style { selector } => Some(selector.as_str()),
-            ScanContext::AtRule { .. } => None,
-        })
-        .collect();
+    let mut selectors: Vec<&str> = scanner.selectors(declaration.frame).collect();
+    selectors.reverse();
     let joined = selectors.join(" ");
-    if declaration.context.iter().any(|c| matches!(c, ScanContext::AtRule { name } if name == "scope")) {
+    if scanner.enclosing(declaration.frame).any(|c| matches!(c, ScanContext::AtRule { name } if name == "scope")) {
         return Some(format!("`{joined}` inside `@scope`"));
     }
     if selectors.len() != 1 {
@@ -1095,11 +1118,12 @@ fn override_reason(declaration: &ScannedDeclaration, weak: fn(&str) -> bool) -> 
     (!weak(selectors[0])).then(|| format!("`{}`", selectors[0]))
 }
 
-fn override_places(property: &str, declarations: &[ScannedDeclaration], weak: fn(&str) -> bool) -> Vec<String> {
-    declarations
+fn override_places(scanner: &Scanner<'_>, property: &str, weak: fn(&str) -> bool) -> Vec<String> {
+    scanner
+        .declarations
         .iter()
-        .filter(|d| d.property == property && !in_keyframes(d))
-        .filter_map(|d| override_reason(d, weak).map(|reason| format!("line {} ({reason})", d.line)))
+        .filter(|d| d.property == property && !scanner.in_keyframes(d.frame))
+        .filter_map(|d| override_reason(scanner, d, weak).map(|reason| format!("line {} ({reason})", d.line)))
         .collect()
 }
 
@@ -1116,14 +1140,11 @@ fn read_variables(scanner: &Scanner<'_>) -> Vec<ThemeVariable> {
     for declaration in &scanner.declarations {
         // A value inside `@media`, `@supports` or `@container` holds only while its condition does.
         let conditional =
-            declaration.context.iter().any(|c| matches!(c, ScanContext::AtRule { name } if name != "layer"));
-        if conditional || override_reason(declaration, is_variable_selector).is_some() {
+            scanner.enclosing(declaration.frame).any(|c| matches!(c, ScanContext::AtRule { name } if name != "layer"));
+        if conditional || override_reason(scanner, declaration, is_variable_selector).is_some() {
             continue;
         }
-        let Some(selector) = declaration.context.iter().find_map(|c| match c {
-            ScanContext::Style { selector } => Some(collapse_whitespace(selector)),
-            ScanContext::AtRule { .. } => None,
-        }) else {
+        let Some(selector) = scanner.selectors(declaration.frame).last().map(collapse_whitespace) else {
             continue;
         };
         let note = scanner.note_for(declaration.start, declaration.end);
@@ -1148,7 +1169,7 @@ fn read_variables(scanner: &Scanner<'_>) -> Vec<ThemeVariable> {
         }
     }
     for variable in &mut variables {
-        variable.overridden_at = override_places(&variable.property, &scanner.declarations, is_variable_selector);
+        variable.overridden_at = override_places(scanner, &variable.property, is_variable_selector);
     }
     variables
 }
@@ -1551,6 +1572,34 @@ html { --glow: false !important; }
         for bad in ["red; color: blue", "red }", "rgb(0 0 0", "'open", "red !important", "a /* b", ""] {
             assert!(!is_safe_value(bad), "{bad}");
         }
+    }
+
+    /// Runs `test` on a thread with a 1 MiB stack, so recursing once per nesting level overflows it.
+    fn on_small_stack(test: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new().stack_size(1 << 20).spawn(test).unwrap().join().unwrap();
+    }
+
+    /// A file in the themes folder is scanned at every start, on or off: 50 000 nested blocks must neither recurse
+    /// once per level nor copy the enclosing rules at each one. The blocks past the limit are skipped whole.
+    #[test]
+    fn deeply_nested_blocks_are_skipped_without_recursing() {
+        on_small_stack(|| {
+            for open in ["a{", "@media{", "@media screen{.x{"] {
+                let blocks = 50_000 * open.matches('{').count();
+                let source = format!(
+                    "{}--lost: 1px;{}\n:root {{ --kept: 2px; }}\n",
+                    open.repeat(50_000),
+                    "}".repeat(blocks)
+                );
+                let custom = read_customisation(&source);
+                let found: Vec<&str> = custom.variables.iter().map(|v| v.property.as_str()).collect();
+                assert_eq!(found, ["--kept"], "{open}");
+            }
+        });
+        // Nesting within the limit keeps every enclosing rule, outermost first.
+        let source = ":root { --gap: 2px; }\n:root { .a { @layer x { .b { --gap: 1px; } } } }\n";
+        let custom = read_customisation(source);
+        assert_eq!(custom.variables[0].overridden_at, ["line 2 (`:root .a .b`)"]);
     }
 
     const MIDNIGHT_LIKE: &str = concat!(
