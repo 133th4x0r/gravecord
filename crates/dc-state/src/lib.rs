@@ -2931,9 +2931,10 @@ pub struct Stores {
     channel_guilds: HashMap<Id, Id>,
     /// Guilds the account only lurks in: their `joined_at` is null (260509 `DG`, 857071 `isLurking`).
     pub lurking_guilds: HashSet<Id>,
-    /// Guilds READY listed as `{id, unavailable: true}` (an outage) and no GUILD_CREATE has filled in yet. They keep
-    /// their place in the folders: `SortedGuildStore` (711014 `N`) drops a guild only when it is neither known nor
-    /// unavailable, so a reorder during an outage must not write them out of the account's settings.
+    /// Guilds in an outage that no GUILD_CREATE has filled in since: READY listed them as `{id, unavailable: true}`,
+    /// or a `GUILD_DELETE` with `unavailable` took them away (`GUILD_UNAVAILABLE`, GuildAvailabilityStore 919638).
+    /// They keep their place in the folders: `SortedGuildStore` (711014 `N`) drops a guild only when it is neither
+    /// known nor unavailable, so a reorder during an outage must not write them out of the account's settings.
     pub unavailable_guilds: HashSet<Id>,
     /// GeoRestrictedGuildStore (module 543897): the servers READY lists with `geo_restricted` (`CONNECTION_OPEN`'s
     /// `geoRestrictedGuilds`) and those a `GUILD_DELETE` takes away with `geo_restricted` (`GUILD_GEO_RESTRICTED`).
@@ -3249,7 +3250,14 @@ impl Stores {
                     self.unavailable_guilds.remove(&geo.id);
                     self.geo_restricted_guilds.push(geo);
                 }
-                // An outage (`unavailable`) keeps the guild; a removal drops it.
+                // An outage (`unavailable`) keeps the guild, marked unavailable until its GUILD_CREATE (module 225123
+                // sends `GUILD_UNAVAILABLE` after it, kept by GuildAvailabilityStore 919638); a removal drops it.
+                if data["unavailable"] == true
+                    && data["geo_restricted"] != true
+                    && let Some(guild) = id(&data["id"])
+                {
+                    self.unavailable_guilds.insert(guild);
+                }
                 if data["unavailable"] != true
                     && let Some(guild) = id(&data["id"])
                 {
@@ -3260,6 +3268,9 @@ impl Stores {
                     self.afk_timeouts.remove(&guild);
                     self.lurking_guilds.remove(&guild);
                 }
+                // SortedGuildStore (711014 `C`) rebuilds the tree on every `GUILD_DELETE`: a server that is gone
+                // leaves its folder and a folder left empty goes.
+                self.sort_guilds();
             }
             "SESSIONS_REPLACE" => self.sessions = Session::list(data),
             "NOTIFICATION_SETTINGS_UPDATE" => {
@@ -4775,12 +4786,14 @@ impl Stores {
             .filter(|guild| !self.lurking_guilds.contains(&guild.id))
             .map(|guild| guild.id)
             .collect();
-        known.extend(
-            self.unavailable_guilds
-                .iter()
-                .copied()
-                .filter(|id| !self.lurking_guilds.contains(id)),
-        );
+        // A server in an outage after `GUILD_DELETE` is still known; one READY listed as unavailable is not.
+        let unknown: Vec<Id> = self
+            .unavailable_guilds
+            .iter()
+            .copied()
+            .filter(|id| !self.lurking_guilds.contains(id) && !known.contains(id))
+            .collect();
+        known.extend(unknown);
         let unlisted: Vec<Id> = known
             .iter()
             .copied()
@@ -9870,4 +9883,45 @@ mod tests {
         assert!(kept.extra.reference_deleted);
     }
 
+    /// `GUILD_DELETE` with `unavailable` is followed by `GUILD_UNAVAILABLE` (module 225123), which
+    /// GuildAvailabilityStore (919638) keeps until the server's `GUILD_CREATE`.
+    #[test]
+    fn an_outage_marks_the_server_unavailable_until_it_returns() {
+        let mut stores = Stores::default();
+        stores.dispatch("READY", &ready());
+        stores.dispatch("GUILD_DELETE", &json!({"id": "2", "unavailable": true}));
+        assert!(stores.guild(2).is_some());
+        assert!(stores.unavailable_guilds.contains(&2));
+        stores.dispatch(
+            "GUILD_CREATE",
+            &json!({"id": "2", "properties": {"name": "back"}, "channels": []}),
+        );
+        assert!(!stores.unavailable_guilds.contains(&2));
+    }
+
+    /// SortedGuildStore (module 711014) rebuilds the tree on every `GUILD_DELETE`: a removed server leaves its folder,
+    /// a folder left empty goes, and a server in an outage keeps its place.
+    #[test]
+    fn a_removed_server_leaves_its_folder() {
+        use dc_proto::settings::{GuildFolderEntry, set_guild_folders};
+        let mut stores = Stores::default();
+        stores.dispatch("READY", &ready());
+        stores.settings_loaded = true;
+        let folder = GuildFolderEntry {
+            id: Some(5),
+            guild_ids: vec![1, 2],
+            ..GuildFolderEntry::default()
+        };
+        stores.settings_raw = set_guild_folders(&[], &[folder]).1;
+        stores.refresh_guild_order();
+        stores.dispatch("GUILD_DELETE", &json!({"id": "2", "unavailable": true}));
+        assert_eq!(stores.folders.folder(5).unwrap().guilds, vec![1, 2]);
+        stores.dispatch("GUILD_DELETE", &json!({"id": "2"}));
+        assert_eq!(stores.folders.folder(5).unwrap().guilds, vec![1]);
+        stores.dispatch(
+            "GUILD_DELETE",
+            &json!({"id": "1", "unavailable": true, "geo_restricted": true, "name": "Far"}),
+        );
+        assert!(stores.folders.folder(5).is_none());
+    }
 }

@@ -518,3 +518,44 @@ fn a_removed_server_leaves_no_back_step_onto_it() {
         assert_eq!(place(&root, app), (None, Some(DM)));
     });
 }
+
+/// An outage (`GUILD_UNAVAILABLE`, module 919638) puts module 408593's "Unavailable" screen in place of the chat,
+/// module 846930's placeholder in place of the channel list, and the unavailable badge on the server's icon
+/// (771640 `hP`).
+#[test]
+fn an_outage_shows_the_unavailable_server() {
+    run(|app| {
+        let (root, _queue, cx) = windowed(app);
+        root.update(cx, |root, cx| {
+            root.ready = true;
+            root.select(GUILD, Some(GENERAL));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("guild-unavailable").is_none());
+        gw(
+            &root,
+            cx,
+            "GUILD_DELETE",
+            json!({"id": GUILD.to_string(), "unavailable": true}),
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |root, _| (root.guild, root.channel)),
+            (Some(GUILD), Some(GENERAL))
+        );
+        assert!(cx.debug_bounds("guild-unavailable").is_some());
+        assert!(cx.debug_bounds("guild-unavailable-channels").is_some());
+        assert!(cx.debug_bounds("guild-unavailable-badge").is_some());
+        gw(
+            &root,
+            cx,
+            "GUILD_CREATE",
+            json!({"id": GUILD.to_string(), "properties": {"name": "server", "owner_id": OWNER.to_string()},
+                "roles": [{"id": GUILD.to_string(), "name": "@everyone", "permissions": "3072"}],
+                "channels": [{"id": GENERAL.to_string(), "type": 0, "name": "c101", "position": 0}]}),
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("guild-unavailable").is_none());
+    });
+}
