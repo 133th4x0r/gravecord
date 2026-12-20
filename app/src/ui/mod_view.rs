@@ -29,6 +29,13 @@ pub(super) struct ModView {
     pub scroll: gpui::ScrollHandle,
 }
 
+/// Which moderation tabs of the member card take a click.
+struct Gates {
+    kick: bool,
+    ban: bool,
+    moderate: bool,
+}
+
 /// The permissions the panel lists (`tT`: `tg.dR`, `Q.nfo` and the rest the module adds). The module orders them by
 /// the guild permission spec; the titles come from it.
 const LISTED: [u64; 15] = [
@@ -271,6 +278,25 @@ impl Root {
         }
         cx.notify();
         true
+    }
+
+    /// What the action tabs may do to the person (`nO`): kick (module 351001 `L7`) and ban (`EZ`, never a bot) need
+    /// the permission and roles above theirs (`canManageUser`, which also refuses the owner and ourselves); timeout
+    /// (module 838111 `b`) needs Timeout Members over someone who is not an Administrator.
+    fn mod_view_gates(&self, guild: Id, user: Id, bot: bool) -> Gates {
+        let me = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|current| current.id == user);
+        let manage = |bit: u64| {
+            !me && self.my_permission(guild, None, bit) && self.outranks(guild, user)
+        };
+        Gates {
+            kick: manage(permissions::KICK_MEMBERS),
+            ban: !bot && manage(permissions::BAN_MEMBERS),
+            moderate: manage(permissions::MODERATE_MEMBERS) && !self.member_is_admin(guild, user),
+        }
     }
 
     /// Capture only: `modview open` opens the panel on the first other member of the open server (a member entry is
@@ -605,11 +631,21 @@ impl Root {
                     })),
             );
 
-        // Message, Kick, Ban, Timeout, Copy ID: five 90px tabs with 1px between (`bottomRowAction`). The disabled
-        // ones are dimmed (`bottomRowActionDisabled`) on our own card; Copy ID copies the member's id.
+        // Message, Kick, Ban, Timeout, Copy ID (`nO`): tabs with 1px between (`bottomRowAction`). Kick and Timeout
+        // show only for a member of the server; a tab without its permission over the person is dimmed
+        // (`bottomRowActionDisabled`) and takes no click. Kick, Ban and Timeout open the confirmations the member's
+        // context menu opens.
+        let me = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|current| current.id == user_id);
+        let gates = self.mod_view_gates(guild_id, user_id, user.bot);
+        let timed_out_now = self.is_in_timeout(guild_id, user_id);
         let tab = |id: &'static str, glyph: &'static str, enabled: bool| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .flex_1()
                 .h(px(48.))
                 .flex()
@@ -618,7 +654,10 @@ impl Root {
                 // The disabled ones sit on the grey wash of `innerBottomRowAction` with a half-faded icon; Copy ID is
                 // plain on the card's colour with the white icon (menus2/mod-view-self: 112/115/127 and 246).
                 .bg(tone(if enabled { CARD } else { ACTIONS }))
-                .when(enabled, |tab| tab.cursor_pointer())
+                .when(enabled, |tab| {
+                    tab.cursor_pointer()
+                        .hover(|style| style.bg(color("--interactive-background-selected")))
+                })
                 .child(div().when(!enabled, |glyph| glyph.opacity(0.6)).child(icon(
                     glyph,
                     24.,
@@ -633,10 +672,64 @@ impl Root {
             .flex()
             .gap(px(1.))
             .mt(px(1.))
-            .child(tab("mod-view-message", "mod_tab_message", false))
-            .child(tab("mod-view-kick", "mod_tab_kick", false))
-            .child(tab("mod-view-ban", "mod_tab_ban", false))
-            .child(tab("mod-view-timeout", "mod_tab_timeout", false))
+            .child(
+                tab("mod-view-message", "mod_tab_message", !me).when(!me, |tab| {
+                    tab.on_click(cx.listener(move |this, _, _, cx| {
+                        this.mod_view = None;
+                        this.open_dm_with(user_id, cx);
+                    }))
+                }),
+            )
+            .when(member.is_some(), |row| {
+                row.child(
+                    tab("mod-view-kick", "mod_tab_kick", gates.kick).when(gates.kick, |tab| {
+                        tab.on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_member_action(
+                                super::member_actions::Kind::Kick,
+                                guild_id,
+                                user_id,
+                                window,
+                                cx,
+                            );
+                        }))
+                    }),
+                )
+            })
+            .child(
+                tab("mod-view-ban", "mod_tab_ban", gates.ban).when(gates.ban, |tab| {
+                    tab.on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_member_action(
+                            super::member_actions::Kind::Ban,
+                            guild_id,
+                            user_id,
+                            window,
+                            cx,
+                        );
+                    }))
+                }),
+            )
+            .when(member.is_some(), |row| {
+                row.child(
+                    tab("mod-view-timeout", "mod_tab_timeout", gates.moderate).when(
+                        gates.moderate,
+                        |tab| {
+                            tab.on_click(cx.listener(move |this, _, window, cx| {
+                                if timed_out_now {
+                                    this.open_remove_timeout(guild_id, user_id, window, cx);
+                                } else {
+                                    this.open_member_action(
+                                        super::member_actions::Kind::Timeout,
+                                        guild_id,
+                                        user_id,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                        },
+                    ),
+                )
+            })
             .child(
                 tab("mod-view-copy-id", "mod_tab_copy_id", true).on_click(cx.listener(
                     move |_, _, _, cx| {
@@ -1278,6 +1371,71 @@ mod window_tests {
             let (root, _queue, cx) = setup(app, permissions::KICK_MEMBERS);
             click(cx, "mod-view-close");
             assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+        });
+    }
+
+    /// A Rest request of the queue as (method, route).
+    fn rests(queue: &mut RequestQueue) -> Vec<(String, String)> {
+        drain(queue)
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Rest { method, route, .. } => Some((method.to_string(), route)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kick_ban_and_timeout_open_the_confirmations_and_send_nothing_before_them() {
+        run(|app| {
+            let granted = permissions::KICK_MEMBERS
+                | permissions::BAN_MEMBERS
+                | permissions::MODERATE_MEMBERS;
+            let (root, mut queue, cx) = setup(app, granted);
+            for (selector, kind) in [
+                ("mod-view-kick", super::super::member_actions::Kind::Kick),
+                ("mod-view-ban", super::super::member_actions::Kind::Ban),
+                ("mod-view-timeout", super::super::member_actions::Kind::Timeout),
+            ] {
+                click(cx, selector);
+                let open = root.read_with(cx, |root, _| {
+                    root.member_action.as_ref().map(|dialog| dialog.target())
+                });
+                assert_eq!(open, Some((kind, GUILD, MEMBER)), "{selector}");
+                assert!(rests(&mut queue).is_empty(), "{selector} sent before confirming");
+                root.update(cx, |root, cx| {
+                    root.member_action = None;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+        });
+    }
+
+    #[test]
+    fn a_tab_without_its_permission_takes_no_click() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-ban");
+            click(cx, "mod-view-timeout");
+            assert!(root.read_with(cx, |root, _| root.member_action.is_none()));
+            click(cx, "mod-view-kick");
+            assert!(root.read_with(cx, |root, _| root.member_action.is_some()));
+            assert!(rests(&mut queue).is_empty());
+        });
+    }
+
+    #[test]
+    fn message_closes_the_panel_and_opens_the_conversation() {
+        run(|app| {
+            let (root, mut queue, cx) = setup(app, permissions::KICK_MEMBERS);
+            click(cx, "mod-view-message");
+            assert!(root.read_with(cx, |root, _| root.mod_view.is_none()));
+            let opened = drain(&mut queue).into_iter().any(|request| {
+                matches!(request, Request::Rest { route, body: Some(body), .. }
+                    if route == "/users/@me/channels" && body["recipients"] == json!([MEMBER.to_string()]))
+            });
+            assert!(opened);
         });
     }
 

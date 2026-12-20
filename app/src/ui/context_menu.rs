@@ -4830,7 +4830,7 @@ impl Root {
         })
     }
 
-    fn member_is_admin(&self, guild: Id, user: Id) -> bool {
+    pub(super) fn member_is_admin(&self, guild: Id, user: Id) -> bool {
         let Some(known) = self.stores.guild(guild) else {
             return false;
         };

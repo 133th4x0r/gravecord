@@ -87,6 +87,14 @@ pub(super) struct Dialog {
     delete_open: bool,
 }
 
+#[cfg(all(test, feature = "capture"))]
+impl Dialog {
+    /// What the dialog is about: its kind, the server and the person.
+    pub(super) fn target(&self) -> (Kind, Id, Id) {
+        (self.kind, self.guild, self.user)
+    }
+}
+
 /// `kickUser`: `DELETE /guilds/:g/members/:u` with the reason in the query.
 pub(super) fn kick_request(guild: Id, user: Id, reason: &str, key: String) -> Request {
     let route = format!("/guilds/{guild}/members/{user}");
