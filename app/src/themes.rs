@@ -2829,14 +2829,25 @@ mod tests {
             assert!(backdrop_image(Theme::Darker).is_some());
             fonts
         };
-        assert_eq!(frame(), vec![font.to_vec()]);
-        // Registering the font starts a new generation, so the next frame compiles once more.
-        assert!(frame().is_empty());
-        URL_HASHES.with(|count| count.set(0));
-        for _ in 0..3 {
-            assert!(frame().is_empty());
-        }
-        assert_eq!(URL_HASHES.with(std::cell::Cell::get), 0);
+        // The first frames register the font, here or in another test's window that draws while the theme is on, and
+        // compile again for the generation that starts.
+        let registered: Vec<Vec<u8>> = (0..3).flat_map(|_| frame()).collect();
+        assert!(registered.is_empty() || registered == [font.to_vec()]);
+        assert!(lock_rt().registered_font_paths.contains(&font_path));
+        // Three frames that no compile came between: a window drawing on another base theme compiles again, and a
+        // compile works out each file's place once.
+        let hashes = (0..20)
+            .find_map(|_| {
+                let compiled = ensure_compiled_locked(&mut lock_rt(), Theme::Darker);
+                URL_HASHES.with(|count| count.set(0));
+                for _ in 0..3 {
+                    assert!(frame().is_empty());
+                }
+                let hashes = URL_HASHES.with(std::cell::Cell::get);
+                Arc::ptr_eq(&compiled, &ensure_compiled_locked(&mut lock_rt(), Theme::Darker)).then_some(hashes)
+            })
+            .expect("three frames without a compile between them");
+        assert_eq!(hashes, 0);
         lock_rt().registered_font_paths.remove(&font_path);
     }
 
@@ -2860,11 +2871,9 @@ mod tests {
             .map(|i| format!("@import url(\"{}\");\n", url(i)))
             .collect();
         let _guard = TestQuickCssGuard::install(&css);
-        let fetches = take_pending_fetches(Theme::Darker);
         let budget = (MAX_IMPORTED_CSS_BYTES - css.len()) / MAX_CSS_BYTES;
         assert!(budget < MAX_QUEUED_CSS_FETCHES);
-        let urls: Vec<String> = fetches.iter().map(|fetch| fetch.url.clone()).collect();
-        assert_eq!(urls, (0..budget).map(url).collect::<Vec<_>>());
+        assert_eq!(queued_urls(), (0..budget).map(url).collect::<Vec<_>>());
     }
 
     /// Imports held back by the budget are fetched as the earlier ones land or fail, a few per compile.
@@ -2898,15 +2907,19 @@ mod tests {
         let _files: Vec<RemoveOnDrop> = (0..2).map(|i| RemoveOnDrop(cached_css_path(&url(i)).unwrap())).collect();
         let css = format!("@import url(\"{}\");\n@import url(\"{}\");", url(0), url(1));
         let _guard = TestQuickCssGuard::install(&css);
-        let fetches = take_pending_fetches(Theme::Darker);
-        assert_eq!(fetches.len(), 2);
+        assert_eq!(queued_urls(), [url(0), url(1)]);
+        // Both land and the next compile runs in one hold of the lock, so no other test's window compiles between.
+        let mut rt = lock_rt();
         let before = generation();
-        for (i, fetch) in fetches.iter().enumerate() {
+        for i in 0..2 {
             let sheet = format!(":root {{ --landed-{i}: #00000{i}; }}");
-            assert!(handle_fetched_bytes(&fetch.request_key(), Some(sheet.as_bytes()), None));
+            let key = format!("theme:css:{}", url(i));
+            assert!(handle_fetched_bytes_locked(&mut rt, &key, Some(sheet.as_bytes()), None));
         }
-        let vars = ensure_compiled_locked(&mut lock_rt(), Theme::Darker).vars.clone();
-        assert_eq!(generation() - before, 1);
+        let vars = ensure_compiled_locked(&mut rt, Theme::Darker).vars.clone();
+        let started = generation() - before;
+        drop(rt);
+        assert_eq!(started, 1);
         assert!(vars.contains_key("--landed-0") && vars.contains_key("--landed-1"));
     }
 
