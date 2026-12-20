@@ -1073,6 +1073,8 @@ fn push_panel_decls(
                             | Panel::Panels
                             | Panel::HeaderBar
                             | Panel::ChatContent
+                            | Panel::Composer
+                            | Panel::ComposerInner
                     )
                         && !side.to_ascii_lowercase().contains("url(")
                         && !side.to_ascii_lowercase().contains("gradient(");
@@ -1336,6 +1338,16 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
         [.., ".content_z_gUBg", ".membersWrap_86es0b"] => (Panel::Members, 2),
         [.., ".container_zrUwGA", ".container_ybUK7Z"] => (Panel::FriendsHeader, 2),
         [.., ".fixedContent_cR4ic2", ".wrapper_UcGqzv"] => (Panel::SettingsSearch, 2),
+        [
+            ..,
+            ".form_z_gUBg",
+            ".channelTextArea_z_gUBg" | ".channelTextArea_2x8-Qn",
+            ".scrollableContainer_2x8-Qn",
+        ] => (Panel::ComposerInner, 3),
+        [.., ".channelTextArea_z_gUBg" | ".channelTextArea_2x8-Qn", ".scrollableContainer_2x8-Qn"] => {
+            (Panel::ComposerInner, 2)
+        }
+        [.., ".form_z_gUBg", ".channelTextArea_z_gUBg" | ".channelTextArea_2x8-Qn"] => (Panel::Composer, 2),
         _ => return None,
     };
     Some(hover)
@@ -3985,6 +3997,32 @@ body {
             (none.channel_name_color, none.channel_name_selected_color, none.channel_name_hover_color),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn the_composer_takes_the_fills_a_theme_gives_it() {
+        let surfaces = |css: &str| compile_stylesheets(&[css], Theme::Darker).surfaces;
+        // Dark+: a clear box around a filled text area, both behind the form's class.
+        let dark_plus = surfaces(
+            ":root { --darkplus-bg2: #302f2f; }
+            .form_z_gUBg .channelTextArea_z_gUBg { background-color: transparent; }
+            .form_z_gUBg .channelTextArea_z_gUBg .scrollableContainer_2x8-Qn { background-color: var(--darkplus-bg2); }",
+        );
+        assert_eq!(dark_plus.composer_bg, Some(0));
+        assert_eq!(dark_plus.composer_inner_bg, Some(0x302f_2fff));
+        // Translucence: the box's other class with a shorthand fill, the text area cleared with `0 0`.
+        let translucence = surfaces(
+            ".channelTextArea_2x8-Qn { background: hsla(0, 0%, 100%, 0.165); }
+            .scrollableContainer_2x8-Qn { background: 0 0 !important; }",
+        );
+        assert_eq!(translucence.composer_bg, Some(0xffff_ff2a));
+        assert_eq!(translucence.composer_inner_bg, Some(0));
+        // A picture is no fill, and another form's text area is not the chat's.
+        let none = surfaces(
+            ".channelTextArea_z_gUBg { background: url(x.png); }
+            .form_Y3zKpb .scrollableContainer_2x8-Qn { background-color: #ff0000; }",
+        );
+        assert_eq!((none.composer_bg, none.composer_inner_bg), (None, None));
     }
 
     #[test]

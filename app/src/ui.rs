@@ -626,6 +626,21 @@ pub(crate) fn theme_chat_content_bg() -> Option<gpui::Rgba> {
     theme_page_surfaces()?.chat_content_bg.map(rgba)
 }
 
+/// The fills the active CSS theme gives the composer's box (`.channelTextArea_z_gUBg`, 264141) and the text area box
+/// inside it (`.scrollableContainer_2x8-Qn`, 962953). Official fills both with `--chat-background-default`, so a theme
+/// that fills only the box keeps the stock text area over it.
+fn theme_composer_fills() -> (Option<gpui::Rgba>, Option<gpui::Rgba>) {
+    let Some(surfaces) = theme_page_surfaces() else {
+        return (None, None);
+    };
+    let outer = surfaces.composer_bg.map(rgba);
+    let inner = surfaces
+        .composer_inner_bg
+        .map(rgba)
+        .or_else(|| outer.map(|_| color("--chat-background-default")));
+    (outer, inner)
+}
+
 /// The colours the active CSS theme gives text it styles by class, such as a channel's name in the channel list,
 /// when no colour theme draws the window.
 fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
@@ -19873,6 +19888,7 @@ impl Root {
             .when(!overlay, |this| this.child(self.regions.composer_probe()))
             .child({
                 let composer_border = if detached.is_some() { 0. } else { 1. };
+                let (composer_fill, text_area_fill) = theme_composer_fills();
                 let composer_box = div()
                     .parity_with_border("composer", composer_border)
                     .relative()
@@ -19892,7 +19908,7 @@ impl Root {
                     .min_h(px(inner_height + 2.))
                     .rounded(px(theme_radii().sm_or(8.)))
                     .when(settings::client_theme::active().is_none(), |composer| {
-                        composer.bg(color("--chat-background-default"))
+                        composer.bg(composer_fill.unwrap_or_else(|| color("--chat-background-default")))
                     })
                     // `.channelTextArea_2x8-Qn`: `--border-muted`, `--border-subtle` while the text area has focus
                     // (`:focus-within`, measured in the channel DOM dumps); a disabled one never takes it.
@@ -19919,6 +19935,9 @@ impl Root {
                     .child(match self.voice_bar(cx) {
                         Some(bar) => bar,
                         None => div()
+                            .parity("composer-text-area")
+                            // `.scrollableContainer_2x8-Qn`: 8px corners (962953).
+                            .when_some(text_area_fill, |area, fill| area.bg(fill).rounded(px(8.)))
                             .flex()
                             .items_start()
                             .pl(px(11.))
@@ -25852,6 +25871,31 @@ mod tests {
             colour.iter().zip([want.r, want.g, want.b, want.a]).all(|(a, b)| (a - b).abs() < 1.5 / 255.),
             "header timestamp {colour:?}"
         );
+    }
+
+    /// The composer's box and the text area box inside it take the fills a theme gives `.channelTextArea_z_gUBg`
+    /// (264141) and `.scrollableContainer_2x8-Qn` (962953); a box the theme fills alone keeps the stock text area.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_composer_takes_the_fills_a_theme_gives_it() {
+        let near = |a: Option<gpui::Rgba>, b: gpui::Rgba| {
+            a.is_some_and(|a| {
+                [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            })
+        };
+        let dark_plus = ".form_z_gUBg .channelTextArea_z_gUBg { background-color: transparent; }
+            .scrollableContainer_2x8-Qn { background-color: #302f2f; }";
+        assert_eq!(painted_fill(dark_plus, false, "composer"), None, "a clear composer box");
+        let area = painted_fill(dark_plus, false, "composer-text-area");
+        assert!(near(area, gpui::rgba(0x302f_2fff)), "text area {area:?}");
+        let outer_only = ".channelTextArea_2x8-Qn { background-color: #ff0000; }";
+        let outer = painted_fill(outer_only, false, "composer");
+        assert!(near(outer, gpui::rgba(0xff00_00ff)), "composer box {outer:?}");
+        let area = painted_fill(outer_only, false, "composer-text-area");
+        let stock = gpui::rgba(super::theme().color("--chat-background-default"));
+        assert!(near(area, stock), "text area {area:?}, stock {stock:?}");
     }
 
     /// A message's header timestamp takes the `--chat-text-muted` a theme sets (`.cozy_2i8Bfm .timestamp_2i8Bfm`,

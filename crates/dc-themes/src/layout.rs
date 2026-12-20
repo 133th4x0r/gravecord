@@ -55,8 +55,11 @@ pub(crate) enum Panel {
     Messages,
     /// `.container_86es0b`: the member list.
     Members,
-    /// `.channelTextArea_z_gUBg`: the message composer.
+    /// `.channelTextArea_z_gUBg` / `.channelTextArea_2x8-Qn`, both on one element (264141, 962953): the message
+    /// composer's box.
     Composer,
+    /// `.scrollableContainer_2x8-Qn` (962953): the text area box inside the composer.
+    ComposerInner,
     /// `.container_zrUwGA > .container_ybUK7Z`: the Friends page header (module 415017).
     FriendsHeader,
     /// `.peopleColumn_zrUwGA`: the Friends page list column (module 415017).
@@ -256,7 +259,13 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "name_TNyK-N" => Panel::ChannelName,
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" | "membersWrap_86es0b" => Panel::Members,
-        "channelTextArea_z_gUBg" => Panel::Composer,
+        "channelTextArea_z_gUBg"
+        | "channelTextArea_2x8-Qn"
+        | "channelTextArea_z_gUBg.channelTextArea_2x8-Qn"
+        | "channelTextArea_2x8-Qn.channelTextArea_z_gUBg" => Panel::Composer,
+        "scrollableContainer_2x8-Qn" | "themedBackground_2x8-Qn" | "scrollableContainer_2x8-Qn.themedBackground_2x8-Qn" => {
+            Panel::ComposerInner
+        }
         "peopleColumn_zrUwGA" => Panel::FriendsList,
         "nowPlayingColumn_zrUwGA" => Panel::FriendsActivity,
         "sidebar_cR4ic2" => Panel::SettingsSidebar,
@@ -489,6 +498,10 @@ pub struct ThemeSurfaces {
     pub channel_name_color: Option<u32>,
     pub channel_name_selected_color: Option<u32>,
     pub channel_name_hover_color: Option<u32>,
+    /// The fill of the composer's box (`.channelTextArea_z_gUBg`, 264141) and of the text area box inside it
+    /// (`.scrollableContainer_2x8-Qn`, 962953).
+    pub composer_bg: Option<u32>,
+    pub composer_inner_bg: Option<u32>,
     /// The colour of a message's header timestamp and of the time a grouped message shows on hover (738015).
     pub timestamp_color: Option<u32>,
     pub timestamp_alt_color: Option<u32>,
@@ -519,6 +532,8 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         channel_name_color: color(Panel::ChannelName, "color"),
         channel_name_selected_color: color(Panel::ChannelNameSelected, "color"),
         channel_name_hover_color: color(Panel::ChannelNameHover, "color"),
+        composer_bg: fill(Panel::Composer),
+        composer_inner_bg: fill(Panel::ComposerInner),
         timestamp_color: color(Panel::Timestamp, "color"),
         timestamp_alt_color: color(Panel::TimestampAlt, "color"),
     }
