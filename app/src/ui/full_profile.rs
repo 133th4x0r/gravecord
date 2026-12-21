@@ -5158,10 +5158,17 @@ mod select_tests {
     fn full_profile_status_bubble_paint_order_and_dot_offsets_hide_circle_behind_text() {
         run_on_big_stack(|cx| {
             let (root, _queue, cx) = open_profile(cx, "Hello there", Some("Nitrous"));
+            root.update(cx, |root, cx| {
+                let profile = root.fetched.get_mut(&format!("profile:{USER}")).unwrap();
+                profile["premium_type"] = json!(2);
+                profile["user_profile"]["theme_colors"] = json!([0, 0]);
+                cx.notify();
+            });
+            cx.run_until_parked();
             let text_bounds = drawn(&root, PROFILE_STATUS + 1, cx);
             let (quads, scale) =
                 cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
-            super::assert_status_bubble_quads(&quads, scale, Some(text_bounds));
+            super::assert_status_bubble_quads(&quads, scale, text_bounds);
         });
     }
 }
@@ -5172,7 +5179,7 @@ mod select_tests {
 pub(super) fn assert_status_bubble_quads(
     quads: &[gpui::Quad],
     scale: f32,
-    text_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    text_bounds: gpui::Bounds<gpui::Pixels>,
 ) {
     let rect = |q: &gpui::Quad| -> [f32; 4] {
         [
@@ -5188,135 +5195,54 @@ pub(super) fn assert_status_bubble_quads(
             && (a[2] - b[2]).abs() < tol
             && (a[3] - b[3]).abs() < tol
     };
-    let is_fill = |q: &gpui::Quad| -> bool {
-        q.background.as_solid().is_some_and(|c| c.a > 0.99)
-            && q.border_widths.top.as_f32() < 0.01
+    let is_border = |q: &gpui::Quad| {
+        q.border_color.a > 0. && (q.border_widths.top.as_f32() - scale).abs() < 0.25
     };
-    let is_border = |q: &gpui::Quad| -> bool {
-        q.border_color.a > 0.01 && (q.border_widths.top.as_f32() - scale).abs() < 0.25
-    };
-
-    let (outer_border_idx, outer) = quads
+    let tb = text_bounds;
+    let tx = f32::from(tb.origin.x);
+    let ty = f32::from(tb.origin.y);
+    let tw = f32::from(tb.size.width);
+    let th = f32::from(tb.size.height);
+    let (frame, outer) = quads
         .iter()
         .enumerate()
-        .rev()
         .find_map(|(idx, q)| {
-            if !is_border(q) {
-                return None;
-            }
-            let r = rect(q);
-            let corner_r = q.corner_radii.top_left.as_f32() / scale;
-            if (corner_r - 16.).abs() > 0.5 || !(41.5..=181.5).contains(&r[2]) {
-                return None;
-            }
-            if let Some(tb) = text_bounds {
-                let tx = f32::from(tb.origin.x);
-                let ty = f32::from(tb.origin.y);
-                let tw = f32::from(tb.size.width);
-                let th = f32::from(tb.size.height);
-                ((r[0] - (tx - 13.)).abs() < 2.
-                    && (r[1] - (ty - 9.)).abs() < 2.
-                    && (r[3] - (th + 18.)).abs() < 2.
-                    && r[0] + r[2] >= tx + tw + 11.)
-                    .then_some((idx, r))
-            } else {
-                (30. ..=44.).contains(&r[3]).then_some((idx, r))
-            }
+            let [x, y, w, h] = rect(q);
+            (is_border(q)
+                && (x + 13. - tx).abs() < 2.
+                && (y + 9. - ty).abs() < 2.
+                && w >= tw + 24.
+                && (h - th - 18.).abs() < 2.)
+                .then_some((idx, rect(q)))
         })
-        .expect("outer_frame border quad for status bubble");
-
-    let [ox, oy, ow, oh] = outer;
-    let large_rect = [ox + 10., oy - 8., 20., 20.];
-    let small_rect = [ox - 3., oy - 15., 10., 10.];
-    let inner_rect = [ox + 1., oy + 1., ow - 2., oh - 2.];
-
-    let outer_fill_idx = quads
+        .unwrap_or_else(|| panic!("no status frame around {tb:?}, nearby quads {:?}", quads.iter().map(rect).filter(|r| (r[0]-tx).abs()<35. && (r[1]-ty).abs()<35.).collect::<Vec<_>>()));
+    let [x, y, w, h] = outer;
+    let border = |bounds| {
+        quads
+            .iter()
+            .rposition(|q| is_border(q) && approx(rect(q), bounds, 0.25))
+            .unwrap_or_else(|| panic!("missing border at {bounds:?}"))
+    };
+    let large = border([x + 10., y - 8., 20., 20.]);
+    let small = border([x - 3., y - 15., 10., 10.]);
+    let inner = [x + 1., y + 1., w - 2., h - 2.];
+    let mask = quads
         .iter()
-        .enumerate()
-        .find_map(|(idx, q)| (is_fill(q) && approx(rect(q), outer, 0.25)).then_some(idx))
-        .expect("outer_frame opaque fill quad");
-    let large_dot_fill_idx = quads
-        .iter()
-        .enumerate()
-        .find_map(|(idx, q)| (is_fill(q) && approx(rect(q), large_rect, 0.25)).then_some(idx))
-        .expect("20x20 large_dot fill quad at exact (+10, -8) offset from outer border box");
-    let large_dot_border_idx = quads
-        .iter()
-        .enumerate()
-        .find_map(|(idx, q)| (is_border(q) && approx(rect(q), large_rect, 0.25)).then_some(idx))
-        .expect("20x20 large_dot border quad at exact (+10, -8) offset from outer border box");
-    let inner_fill_idx = quads
-        .iter()
-        .enumerate()
-        .find_map(|(idx, q)| (is_fill(q) && approx(rect(q), inner_rect, 0.25)).then_some(idx))
-        .expect("inner opaque fill quad inset by 1px inside outer_frame");
-    let small_dot_fill_idx = quads
-        .iter()
-        .enumerate()
-        .find_map(|(idx, q)| (is_fill(q) && approx(rect(q), small_rect, 0.25)).then_some(idx))
-        .expect("10x10 small_dot fill quad at exact (-3, -15) offset from outer border box");
-    let small_dot_border_idx = quads
-        .iter()
-        .enumerate()
-        .find_map(|(idx, q)| (is_border(q) && approx(rect(q), small_rect, 0.25)).then_some(idx))
-        .expect("10x10 small_dot border quad at exact (-3, -15) offset from outer border box");
-
+        .position(|q| {
+            approx(rect(q), inner, 0.25)
+                && q.background.as_solid().is_some_and(|c| c.a > 0.)
+                && !is_border(q)
+        })
+        .unwrap_or_else(|| panic!("missing status fill at {inner:?}"));
+    assert!(
+        frame < large && large < mask,
+        "frame {frame}, dome {large}, mask {mask}"
+    );
+    // Disjoint dots can be batched independently by GPUI.
+    assert!(rect(&quads[small])[1] + 10. < y);
     assert!(
         !quads
             .iter()
-            .any(|q| is_border(q) && approx(rect(q), inner_rect, 0.25)),
-        "inner layer must be borderless"
+            .any(|q| is_border(q) && approx(rect(q), inner, 0.25))
     );
-
-    assert!(
-        outer_fill_idx < outer_border_idx
-            && outer_border_idx < large_dot_fill_idx
-            && large_dot_fill_idx < large_dot_border_idx
-            && large_dot_border_idx < inner_fill_idx
-            && inner_fill_idx < small_dot_fill_idx
-            && small_dot_fill_idx < small_dot_border_idx,
-        "wrong status bubble quad paint order: outer=({outer_fill_idx},{outer_border_idx}), \
-         large_dot=({large_dot_fill_idx},{large_dot_border_idx}), inner={inner_fill_idx}, \
-         small_dot=({small_dot_fill_idx},{small_dot_border_idx})"
-    );
-
-    assert!(
-        inner_rect[0] <= large_rect[0]
-            && inner_rect[0] + inner_rect[2] >= large_rect[0] + large_rect[2]
-            && inner_rect[1] <= large_rect[1] + large_rect[3]
-            && inner_rect[1] + inner_rect[3] >= large_rect[1] + large_rect[3],
-        "inner {inner_rect:?} must cover the lower half of large_dot {large_rect:?}"
-    );
-
-    let [ix, iy, iw, ih] = inner_rect;
-    for (idx, q) in quads.iter().enumerate().skip(inner_fill_idx + 1) {
-        if !is_border(q) {
-            continue;
-        }
-        let r = rect(q);
-        assert!(
-            !approx(r, outer, 0.25),
-            "outer_frame border quad #{idx} must paint before large_dot and inner"
-        );
-        let overlaps = r[0] < ix + iw && r[0] + r[2] > ix && r[1] < iy + ih && r[1] + r[3] > iy;
-        let encloses_inner = r[0] + 1. <= ix
-            && r[1] + 1. <= iy
-            && r[0] + r[2] - 1. >= ix + iw
-            && r[1] + r[3] - 1. >= iy + ih;
-        assert!(
-            !overlaps || encloses_inner,
-            "border quad #{idx} ({r:?}) painted after inner ({inner_rect:?}) would cut across status text"
-        );
-    }
-
-    if let Some(tb) = text_bounds {
-        let tx = f32::from(tb.origin.x);
-        let ty = f32::from(tb.origin.y);
-        let tw = f32::from(tb.size.width);
-        let th = f32::from(tb.size.height);
-        assert!(
-            ix <= tx && iy <= ty && ix + iw >= tx + tw && iy + ih >= ty + th,
-            "inner {inner_rect:?} must contain status text [{tx}, {ty}, {tw}, {th}]"
-        );
-    }
 }

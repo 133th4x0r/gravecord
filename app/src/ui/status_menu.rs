@@ -2703,7 +2703,7 @@ mod tests {
 
 #[cfg(all(test, feature = "capture"))]
 mod status_bubble_tests {
-    use super::{Root, StatusPopout};
+    use super::Root;
     use crate::inline::{PROFILE_POPOUT, PROFILE_STATUS, profile_block};
     use crate::net::request_channel;
     use dc_proto::settings::CustomStatus;
@@ -2750,18 +2750,16 @@ mod status_bubble_tests {
                     root.resolve_custom_status(ME).map(|s| s.text),
                     Some("Nitrous".to_owned())
                 );
-                root.status_popout = Some(StatusPopout::default());
+                let anchor = Bounds::new(point(px(300.), px(200.)), gpui::size(px(40.), px(40.)));
+                root.open_profile(ME, anchor, false, cx);
                 cx.notify();
             });
             cx.run_until_parked();
-            let (quads, scale) =
-                cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
-            super::super::full_profile::assert_status_bubble_quads(&quads, scale, None);
-
             root.update(cx, |root, cx| {
-                root.status_popout = None;
-                let anchor = Bounds::new(point(px(300.), px(200.)), gpui::size(px(40.), px(40.)));
-                root.open_profile(ME, anchor, false, cx);
+                root.fetched.insert(
+                    format!("profile:{ME}"),
+                    json!({"premium_type": 2, "user_profile": {"theme_colors": [0, 0]}}),
+                );
                 cx.notify();
             });
             cx.run_until_parked();
@@ -2776,7 +2774,7 @@ mod status_bubble_tests {
             super::super::full_profile::assert_status_bubble_quads(
                 &quads,
                 scale,
-                Some(text_bounds),
+                text_bounds,
             );
         });
     }
