@@ -7,7 +7,9 @@ use super::super::tooltip::{Body, Side, Tip};
 use super::super::{color, icon};
 use super::{action_chip, plugin_modal};
 use crate::net::Request;
-use crate::plugins::translate_ext::{LANGUAGES, TranslateService};
+use crate::plugins::translate_ext::{
+    LANGUAGES, TranslateProvider, TranslateService, failure_toast_text, retry_after_from_body,
+};
 use crate::plugins::{self, State};
 use dc_state::{Id, Message};
 use gpui::{
@@ -55,6 +57,54 @@ struct TransState {
 
 thread_local! {
     static STATE: RefCell<TransState> = RefCell::new(TransState::default());
+    static COOLDOWNS: RefCell<HashMap<TranslateProvider, std::time::Instant>> =
+        RefCell::new(HashMap::new());
+}
+
+pub(super) fn note_provider_outcome(body: &Value, fallback: TranslateProvider) {
+    let provider = body["provider"]
+        .as_str()
+        .and_then(TranslateProvider::parse)
+        .unwrap_or(fallback);
+    let succeeded = body["ok"].as_bool() == Some(true)
+        && body["text"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty());
+    if succeeded {
+        COOLDOWNS.with(|c| {
+            c.borrow_mut().remove(&provider);
+        });
+        return;
+    }
+    if let Some(secs) = retry_after_from_body(body) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        COOLDOWNS.with(|c| {
+            c.borrow_mut().insert(provider, deadline);
+        });
+    }
+}
+
+pub(super) fn provider_cooldown_deadline(provider: TranslateProvider) -> Option<std::time::Instant> {
+    let now = std::time::Instant::now();
+    COOLDOWNS.with(|c| {
+        let mut map = c.borrow_mut();
+        let deadline = *map.get(&provider)?;
+        if deadline > now {
+            Some(deadline)
+        } else {
+            map.remove(&provider);
+            None
+        }
+    })
+}
+
+pub(super) fn provider_cooldown_active(provider: TranslateProvider) -> bool {
+    provider_cooldown_deadline(provider).is_some()
+}
+
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn clear_provider_cooldowns() {
+    COOLDOWNS.with(|c| c.borrow_mut().clear());
 }
 
 fn read_in(state: &State) -> Option<Cfg> {
@@ -172,6 +222,7 @@ impl Root {
             source: cfg.received_input,
             target: cfg.received_output,
             text: content,
+            automatic: false,
         });
     }
 
@@ -189,6 +240,11 @@ impl Root {
         if !cfg.auto_translate || content.trim().is_empty() {
             return false;
         }
+        if provider_cooldown_active(TranslateProvider::from_service(cfg.service)) {
+            self.put_critical_toast(dc_intl::t("Whhv4w").to_owned(), cx);
+            cx.notify();
+            return false;
+        }
         let seq = STATE.with(|c| {
             let mut st = c.borrow_mut();
             st.next_tx += 1;
@@ -203,6 +259,7 @@ impl Root {
             source: cfg.sent_input,
             target: cfg.sent_output,
             text: content.to_owned(),
+            automatic: true,
         });
         if cfg.show_tooltip {
             STATE.with(|c| {
@@ -219,11 +276,15 @@ impl Root {
         body: &Value,
         cx: &mut Context<Self>,
     ) -> bool {
+        let fallback_provider = plugins::with(read_in).map_or(TranslateProvider::Google, |cfg| {
+            TranslateProvider::from_service(cfg.service)
+        });
         if let Some(msg_str) = key.strip_prefix(RX_PREFIX) {
             let parsed_id = msg_str.parse::<Id>().ok();
             let channel = parsed_id
                 .and_then(|id| STATE.with(|c| c.borrow_mut().pending_rx.remove(&id)))
                 .or(self.channel);
+            note_provider_outcome(body, fallback_provider);
             if let (Some(id), Some(true), Some(text)) =
                 (parsed_id, body["ok"].as_bool(), body["text"].as_str())
                 && !text.trim().is_empty()
@@ -241,7 +302,7 @@ impl Root {
                 });
                 self.invalidate_message_row_height(id);
             } else {
-                self.put_critical_toast(dc_intl::t("fEptJP").to_owned(), cx);
+                self.put_critical_toast(failure_toast_text(body).to_owned(), cx);
             }
             cx.notify();
             return true;
@@ -250,6 +311,7 @@ impl Root {
             let seq = seq_str.parse::<u64>().unwrap_or(0);
             let fallback = STATE.with(|c| c.borrow_mut().pending_tx.remove(&seq));
             STATE.with(|c| c.borrow_mut().auto_notice = None);
+            note_provider_outcome(body, fallback_provider);
             let translated = (body["ok"].as_bool() == Some(true))
                 .then(|| body["text"].as_str())
                 .flatten()
@@ -258,7 +320,7 @@ impl Root {
             let out = match translated {
                 Some(text) => Some(text),
                 None => {
-                    self.put_critical_toast(dc_intl::t("fEptJP").to_owned(), cx);
+                    self.put_critical_toast(failure_toast_text(body).to_owned(), cx);
                     fallback
                 }
             };
@@ -673,6 +735,8 @@ mod root_tests {
                 st.shown_rx.clear();
                 st.auto_notice = None;
             });
+            clear_provider_cooldowns();
+            super::super::message_translate::clear_cache();
         }
     }
 
@@ -741,6 +805,7 @@ mod root_tests {
                         key,
                         service,
                         text,
+                        automatic,
                         ..
                     }) = queue.try_recv()
                     else {
@@ -749,6 +814,7 @@ mod root_tests {
                     assert_eq!(key, format!("{RX_PREFIX}{}", msg_main.id));
                     assert_eq!(service, TranslateService::Google);
                     assert_eq!(text, "Hola mundo");
+                    assert!(!automatic);
 
                     // 2. Key isolation: Translate+ and MessageTranslate do not claim Vencord Translate keys.
                     let ok_body = json!({"ok": true, "src": "es", "text": "Hello world", "confidence": 0.99});
@@ -777,14 +843,36 @@ mod root_tests {
                     root.channel = Some(main_ch);
                     assert!(root.translate_accessory(&msg_main, cx).is_none());
 
-                    // 6. Silent failures (Value::Null, ok:false, empty text) show localized critical error toast.
-                    let expected_toast = dc_intl::t("fEptJP");
-                    assert!(!expected_toast.is_empty());
-                    for failure_body in [
-                        Value::Null,
-                        json!({"ok": false, "status": 429, "reason": "http"}),
-                        json!({"ok": true, "src": "es", "text": "   "}),
+                    // 6. Provider failures show categorized localized critical error toasts.
+                    for (failure_body, expected_key) in [
+                        (Value::Null, "fEptJP"),
+                        (
+                            json!({"ok": false, "provider": "google", "status": 429, "reason": "rate_limited", "retry_after_secs": 45}),
+                            "Whhv4w",
+                        ),
+                        (
+                            json!({"ok": false, "provider": "deepl", "status": 401, "reason": "missing_credentials"}),
+                            "pzCe7h",
+                        ),
+                        (
+                            json!({"ok": false, "provider": "deepl-pro", "status": 403, "reason": "auth"}),
+                            "hsLIsW",
+                        ),
+                        (
+                            json!({"ok": false, "provider": "google", "status": 0, "reason": "network"}),
+                            "fb3n+4",
+                        ),
+                        (
+                            json!({"ok": false, "provider": "google", "status": 200, "reason": "invalid_response"}),
+                            "dpFK4M",
+                        ),
+                        (json!({"ok": true, "src": "es", "text": "   "}), "dpFK4M"),
+                        (
+                            json!({"ok": false, "provider": "kagi", "status": 502, "reason": "http"}),
+                            "Bm7DFg",
+                        ),
                     ] {
+                        clear_provider_cooldowns();
                         root.app_toast = None;
                         root.translate_start_message(main_ch, msg_main.id, msg_main.content.clone());
                         let _ = queue.try_recv();
@@ -795,52 +883,141 @@ mod root_tests {
                             .expect("failure must display critical toast");
                         assert!(toast.critical, "error toast must be critical");
                         assert!(!toast.success, "error toast must not be styled as success");
-                        assert_eq!(toast.message, expected_toast);
+                        assert_eq!(toast.message, dc_intl::t(expected_key));
                     }
 
-                    // 7. Outgoing auto-translate failure shows critical toast and falls back cleanly.
+                    // 7. Outgoing auto-translate failure shows categorized critical toast and falls back cleanly.
+                    clear_provider_cooldowns();
                     root.app_toast = None;
                     while queue.try_recv().is_some() {}
                     assert!(root.translate_intercept_outgoing("secret draft", cx));
-                    let Some(Request::PluginTranslateExt { key: tx_key, .. }) = queue.try_recv()
+                    let Some(Request::PluginTranslateExt {
+                        key: tx_key,
+                        automatic: tx_auto,
+                        ..
+                    }) = queue.try_recv()
                     else {
                         panic!("expected outgoing PluginTranslateExt request");
                     };
                     assert!(tx_key.starts_with(TX_PREFIX));
-                    assert!(root.translate_fetched(&tx_key, &Value::Null, cx));
+                    assert!(tx_auto);
+                    assert!(root.translate_fetched(
+                        &tx_key,
+                        &json!({"ok": false, "provider": "google", "status": 0, "reason": "network"}),
+                        cx,
+                    ));
                     let tx_toast = root
                         .app_toast
                         .as_ref()
                         .expect("outgoing failure must show critical toast");
                     assert!(tx_toast.critical && !tx_toast.success);
-                    assert_eq!(tx_toast.message, expected_toast);
+                    assert_eq!(tx_toast.message, dc_intl::t("fb3n+4"));
                     assert!(!tx_toast.message.contains("secret draft"));
 
-                    // 8. Translate+ null response also shows localized critical toast instead of silent no-op.
-                    root.app_toast = None;
-                    assert!(root.translate_plus_fetched("plugin-translate-plus:555", &Value::Null, cx));
-                    let tp_toast = root
-                        .app_toast
-                        .as_ref()
-                        .expect("Translate+ null failure must show critical toast");
-                    assert!(tp_toast.critical && !tp_toast.success);
-                    assert_eq!(tp_toast.message, expected_toast);
+                    // 8. Translate+ failures (null, 429, invalid_response) show categorized localized critical toasts.
+                    for (tp_body, expected_key) in [
+                        (Value::Null, "fEptJP"),
+                        (
+                            json!({"ok": false, "provider": "google", "status": 429, "reason": "rate_limited", "retry_after_secs": 30}),
+                            "Whhv4w",
+                        ),
+                        (
+                            json!({"ok": false, "provider": "google", "status": 200, "reason": "invalid_response"}),
+                            "dpFK4M",
+                        ),
+                    ] {
+                        clear_provider_cooldowns();
+                        root.app_toast = None;
+                        assert!(root.translate_plus_fetched("plugin-translate-plus:555", &tp_body, cx));
+                        let tp_toast = root
+                            .app_toast
+                            .as_ref()
+                            .expect("Translate+ failure must show critical toast");
+                        assert!(tp_toast.critical && !tp_toast.success);
+                        assert_eq!(tp_toast.message, dc_intl::t(expected_key));
+                    }
 
-                    // 9. MessageTranslate failure caches failed message so subsequent renders do not loop.
+                    // 9. MessageTranslate non-429 failure caches failed message so subsequent renders do not loop.
+                    clear_provider_cooldowns();
+                    super::super::message_translate::clear_cache();
                     let msg_auto = test_message(main_ch, 3003, "Bonjour tout le monde");
                     while queue.try_recv().is_some() {}
                     assert!(root.message_translate_override(&msg_auto).is_none());
-                    let Some(Request::PluginTranslateExt { key: mt_key, .. }) = queue.try_recv()
+                    let Some(Request::PluginTranslateExt {
+                        key: mt_key,
+                        automatic: mt_auto,
+                        ..
+                    }) = queue.try_recv()
                     else {
                         panic!("expected MessageTranslate request");
                     };
                     assert!(mt_key.starts_with("plugin-msgtrans:"));
+                    assert!(mt_auto);
                     assert!(!root.translate_fetched(&mt_key, &Value::Null, cx));
                     assert!(root.message_translate_fetched(&mt_key, &Value::Null, cx));
                     assert!(root.message_translate_override(&msg_auto).is_none());
                     assert!(
                         queue.try_recv().is_none(),
                         "failed MessageTranslate must not spam repeat requests on next render"
+                    );
+
+                    // 10. MessageTranslate 429 pauses automatic requests across ALL messages and outgoing auto-translate,
+                    //     while preserving manual retries and recovering once manual retry succeeds.
+                    clear_provider_cooldowns();
+                    super::super::message_translate::clear_cache();
+                    root.app_toast = None;
+                    let msg_rl_1 = test_message(main_ch, 4001, "Bonjour un");
+                    let msg_rl_2 = test_message(main_ch, 4002, "Bonjour deux");
+                    while queue.try_recv().is_some() {}
+                    assert!(root.message_translate_override(&msg_rl_1).is_none());
+                    let Some(Request::PluginTranslateExt { key: mt_rl_key, .. }) = queue.try_recv()
+                    else {
+                        panic!("expected MessageTranslate request for msg_rl_1");
+                    };
+                    assert!(root.message_translate_fetched(
+                        &mt_rl_key,
+                        &json!({"ok": false, "provider": "google", "status": 429, "reason": "rate_limited", "retry_after_secs": 60}),
+                        cx,
+                    ));
+                    assert_eq!(
+                        root.app_toast.as_ref().map(|t| t.message.as_str()),
+                        Some(dc_intl::t("Whhv4w"))
+                    );
+                    // Neither msg_rl_1 nor a brand new message msg_rl_2 may enqueue automatic requests during cooldown.
+                    assert!(root.message_translate_override(&msg_rl_1).is_none());
+                    assert!(root.message_translate_override(&msg_rl_2).is_none());
+                    assert!(
+                        queue.try_recv().is_none(),
+                        "429 cooldown must suppress automatic MessageTranslate across messages"
+                    );
+                    // Outgoing auto-translate also skips queuing during active Google cooldown.
+                    assert!(!root.translate_intercept_outgoing("draft during cooldown", cx));
+                    assert!(queue.try_recv().is_none());
+
+                    // Manual retry via Translate is preserved during cooldown.
+                    root.translate_start_message(main_ch, msg_rl_2.id, msg_rl_2.content.clone());
+                    let Some(Request::PluginTranslateExt {
+                        key: manual_key,
+                        automatic: manual_auto,
+                        ..
+                    }) = queue.try_recv()
+                    else {
+                        panic!("manual retry must still be queued during automatic cooldown");
+                    };
+                    assert!(!manual_auto);
+                    assert!(root.translate_fetched(
+                        &manual_key,
+                        &json!({"ok": true, "provider": "google", "src": "fr", "text": "Hello two", "confidence": 0.99}),
+                        cx,
+                    ));
+                    // Successful manual retry clears the cooldown so automatic MessageTranslate can resume.
+                    assert!(root.message_translate_override(&msg_rl_2).is_none());
+                    assert!(
+                        matches!(
+                            queue.try_recv(),
+                            Some(Request::PluginTranslateExt { automatic: true, .. })
+                        ),
+                        "automatic MessageTranslate should resume after manual retry succeeds"
                     );
                 });
             })

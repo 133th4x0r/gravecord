@@ -79,10 +79,19 @@ impl Root {
         let channel = parsed_id
             .and_then(|id| PENDING.with(|pending| pending.borrow_mut().remove(&id)))
             .or(self.channel);
-        if let (Some(message), Some(src), Some(text)) =
-            (parsed_id, body["src"].as_str(), body["text"].as_str())
+        if body["ok"].as_bool() != Some(false)
+            && let (Some(message), Some(src), Some(text)) =
+                (parsed_id, body["src"].as_str(), body["text"].as_str())
             && !text.trim().is_empty()
         {
+            super::translate::note_provider_outcome(
+                &serde_json::json!({
+                    "ok": true,
+                    "provider": body["provider"].as_str().unwrap_or("google"),
+                    "text": text,
+                }),
+                crate::plugins::translate_ext::TranslateProvider::Google,
+            );
             SHOWN.with(|shown| {
                 shown.borrow_mut().insert(
                     message,
@@ -95,7 +104,14 @@ impl Root {
             });
             self.invalidate_message_row_height(message);
         } else {
-            self.put_critical_toast(dc_intl::t("fEptJP").to_owned(), cx);
+            super::translate::note_provider_outcome(
+                body,
+                crate::plugins::translate_ext::TranslateProvider::Google,
+            );
+            self.put_critical_toast(
+                crate::plugins::translate_ext::failure_toast_text(body).to_owned(),
+                cx,
+            );
         }
         cx.notify();
         true
