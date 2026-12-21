@@ -887,6 +887,13 @@ fn run(
     started: &mpsc::SyncSender<Result<()>>,
 ) -> Result<()> {
     let _unthrottled = crate::throttle::Guard::acquire();
+    tracing::debug!(
+        source = source_kind(settings.source),
+        width = settings.width,
+        height = settings.height,
+        fps = settings.fps,
+        "screen capture worker starting"
+    );
     let (frames_send, frames) = mpsc::sync_channel::<Frame>(1);
     let handoff = Arc::new(Handoff::default());
     // Hold frame admission briefly on Windows until the GPU-direct encoder check completes so the first frame skips

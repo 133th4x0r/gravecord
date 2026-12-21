@@ -26,6 +26,8 @@ mod capture;
 mod capture;
 #[cfg(target_os = "linux")]
 pub use capture::{StreamPick, claim_pick};
+#[cfg(any(target_os = "linux", test))]
+mod gst_diag;
 #[cfg(windows)]
 mod duplication;
 #[cfg(windows)]

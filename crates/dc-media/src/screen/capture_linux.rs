@@ -4,6 +4,7 @@
 //! (software) mode, without its encoders: this crate encodes the frames itself.
 
 use super::SourceId;
+use super::gst_diag::{self, GstInitTracker};
 use super::portal::{self, Portal};
 use super::worker::{ClosePolicy, SourceState, classify_source_state};
 use crate::{Error, Result};
@@ -73,6 +74,8 @@ static PICKS: Mutex<Picks> = Mutex::new(Picks {
     pending: None,
     live: std::sync::Weak::new(),
 });
+
+static GST_INIT: GstInitTracker = GstInitTracker::new();
 
 /// Keep this with the running share, including across quality changes.
 pub struct StreamPick {
@@ -539,7 +542,6 @@ impl Capture {
         deliver: impl FnMut(Frame) + Send + 'static,
         on_closed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
-        gst::init().map_err(|_| Error::unavailable(UNAVAILABLE))?;
         let (types, kind) = match source {
             SourceId::Window(_) => (portal::WINDOW, "window"),
             SourceId::Display(_) => (portal::MONITOR, "display"),
@@ -548,11 +550,53 @@ impl Capture {
             source,
             SourceId::Window(number) | SourceId::Display(number) if number >= PICKED
         );
+        let gst_prior = GST_INIT.begin();
         tracing::debug!(
             source = kind,
             picked = picked_source,
+            gst = gst_prior.label(),
             "linux screen capture starting"
         );
+        if gst_diag::should_log_env(gst_prior) {
+            let env = gst_diag::GstEnvSummary::from_process();
+            tracing::debug!(
+                gst_version = %gst::version_string(),
+                appimage = env.appimage,
+                appdir = env.appdir,
+                scanner = env.scanner.label(),
+                plugin_system_path = env.plugin_system_path.label(),
+                plugin_path = env.plugin_path.label(),
+                registry = env.registry.label(),
+                registry_fork = env.registry_fork.label(),
+                registry_update = env.registry_update.label(),
+                "linux screen capture initializing gstreamer"
+            );
+        }
+        let gst_started = Instant::now();
+        match gst::init() {
+            Ok(()) => {
+                GST_INIT.finish(true);
+                let elapsed_ms = gst_started.elapsed().as_millis() as u64;
+                if gst_diag::should_log_ready(gst_prior, elapsed_ms) {
+                    tracing::debug!(
+                        elapsed_ms,
+                        prior = gst_prior.label(),
+                        "linux screen capture gstreamer ready"
+                    );
+                }
+            }
+            Err(error) => {
+                GST_INIT.finish(false);
+                let elapsed_ms = gst_started.elapsed().as_millis() as u64;
+                tracing::warn!(
+                    elapsed_ms,
+                    prior = gst_prior.label(),
+                    %error,
+                    "linux screen capture gstreamer init failed"
+                );
+                return Err(Error::unavailable(UNAVAILABLE));
+            }
+        }
         let selection = if picked_source {
             picked(source).ok_or(Error::unavailable("The chosen window or screen is gone"))?
         } else {
