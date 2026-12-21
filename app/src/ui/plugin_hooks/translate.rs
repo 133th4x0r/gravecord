@@ -44,10 +44,16 @@ struct ShownRx {
     text: String,
 }
 
+struct PendingTranslation {
+    channel: Id,
+    account: Option<Id>,
+    original: String,
+}
+
 #[derive(Default)]
 struct TransState {
     next_tx: u64,
-    pending_tx: HashMap<u64, String>,
+    pending_tx: HashMap<u64, PendingTranslation>,
     pending_rx: HashMap<Id, Id>,
     shown_rx: HashMap<Id, ShownRx>,
     modal_open: bool,
@@ -245,11 +251,19 @@ impl Root {
             cx.notify();
             return false;
         }
+        let Some(channel) = self.channel else {
+            return false;
+        };
+        let pending = PendingTranslation {
+            channel,
+            account: self.stores.current_user.as_ref().map(|user| user.id),
+            original: content.to_owned(),
+        };
         let seq = STATE.with(|c| {
             let mut st = c.borrow_mut();
             st.next_tx += 1;
             let seq = st.next_tx;
-            st.pending_tx.insert(seq, content.to_owned());
+            st.pending_tx.insert(seq, pending);
             seq
         });
         let _ = self.requests.send(Request::PluginTranslateExt {
@@ -309,8 +323,36 @@ impl Root {
         }
         if let Some(seq_str) = key.strip_prefix(TX_PREFIX) {
             let seq = seq_str.parse::<u64>().unwrap_or(0);
-            let fallback = STATE.with(|c| c.borrow_mut().pending_tx.remove(&seq));
+            let Some(pending) = STATE.with(|c| c.borrow_mut().pending_tx.remove(&seq)) else {
+                return true;
+            };
             STATE.with(|c| c.borrow_mut().auto_notice = None);
+            if pending.account != self.stores.current_user.as_ref().map(|user| user.id) {
+                return true;
+            }
+            // A queued translation can outlive the channel where Send was pressed.
+            // Never send into the newly active conversation or consume its attachments.
+            if self.channel != Some(pending.channel) {
+                let kind = dc_state::draft::DraftType::ChannelMessage;
+                let previous = self.stores.drafts.get_draft(pending.channel, kind);
+                let mut draft = pending.original;
+                if !previous.is_empty() && previous != draft {
+                    draft.push('\n');
+                    draft.push_str(previous);
+                }
+                self.stores.drafts.save(
+                    pending.channel,
+                    &draft,
+                    kind,
+                    None,
+                    chrono::Utc::now().timestamp_millis(),
+                );
+                self.persist_drafts();
+                self.put_critical_toast(dc_intl::t("fEptJP").to_owned(), cx);
+                cx.notify();
+                return true;
+            }
+            let fallback = Some(pending.original);
             note_provider_outcome(body, fallback_provider);
             let translated = (body["ok"].as_bool() == Some(true))
                 .then(|| body["text"].as_str())
@@ -885,6 +927,24 @@ mod root_tests {
                         assert!(!toast.success, "error toast must not be styled as success");
                         assert_eq!(toast.message, dc_intl::t(expected_key));
                     }
+
+                    // A late response must not post in a different conversation.
+                    clear_provider_cooldowns();
+                    while queue.try_recv().is_some() {}
+                    assert!(root.translate_intercept_outgoing("from main", cx));
+                    let Some(Request::PluginTranslateExt { key, .. }) = queue.try_recv() else {
+                        panic!("expected outgoing translation");
+                    };
+                    root.channel = Some(other_ch);
+                    let response = json!({"ok": true, "text": "late translation"});
+                    assert!(root.translate_fetched(&key, &response, cx));
+                    assert!(root.translate_fetched(&key, &response, cx));
+                    assert!(queue.try_recv().is_none());
+                    assert_eq!(
+                        root.stores.drafts.get_draft(main_ch, dc_state::draft::DraftType::ChannelMessage),
+                        "from main"
+                    );
+                    root.channel = Some(main_ch);
 
                     // 7. Outgoing auto-translate failure shows categorized critical toast and falls back cleanly.
                     clear_provider_cooldowns();
