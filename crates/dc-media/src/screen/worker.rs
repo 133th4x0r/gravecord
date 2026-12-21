@@ -1078,6 +1078,14 @@ fn run(
             "screen capture started"
         );
     }
+    #[cfg(not(windows))]
+    tracing::info!(
+        source = source_kind(settings.source),
+        width = settings.width,
+        height = settings.height,
+        fps = settings.fps,
+        "screen capture started"
+    );
     let _ = started.try_send(Ok(()));
 
     let mut last_encoded = Instant::now();
@@ -1088,6 +1096,7 @@ fn run(
     let mut initial_preview_attempts: u8 = 0;
     let mut keyframe_wait: Option<Instant> = None;
     let mut stats = ShareStats::new();
+    let mut trace = WorkerTrace::default();
     let mut last_at: Option<Duration> = None;
     let mut last_out: Option<Duration> = None;
     // The last fresh frame and the stale-source steps taken since.
@@ -1351,6 +1360,13 @@ fn run(
         let captured_at = fresh.as_ref().map_or_else(Instant::now, |frame| frame.at);
         let frame = match fresh {
             Some(frame) => {
+                if trace.record_first_frame() {
+                    tracing::info!(
+                        width = frame.width,
+                        height = frame.height,
+                        "screen capture first frame received"
+                    );
+                }
                 keyframe_wait = None;
                 last_fresh = Instant::now();
                 state
@@ -2114,14 +2130,68 @@ fn run(
             );
             if local_nv12_ready && let Some(sink) = local {
                 publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
+                note_local_preview(
+                    &mut trace,
+                    LocalPreviewOutcome::Delivered,
+                    settings.width,
+                    settings.height,
+                );
+            } else if !local_wanted {
+                note_local_preview(
+                    &mut trace,
+                    LocalPreviewOutcome::Disabled,
+                    settings.width,
+                    settings.height,
+                );
+            } else if local.is_none() {
+                note_local_preview(
+                    &mut trace,
+                    LocalPreviewOutcome::NoConsumer,
+                    settings.width,
+                    settings.height,
+                );
             }
         } else if let Some(sink) = local {
             state.local_bt709.store(false, Ordering::Release);
             publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
+            note_local_preview(
+                &mut trace,
+                LocalPreviewOutcome::Delivered,
+                settings.width,
+                settings.height,
+            );
+        } else {
+            note_local_preview(
+                &mut trace,
+                if local_wanted {
+                    LocalPreviewOutcome::NoConsumer
+                } else {
+                    LocalPreviewOutcome::Disabled
+                },
+                settings.width,
+                settings.height,
+            );
         }
         #[cfg(not(windows))]
         if let Some(sink) = local {
             publish_local(&sink, settings.width, settings.height, local_chroma, &yuv);
+            note_local_preview(
+                &mut trace,
+                LocalPreviewOutcome::Delivered,
+                settings.width,
+                settings.height,
+            );
+        } else {
+            note_local_preview(
+                &mut trace,
+                if local_wanted {
+                    LocalPreviewOutcome::NoConsumer
+                } else {
+                    LocalPreviewOutcome::Disabled
+                },
+                settings.width,
+                settings.height,
+            );
         }
         if preview_due {
             let mut produced_preview = false;
@@ -2532,6 +2602,60 @@ pub(super) fn thumbnail(
         max_width,
         max_height,
     )
+}
+
+/// Outcome of attempting to hand a worker frame to the owner's local preview tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalPreviewOutcome {
+    Delivered,
+    NoConsumer,
+    Disabled,
+}
+
+/// One-shot diagnostic latches for a single [`Worker`] run.
+#[derive(Default)]
+struct WorkerTrace {
+    first_frame: bool,
+    local_delivered: bool,
+    local_no_consumer: bool,
+    local_disabled: bool,
+}
+
+impl WorkerTrace {
+    fn record_first_frame(&mut self) -> bool {
+        !std::mem::replace(&mut self.first_frame, true)
+    }
+
+    fn record_local(&mut self, outcome: LocalPreviewOutcome) -> bool {
+        let slot = match outcome {
+            LocalPreviewOutcome::Delivered => &mut self.local_delivered,
+            LocalPreviewOutcome::NoConsumer => &mut self.local_no_consumer,
+            LocalPreviewOutcome::Disabled => &mut self.local_disabled,
+        };
+        !std::mem::replace(slot, true)
+    }
+}
+
+fn note_local_preview(
+    trace: &mut WorkerTrace,
+    outcome: LocalPreviewOutcome,
+    width: u32,
+    height: u32,
+) {
+    if !trace.record_local(outcome) {
+        return;
+    }
+    match outcome {
+        LocalPreviewOutcome::Delivered => {
+            tracing::info!(width, height, "screen share first local preview delivered");
+        }
+        LocalPreviewOutcome::NoConsumer => {
+            tracing::debug!("screen share local preview skipped: no consumer");
+        }
+        LocalPreviewOutcome::Disabled => {
+            tracing::debug!("screen share local preview skipped: disabled");
+        }
+    }
 }
 
 fn publish_local(sink: &LocalSink, width: u32, height: u32, chroma: Chroma, planes: &[u8]) {
@@ -3780,5 +3904,19 @@ mod tests {
             assert_eq!(worker.error(), None);
             drop(worker);
         });
+    }
+
+    #[test]
+    fn worker_trace_fires_once_per_first_frame_and_local_preview_outcome() {
+        let mut trace = WorkerTrace::default();
+        assert!(trace.record_first_frame());
+        assert!(!trace.record_first_frame());
+
+        assert!(trace.record_local(LocalPreviewOutcome::NoConsumer));
+        assert!(!trace.record_local(LocalPreviewOutcome::NoConsumer));
+        assert!(trace.record_local(LocalPreviewOutcome::Disabled));
+        assert!(!trace.record_local(LocalPreviewOutcome::Disabled));
+        assert!(trace.record_local(LocalPreviewOutcome::Delivered));
+        assert!(!trace.record_local(LocalPreviewOutcome::Delivered));
     }
 }

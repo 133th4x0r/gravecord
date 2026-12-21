@@ -566,6 +566,19 @@ pub(super) fn bio_length_error(bio: &str, max_length: usize) -> Option<String> {
 }
 
 impl Root {
+    /// Clears any active selection anchored inside the profile editor preview.
+    pub(super) fn clear_profile_editor_selection(&self) {
+        let is_editor = self
+            .selection
+            .borrow()
+            .anchor()
+            .and_then(|pos| crate::inline::profile_surface(pos.key))
+            .is_some_and(|(_, surface)| surface == crate::inline::PROFILE_EDITOR);
+        if is_editor {
+            self.selection.borrow_mut().clear();
+        }
+    }
+
     /// 927071: Enter or blur commits a field. Escape restores the value from focus.
     fn profile_editor_watch_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.profile_editor.as_ref() else {
@@ -583,6 +596,7 @@ impl Root {
         let handle = bio.read(cx).focus_handle(cx);
         let watch = vec![
             cx.on_focus(&name_focus, window, |this, _, cx| {
+                this.clear_profile_editor_selection();
                 if let Some(open) = this.profile_editor.as_mut() {
                     open.name_edit.start(open.name.read(cx).text());
                 }
@@ -619,6 +633,7 @@ impl Root {
                 },
             ),
             cx.on_focus(&pronouns_focus, window, |this, _, cx| {
+                this.clear_profile_editor_selection();
                 if let Some(open) = this.profile_editor.as_mut() {
                     let committed = open
                         .pending
@@ -661,6 +676,7 @@ impl Root {
                 },
             ),
             cx.on_focus(&handle, window, |this, _, cx| {
+                this.clear_profile_editor_selection();
                 if let Some(open) = this.profile_editor.as_mut() {
                     let committed = open
                         .pending
@@ -1704,6 +1720,9 @@ impl Root {
         );
         self.profile_editor.as_mut()?.geometry = geometry;
         self.profile_editor_watch_fields(window, cx);
+        if self.profile_editor_inline_focused(window, cx) {
+            self.clear_profile_editor_selection();
+        }
         let user = self.profile_editor_user();
         self.profile_editor_request_art(&user);
         // `modalHeaderButtons_ZhNJfE`: 8px from the top (below the title bar under 785px) and the right.

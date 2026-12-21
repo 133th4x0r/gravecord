@@ -135,26 +135,34 @@ impl Root {
         };
         let cfg = plugins::with(read_in);
         let original = CACHE.with(|c| c.borrow_mut().in_flight.remove(&id));
-        if let (Some(cfg), Some(orig), Some(true), Some(text)) =
-            (cfg, original, body["ok"].as_bool(), body["text"].as_str())
-        {
-            let src = body["src"].as_str().unwrap_or("en").to_owned();
-            let conf = body["confidence"].as_f64().unwrap_or(1.0);
-            let norm_src = normalize_lang(&src);
-            if !cfg.excluded.contains(&norm_src)
-                && conf >= cfg.confidence
-                && text.trim() != orig.trim()
+        if let Some(orig) = original {
+            if let (Some(cfg), Some(true), Some(text)) =
+                (cfg, body["ok"].as_bool(), body["text"].as_str())
+                && !text.trim().is_empty()
             {
-                CACHE.with(|c| {
-                    c.borrow_mut().entries.insert(
-                        id,
-                        CachedTrans {
-                            original: orig,
-                            translated: text.to_owned(),
-                            src_lang: src,
-                        },
-                    );
-                });
+                let src = body["src"].as_str().unwrap_or("en").to_owned();
+                let conf = body["confidence"].as_f64().unwrap_or(1.0);
+                let norm_src = normalize_lang(&src);
+                if !cfg.excluded.contains(&norm_src)
+                    && conf >= cfg.confidence
+                    && text.trim() != orig.trim()
+                {
+                    CACHE.with(|c| {
+                        c.borrow_mut().entries.insert(
+                            id,
+                            CachedTrans {
+                                original: orig,
+                                translated: text.to_owned(),
+                                src_lang: src,
+                            },
+                        );
+                    });
+                    self.invalidate_message_row_height(id);
+                } else {
+                    CACHE.with(|c| {
+                        c.borrow_mut().failed.insert(id, orig);
+                    });
+                }
             } else {
                 CACHE.with(|c| {
                     c.borrow_mut().failed.insert(id, orig);
