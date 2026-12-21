@@ -602,7 +602,7 @@ mod window_tests {
     use dc_state::Attachment;
     use gpui::{
         Entity, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase,
-        VisualTestContext, point, px, size,
+        VisualContext, VisualTestContext, point, px, size,
     };
     use serde_json::json;
 
