@@ -929,6 +929,7 @@ mod root_tests {
                     }
 
                     // A late response must not post in a different conversation.
+                    root.stores.drafts = dc_state::draft::DraftStore::initialize(None, Some(42));
                     clear_provider_cooldowns();
                     while queue.try_recv().is_some() {}
                     assert!(root.translate_intercept_outgoing("from main", cx));
