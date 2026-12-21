@@ -163,6 +163,14 @@ pub enum StreamSource {
 }
 
 impl StreamSource {
+    fn kind_label(&self) -> &'static str {
+        match self {
+            Self::Screen(_) => "screen",
+            Self::Device(_) => "device",
+            Self::Synthetic { .. } => "synthetic",
+        }
+    }
+
     fn limits(&self) -> Limits {
         match self {
             Self::Screen(s) => Limits {
@@ -1976,6 +1984,7 @@ pub(crate) async fn run(
                         #[cfg(feature = "sim")]
                         let simulated = crate::sim::active().then(|| crate::sim::plan(&join.session_id));
                         debug!(
+                            source = source.kind_label(),
                             codec = initial_codec.wire_name(),
                             enabled,
                             waiting,
@@ -5622,5 +5631,46 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0], (77, VideoSource::Stream(77), 4, 2, true));
         assert_eq!(frames[1], (77, VideoSource::Stream(77), 4, 2, false));
+    }
+
+    #[test]
+    fn stream_source_kind_label_identifies_capture_variant() {
+        let screen = StreamSource::Screen(screen::Settings {
+            source: screen::SourceId::Display(1),
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate: screen::BITRATE_STANDARD,
+            cursor: true,
+            audio: false,
+            max_resolution: Some((1280, 720)),
+            codec: dc_media::VideoCodec::H264,
+            overrides: screen::Overrides::default(),
+        });
+        assert_eq!(screen.kind_label(), "screen");
+
+        let device = StreamSource::Device(DeviceSource {
+            settings: dc_media::camera::DeviceStreamSettings {
+                device_id: "cam0".into(),
+                width: 1280,
+                height: 720,
+                fps: 30,
+                bitrate: screen::BITRATE_STANDARD,
+                max_resolution: Some((1280, 720)),
+                codec: dc_media::VideoCodec::H264,
+                overrides: screen::Overrides::default(),
+            },
+            audio_device: None,
+            sound: false,
+        });
+        assert_eq!(device.kind_label(), "device");
+
+        let synthetic = StreamSource::Synthetic {
+            width: 640,
+            height: 360,
+            fps: 15,
+            bitrate: screen::BITRATE_MIN,
+        };
+        assert_eq!(synthetic.kind_label(), "synthetic");
     }
 }

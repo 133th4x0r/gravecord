@@ -867,6 +867,17 @@ impl Root {
         if let Some(cached) = self.fetched.get(&format!("profile:{user_id}")).cloned() {
             self.profile_editor_apply_profile(&cached, true, cx);
         }
+        // Clear any stale wishlist fetch failure from an earlier open so the retry does not render an error state.
+        for suffix in ["wishlistprofile", "wishlist", "gifts"] {
+            let key = format!("{FETCH_PREFIX}{suffix}");
+            if self
+                .fetched
+                .get(&key)
+                .is_some_and(|body| body["fetch_failed"] == true)
+            {
+                self.fetched.remove(&key);
+            }
+        }
         for (key, route) in [
             (key, profile_route(user_id, guild)),
             (
@@ -1305,7 +1316,7 @@ impl Root {
         cx.notify();
     }
 
-    fn profile_editor_commit_save(&mut self, response_body: &Value, _cx: &mut Context<Self>) {
+    pub(super) fn profile_editor_commit_save(&mut self, response_body: &Value, _cx: &mut Context<Self>) {
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
@@ -1381,6 +1392,19 @@ impl Root {
         let Some(me_id) = self.stores.current_user.as_ref().map(|user| user.id) else {
             return;
         };
+        let saved_decoration = pending.avatar_decoration.map(|choice| {
+            choice.map(|sku_id| {
+                dc_state::collectibles::AvatarDecoration::from_value(
+                    &response_body["avatar_decoration_data"],
+                )
+                .filter(|deco| deco.sku_id == sku_id)
+                .unwrap_or(dc_state::collectibles::AvatarDecoration {
+                    sku_id,
+                    asset: None,
+                    expires_at: None,
+                })
+            })
+        });
         if let Some(user) = self.stores.current_user.as_mut() {
             if guild.is_none()
                 && let Some(name) = &pending.global_name
@@ -1388,15 +1412,9 @@ impl Root {
                 user.global_name = name.clone();
             }
             if guild.is_none()
-                && let Some(decoration) = pending.avatar_decoration
+                && let Some(decoration) = saved_decoration.clone()
             {
-                user.avatar_decoration = decoration.map(|sku_id| {
-                    Box::new(dc_state::collectibles::AvatarDecoration {
-                        sku_id,
-                        asset: None,
-                        expires_at: None,
-                    })
-                });
+                user.avatar_decoration = decoration.map(Box::new);
             }
             if guild.is_none()
                 && let Some(plate) = pending.nameplate
@@ -1419,31 +1437,50 @@ impl Root {
             }
             self.stores.users.insert(me_id, user.clone());
         }
-        if let Some(guild_id) = guild
-            && let Some(mut member) = self.stores.members.get(guild_id, me_id).cloned()
-        {
+        if let Some(guild_id) = guild {
+            let mut member = self.stores.members.get(guild_id, me_id).cloned();
             let mut dirty = false;
-            if let Some(nick) = &pending.nickname {
-                member.nick = nick.clone();
-                dirty = true;
-            }
-            if let Some(decoration) = &pending.avatar_decoration {
-                member.avatar_decoration = decoration.map(|sku_id| {
-                    dc_state::collectibles::AvatarDecoration {
-                        sku_id,
-                        asset: None,
-                        expires_at: None,
-                    }
+            if pending.nickname.is_some()
+                || saved_decoration.is_some()
+                || pending.display_name_styles.is_some()
+            {
+                let member = member.get_or_insert_with(|| dc_state::members::Member {
+                    user: self.stores.current_user.clone().unwrap_or_default(),
+                    nick: None,
+                    avatar: None,
+                    avatar_decoration: None,
+                    roles: self
+                        .stores
+                        .guild(guild_id)
+                        .map(|g| g.my_roles.clone())
+                        .unwrap_or_default(),
+                    joined_at: None,
+                    pending: false,
+                    display_name_styles: None,
+                    timeout_until: None,
+                    unusual_dm_activity_until: None,
+                    flags: 0,
+                    premium_since: None,
                 });
-                dirty = true;
+                if let Some(nick) = &pending.nickname {
+                    member.nick = nick.clone();
+                    dirty = true;
+                }
+                if let Some(decoration) = &saved_decoration {
+                    member.avatar_decoration = decoration.clone();
+                    dirty = true;
+                }
+                if let Some(styles) = &pending.display_name_styles {
+                    member.display_name_styles = styles.clone();
+                    dirty = true;
+                }
             }
-            if let Some(styles) = &pending.display_name_styles {
-                member.display_name_styles = styles.clone();
-                dirty = true;
-            }
-            if dirty {
+            if dirty && let Some(member) = member {
                 self.stores.members.upsert(guild_id, member);
             }
+        }
+        if pending.avatar_decoration.is_some() {
+            self.data_revision = self.data_revision.wrapping_add(1);
         }
 
         for key in [format!("profile:{me_id}"), format!("{FETCH_PREFIX}profile")] {
@@ -1514,7 +1551,9 @@ impl Root {
             }
             self.request_profile_cards(me_id);
         }
-        if pending.primary_guild_id.is_some() {
+        if pending.primary_guild_id.is_some()
+            || matches!(pending.avatar_decoration, Some(Some(_)))
+        {
             self.request_profile_images(me_id);
         }
         if badges_changed {
@@ -2609,6 +2648,19 @@ fn apply_saved_to_profile_json(
         }
     }
     banner::sync_equipped(root, section_key, pending);
+    if let Some(decoration) = &pending.avatar_decoration {
+        let value = match decoration {
+            Some(sku_id) => serde_json::json!({ "sku_id": sku_id.to_string() }),
+            None => Value::Null,
+        };
+        if guild.is_some() {
+            if root["guild_member"].is_object() {
+                root["guild_member"]["avatar_decoration_data"] = value;
+            }
+        } else if root["user"].is_object() {
+            root["user"]["avatar_decoration_data"] = value;
+        }
+    }
     if guild.is_none()
         && let Some(name) = &pending.global_name
     {
