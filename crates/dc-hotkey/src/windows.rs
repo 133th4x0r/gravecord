@@ -1209,10 +1209,7 @@ fn mouse_wanted(entries: &[Arc<Entry>]) -> bool {
 }
 
 /// Whether the Raw Input keyboard sink is needed: only while a shortcut uses `VK_BROWSER_BACK` /
-/// `VK_BROWSER_FORWARD` or a shortcut-recording modifier tap is active. Registering Raw Input
-/// keyboard devices in the same process that owns `WH_KEYBOARD_LL` can cause Windows to bypass
-/// the `WH_KEYBOARD_LL` chain while this process is in the foreground, breaking downstream hooks
-/// such as external IMEs.
+/// `VK_BROWSER_FORWARD` or a shortcut-recording modifier tap is active.
 fn raw_keyboard_wanted(entries: &[Arc<Entry>], modifier_taps_active: bool) -> bool {
     modifier_taps_active
         || entries
