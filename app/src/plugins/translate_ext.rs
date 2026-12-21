@@ -100,20 +100,29 @@ pub(crate) fn google_translate_url(source: &str, target: &str, text: &str) -> St
 }
 
 pub(crate) fn parse_google_gtx_answer(body: &Value) -> Option<(String, String, f64)> {
-    let translated: String = body[0]
-        .as_array()?
+    if let Some(parts) = body[0].as_array() {
+        let translated: String = parts.iter().filter_map(|part| part[0].as_str()).collect();
+        if translated.trim().is_empty() {
+            return None;
+        }
+        let src = body[2]
+            .as_str()
+            .or_else(|| body[8][0][0].as_str())
+            .unwrap_or("en")
+            .to_owned();
+        let confidence = body[6].as_f64().unwrap_or(1.0);
+        return Some((src, translated, confidence));
+    }
+    let sentences = body["sentences"].as_array()?;
+    let translated: String = sentences
         .iter()
-        .filter_map(|part| part[0].as_str())
+        .filter_map(|sentence| sentence["trans"].as_str())
         .collect();
-    if translated.is_empty() {
+    if translated.trim().is_empty() {
         return None;
     }
-    let src = body[2]
-        .as_str()
-        .or_else(|| body[8][0][0].as_str())
-        .unwrap_or("en")
-        .to_owned();
-    let confidence = body[6].as_f64().unwrap_or(1.0);
+    let src = body["src"].as_str().unwrap_or("en").to_owned();
+    let confidence = body["confidence"].as_f64().unwrap_or(1.0);
     Some((src, translated, confidence))
 }
 
@@ -130,7 +139,9 @@ pub(crate) fn deepl_request(
     };
     let mut obj = serde_json::Map::new();
     obj.insert("text".into(), json!([text]));
-    obj.insert("target_lang".into(), json!(target.to_ascii_uppercase()));
+    let tgt_clean = target.trim();
+    let tgt_clean = if tgt_clean.is_empty() { "en" } else { tgt_clean };
+    obj.insert("target_lang".into(), json!(tgt_clean.to_ascii_uppercase()));
     let src_clean = source.split('-').next().unwrap_or("").trim();
     if !src_clean.is_empty() && !src_clean.eq_ignore_ascii_case("auto") {
         obj.insert("source_lang".into(), json!(src_clean.to_ascii_uppercase()));
@@ -141,6 +152,9 @@ pub(crate) fn deepl_request(
 pub(crate) fn parse_deepl_answer(body: &Value) -> Option<(String, String)> {
     let entry = body["translations"].as_array()?.first()?;
     let text = entry["text"].as_str()?.to_owned();
+    if text.trim().is_empty() {
+        return None;
+    }
     let src = entry["detected_source_language"]
         .as_str()
         .unwrap_or("en")
@@ -154,18 +168,26 @@ pub(crate) fn kagi_request(source: &str, target: &str, text: &str) -> (&'static 
     } else {
         source.trim()
     };
+    let to = if target.trim().is_empty() {
+        "en"
+    } else {
+        target.trim()
+    };
     (
         "https://translate.kagi.com/api/translate",
         json!({
             "text": text,
             "from": from,
-            "to": target,
+            "to": to,
         }),
     )
 }
 
 pub(crate) fn parse_kagi_answer(body: &Value) -> Option<(String, String)> {
     let text = body["translation"].as_str()?.to_owned();
+    if text.trim().is_empty() {
+        return None;
+    }
     let src = body["detected_language"]["label"]
         .as_str()
         .or_else(|| body["detected_language"].as_str())
@@ -212,5 +234,37 @@ mod tests {
         .unwrap();
         assert_eq!(parsed, ("en".to_owned(), "Hallo".to_owned()));
         assert_eq!(normalize_lang("en-US"), "en");
+    }
+
+    #[test]
+    fn parses_dj1_google_answers_and_rejects_empty_results() {
+        let dj = parse_google_gtx_answer(&json!({
+            "sentences": [
+                {"trans": "Hello ", "orig": "Bonjour "},
+                {"trans": "world", "orig": "monde"}
+            ],
+            "src": "fr",
+            "confidence": 0.91
+        }))
+        .expect("dj=1 response");
+        assert_eq!(dj.0, "fr");
+        assert_eq!(dj.1, "Hello world");
+        assert!((dj.2 - 0.91).abs() < 1e-6);
+
+        assert!(parse_google_gtx_answer(&json!([[["   ", "x"]], null, "fr"])).is_none());
+        assert!(parse_google_gtx_answer(&json!({"sentences": []})).is_none());
+        assert!(parse_google_gtx_answer(&Value::Null).is_none());
+
+        assert!(
+            parse_deepl_answer(&json!({"translations": [{"detected_source_language": "EN", "text": "  "}]}))
+                .is_none()
+        );
+        assert!(parse_kagi_answer(&json!({"translation": "   "})).is_none());
+
+        let (_, dl_body) = deepl_request(true, "auto", "  ", "hi");
+        assert_eq!(dl_body["target_lang"], "EN");
+        let (_, kagi_body) = kagi_request(" ", " ", "hi");
+        assert_eq!(kagi_body["from"], "auto");
+        assert_eq!(kagi_body["to"], "en");
     }
 }

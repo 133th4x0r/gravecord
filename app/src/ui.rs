@@ -1911,6 +1911,8 @@ pub struct Root {
     row_keys: Vec<Option<RowKey>>,
     row_heights: HashMap<RowKey, Pixels>,
     row_heights_epoch: Option<RowHeightEpoch>,
+    /// True while `with_side_rows` temporarily swaps `self.channel` to render a thread panel or popped-out chat.
+    side_view_rendering: Cell<bool>,
     list: ListState,
     /// Desktop notifications waiting for their icon (`notifications::ICON_PREFIX`), with the icon's file name.
     notify_icons: std::collections::HashMap<String, (crate::notifications::Notice, String)>,
@@ -2952,6 +2954,7 @@ impl Root {
             row_keys: Vec::new(),
             row_heights: HashMap::new(),
             row_heights_epoch: None,
+            side_view_rendering: Cell::new(false),
             list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
             notify_icons: Default::default(),
             composer,
@@ -8656,6 +8659,23 @@ impl Root {
                 count: *count,
             }),
         }
+    }
+
+    pub(in crate::ui) fn active_translation_channels(&self) -> Option<[Option<Id>; 3]> {
+        if self.side_view_rendering.get() {
+            return None;
+        }
+        Some([
+            self.channel,
+            self.thread_side.as_ref().map(|view| view.channel),
+            self.popout_chat.as_ref().map(|view| view.channel),
+        ])
+    }
+
+    pub(in crate::ui) fn invalidate_message_row_height(&mut self, id: Id) {
+        self.row_heights.remove(&RowKey::Message { id, head: true });
+        self.row_heights
+            .remove(&RowKey::Message { id, head: false });
     }
 
     fn snapshot_row_heights(&mut self) {
@@ -18746,16 +18766,17 @@ impl Root {
                         cx.notify();
                     })))
                 }
-                // Not in the pinned client: Translate+ (`plugin_hooks/translate_plus.rs`).
+                // Not in the pinned client: Translate+ / Translate (`plugin_hooks/translate_plus.rs`, `translate.rs`).
                 Button::Translate => {
+                    let channel = message.channel_id;
                     let content = message.content.clone();
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
                         this.tip = None;
                         if super::ui::plugin_hooks::translate_plus(&content) {
-                            this.translate_plus_start(id, content.clone());
+                            this.translate_plus_start(channel, id, content.clone());
                         }
                         if super::ui::plugin_hooks::translate::offers_translate(&content) {
-                            this.translate_start_message(id, content.clone());
+                            this.translate_start_message(channel, id, content.clone());
                         }
                         cx.notify();
                     })))

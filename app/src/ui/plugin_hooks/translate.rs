@@ -35,12 +35,19 @@ struct Cfg {
     show_tooltip: bool,
 }
 
+#[derive(Clone)]
+struct ShownRx {
+    channel: Option<Id>,
+    src: String,
+    text: String,
+}
+
 #[derive(Default)]
 struct TransState {
     next_tx: u64,
     pending_tx: HashMap<u64, String>,
-    shown_rx: HashMap<Id, (String, String)>,
-    channel: Option<Id>,
+    pending_rx: HashMap<Id, Id>,
+    shown_rx: HashMap<Id, ShownRx>,
     modal_open: bool,
     picking_field: Option<&'static str>,
     auto_notice: Option<String>,
@@ -108,7 +115,7 @@ pub(in crate::ui) fn on() -> bool {
 }
 
 pub(in crate::ui) fn offers_translate(content: &str) -> bool {
-    !content.is_empty() && on()
+    !content.trim().is_empty() && on()
 }
 
 pub(in crate::ui) fn close_modal() -> bool {
@@ -140,7 +147,12 @@ fn lang_name(code: &str) -> &str {
 }
 
 impl Root {
-    pub(in crate::ui) fn translate_start_message(&mut self, message: Id, content: String) {
+    pub(in crate::ui) fn translate_start_message(
+        &mut self,
+        channel: Id,
+        message: Id,
+        content: String,
+    ) {
         if plugins::bypassed() {
             return;
         }
@@ -150,6 +162,9 @@ impl Root {
         if content.trim().is_empty() {
             return;
         }
+        STATE.with(|c| {
+            c.borrow_mut().pending_rx.insert(message, channel);
+        });
         let _ = self.requests.send(Request::PluginTranslateExt {
             key: format!("{RX_PREFIX}{message}"),
             service: cfg.service,
@@ -205,17 +220,28 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(msg_str) = key.strip_prefix(RX_PREFIX) {
-            if let (Ok(id), Some(true), Some(text)) = (
-                msg_str.parse::<Id>(),
-                body["ok"].as_bool(),
-                body["text"].as_str(),
-            ) {
+            let parsed_id = msg_str.parse::<Id>().ok();
+            let channel = parsed_id
+                .and_then(|id| STATE.with(|c| c.borrow_mut().pending_rx.remove(&id)))
+                .or(self.channel);
+            if let (Some(id), Some(true), Some(text)) =
+                (parsed_id, body["ok"].as_bool(), body["text"].as_str())
+                && !text.trim().is_empty()
+            {
                 let src = body["src"].as_str().unwrap_or("auto").to_owned();
                 STATE.with(|c| {
-                    c.borrow_mut().shown_rx.insert(id, (src, text.to_owned()));
+                    c.borrow_mut().shown_rx.insert(
+                        id,
+                        ShownRx {
+                            channel,
+                            src,
+                            text: text.to_owned(),
+                        },
+                    );
                 });
-            } else if let Some(err) = body["error"].as_str() {
-                self.put_app_toast(err.to_owned(), true, cx);
+                self.invalidate_message_row_height(id);
+            } else {
+                self.put_critical_toast(dc_intl::t("fEptJP").to_owned(), cx);
             }
             cx.notify();
             return true;
@@ -224,13 +250,17 @@ impl Root {
             let seq = seq_str.parse::<u64>().unwrap_or(0);
             let fallback = STATE.with(|c| c.borrow_mut().pending_tx.remove(&seq));
             STATE.with(|c| c.borrow_mut().auto_notice = None);
-            let out = if body["ok"].as_bool() == Some(true) {
-                body["text"].as_str().map(str::to_owned).or(fallback)
-            } else {
-                if let Some(err) = body["error"].as_str() {
-                    self.put_app_toast(err.to_owned(), true, cx);
+            let translated = (body["ok"].as_bool() == Some(true))
+                .then(|| body["text"].as_str())
+                .flatten()
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned);
+            let out = match translated {
+                Some(text) => Some(text),
+                None => {
+                    self.put_critical_toast(dc_intl::t("fEptJP").to_owned(), cx);
+                    fallback
                 }
-                fallback
             };
             if let Some(text) = out {
                 self.send_bypass_warning(text);
@@ -247,22 +277,22 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !on() {
-            STATE.with(|c| c.borrow_mut().shown_rx.clear());
+            STATE.with(|c| {
+                let mut st = c.borrow_mut();
+                st.shown_rx.clear();
+                st.pending_rx.clear();
+            });
             return None;
         }
-        let moved = STATE.with(|c| {
-            let mut st = c.borrow_mut();
-            if st.channel != self.channel {
-                st.channel = self.channel;
-                true
-            } else {
-                false
-            }
-        });
-        if moved {
-            STATE.with(|c| c.borrow_mut().shown_rx.clear());
+        if let Some(active) = self.active_translation_channels() {
+            STATE.with(|c| {
+                c.borrow_mut()
+                    .shown_rx
+                    .retain(|_, entry| entry.channel.is_some_and(|ch| active.contains(&Some(ch))));
+            });
         }
-        let (src, text) = STATE.with(|c| c.borrow().shown_rx.get(&message.id).cloned())?;
+        let ShownRx { src, text, .. } =
+            STATE.with(|c| c.borrow().shown_rx.get(&message.id).cloned())?;
         let id = message.id;
         Some(
             div()
@@ -293,10 +323,11 @@ impl Root {
                         .cursor_pointer()
                         .hover(|s| s.underline())
                         .child("Dismiss")
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             STATE.with(|c| {
                                 c.borrow_mut().shown_rx.remove(&id);
                             });
+                            this.invalidate_message_row_height(id);
                             cx.notify();
                         })),
                 )
@@ -599,5 +630,222 @@ mod tests {
         assert!(cfg.kagi_session.is_empty());
         assert!(!cfg.auto_translate);
         assert!(cfg.show_tooltip);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod root_tests {
+    use super::*;
+    use crate::net::Request;
+    use dc_state::Message;
+    use serde_json::json;
+
+    struct RestorePlugins {
+        translate_on: bool,
+        translate_auto: Value,
+        msg_translate_on: bool,
+    }
+
+    impl RestorePlugins {
+        fn capture() -> Self {
+            plugins::with(|state| Self {
+                translate_on: state.enabled(ID),
+                translate_auto: state.value(ID, "autoTranslate"),
+                msg_translate_on: state.enabled("MessageTranslate"),
+            })
+        }
+    }
+
+    impl Drop for RestorePlugins {
+        fn drop(&mut self) {
+            let translate_on = self.translate_on;
+            let translate_auto = self.translate_auto.clone();
+            let msg_translate_on = self.msg_translate_on;
+            plugins::update(|state| {
+                state.set_enabled(ID, translate_on);
+                state.set_value(ID, "autoTranslate", &translate_auto);
+                state.set_enabled("MessageTranslate", msg_translate_on);
+            });
+            STATE.with(|c| {
+                let mut st = c.borrow_mut();
+                st.pending_tx.clear();
+                st.pending_rx.clear();
+                st.shown_rx.clear();
+                st.auto_notice = None;
+            });
+        }
+    }
+
+    fn test_message(channel_id: Id, id: Id, content: &str) -> Message {
+        Message::from_value(&json!({
+            "id": id.to_string(),
+            "channel_id": channel_id.to_string(),
+            "content": content,
+            "timestamp": "2026-01-01T00:00:00.000000+00:00",
+            "author": {"id": "777", "username": "alice"}
+        }))
+        .expect("fixture message")
+    }
+
+    #[test]
+    fn translate_success_errors_side_view_and_key_isolation() {
+        let _restore = RestorePlugins::capture();
+        plugins::update(|state| {
+            state.set_enabled(ID, true);
+            state.set_value(ID, "autoTranslate", &Value::Bool(true));
+            state.set_enabled("MessageTranslate", true);
+        });
+
+        assert!(offers_translate("hola"));
+        assert!(!offers_translate("   \n\t  "));
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+
+                root.update_in(cx, |root, window, cx| {
+                    while queue.try_recv().is_some() {}
+                    let main_ch: Id = 100;
+                    let side_ch: Id = 200;
+                    let other_ch: Id = 300;
+                    let msg_main = test_message(main_ch, 1001, "Hola mundo");
+                    let msg_blank = test_message(main_ch, 1002, "   \n\t  ");
+                    let msg_side = test_message(side_ch, 2002, "Bonjour");
+
+                    root.channel = Some(main_ch);
+                    root.stores
+                        .messages
+                        .insert(main_ch, vec![msg_main.clone(), msg_blank.clone()]);
+                    root.stores
+                        .messages
+                        .insert(side_ch, vec![msg_side.clone()]);
+
+                    // 1. Hover bar and message menu offer Translate only for non-blank content,
+                    //    and running Action::PluginTranslate queues Request::PluginTranslateExt.
+                    assert!(root.bar_caps(&msg_main, false).translate);
+                    assert!(!root.bar_caps(&msg_blank, false).translate);
+                    assert!(root.saved_flags(msg_main.id).translate);
+                    assert!(!root.saved_flags(msg_blank.id).translate);
+                    root.run_action(
+                        crate::ui::menu::Action::PluginTranslate,
+                        msg_main.id,
+                        window,
+                        cx,
+                    );
+                    let Some(Request::PluginTranslateExt {
+                        key,
+                        service,
+                        text,
+                        ..
+                    }) = queue.try_recv()
+                    else {
+                        panic!("expected PluginTranslateExt request");
+                    };
+                    assert_eq!(key, format!("{RX_PREFIX}{}", msg_main.id));
+                    assert_eq!(service, TranslateService::Google);
+                    assert_eq!(text, "Hola mundo");
+
+                    // 2. Key isolation: Translate+ and MessageTranslate do not claim Vencord Translate keys.
+                    let ok_body = json!({"ok": true, "src": "es", "text": "Hello world", "confidence": 0.99});
+                    assert!(!root.translate_plus_fetched(&key, &ok_body, cx));
+                    assert!(!root.message_translate_fetched(&key, &ok_body, cx));
+                    assert!(root.translate_fetched(&key, &ok_body, cx));
+                    assert!(root.app_toast.is_none());
+
+                    // 3. First render keeps the translation even before any prior accessory render.
+                    assert!(root.translate_accessory(&msg_main, cx).is_some());
+
+                    // 4. Temporary side-view channel swap must NOT wipe main chat's translation.
+                    let prev_side = root.side_view_rendering.replace(true);
+                    let prev_ch = root.channel.replace(side_ch);
+                    assert!(root.translate_accessory(&msg_side, cx).is_none());
+                    root.channel = prev_ch;
+                    root.side_view_rendering.set(prev_side);
+                    assert!(
+                        root.translate_accessory(&msg_main, cx).is_some(),
+                        "side-view render swap must not clear main channel translations"
+                    );
+
+                    // 5. Navigating to another channel prunes the departed channel's translation.
+                    root.channel = Some(other_ch);
+                    assert!(root.translate_accessory(&msg_main, cx).is_none());
+                    root.channel = Some(main_ch);
+                    assert!(root.translate_accessory(&msg_main, cx).is_none());
+
+                    // 6. Silent failures (Value::Null, ok:false, empty text) show localized critical error toast.
+                    let expected_toast = dc_intl::t("fEptJP");
+                    assert!(!expected_toast.is_empty());
+                    for failure_body in [
+                        Value::Null,
+                        json!({"ok": false, "status": 429, "reason": "http"}),
+                        json!({"ok": true, "src": "es", "text": "   "}),
+                    ] {
+                        root.app_toast = None;
+                        root.translate_start_message(main_ch, msg_main.id, msg_main.content.clone());
+                        let _ = queue.try_recv();
+                        assert!(root.translate_fetched(&key, &failure_body, cx));
+                        let toast = root
+                            .app_toast
+                            .as_ref()
+                            .expect("failure must display critical toast");
+                        assert!(toast.critical, "error toast must be critical");
+                        assert!(!toast.success, "error toast must not be styled as success");
+                        assert_eq!(toast.message, expected_toast);
+                    }
+
+                    // 7. Outgoing auto-translate failure shows critical toast and falls back cleanly.
+                    root.app_toast = None;
+                    while queue.try_recv().is_some() {}
+                    assert!(root.translate_intercept_outgoing("secret draft", cx));
+                    let Some(Request::PluginTranslateExt { key: tx_key, .. }) = queue.try_recv()
+                    else {
+                        panic!("expected outgoing PluginTranslateExt request");
+                    };
+                    assert!(tx_key.starts_with(TX_PREFIX));
+                    assert!(root.translate_fetched(&tx_key, &Value::Null, cx));
+                    let tx_toast = root
+                        .app_toast
+                        .as_ref()
+                        .expect("outgoing failure must show critical toast");
+                    assert!(tx_toast.critical && !tx_toast.success);
+                    assert_eq!(tx_toast.message, expected_toast);
+                    assert!(!tx_toast.message.contains("secret draft"));
+
+                    // 8. Translate+ null response also shows localized critical toast instead of silent no-op.
+                    root.app_toast = None;
+                    assert!(root.translate_plus_fetched("plugin-translate-plus:555", &Value::Null, cx));
+                    let tp_toast = root
+                        .app_toast
+                        .as_ref()
+                        .expect("Translate+ null failure must show critical toast");
+                    assert!(tp_toast.critical && !tp_toast.success);
+                    assert_eq!(tp_toast.message, expected_toast);
+
+                    // 9. MessageTranslate failure caches failed message so subsequent renders do not loop.
+                    let msg_auto = test_message(main_ch, 3003, "Bonjour tout le monde");
+                    while queue.try_recv().is_some() {}
+                    assert!(root.message_translate_override(&msg_auto).is_none());
+                    let Some(Request::PluginTranslateExt { key: mt_key, .. }) = queue.try_recv()
+                    else {
+                        panic!("expected MessageTranslate request");
+                    };
+                    assert!(mt_key.starts_with("plugin-msgtrans:"));
+                    assert!(!root.translate_fetched(&mt_key, &Value::Null, cx));
+                    assert!(root.message_translate_fetched(&mt_key, &Value::Null, cx));
+                    assert!(root.message_translate_override(&msg_auto).is_none());
+                    assert!(
+                        queue.try_recv().is_none(),
+                        "failed MessageTranslate must not spam repeat requests on next render"
+                    );
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

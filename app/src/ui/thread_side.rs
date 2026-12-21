@@ -930,7 +930,9 @@ impl Root {
         }
         let width = self.content_width;
         self.content_width = view_width - 2. - 112.;
+        let prev_side = self.side_view_rendering.replace(true);
         let out = f(self);
+        self.side_view_rendering.set(prev_side);
         self.content_width = width;
         self.guild = server;
         self.channel = chat;

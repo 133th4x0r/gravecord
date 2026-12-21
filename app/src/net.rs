@@ -5241,9 +5241,8 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 text,
             } => {
                 tokio::spawn(async move {
-                    let body = translate_ext(&client, service, &secret, &source, &target, &text)
-                        .await
-                        .unwrap_or(Value::Null);
+                    let body =
+                        translate_ext(&client, service, &secret, &source, &target, &text).await;
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
@@ -6900,6 +6899,30 @@ async fn quest_activity_complete_flow(
     }
 }
 
+fn translate_http_status(error: &dc_http::Error) -> u16 {
+    match error {
+        dc_http::Error::Transport(transport) => transport.status().map_or(0, |s| s.as_u16()),
+        dc_http::Error::Status { status, .. } => status.as_u16(),
+        dc_http::Error::RateLimited { .. } => reqwest::StatusCode::TOO_MANY_REQUESTS.as_u16(),
+        dc_http::Error::Header => 0,
+    }
+}
+
+fn translate_error_value(status: u16, reason: &'static str) -> Value {
+    json!({"ok": false, "status": status, "reason": reason})
+}
+
+fn translate_target_url(url: &str, test_origin: Option<&str>) -> String {
+    if let Some(origin) = test_origin {
+        let base = origin.trim_end_matches('/');
+        if let Some((_, rest)) = url.split_once("://") {
+            let path = rest.find('/').map_or("", |at| &rest[at..]);
+            return format!("{base}{path}");
+        }
+    }
+    dc_proto::replay::rewrite(url).into_owned()
+}
+
 async fn translate_ext(
     client: &Client,
     service: crate::plugins::translate_ext::TranslateService,
@@ -6907,37 +6930,65 @@ async fn translate_ext(
     source: &str,
     target: &str,
     text: &str,
-) -> Option<Value> {
+) -> Value {
+    translate_ext_at(client, service, secret, source, target, text, None).await
+}
+
+async fn translate_ext_at(
+    client: &Client,
+    service: crate::plugins::translate_ext::TranslateService,
+    secret: &str,
+    source: &str,
+    target: &str,
+    text: &str,
+    test_origin: Option<&str>,
+) -> Value {
     use crate::plugins::translate_ext::{
         self as te, TranslateService, deepl_request, google_translate_url, kagi_request,
         parse_deepl_answer, parse_google_gtx_answer, parse_kagi_answer,
     };
+    const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
     let google = |src: String, tgt: String, msg: String| async move {
-        let bytes = client
-            .fetch_public(&google_translate_url(&src, &tgt, &msg))
-            .await
-            .ok()?;
-        let body: Value = serde_json::from_slice(&bytes).ok()?;
-        let (detected, out, confidence) = parse_google_gtx_answer(&body)?;
-        Some(json!({"ok": true, "src": detected, "text": out, "confidence": confidence}))
+        let url = translate_target_url(&google_translate_url(&src, &tgt, &msg), test_origin);
+        let bytes = match client.fetch_public(&url).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let status = translate_http_status(&err);
+                let reason = if status != 0 { "http" } else { "network" };
+                return translate_error_value(status, reason);
+            }
+        };
+        let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+            return translate_error_value(0, "invalid_response");
+        };
+        let Some((detected, out, confidence)) = parse_google_gtx_answer(&body) else {
+            return translate_error_value(0, "empty_translation");
+        };
+        json!({"ok": true, "src": detected, "text": out, "confidence": confidence})
     };
     match service {
         TranslateService::Google => {
             google(source.to_owned(), target.to_owned(), text.to_owned()).await
         }
         TranslateService::DeeplFree | TranslateService::DeeplPro => {
-            if secret.trim().is_empty() {
+            let trimmed_secret = secret.trim();
+            if trimmed_secret.is_empty() {
                 return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
             }
+            let Ok(auth_value) =
+                reqwest::header::HeaderValue::from_str(&format!("DeepL-Auth-Key {trimmed_secret}"))
+            else {
+                return translate_error_value(0, "invalid_credentials");
+            };
             let (url, payload) =
                 deepl_request(service == TranslateService::DeeplPro, source, target, text);
+            let target_url = translate_target_url(url, test_origin);
             let req = dc_http::plain::client()
-                .post(dc_proto::replay::rewrite(url).as_ref())
+                .post(&target_url)
+                .timeout(REQUEST_TIMEOUT)
                 .header(reqwest::header::ACCEPT, "application/json")
-                .header(
-                    reqwest::header::AUTHORIZATION,
-                    format!("DeepL-Auth-Key {}", secret.trim()),
-                )
+                .header(reqwest::header::AUTHORIZATION, auth_value)
                 .json(&payload);
             let Ok(resp) = req.send().await else {
                 return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
@@ -6947,45 +6998,55 @@ async fn translate_ext(
                 return google(source.to_owned(), target.to_owned(), text.to_owned()).await;
             }
             if !resp.status().is_success() {
-                return Some(
-                    json!({"ok": false, "status": status, "error": "DeepL request failed"}),
-                );
+                return translate_error_value(status, "http");
             }
-            let bytes = resp.bytes().await.ok()?;
-            let body: Value = serde_json::from_slice(&bytes).ok()?;
-            let (src, out) = parse_deepl_answer(&body)?;
+            let Ok(bytes) = resp.bytes().await else {
+                return translate_error_value(status, "network");
+            };
+            let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+                return translate_error_value(status, "invalid_response");
+            };
+            let Some((src, out)) = parse_deepl_answer(&body) else {
+                return translate_error_value(status, "invalid_response");
+            };
             let _ = te::normalize_lang(&src);
-            Some(json!({"ok": true, "src": src, "text": out, "confidence": 1.0}))
+            json!({"ok": true, "src": src, "text": out, "confidence": 1.0})
         }
         TranslateService::Kagi => {
-            if secret.trim().is_empty() {
-                return Some(
-                    json!({"ok": false, "status": 401, "error": "Missing Kagi session token"}),
-                );
+            let trimmed_secret = secret.trim();
+            if trimmed_secret.is_empty() {
+                return translate_error_value(401, "missing_credentials");
             }
+            let Ok(cookie_value) =
+                reqwest::header::HeaderValue::from_str(&format!("kagi_session={trimmed_secret}"))
+            else {
+                return translate_error_value(0, "invalid_credentials");
+            };
             let (url, payload) = kagi_request(source, target, text);
+            let target_url = translate_target_url(url, test_origin);
             let req = dc_http::plain::client()
-                .post(dc_proto::replay::rewrite(url).as_ref())
+                .post(&target_url)
+                .timeout(REQUEST_TIMEOUT)
                 .header(reqwest::header::ACCEPT, "application/json")
-                .header(
-                    reqwest::header::COOKIE,
-                    format!("kagi_session={}", secret.trim()),
-                )
+                .header(reqwest::header::COOKIE, cookie_value)
                 .json(&payload);
             let Ok(resp) = req.send().await else {
-                return Some(
-                    json!({"ok": false, "status": 0, "error": "Failed to connect to Kagi Translate"}),
-                );
+                return translate_error_value(0, "network");
             };
+            let status = resp.status().as_u16();
             if !resp.status().is_success() {
-                return Some(
-                    json!({"ok": false, "status": resp.status().as_u16(), "error": "Kagi Translate request failed"}),
-                );
+                return translate_error_value(status, "http");
             }
-            let bytes = resp.bytes().await.ok()?;
-            let body: Value = serde_json::from_slice(&bytes).ok()?;
-            let (src, out) = parse_kagi_answer(&body)?;
-            Some(json!({"ok": true, "src": src, "text": out, "confidence": 1.0}))
+            let Ok(bytes) = resp.bytes().await else {
+                return translate_error_value(status, "network");
+            };
+            let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+                return translate_error_value(status, "invalid_response");
+            };
+            let Some((src, out)) = parse_kagi_answer(&body) else {
+                return translate_error_value(status, "invalid_response");
+            };
+            json!({"ok": true, "src": src, "text": out, "confidence": 1.0})
         }
     }
 }
@@ -9650,5 +9711,297 @@ pub(crate) mod warm_page_replay_tests {
             received.try_recv(),
             Ok(Update::Messages { channel: 10, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn translate_ext_offline_fixtures_cover_success_fallback_and_errors_without_leaks() {
+        use crate::plugins::translate_ext::TranslateService;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (mut raw, mut buf) = (Vec::new(), [0_u8; 4096]);
+                    let header_end = loop {
+                        match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => {
+                                raw.extend_from_slice(&buf[..read]);
+                                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    break pos + 4;
+                                }
+                            }
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                    let content_length: usize = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())?
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + content_length {
+                        match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) => raw.extend_from_slice(&buf[..read]),
+                        }
+                    }
+                    let req_line = head.lines().next().unwrap_or("");
+                    let body_str = String::from_utf8_lossy(&raw[header_end..]);
+                    let (status, body) = if req_line.starts_with("GET /translate_a/single?") {
+                        if req_line.contains("q=rate_limit_secret_msg") {
+                            ("429 Too Many Requests", "rate limited")
+                        } else if req_line.contains("q=bad_json_secret_msg") {
+                            ("200 OK", "<html>consent</html>")
+                        } else if req_line.contains("q=empty_secret_msg") {
+                            ("200 OK", r#"[[["", "empty"]], null, "en"]"#)
+                        } else if req_line.contains("q=dj1_hello") {
+                            (
+                                "200 OK",
+                                r#"{"sentences":[{"trans":"Hello from dj1"}],"src":"fr","confidence":0.95}"#,
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                r#"[[["Hello world", "Hola mundo"]], null, "es", null, null, null, 0.99]"#,
+                            )
+                        }
+                    } else if req_line.starts_with("POST /v2/translate ") {
+                        if head.contains("DeepL-Auth-Key quota-key") {
+                            ("456 Quota Exceeded", r#"{"message":"quota"}"#)
+                        } else if head.contains("DeepL-Auth-Key bad-key") {
+                            ("403 Forbidden", r#"{"message":"forbidden"}"#)
+                        } else if head.contains("DeepL-Auth-Key broken-json") {
+                            ("200 OK", "not-json")
+                        } else if head.contains("DeepL-Auth-Key good-key") {
+                            (
+                                "200 OK",
+                                r#"{"translations":[{"detected_source_language":"DE","text":"Good morning"}]}"#,
+                            )
+                        } else {
+                            ("401 Unauthorized", "{}")
+                        }
+                    } else if req_line.starts_with("POST /api/translate ") {
+                        if head.contains("kagi_session=good-kagi") && body_str.contains("hola") {
+                            (
+                                "200 OK",
+                                r#"{"translation":"hello","detected_language":{"label":"Spanish"}}"#,
+                            )
+                        } else if head.contains("kagi_session=bad-json-kagi") {
+                            ("200 OK", "not-json")
+                        } else {
+                            ("502 Bad Gateway", "upstream down")
+                        }
+                    } else {
+                        ("404 Not Found", "{}")
+                    };
+                    let answer = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+
+        let http = client(&origin);
+        let secret_msg = "rate_limit_secret_msg";
+        let secret_key = "super-secret-token-value";
+
+        // Google success (classic array and dj=1 object).
+        let ok = super::translate_ext_at(
+            &http,
+            TranslateService::Google,
+            "",
+            "auto",
+            "en",
+            "Hola mundo",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["src"], "es");
+        assert_eq!(ok["text"], "Hello world");
+
+        let ok_dj1 = super::translate_ext_at(
+            &http,
+            TranslateService::Google,
+            "",
+            "auto",
+            "en",
+            "dj1_hello",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(ok_dj1["ok"], true);
+        assert_eq!(ok_dj1["src"], "fr");
+        assert_eq!(ok_dj1["text"], "Hello from dj1");
+
+        // Google failure cases return structured ok:false (never Value::Null) and never leak message text.
+        for (input, expected_status, expected_reason) in [
+            (secret_msg, 429_u64, "http"),
+            ("bad_json_secret_msg", 0_u64, "invalid_response"),
+            ("empty_secret_msg", 0_u64, "empty_translation"),
+        ] {
+            let err = super::translate_ext_at(
+                &http,
+                TranslateService::Google,
+                "",
+                "auto",
+                "en",
+                input,
+                Some(&origin),
+            )
+            .await;
+            assert!(!err.is_null(), "must not return Value::Null for {input}");
+            assert_eq!(err["ok"], false);
+            assert_eq!(err["status"], expected_status);
+            assert_eq!(err["reason"], expected_reason);
+            let serialized = err.to_string();
+            assert!(!serialized.contains(input));
+        }
+
+        // DeepL success, 456 fallback to Google, HTTP 403 error, malformed JSON, and malformed secret.
+        let dl_ok = super::translate_ext_at(
+            &http,
+            TranslateService::DeeplFree,
+            "good-key",
+            "auto",
+            "en",
+            "Guten Morgen",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(dl_ok["ok"], true);
+        assert_eq!(dl_ok["src"], "de");
+        assert_eq!(dl_ok["text"], "Good morning");
+
+        let dl_fallback = super::translate_ext_at(
+            &http,
+            TranslateService::DeeplFree,
+            "quota-key",
+            "auto",
+            "en",
+            "Hola mundo",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(dl_fallback["ok"], true);
+        assert_eq!(dl_fallback["text"], "Hello world");
+
+        let dl_403 = super::translate_ext_at(
+            &http,
+            TranslateService::DeeplPro,
+            "bad-key",
+            "auto",
+            "en",
+            "Hola mundo",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(dl_403["ok"], false);
+        assert_eq!(dl_403["status"], 403);
+        assert!(!dl_403.to_string().contains("bad-key"));
+        assert!(!dl_403.to_string().contains("Hola mundo"));
+
+        let dl_bad_json = super::translate_ext_at(
+            &http,
+            TranslateService::DeeplFree,
+            "broken-json",
+            "auto",
+            "en",
+            "Hola mundo",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(dl_bad_json["ok"], false);
+        assert_eq!(dl_bad_json["reason"], "invalid_response");
+
+        let dl_bad_secret = super::translate_ext_at(
+            &http,
+            TranslateService::DeeplFree,
+            &format!("{secret_key}\r\ninjected"),
+            "auto",
+            "en",
+            "Hola mundo",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(dl_bad_secret["ok"], false);
+        assert_eq!(dl_bad_secret["reason"], "invalid_credentials");
+        assert!(!dl_bad_secret.to_string().contains(secret_key));
+
+        // Kagi success, missing credentials, malformed credentials, HTTP 502, malformed JSON.
+        let kagi_ok = super::translate_ext_at(
+            &http,
+            TranslateService::Kagi,
+            "good-kagi",
+            "auto",
+            "en",
+            "hola",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(kagi_ok["ok"], true);
+        assert_eq!(kagi_ok["src"], "Spanish");
+        assert_eq!(kagi_ok["text"], "hello");
+
+        let kagi_missing = super::translate_ext_at(
+            &http,
+            TranslateService::Kagi,
+            "  ",
+            "auto",
+            "en",
+            "hola",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(kagi_missing["ok"], false);
+        assert_eq!(kagi_missing["status"], 401);
+        assert_eq!(kagi_missing["reason"], "missing_credentials");
+
+        let kagi_bad_secret = super::translate_ext_at(
+            &http,
+            TranslateService::Kagi,
+            &format!("{secret_key}\nline2"),
+            "auto",
+            "en",
+            "hola",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(kagi_bad_secret["ok"], false);
+        assert_eq!(kagi_bad_secret["reason"], "invalid_credentials");
+        assert!(!kagi_bad_secret.to_string().contains(secret_key));
+
+        let kagi_502 = super::translate_ext_at(
+            &http,
+            TranslateService::Kagi,
+            "other-kagi",
+            "auto",
+            "en",
+            "hola",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(kagi_502["ok"], false);
+        assert_eq!(kagi_502["status"], 502);
+        assert!(!kagi_502.to_string().contains("other-kagi"));
+
+        let kagi_bad_json = super::translate_ext_at(
+            &http,
+            TranslateService::Kagi,
+            "bad-json-kagi",
+            "auto",
+            "en",
+            "hola",
+            Some(&origin),
+        )
+        .await;
+        assert_eq!(kagi_bad_json["ok"], false);
+        assert_eq!(kagi_bad_json["reason"], "invalid_response");
     }
 }
