@@ -18206,7 +18206,7 @@ impl Root {
                                                     }),
                                                 )
                                                 .children(self.chat_avatar_decoration(
-                                                    &message.author,
+                                                    message,
                                                     playing,
                                                     format!("chat-deco-{id}"),
                                                     cx,
