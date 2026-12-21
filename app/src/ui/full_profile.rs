@@ -389,6 +389,18 @@ pub(super) struct StatusBubbleOptions {
     pub(super) select: Option<u32>,
 }
 
+/// Shared shell geometry and hover group for [`Root::status_bubble_shell`] (`82171` `.container_rmCN9_` /
+/// `.outer_rmCN9_` / `.inner_rmCN9_`).
+pub(super) struct StatusBubbleShell {
+    pub(super) parity: Option<&'static str>,
+    pub(super) probe_id: Option<&'static str>,
+    pub(super) left: f32,
+    pub(super) top: f32,
+    pub(super) max_width: f32,
+    pub(super) editable: bool,
+    pub(super) group: &'static str,
+}
+
 /// The platforms of module 573648 (`type`, `name`, `icon.lightPNG`, `icon.lightSVG`, `icon.darkSVG`): `isSupported` is a
 /// type in this list, and module 851767 keeps only supported connections of a profile. The profile draws the PNG;
 /// ShowConnections draws the SVG of the theme (`plugin_hooks/show_connections.rs`).
@@ -1825,6 +1837,114 @@ impl Root {
         )
     }
 
+    /// Wraps `inner` in the shared 4-layer borderless thought-bubble shell (`82171` `.container_rmCN9_` /
+    /// `.outer_rmCN9_` / `.inner_rmCN9_`), matching Chromium's stacking order:
+    /// 1. `outer_frame` (childless, so its 1px border paints before sibling 2),
+    /// 2. `large_dot` (20x20 at `(10, -8)` from the borderless outer box, erasing the top-border seam),
+    /// 3. `inner` (in-flow inside `p(1px)`, opaque fill hiding the lower dot arc behind text/emoji),
+    /// 4. `small_dot` (10x10 at `(-3, -15)`), followed by optional `actions` outside `inner`'s clip.
+    pub(super) fn status_bubble_shell(
+        &self,
+        palette: &super::dm_profile::Palette,
+        shell: StatusBubbleShell,
+        inner: impl FnOnce(gpui::Div) -> AnyElement,
+        actions: Option<AnyElement>,
+    ) -> AnyElement {
+        let light_theme = palette.theme.is_some_and(|t| t.light());
+        let is_light = palette
+            .theme
+            .map_or(super::theme() == dc_tokens::Theme::Light, |t| t.light());
+        let bubble_bg = palette.token("--background-surface-highest");
+        // `82171` `.container_rmCN9_.editable_rmCN9_:hover`: blends 4% white (dark) or 4% black (light) over
+        // `--background-surface-highest` on both the bubble and its thought dots.
+        let hover_tint = if is_light {
+            gpui::rgba(0x0000000a)
+        } else {
+            gpui::rgba(0xffffff0a)
+        };
+        let bubble_hover_bg = super::profile_theme::blend_over(bubble_bg, hover_tint);
+        let bubble_border = palette.token(if palette.themed && !light_theme {
+            "--border-strong"
+        } else {
+            "--border-muted"
+        });
+        let radii = super::theme_radii();
+        let outer_r = radii.lg_or(16.);
+        let max_width = shell.max_width.clamp(42., 181.);
+        let inner_max_w = (max_width - 2.).max(40.);
+        let group = shell.group;
+        let editable = shell.editable;
+
+        let outer_frame = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(outer_r))
+            .bg(bubble_bg)
+            .when(editable, |d| {
+                d.group_hover(group, move |s| s.bg(bubble_hover_bg))
+            })
+            .border_1()
+            .border_color(bubble_border)
+            .shadow(vec![super::shadow_low_in(is_light)]);
+
+        let large_dot = div()
+            .absolute()
+            .left(px(10.))
+            .top(px(-8.))
+            .size(px(20.))
+            .rounded(px(radii.round_or(10.)))
+            .bg(bubble_bg)
+            .when(editable, |d| {
+                d.group_hover(group, move |s| s.bg(bubble_hover_bg))
+            })
+            .border_1()
+            .border_color(bubble_border)
+            .shadow(vec![super::shadow_low_in(is_light)]);
+
+        let inner_shell = div()
+            .relative()
+            .min_w(px(40.))
+            .max_w(px(inner_max_w))
+            .rounded(px((outer_r - 1.).max(0.)))
+            .overflow_hidden()
+            .bg(bubble_bg)
+            .when(editable, |d| {
+                d.group_hover(group, move |s| s.bg(bubble_hover_bg))
+            });
+
+        let small_dot = div()
+            .absolute()
+            .left(px(-3.))
+            .top(px(-15.))
+            .size(px(10.))
+            .rounded(px(radii.round_or(5.)))
+            .bg(bubble_bg)
+            .when(editable, |d| {
+                d.group_hover(group, move |s| s.bg(bubble_hover_bg))
+            })
+            .border_1()
+            .border_color(bubble_border)
+            .shadow(vec![super::shadow_low_in(is_light)]);
+
+        div()
+            .when_some(shell.parity, |d, parity| d.parity(parity))
+            .when(editable, |d| d.group(group))
+            .absolute()
+            .top(px(shell.top))
+            .left(px(shell.left))
+            .flex()
+            .min_w(px(42.))
+            .max_w(px(max_width))
+            .p(px(1.))
+            .when_some(shell.probe_id, |d, id| d.child(self.anchor_probe(id)))
+            .child(outer_frame)
+            .child(large_dot)
+            .child(inner(inner_shell))
+            .child(small_dot)
+            .children(actions)
+            .into_any_element()
+    }
+
     /// Official `e0.A` (`680581.js`, `82171` `.container_rmCN9_` / `.outer_rmCN9_` / `.inner_rmCN9_`) shared by full
     /// profiles, DM profiles and the Settings > Profiles preview card (`927071`).
     pub(super) fn status_bubble_at_with(
@@ -1841,10 +1961,6 @@ impl Root {
             .current_user
             .as_ref()
             .is_some_and(|current| current.id == user);
-        let light_theme = palette.theme.is_some_and(|t| t.light());
-        let is_light = palette
-            .theme
-            .map_or(super::theme() == dc_tokens::Theme::Light, |t| t.light());
         let strong: Hsla = palette.token("--text-strong").into();
         let default: Hsla = palette.token("--text-default").into();
         let subtle: Hsla = palette.token("--text-subtle").into();
@@ -1853,248 +1969,183 @@ impl Root {
         if status.is_none() && !me {
             return None;
         }
-        let bubble_bg = palette.token("--background-surface-highest");
-        // `82171` `.container_rmCN9_.editable_rmCN9_:hover`: blends 4% white (dark) or 4% black (light) over
-        // `--background-surface-highest` on both the bubble and its thought dots.
-        let hover_tint = if is_light {
-            gpui::rgba(0x0000000a)
-        } else {
-            gpui::rgba(0xffffff0a)
-        };
-        let bubble_hover_bg = super::profile_theme::blend_over(bubble_bg, hover_tint);
-        let bubble_border = palette.token(if palette.themed && !light_theme {
-            "--border-strong"
-        } else {
-            "--border-muted"
-        });
         let editable = me;
         let group = opts.probe_id.unwrap_or("profile-custom-status");
         let max_width = opts.max_width.clamp(42., 181.);
-        // `.inner_rmCN9_` has 12px horizontal padding + 1px border on each side (`181 - 26 = 155px`).
+        // `.inner_rmCN9_` has 12px horizontal padding + 1px outer frame inset on each side (`181 - 26 = 155px`).
         let content_max_w = (max_width - 26.).max(16.);
-        let radii = super::theme_radii();
-        let small_dot = div()
-            .absolute()
-            .left(px(-3.))
-            .top(px(-15.))
-            .size(px(10.))
-            .rounded(px(radii.round_or(5.)))
-            .bg(bubble_bg)
-            .when(editable, |d| {
-                d.group_hover(group, move |s| s.bg(bubble_hover_bg))
-            })
-            .border_1()
-            .border_color(bubble_border);
-        let large_dot = div()
-            .absolute()
-            .left(px(10.))
-            .top(px(-8.))
-            .size(px(20.))
-            .rounded(px(radii.round_or(10.)))
-            .bg(bubble_bg)
-            .when(editable, |d| {
-                d.group_hover(group, move |s| s.bg(bubble_hover_bg))
-            })
-            .border_1()
-            .border_color(bubble_border);
-        let inner: AnyElement = match status {
-            None => {
-                let prompt = opts.prompt;
-                let (idle_color, hover_color, pad_x, pad_y, italic, label) = match prompt {
-                    Some(prompt) => (muted, default, 12., 8., true, dc_intl::tr(prompt)),
-                    None => (subtle, strong, 10., 6., false, dc_intl::t!("evw0oz")),
-                };
-                div()
-                    .id(SharedString::from(format!(
-                        "{}-add-status-{user}",
-                        opts.parity
-                    )))
-                    .relative()
-                    .min_w(px(42.))
-                    .max_w(px(max_width))
-                    .rounded(px(radii.lg_or(16.)))
-                    .bg(bubble_bg)
-                    .when(editable, |d| {
-                        d.group_hover(group, move |s| s.bg(bubble_hover_bg))
-                    })
-                    .border_1()
-                    .border_color(bubble_border)
-                    .shadow(vec![super::shadow_low_in(is_light)])
-                    .px(px(pad_x))
-                    .py(px(pad_y))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        svg()
-                            .path("icons/status_add.svg")
-                            .size(px(16.))
-                            .flex_none()
-                            .text_color(idle_color)
-                            .group_hover(group, move |s| s.text_color(hover_color)),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "{}-add-status-label",
-                                opts.parity
-                            )))
-                            .min_w(px(0.))
-                            .max_w(px((content_max_w - 20.).max(16.)))
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .when(italic, |d| d.italic())
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .text_color(idle_color)
-                            .group_hover(group, move |s| s.text_color(hover_color))
-                            .child(label),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(prompt) = prompt {
-                            this.open_custom_status_with(Some(prompt), window, cx);
-                        } else {
-                            this.open_custom_status(window, cx);
-                        }
-                    }))
-                    .into_any_element()
-            }
-            Some(status) => {
-                let emoji_only = status.text.is_empty();
-                // `statusEmoji_rmCN9_`: 32px alone, 16px and a 4px margin before the text.
-                let emoji_px = if emoji_only { 32. } else { 16. };
-                let emoji_el = self.status_emoji(
-                    status.emoji_id.as_deref(),
-                    status.emoji_name.as_deref(),
-                    status.animated,
-                    emoji_px,
-                    cx,
-                );
-                let click_to_edit = opts.click_to_edit && me;
-                // `statusText_rmCN9_` can be selected; only the Add Status prompt is `clickable_rmCN9_`
-                // (`user-select: none`, module 804329). The text beside the emoji is one field, the lines under it
-                // the next.
-                let select = opts
-                    .select
-                    .filter(|_| !click_to_edit)
-                    .map(|surface| (user, surface));
-                let body = div()
-                    .id(SharedString::from(format!("{}-{user}", opts.parity)))
-                    .relative()
-                    .min_w(px(42.))
-                    .max_w(px(max_width))
-                    .rounded(px(radii.lg_or(16.)))
-                    .bg(bubble_bg)
-                    .when(editable, |d| {
-                        d.group_hover(group, move |s| s.bg(bubble_hover_bg))
-                    })
-                    .border_1()
-                    .border_color(bubble_border)
-                    .shadow(vec![super::shadow_low_in(is_light)])
-                    .when(click_to_edit, |d| d.cursor_pointer())
-                    .map(|d| {
-                        if emoji_only {
-                            d.px(px(12.))
-                                .py(px(8.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .children(emoji_el)
-                        } else {
-                            let text = status.text;
-                            let line = || {
-                                div()
-                                    .when(!click_to_edit, |d| d.cursor_text())
-                                    .text_size(px(14.))
-                                    .line_height(px(18.))
-                                    .text_color(default)
-                            };
-                            let has_emoji = emoji_el.is_some();
-                            let (first, rest) = if has_emoji {
-                                super::profile_board::float_first_line(
-                                    &text,
-                                    (content_max_w - 20.).max(16.),
-                                    |part| super::threads::measure_text(window, part, 14., 400.),
-                                )
+        let actions = (me && status.is_some())
+            .then(|| self.custom_status_actions(group, palette, cx).into_any_element());
+        Some(self.status_bubble_shell(
+            palette,
+            StatusBubbleShell {
+                parity: Some(opts.parity),
+                probe_id: opts.probe_id,
+                left: opts.left,
+                top: opts.top,
+                max_width,
+                editable,
+                group,
+            },
+            |inner_shell| match status {
+                None => {
+                    let prompt = opts.prompt;
+                    let (idle_color, hover_color, pad_x, pad_y, italic, label) = match prompt {
+                        Some(prompt) => (muted, default, 12., 8., true, dc_intl::tr(prompt)),
+                        None => (subtle, strong, 10., 6., false, dc_intl::t!("evw0oz")),
+                    };
+                    inner_shell
+                        .id(SharedString::from(format!(
+                            "{}-add-status-{user}",
+                            opts.parity
+                        )))
+                        .px(px(pad_x))
+                        .py(px(pad_y))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            svg()
+                                .path("icons/status_add.svg")
+                                .size(px(16.))
+                                .flex_none()
+                                .text_color(idle_color)
+                                .group_hover(group, move |s| s.text_color(hover_color)),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "{}-add-status-label",
+                                    opts.parity
+                                )))
+                                .min_w(px(0.))
+                                .max_w(px((content_max_w - 20.).max(16.)))
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .when(italic, |d| d.italic())
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .text_color(idle_color)
+                                .group_hover(group, move |s| s.text_color(hover_color))
+                                .child(label),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(prompt) = prompt {
+                                this.open_custom_status_with(Some(prompt), window, cx);
                             } else {
-                                (String::new(), text)
-                            };
-                            d.px(px(12.))
-                                .py(px(8.))
-                                .flex()
-                                .flex_col()
-                                .when(has_emoji, |column| {
-                                    column.child(
-                                        div()
-                                            .flex()
-                                            .items_start()
-                                            .when_some(emoji_el, |row, art| {
-                                                row.child(
-                                                    div()
-                                                        .mr(px(4.))
-                                                        .mt(px(1.))
-                                                        .flex_none()
-                                                        .child(art),
-                                                )
-                                            })
-                                            .when(!first.is_empty(), |row| {
-                                                row.child(line().whitespace_nowrap().child(
-                                                    self.profile_text(
-                                                        select,
-                                                        crate::inline::PROFILE_STATUS,
-                                                        first,
-                                                        cx,
-                                                    ),
-                                                ))
-                                            }),
-                                    )
-                                })
-                                .when(!rest.is_empty(), |column| {
-                                    column.child(
-                                        line()
-                                            .max_w(px(content_max_w))
-                                            .line_clamp(if has_emoji { 1 } else { 2 })
-                                            .text_ellipsis()
-                                            .child(self.profile_wrapped_text(
-                                                select,
-                                                crate::inline::PROFILE_STATUS + 1,
-                                                rest,
-                                                default,
-                                                Some(if has_emoji { 1 } else { 2 }),
-                                                cx,
-                                            )),
-                                    )
-                                })
-                        }
-                    })
-                    .when(click_to_edit, |d| {
-                        d.on_click(cx.listener(|this, _, window, cx| {
-                            this.open_custom_status_with(None, window, cx);
+                                this.open_custom_status(window, cx);
+                            }
                         }))
-                    })
-                    .when(me, |d| {
-                        d.child(self.custom_status_actions(group, palette, cx))
-                    });
-                body.into_any_element()
-            }
-        };
-        Some(
-            div()
-                .parity(opts.parity)
-                .when(editable, |d| d.group(group))
-                .absolute()
-                .top(px(opts.top))
-                .left(px(opts.left))
-                .flex()
-                .max_w(px(max_width))
-                .min_w(px(42.))
-                .when_some(opts.probe_id, |d, id| d.child(self.anchor_probe(id)))
-                .child(small_dot)
-                .child(large_dot)
-                .child(inner)
-                .into_any_element(),
-        )
+                        .into_any_element()
+                }
+                Some(status) => {
+                    let emoji_only = status.text.is_empty();
+                    // `statusEmoji_rmCN9_`: 32px alone, 16px and a 4px margin before the text.
+                    let emoji_px = if emoji_only { 32. } else { 16. };
+                    let emoji_el = self.status_emoji(
+                        status.emoji_id.as_deref(),
+                        status.emoji_name.as_deref(),
+                        status.animated,
+                        emoji_px,
+                        cx,
+                    );
+                    let click_to_edit = opts.click_to_edit && me;
+                    // `statusText_rmCN9_` can be selected; only the Add Status prompt is `clickable_rmCN9_`
+                    // (`user-select: none`, module 804329). The text beside the emoji is one field, the lines under it
+                    // the next.
+                    let select = opts
+                        .select
+                        .filter(|_| !click_to_edit)
+                        .map(|surface| (user, surface));
+                    inner_shell
+                        .id(SharedString::from(format!("{}-{user}", opts.parity)))
+                        .when(click_to_edit, |d| d.cursor_pointer())
+                        .map(|d| {
+                            if emoji_only {
+                                d.px(px(12.))
+                                    .py(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .children(emoji_el)
+                            } else {
+                                let text = status.text;
+                                let line = || {
+                                    div()
+                                        .when(!click_to_edit, |d| d.cursor_text())
+                                        .text_size(px(14.))
+                                        .line_height(px(18.))
+                                        .text_color(default)
+                                };
+                                let has_emoji = emoji_el.is_some();
+                                let (first, rest) = if has_emoji {
+                                    super::profile_board::float_first_line(
+                                        &text,
+                                        (content_max_w - 20.).max(16.),
+                                        |part| super::threads::measure_text(window, part, 14., 400.),
+                                    )
+                                } else {
+                                    (String::new(), text)
+                                };
+                                d.px(px(12.))
+                                    .py(px(8.))
+                                    .flex()
+                                    .flex_col()
+                                    .when(has_emoji, |column| {
+                                        column.child(
+                                            div()
+                                                .flex()
+                                                .items_start()
+                                                .when_some(emoji_el, |row, art| {
+                                                    row.child(
+                                                        div()
+                                                            .mr(px(4.))
+                                                            .mt(px(1.))
+                                                            .flex_none()
+                                                            .child(art),
+                                                    )
+                                                })
+                                                .when(!first.is_empty(), |row| {
+                                                    row.child(line().whitespace_nowrap().child(
+                                                        self.profile_text(
+                                                            select,
+                                                            crate::inline::PROFILE_STATUS,
+                                                            first,
+                                                            cx,
+                                                        ),
+                                                    ))
+                                                }),
+                                        )
+                                    })
+                                    .when(!rest.is_empty(), |column| {
+                                        column.child(
+                                            line()
+                                                .max_w(px(content_max_w))
+                                                .line_clamp(if has_emoji { 1 } else { 2 })
+                                                .text_ellipsis()
+                                                .child(self.profile_wrapped_text(
+                                                    select,
+                                                    crate::inline::PROFILE_STATUS + 1,
+                                                    rest,
+                                                    default,
+                                                    Some(if has_emoji { 1 } else { 2 }),
+                                                    cx,
+                                                )),
+                                        )
+                                    })
+                            }
+                        })
+                        .when(click_to_edit, |d| {
+                            d.on_click(cx.listener(|this, _, window, cx| {
+                                this.open_custom_status_with(None, window, cx);
+                            }))
+                        })
+                        .into_any_element()
+                }
+            },
+            actions,
+        ))
     }
 
     /// The Connections section's list (`t5` of module 927071, `container_O2KI4e` / `connectionList_O2KI4e`: a column,
@@ -5101,5 +5152,171 @@ mod select_tests {
                 assert_eq!(root.full_profile.as_ref().map(|open| open.user), Some(USER));
             });
         });
+    }
+
+    #[test]
+    fn full_profile_status_bubble_paint_order_and_dot_offsets_hide_circle_behind_text() {
+        run_on_big_stack(|cx| {
+            let (root, _queue, cx) = open_profile(cx, "Hello there", Some("Nitrous"));
+            let text_bounds = drawn(&root, PROFILE_STATUS + 1, cx);
+            let (quads, scale) =
+                cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+            super::assert_status_bubble_quads(&quads, scale, Some(text_bounds));
+        });
+    }
+}
+
+/// Verifies the shared 4-layer custom status bubble quad stack (`outer_frame` -> `large_dot` -> `inner` -> `small_dot`),
+/// exact dot offsets relative to `outer_frame`'s border box, and that no circle or top-border seam paints over text.
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn assert_status_bubble_quads(
+    quads: &[gpui::Quad],
+    scale: f32,
+    text_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+) {
+    let rect = |q: &gpui::Quad| -> [f32; 4] {
+        [
+            q.bounds.origin.x.as_f32() / scale,
+            q.bounds.origin.y.as_f32() / scale,
+            q.bounds.size.width.as_f32() / scale,
+            q.bounds.size.height.as_f32() / scale,
+        ]
+    };
+    let approx = |a: [f32; 4], b: [f32; 4], tol: f32| -> bool {
+        (a[0] - b[0]).abs() < tol
+            && (a[1] - b[1]).abs() < tol
+            && (a[2] - b[2]).abs() < tol
+            && (a[3] - b[3]).abs() < tol
+    };
+    let is_fill = |q: &gpui::Quad| -> bool {
+        q.background.as_solid().is_some_and(|c| c.a > 0.99)
+            && q.border_widths.top.as_f32() < 0.01
+    };
+    let is_border = |q: &gpui::Quad| -> bool {
+        q.border_color.a > 0.01 && (q.border_widths.top.as_f32() - scale).abs() < 0.25
+    };
+
+    let (outer_border_idx, outer) = quads
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, q)| {
+            if !is_border(q) {
+                return None;
+            }
+            let r = rect(q);
+            let corner_r = q.corner_radii.top_left.as_f32() / scale;
+            if (corner_r - 16.).abs() > 0.5 || !(41.5..=181.5).contains(&r[2]) {
+                return None;
+            }
+            if let Some(tb) = text_bounds {
+                let tx = f32::from(tb.origin.x);
+                let ty = f32::from(tb.origin.y);
+                let tw = f32::from(tb.size.width);
+                let th = f32::from(tb.size.height);
+                ((r[0] - (tx - 13.)).abs() < 2.
+                    && (r[1] - (ty - 9.)).abs() < 2.
+                    && (r[3] - (th + 18.)).abs() < 2.
+                    && r[0] + r[2] >= tx + tw + 11.)
+                    .then_some((idx, r))
+            } else {
+                (30. ..=44.).contains(&r[3]).then_some((idx, r))
+            }
+        })
+        .expect("outer_frame border quad for status bubble");
+
+    let [ox, oy, ow, oh] = outer;
+    let large_rect = [ox + 10., oy - 8., 20., 20.];
+    let small_rect = [ox - 3., oy - 15., 10., 10.];
+    let inner_rect = [ox + 1., oy + 1., ow - 2., oh - 2.];
+
+    let outer_fill_idx = quads
+        .iter()
+        .enumerate()
+        .find_map(|(idx, q)| (is_fill(q) && approx(rect(q), outer, 0.25)).then_some(idx))
+        .expect("outer_frame opaque fill quad");
+    let large_dot_fill_idx = quads
+        .iter()
+        .enumerate()
+        .find_map(|(idx, q)| (is_fill(q) && approx(rect(q), large_rect, 0.25)).then_some(idx))
+        .expect("20x20 large_dot fill quad at exact (+10, -8) offset from outer border box");
+    let large_dot_border_idx = quads
+        .iter()
+        .enumerate()
+        .find_map(|(idx, q)| (is_border(q) && approx(rect(q), large_rect, 0.25)).then_some(idx))
+        .expect("20x20 large_dot border quad at exact (+10, -8) offset from outer border box");
+    let inner_fill_idx = quads
+        .iter()
+        .enumerate()
+        .find_map(|(idx, q)| (is_fill(q) && approx(rect(q), inner_rect, 0.25)).then_some(idx))
+        .expect("inner opaque fill quad inset by 1px inside outer_frame");
+    let small_dot_fill_idx = quads
+        .iter()
+        .enumerate()
+        .find_map(|(idx, q)| (is_fill(q) && approx(rect(q), small_rect, 0.25)).then_some(idx))
+        .expect("10x10 small_dot fill quad at exact (-3, -15) offset from outer border box");
+    let small_dot_border_idx = quads
+        .iter()
+        .enumerate()
+        .find_map(|(idx, q)| (is_border(q) && approx(rect(q), small_rect, 0.25)).then_some(idx))
+        .expect("10x10 small_dot border quad at exact (-3, -15) offset from outer border box");
+
+    assert!(
+        !quads
+            .iter()
+            .any(|q| is_border(q) && approx(rect(q), inner_rect, 0.25)),
+        "inner layer must be borderless"
+    );
+
+    assert!(
+        outer_fill_idx < outer_border_idx
+            && outer_border_idx < large_dot_fill_idx
+            && large_dot_fill_idx < large_dot_border_idx
+            && large_dot_border_idx < inner_fill_idx
+            && inner_fill_idx < small_dot_fill_idx
+            && small_dot_fill_idx < small_dot_border_idx,
+        "wrong status bubble quad paint order: outer=({outer_fill_idx},{outer_border_idx}), \
+         large_dot=({large_dot_fill_idx},{large_dot_border_idx}), inner={inner_fill_idx}, \
+         small_dot=({small_dot_fill_idx},{small_dot_border_idx})"
+    );
+
+    assert!(
+        inner_rect[0] <= large_rect[0]
+            && inner_rect[0] + inner_rect[2] >= large_rect[0] + large_rect[2]
+            && inner_rect[1] <= large_rect[1] + large_rect[3]
+            && inner_rect[1] + inner_rect[3] >= large_rect[1] + large_rect[3],
+        "inner {inner_rect:?} must cover the lower half of large_dot {large_rect:?}"
+    );
+
+    let [ix, iy, iw, ih] = inner_rect;
+    for (idx, q) in quads.iter().enumerate().skip(inner_fill_idx + 1) {
+        if !is_border(q) {
+            continue;
+        }
+        let r = rect(q);
+        assert!(
+            !approx(r, outer, 0.25),
+            "outer_frame border quad #{idx} must paint before large_dot and inner"
+        );
+        let overlaps = r[0] < ix + iw && r[0] + r[2] > ix && r[1] < iy + ih && r[1] + r[3] > iy;
+        let encloses_inner = r[0] + 1. <= ix
+            && r[1] + 1. <= iy
+            && r[0] + r[2] - 1. >= ix + iw
+            && r[1] + r[3] - 1. >= iy + ih;
+        assert!(
+            !overlaps || encloses_inner,
+            "border quad #{idx} ({r:?}) painted after inner ({inner_rect:?}) would cut across status text"
+        );
+    }
+
+    if let Some(tb) = text_bounds {
+        let tx = f32::from(tb.origin.x);
+        let ty = f32::from(tb.origin.y);
+        let tw = f32::from(tb.size.width);
+        let th = f32::from(tb.size.height);
+        assert!(
+            ix <= tx && iy <= ty && ix + iw >= tx + tw && iy + ih >= ty + th,
+            "inner {inner_rect:?} must contain status text [{tx}, {ty}, {tw}, {th}]"
+        );
     }
 }
