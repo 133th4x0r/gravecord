@@ -1264,7 +1264,10 @@ impl Root {
                 } else {
                     "activity_game"
                 };
-                let duration = if !bot && matches!(kind, 0 | 2 | 3 | 5) && !spotify {
+                let has_end = millis(&activity["timestamps"]["end"]).is_some_and(|end| {
+                    millis(&activity["timestamps"]["start"]).is_some_and(|start| end > start)
+                });
+                let duration = if !bot && matches!(kind, 0 | 2 | 3 | 5) && !has_end {
                     elapsed(activity, now / 1000 * 1000)
                 } else {
                     None
@@ -1400,20 +1403,19 @@ impl Root {
                             .children(new_player_badge),
                     );
                 }
-                if spotify
-                    && let (Some(start), Some(end)) = (
-                        millis(&activity["timestamps"]["start"]),
-                        millis(&activity["timestamps"]["end"]),
-                    )
-                    && end > start
+                if let (Some(start), Some(end)) = (
+                    millis(&activity["timestamps"]["start"]),
+                    millis(&activity["timestamps"]["end"]),
+                ) && end > start
+                    && matches!(kind, 0 | 2 | 3 | 5)
                 {
-                    let spotify_now = dc_http::spotify::server_now_ms();
+                    let now = dc_http::spotify::server_now_ms();
                     let progress =
-                        ((spotify_now - start) as f32 / (end - start) as f32).clamp(0., 1.);
+                        ((now - start) as f32 / (end - start) as f32).clamp(0., 1.);
                     // Module 753713: the bar is a progress bar named Playback progress whose value reads "{elapsed} of
                     // {duration}" in words, the elapsed time rounded down to ten seconds.
                     let spoken =
-                        playback_value_text((spotify_now - start) / 1000, (end - start) / 1000);
+                        playback_value_text((now - start) / 1000, (end - start) / 1000);
                     details = details.child(
                         div()
                             .id(SharedString::from(format!("activity-progress-{user}-{index}-{large}")))
@@ -1427,7 +1429,7 @@ impl Root {
                             .line_height(px(16.))
                             .text_color(subtle)
                             .child(duration_text(
-                                (spotify_now - start).clamp(0, end - start) / 1000,
+                                (now - start).clamp(0, end - start) / 1000,
                                 true,
                             ))
                             .child(

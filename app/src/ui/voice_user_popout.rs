@@ -1083,24 +1083,20 @@ impl Root {
         };
         let start_ms = millis(&activity_value["timestamps"]["start"]);
         let end_ms = millis(&activity_value["timestamps"]["end"]);
+        let progress = match (start_ms, end_ms) {
+            (Some(s), Some(e)) if e > s => {
+                let now = dc_http::spotify::server_now_ms();
+                let span = e - s;
+                let elapsed = (now - s).clamp(0, span);
+                let ratio = (elapsed as f32 / span as f32).clamp(0., 1.);
+                let clock = |secs: i64| format!("{}:{:02}", secs / 60, secs % 60);
+                Some((clock(elapsed / 1000), clock(span / 1000), ratio))
+            }
+            _ => None,
+        };
         let start = start_ms
             .or_else(|| millis(&activity_value["created_at"]))
-            .filter(|_| activity.is_some() && end_ms.is_none());
-        let spotify_progress = if spotify {
-            match (start_ms, end_ms) {
-                (Some(s), Some(e)) if e > s => {
-                    let now = dc_http::spotify::server_now_ms();
-                    let span = e - s;
-                    let elapsed = (now - s).clamp(0, span);
-                    let ratio = (elapsed as f32 / span as f32).clamp(0., 1.);
-                    let clock = |secs: i64| format!("{}:{:02}", secs / 60, secs % 60);
-                    Some((clock(elapsed / 1000), clock(span / 1000), ratio))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
+            .filter(|_| activity.is_some() && progress.is_none());
         let track_url = spotify
             .then(|| text_of("sync_id").map(|id| format!("https://open.spotify.com/track/{id}")))
             .flatten();
@@ -1199,9 +1195,11 @@ impl Root {
                     .child(title_el)
                     .children(details.map(|text| line(text, 12., 400., "--text-muted")))
                     .children(state.map(|text| line(text, 12., 400., "--text-muted")))
-                    .when(activity.is_some() && !spotify, |this| this.child(chips)),
+                    .when(activity.is_some() && progress.is_none(), |this| {
+                        this.child(chips)
+                    }),
             );
-        let spotify_bar = spotify_progress.map(|(elapsed, total, ratio)| {
+        let progress_bar = progress.map(|(elapsed, total, ratio)| {
             div()
                 .mt(px(6.))
                 .flex()
@@ -1255,7 +1253,7 @@ impl Root {
                 )
             })
             .child(row)
-            .children(spotify_bar)
+            .children(progress_bar)
             .children(actions)
             .into_any_element()
     }
