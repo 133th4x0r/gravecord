@@ -621,12 +621,12 @@ mod window_tests {
             .unwrap();
     }
 
-    fn setup_viewer<'a>(
-        cx: &'a mut TestAppContext,
+    fn setup_viewer(
+        cx: &mut TestAppContext,
         attachment: Attachment,
         text: String,
         bytes_left: u64,
-    ) -> (Entity<Root>, &'a mut VisualTestContext) {
+    ) -> (Entity<Root>, &mut VisualTestContext) {
         crate::ui::motion::reset_for_tests();
         crate::ui::motion::set_window_active(true);
         crate::ui::motion::freeze(Some(1000.));
