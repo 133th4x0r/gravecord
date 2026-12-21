@@ -585,13 +585,12 @@ impl Capture {
                     );
                 }
             }
-            Err(error) => {
+            Err(_) => {
                 GST_INIT.finish(false);
                 let elapsed_ms = gst_started.elapsed().as_millis() as u64;
                 tracing::warn!(
                     elapsed_ms,
                     prior = gst_prior.label(),
-                    %error,
                     "linux screen capture gstreamer init failed"
                 );
                 return Err(Error::unavailable(UNAVAILABLE));
