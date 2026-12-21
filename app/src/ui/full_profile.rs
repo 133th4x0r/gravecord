@@ -5215,7 +5215,7 @@ pub(super) fn assert_status_bubble_quads(
                 && (h - th - 18.).abs() < 2.)
                 .then_some((idx, rect(q)))
         })
-        .unwrap_or_else(|| panic!("no status frame around {tb:?}, nearby quads {:?}", quads.iter().map(rect).filter(|r| (r[0]-tx).abs()<35. && (r[1]-ty).abs()<35.).collect::<Vec<_>>()));
+        .unwrap_or_else(|| panic!("no status frame around {tb:?}"));
     let [x, y, w, h] = outer;
     let border = |bounds| {
         quads

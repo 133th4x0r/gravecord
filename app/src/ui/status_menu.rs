@@ -2725,6 +2725,7 @@ mod status_bubble_tests {
     fn status_menu_bubble_paint_order_and_dot_offsets_hide_circle_behind_text() {
         run_on_big_stack(|app| {
             super::super::motion::force_reduced(Some(true));
+            super::super::motion::freeze(Some(0.));
             let (requests, _queue) = request_channel();
             let (updates, _) = tokio::sync::mpsc::unbounded_channel();
             let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
@@ -2755,6 +2756,8 @@ mod status_bubble_tests {
                 cx.notify();
             });
             cx.run_until_parked();
+            // Reduced motion still fades in for 80 ms after a 10 ms delay.
+            super::super::motion::freeze(Some(200.));
             root.update(cx, |root, cx| {
                 root.fetched.insert(
                     format!("profile:{ME}"),
