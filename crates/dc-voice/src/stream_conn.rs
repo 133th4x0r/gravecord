@@ -2193,6 +2193,16 @@ pub(crate) async fn run(
                     {
                         send_watch.forced(Force::Periodic);
                         capture.force_keyframe();
+                    } else if secure
+                        && !clients.is_empty()
+                        && !controls.borrow().paused
+                        && overrides.keyframe_interval_ms.is_none()
+                        && let (Some(sender), Some(capture)) = (sender.as_mut(), &capture)
+                        && sender.recovery_keyframe_due(now)
+                    {
+                        clip_keyframe_asked = Some(now);
+                        send_watch.forced(Force::Recovery);
+                        capture.force_keyframe();
                     }
                     if let (Some(sender), Some(capture)) = (sender.as_ref(), &capture)
                         && secure
@@ -2511,6 +2521,7 @@ pub(crate) async fn run(
                         let watch = send_watch.take();
                         debug!(
                             plis_received = keyframes.plis,
+                            firs_received = keyframes.firs,
                             rtx_not_in_history = keyframes.rtx_not_in_history,
                             requests_honored = keyframes.honored,
                             requests_already_answered = keyframes.answered_already,
@@ -3654,6 +3665,7 @@ enum Force {
     Viewer,
     NewViewer,
     Periodic,
+    Recovery,
     Clip,
     Awaiting,
     Escalated,
