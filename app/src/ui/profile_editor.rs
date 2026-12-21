@@ -867,6 +867,17 @@ impl Root {
         if let Some(cached) = self.fetched.get(&format!("profile:{user_id}")).cloned() {
             self.profile_editor_apply_profile(&cached, true, cx);
         }
+        // Clear any stale wishlist fetch failure from an earlier open so the retry does not render an error state.
+        for suffix in ["wishlistprofile", "wishlist", "gifts"] {
+            let key = format!("{FETCH_PREFIX}{suffix}");
+            if self
+                .fetched
+                .get(&key)
+                .is_some_and(|body| body["fetch_failed"] == true)
+            {
+                self.fetched.remove(&key);
+            }
+        }
         for (key, route) in [
             (key, profile_route(user_id, guild)),
             (
