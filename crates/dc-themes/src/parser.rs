@@ -2,7 +2,7 @@
 //! Extracts `@import` links, `@font-face` rules, custom properties (`--*`) across `:root` / `body` /
 //! `.theme-*` / `@media` / `@container style(...)`, fonts, backgrounds, gradients, and diagnostics.
 
-use crate::MAX_NESTING;
+use crate::{MAX_EXPANDED, MAX_NESTING};
 use crate::aliases::expand_aliases;
 use crate::color::{eval_numeric, parse_color, split_top_level, split_ws_top_level};
 use crate::layout::{
@@ -3098,7 +3098,7 @@ pub fn expand_var_expr(
 }
 
 /// [`expand_var_expr`] inside `depth` other `var()`s and fallbacks. Past [`MAX_NESTING`] of them the value is empty,
-/// as a missing variable's is, so a long chain can't run the stack out.
+/// as a missing variable's is, so a long chain can't run the stack out. A value over [`MAX_EXPANDED`] is empty too.
 fn expand_vars_at(
     expr: &str,
     raw: &HashMap<String, String>,
@@ -3140,6 +3140,9 @@ fn expand_vars_at(
             } else {
                 String::new()
             };
+            if out.len() + replacement.len() > MAX_EXPANDED {
+                return String::new();
+            }
             out.push_str(&replacement);
             i += 3 + close_rel + 1;
             continue;
@@ -5572,6 +5575,28 @@ body {
             assert_eq!(expand(&fallbacks), "");
             assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
         });
+    }
+
+    /// Variables that each name the next one twice stop at [`MAX_EXPANDED`] instead of doubling until memory runs out.
+    #[test]
+    fn doubling_variables_stop_at_the_length_limit() {
+        let mut css = String::from(":root { --v0: 0123456789;");
+        for i in 1..=40 {
+            css.push_str(&format!(" --v{i}: var(--v{0}) var(--v{0});", i - 1));
+        }
+        css.push_str(" --kept: var(--near); --near: #123456; }");
+        let resolved = compile_stylesheets(&[&css], Theme::Darker);
+        assert!(resolved.vars.values().all(|value| value.len() <= super::MAX_EXPANDED + 1));
+        assert_eq!(resolved.tokens.get("--kept"), Some(&0x1234_56ff));
+        let raw = HashMap::from([
+            ("--a".to_owned(), "x".repeat(super::MAX_EXPANDED / 2)),
+            ("--b".to_owned(), "x".repeat(super::MAX_EXPANDED / 2 + 1)),
+        ]);
+        let length = |expr: &str| {
+            expand_var_expr(expr, &raw, &mut HashMap::new(), &mut HashSet::new(), Theme::Darker).len()
+        };
+        assert_eq!(length("var(--a)var(--a)"), super::MAX_EXPANDED);
+        assert_eq!(length("var(--b)var(--b)"), 0);
     }
 
     /// Absurd selectors saturate the specificity counters instead of overflowing them.

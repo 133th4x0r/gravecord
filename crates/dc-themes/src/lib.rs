@@ -16,6 +16,10 @@ pub mod settings;
 /// stay under ten levels; each one costs a stack frame on the thread that compiles or scans the theme.
 pub(crate) const MAX_NESTING: usize = 64;
 
+/// The longest value `var()`s may build, in bytes. Room for the pictures themes carry as data, and an end for variables
+/// that double each other.
+pub(crate) const MAX_EXPANDED: usize = 8 << 20;
+
 pub use layout::{
     ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelStyle, MentionLook, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
     ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
