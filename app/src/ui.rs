@@ -3004,22 +3004,7 @@ impl Root {
         let persisted_full_view = voice_view::PersistedFullView::load();
         let (self_mute, self_deaf) = local_audio::load_self_voice();
         Self {
-            stores: {
-                let mut stores = Stores::default();
-                if !crate::storage::is_capture_run() && !cfg!(test) {
-                    stores.spotify.dispatch(
-                        "SPOTIFY_SET_PROTOCOL_REGISTERED",
-                        &serde_json::json!({"isRegistered": crate::spotify::protocol_registered()}),
-                        0,
-                    );
-                }
-                stores.drafts = dc_state::draft::DraftStore::initialize(
-                    crate::storage::get(dc_state::draft::PERSIST_KEY).as_ref(),
-                    None,
-                );
-                stores.silenced_author = Some(plugin_hooks::silence_users::is_silenced);
-                stores
-            },
+            stores: start_cache::new_stores(),
             requests,
             guild: None,
             channel: None,

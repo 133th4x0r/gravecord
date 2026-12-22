@@ -235,7 +235,7 @@ impl Shell {
         let account = crate::ui::start_cache::token_account(token.expose());
         let cached = preloaded
             .filter(|cached| cached.account() == account)
-            .or_else(|| crate::ui::start_cache::load(account));
+            .or_else(|| crate::ui::start_cache::load(account, |_| {}));
         self.session = Some(task);
         self.token = Some(token);
         let mut cached = cached;

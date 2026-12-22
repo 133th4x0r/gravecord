@@ -790,17 +790,14 @@ fn run() -> Result<()> {
             let account = ui::start_cache::token_account(token.expose());
             let requests = session.as_ref().map(|session| session.requests.clone());
             Some(std::thread::spawn(move || {
-                let cached = ui::start_cache::load(account);
                 // The page of the channel the app opens on is asked for as soon as that channel is known: the
                 // one the cache kept (it is the place last shown), else the saved place's.
-                let channel = cached
-                    .as_ref()
-                    .and_then(|cached| cached.messages.as_ref().map(|(channel, _)| *channel))
-                    .or_else(ui::start_cache::saved_channel);
-                if let (Some(channel), Some(requests)) = (channel, requests) {
-                    let _ = requests.send(net::Request::PrefetchMessages { channel });
-                }
-                cached
+                ui::start_cache::load(account, |kept| {
+                    let channel = kept.or_else(ui::start_cache::saved_channel);
+                    if let (Some(channel), Some(requests)) = (channel, requests) {
+                        let _ = requests.send(net::Request::PrefetchMessages { channel });
+                    }
+                })
             }))
         }
         _ => None,
