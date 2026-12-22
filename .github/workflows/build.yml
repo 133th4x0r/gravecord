@@ -92,12 +92,17 @@ jobs:
           & "${env:RUNNER_TEMP}\$name\nasm.exe" -v
           "${env:RUNNER_TEMP}\$name" >> $env:GITHUB_PATH
 
-      # Without a name rustup installs the toolchain rust-toolchain.toml pins.
+      # rust-toolchain.toml names the host too, which this image's rustup does not install; RUSTUP_TOOLCHAIN picks the
+      # same release by its number.
       - name: Install Rust and download the crates
         shell: pwsh
+        env:
+          RUST: ${{ steps.source.outputs.rust }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install
+          "RUSTUP_TOOLCHAIN=$env:RUST" >> $env:GITHUB_ENV
+          $env:RUSTUP_TOOLCHAIN = $env:RUST
+          rustup toolchain install $env:RUST --profile minimal
           cargo fetch --locked --target x86_64-pc-windows-msvc
 
       - name: Build and package
