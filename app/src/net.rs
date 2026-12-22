@@ -7389,6 +7389,7 @@ async fn translate_ext_at(
             return translate_error_value(TranslateProvider::Google, status, reason, None, false);
         };
         limiter.clear_cooldown(TranslateProvider::Google);
+        let detected = if detected.is_empty() { src } else { detected };
         json!({
             "ok": true,
             "provider": TranslateProvider::Google.as_str(),
@@ -7807,32 +7808,22 @@ async fn fetch_music_lyrics(artist: &str, title: &str, translate_to: Option<&str
         .filter(|l| !l.is_empty() && *l != "auto")
     {
         let mut translated_lines = Vec::with_capacity(lines.len());
-        let gtx_url = dc_proto::replay::rewrite("https://translate.googleapis.com/translate_a/single");
         let joined: String = lines
             .iter()
             .map(|l| l.text.as_deref().unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n");
+        let url = crate::plugins::translate_ext::google_translate_url("auto", target_lang, &joined);
         if !joined.trim().is_empty()
             && let Ok(tr_res) = dc_http::plain::client()
-                .get(gtx_url.as_ref())
-                .query(&[
-                    ("client", "gtx"),
-                    ("sl", "auto"),
-                    ("tl", target_lang),
-                    ("dt", "t"),
-                    ("q", &joined),
-                ])
+                .get(dc_proto::replay::rewrite(&url).as_ref())
                 .send()
                 .await
             && tr_res.status().is_success()
             && let Ok(tr_json) = tr_res.json::<Value>().await
-            && let Some(chunks) = tr_json.get(0).and_then(Value::as_array)
+            && let Some((_, full_tr, _)) =
+                crate::plugins::translate_ext::parse_google_gtx_answer(&tr_json)
         {
-            let full_tr: String = chunks
-                .iter()
-                .filter_map(|part| part.get(0).and_then(Value::as_str))
-                .collect();
             let split_tr: Vec<&str> = full_tr.split('\n').collect();
             for (idx, line) in lines.iter().enumerate() {
                 let tr_text = if line.text.is_some() {
@@ -10256,7 +10247,7 @@ pub(crate) mod warm_page_replay_tests {
                     let req_line = head.lines().next().unwrap_or("");
                     let body_str = String::from_utf8_lossy(&raw[header_end..]);
                     let (status, content_type, extra_hdr, body) =
-                        if req_line.starts_with("GET /translate_a/single?") {
+                        if req_line.starts_with("GET /translate_a/t?") {
                             google_hits_srv.fetch_add(1, Ordering::SeqCst);
                             if req_line.contains("q=rate_limit_secret_msg") {
                                 (
@@ -10307,7 +10298,7 @@ pub(crate) mod warm_page_replay_tests {
                                     "200 OK",
                                     "application/json",
                                     "",
-                                    r#"[[["Hello world", "Hola mundo"]], null, "es", null, null, null, 0.99]"#,
+                                    r#"[["Hello world", "es"]]"#,
                                 )
                             }
                         } else if req_line.starts_with("POST /v2/translate ") {
@@ -10702,7 +10693,7 @@ pub(crate) mod warm_page_replay_tests {
             "other-kagi",
             "http://",
             "127.0.0.1",
-            "/translate_a/single",
+            "/translate_a/t",
             "/v2/translate",
             "/api/translate",
         ] {
@@ -10876,7 +10867,7 @@ pub(crate) mod warm_page_replay_tests {
                     let req_line = head.lines().next().unwrap_or("");
                     let body_str = String::from_utf8_lossy(&raw[header_end..]);
                     let (status, content_type, extra_hdr, body) =
-                        if req_line.starts_with("GET /translate_a/single?") {
+                        if req_line.starts_with("GET /translate_a/t?") {
                             if req_line.contains("q=bonjour_429") || req_line.contains("tl=fr") {
                                 (
                                     "429 Too Many Requests",
