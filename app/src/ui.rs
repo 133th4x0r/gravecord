@@ -7948,7 +7948,7 @@ impl Root {
     }
 
     fn guild_by_id(&self, guild_id: Option<Id>) -> Option<&Guild> {
-        guild_id.and_then(|id| self.stores.guilds.iter().find(|guild| guild.id == id))
+        guild_id.and_then(|id| self.stores.guild(id))
     }
 
     pub(super) fn guild_author_color_for(

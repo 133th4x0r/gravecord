@@ -5090,11 +5090,7 @@ impl Root {
 
     /// The guild a channel belongs to.
     pub(super) fn guild_of_channel(&self, channel: Id) -> Option<Id> {
-        self.stores.guilds.iter().find_map(|guild| {
-            (guild.channels.iter().any(|known| known.id == channel)
-                || guild.threads.iter().any(|known| known.id == channel))
-            .then_some(guild.id)
-        })
+        self.stores.guild_of_channel(channel).map(|guild| guild.id)
     }
 
     /// The level a channel's row shows: its own, else what it inherits from the server.

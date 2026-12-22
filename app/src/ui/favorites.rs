@@ -173,13 +173,9 @@ impl Root {
     }
 
     pub(super) fn favorite_channel(&self, id: Id) -> Option<(Id, &Channel)> {
-        self.stores.guilds.iter().find_map(|guild| {
-            guild
-                .channels
-                .iter()
-                .find(|channel| channel.id == id)
-                .map(|channel| (guild.id, channel))
-        })
+        self.stores
+            .guild_channel(id)
+            .map(|(guild, channel)| (guild.id, channel))
     }
 
     /// The star's click: the favourite last open, else the first one (`/channels/@favorites/<channel>`).

@@ -75,6 +75,7 @@ use chrono::{DateTime, Local, Utc};
 use dc_proto::settings;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 pub type Id = u64;
@@ -2771,6 +2772,23 @@ pub struct DeletedChannel {
     pub parent: Option<Id>,
 }
 
+/// The index in `Stores::guilds` a guild was last found at, in a slot chosen by its id. `guilds` changes freely, and
+/// two guilds may share a slot, so a reader compares the id at that index before it takes the guild.
+struct GuildPlaces([AtomicU16; 256]);
+
+impl Default for GuildPlaces {
+    fn default() -> Self {
+        Self([const { AtomicU16::new(0) }; 256])
+    }
+}
+
+impl GuildPlaces {
+    fn of(&self, guild: Id) -> &AtomicU16 {
+        // The top bits of a multiplicative hash: the low bits of a snowflake are mostly zero.
+        &self.0[(guild.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize]
+    }
+}
+
 #[derive(Default)]
 pub struct Stores {
     /// Not in the pinned client: MessageLogger's `handleDelete`. While the app's plugin is on, a deleted message this
@@ -2944,6 +2962,8 @@ pub struct Stores {
     cached_private_channels_pending: bool,
     /// Per guild, the last `unread::guild_counts` answer; cleared by every event that can change one.
     counts_cache: std::sync::Mutex<HashMap<Id, unread::CountsEntry>>,
+    /// Where [`Stores::guild`] last found each guild.
+    guild_places: GuildPlaces,
     /// Monotonic access sequence for channel LRU eviction in [`Self::enforce_budget`].
     channel_access_seq: u64,
     /// Last access sequence recorded per channel id.
@@ -3914,7 +3934,16 @@ impl Stores {
         {
             return None;
         }
+        #[cfg(test)]
+        tests::CHANNEL_SCANS.set(tests::CHANNEL_SCANS.get() + 1);
         self.guilds.iter().find(|guild| holds(guild))
+    }
+
+    /// A guild's channel (not a thread) and the guild, found like [`Self::guild_of_channel`].
+    pub fn guild_channel(&self, channel: Id) -> Option<(&Guild, &Channel)> {
+        let guild = self.guild_of_channel(channel)?;
+        let known = guild.channels.iter().find(|known| known.id == channel)?;
+        Some((guild, known))
     }
 
     /// Seeds a thread's newest message so its unread state can be told.
@@ -5964,7 +5993,19 @@ impl Stores {
     }
 
     pub fn guild(&self, guild: Id) -> Option<&Guild> {
-        self.guilds.iter().find(|known| known.id == guild)
+        let place = self.guild_places.of(guild);
+        if let Some(known) = self
+            .guilds
+            .get(usize::from(place.load(Ordering::Relaxed)))
+            .filter(|known| known.id == guild)
+        {
+            return Some(known);
+        }
+        #[cfg(test)]
+        tests::GUILD_SCANS.set(tests::GUILD_SCANS.get() + 1);
+        let index = self.guilds.iter().position(|known| known.id == guild)?;
+        place.store(u16::try_from(index).unwrap_or(u16::MAX), Ordering::Relaxed);
+        self.guilds.get(index)
     }
 
     pub(crate) fn delete_messages(&mut self, channel: Id, ids: &[Id]) {
@@ -6929,6 +6970,74 @@ mod tests {
                 {"id": "32", "type": 3, "recipient_ids": ["20", "21"], "last_message_id": null},
             ],
         })
+    }
+
+    thread_local! {
+        /// Walks over every guild that `Stores::guild` and `Stores::guild_of_channel` made.
+        pub(super) static GUILD_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static CHANNEL_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn a_known_channel_is_found_without_a_walk_over_every_guild() {
+        let mut stores = Stores::default();
+        let guilds: Vec<Value> = (1..=40u64)
+            .map(|guild| {
+                json!({"id": guild.to_string(), "properties": {"name": "g"},
+                    "channels": [{"id": (guild * 100).to_string(), "type": 0, "name": "c"}],
+                    "threads": [{"id": (guild * 100 + 1).to_string(), "guild_id": guild.to_string(),
+                        "parent_id": (guild * 100).to_string(), "type": 11, "name": "t",
+                        "thread_metadata": {"archived": false}}]})
+            })
+            .collect();
+        stores.dispatch(
+            "READY",
+            &json!({"user": {"id": "5", "username": "me"}, "guilds": guilds}),
+        );
+        CHANNEL_SCANS.set(0);
+        for guild in 1..=40 {
+            let (known, channel) = stores.guild_channel(guild * 100).unwrap();
+            assert_eq!((known.id, channel.id), (guild, guild * 100));
+            // A thread has a guild but is not one of its channels.
+            assert_eq!(
+                stores.guild_of_channel(guild * 100 + 1).map(|known| known.id),
+                Some(guild)
+            );
+            assert!(stores.guild_channel(guild * 100 + 1).is_none());
+        }
+        assert_eq!(CHANNEL_SCANS.get(), 0);
+        // A channel added past the index is still found, and one that is gone is not.
+        let mut moved = stores.guilds[3].channels[0].clone();
+        moved.id = 9000;
+        stores.guilds[3].channels.push(moved);
+        assert_eq!(stores.guild_channel(9000).unwrap().0.id, 4);
+        stores.guilds[3].channels.clear();
+        assert!(stores.guild_channel(400).is_none());
+    }
+
+    #[test]
+    fn a_guild_is_found_at_its_last_place_and_follows_a_changed_list() {
+        let mut stores = Stores::default();
+        for id in 1..=5 {
+            stores.guilds.push(Guild {
+                id,
+                ..Guild::default()
+            });
+        }
+        let _ = stores.guild(4);
+        GUILD_SCANS.set(0);
+        for _ in 0..10 {
+            assert_eq!(stores.guild(4).unwrap().id, 4);
+        }
+        assert_eq!(GUILD_SCANS.get(), 0);
+        stores.guilds.reverse();
+        for id in 1..=5 {
+            assert_eq!(stores.guild(id).unwrap().id, id);
+        }
+        stores.guilds.retain(|guild| guild.id != 4);
+        assert!(stores.guild(4).is_none());
+        stores.guilds.clear();
+        assert!(stores.guild(1).is_none());
     }
 
     #[test]
