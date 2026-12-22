@@ -21942,6 +21942,7 @@ impl Render for Root {
         self.av_errors_frame(cx);
         self.unread_notice_frame(cx);
         self.upload_area_frame(cx);
+        self.call_grid_frame();
         #[cfg(feature = "capture")]
         let _build = crate::perf::Timer::build();
         // What the main view reads is its own, never a region's left from an earlier build.

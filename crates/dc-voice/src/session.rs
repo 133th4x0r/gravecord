@@ -1702,7 +1702,7 @@ pub(crate) async fn run(
                         || (cameras && hub.take_camera_change())) {
                     sources_changed = false;
                     let request = if cameras {
-                        hub.camera_wants(&receivers)
+                        hub.camera_wants(&receivers, offscreen.grace(), now)
                     } else {
                         receivers.offscreen_camera_wants()
                     };

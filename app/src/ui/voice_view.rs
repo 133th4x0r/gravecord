@@ -514,6 +514,11 @@ pub(super) struct State {
     pub popout_on_top: bool,
     /// The call the view was last built for (guild, channel), for what a tile looks up by its stream's key.
     pub shown_call: (Id, Id),
+    /// The grid of the call this account is in, and that of one it looks at from outside (both can be on screen while
+    /// the call is popped out).
+    pub(super) grids: [Grid; 2],
+    /// The people whose camera's tile the grid has scrolled out of view.
+    pub(super) offscreen_cameras: HashSet<Id>,
     /// The red button of the tray shows Stop Watching, not Disconnect (`D` of `eT` in module 105225: it changes
     /// once the button has shrunk).
     pub end_shows_stream: std::cell::Cell<bool>,
@@ -546,6 +551,13 @@ pub(super) struct State {
     pub(super) background: super::call_background::State,
 }
 
+/// The call whose grid was drawn last (guild, channel), and how far it is scrolled.
+#[derive(Default)]
+pub(super) struct Grid {
+    pub(super) call: Option<(Id, Id)>,
+    pub(super) scroll: gpui::ScrollHandle,
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -575,6 +587,8 @@ impl Default for State {
             end_shows_stream: std::cell::Cell::new(false),
             controls_bottom: std::cell::Cell::new(0.),
             shown_call: (0, 0),
+            grids: Default::default(),
+            offscreen_cameras: HashSet::new(),
             opener: std::cell::Cell::new(None),
             bar_press: std::cell::Cell::new(None),
             tile_menu: None,
@@ -830,11 +844,22 @@ pub(super) fn grid_layout(count: usize, width: f32, height: f32) -> GridLayout {
     }
 }
 
-/// The rows of `layout` that reach into a grid `height` high, and one more in case the view is a few pixels taller.
-fn grid_rows_in_view(layout: GridLayout, height: f32) -> usize {
-    let pitch = layout.tile_height + TILE_GAP;
-    let reaching = ((height - layout.pad_top) / pitch).ceil().max(0.) as usize;
-    (reaching + 1).min(layout.rows)
+/// From the top of one row of the grid's list to the next (`rowHeight` of module 511205).
+fn grid_row_pitch(layout: GridLayout) -> f32 {
+    layout.tile_height.floor() + TILE_GAP
+}
+
+/// The height the grid scrolls over: its rows and the list's paddings.
+fn grid_content_height(layout: GridLayout) -> f32 {
+    layout.pad_top + layout.rows as f32 * grid_row_pitch(layout) + layout.pad_bottom
+}
+
+/// The rows of `layout` that reach into a grid `height` high, scrolled down by `scrolled` (module 962125 builds these
+/// and no others).
+fn grid_rows_in_view(layout: GridLayout, height: f32, scrolled: f32) -> std::ops::Range<usize> {
+    let row_at = |y: f32| (y - layout.pad_top).max(0.) / grid_row_pitch(layout);
+    let end = (row_at(scrolled + height).ceil() as usize).min(layout.rows);
+    (row_at(scrolled).floor() as usize).min(end)..end
 }
 
 /// What a tile shows behind its name.
@@ -2276,6 +2301,9 @@ impl Root {
         if !outside && (focused.is_none() || activity_stage) {
             self.call_cameras.cancel();
         }
+        let grid_before = self.vv.grids[usize::from(outside)].call.take();
+        // The people whose camera is on in a tile of the grid that is scrolled out of view.
+        let mut offscreen = HashSet::new();
         let grid = if activity_stage {
             // Module 12830 (`VoiceChannelAppSurface`): 16:9 embedded app stage over `--black`.
             self.render_voice_channel_app_surface(
@@ -2307,34 +2335,47 @@ impl Root {
             if card {
                 self.request_image(ART_URL.to_owned(), ART_URL.to_owned());
             }
-            // The grid does not scroll: the rows that start below the view are clipped whole, so their tiles are not
-            // built (nor their pictures asked for).
-            let shown = layout.columns * grid_rows_in_view(layout, height);
+            // A list mounted anew, after a focused tile or another channel, starts at its top.
+            let grid = &mut self.vv.grids[usize::from(outside)];
+            grid.call = Some((guild, channel));
+            if grid_before != grid.call {
+                grid.scroll.set_offset(Point::default());
+            }
+            let grid_scroll = grid.scroll.clone();
+            // The rows out of view are not built, nor their pictures asked for.
+            let content_height = grid_content_height(layout);
+            let scrolled = (-f32::from(grid_scroll.offset().y))
+                .min(content_height - height)
+                .max(0.);
+            let in_view = grid_rows_in_view(layout, height, scrolled);
+            let first_row_top = layout.pad_top + in_view.start as f32 * grid_row_pitch(layout);
+            let shown = in_view.start * layout.columns..in_view.end * layout.columns;
             let mut tiles: Vec<AnyElement> = people
                 .iter()
-                .take(shown)
+                .take(shown.end)
+                .skip(shown.start)
                 .map(|person| self.tile(person, layout, false, false, cx))
                 .collect();
             // As in a list that unmounts them, the camera tiles not drawn stop waiting for a picture. A camera that went
             // off also drops an error it reached, drawn or not (module 803301 on RTC_CONNECTION_VIDEO).
             let now = std::time::Instant::now();
-            for person in people.iter().skip(shown) {
-                if person.tile.kind == TileKind::User {
+            for (index, person) in people.iter().enumerate() {
+                if !shown.contains(&index) && person.tile.kind == TileKind::User {
                     let mut ready = self.video_ready.borrow_mut();
                     if video_tiles::shows_video(&person.tile) {
                         ready.unseen(person.user.id);
+                        offscreen.insert(person.tile.user);
                     } else {
                         ready.observe(person.user.id, false, now);
                     }
                 }
             }
-            for inst in channel_activities
-                .iter()
-                .take(shown.saturating_sub(tiles.len()))
-            {
-                tiles.push(self.activity_grid_tile(inst, guild, channel, layout, cx));
+            for (index, inst) in channel_activities.iter().enumerate() {
+                if shown.contains(&(people.len() + index)) {
+                    tiles.push(self.activity_grid_tile(inst, guild, channel, layout, cx));
+                }
             }
-            if card && tiles.len() < shown {
+            if card && shown.contains(&(people.len() + channel_activities.len())) {
                 tiles.push(self.voice_invite_card(layout, cx));
             }
             let mut rows = Vec::new();
@@ -2355,19 +2396,38 @@ impl Root {
                         .into_any_element(),
                 );
             }
+            // Module 511205 draws the rows in a list with the thin scrollbar that fades (`thin_tqapBM fade_tqapBM`).
             div()
                 .absolute()
                 .inset_0()
-                .px(px(8.))
-                .pt(px(layout.pad_top))
-                .pb(px(layout.pad_bottom.max(0.)))
-                .flex()
-                .flex_col()
-                .gap(px(TILE_GAP))
-                .overflow_hidden()
-                .children(rows)
+                .child(
+                    div()
+                        .id("call-grid")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&grid_scroll)
+                        .child(
+                            div().relative().w_full().h(px(content_height)).child(
+                                div()
+                                    .absolute()
+                                    .top(px(first_row_top))
+                                    .left_0()
+                                    .right_0()
+                                    .px(px(8.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(TILE_GAP))
+                                    .children(rows),
+                            ),
+                        ),
+                )
+                .child(super::scrollbar::thin_vertical_fade(grid_scroll))
                 .into_any_element()
         };
+        if !outside {
+            self.vv.offscreen_cameras = offscreen;
+            self.apply_offscreen_cameras();
+        }
         if outside {
             // `disableGradients: !inCall`, and the bottom centre is the join buttons of the caller; tile context menus
             // still mount inside the observing call view (module 175203).
@@ -6558,19 +6618,37 @@ mod tests {
     fn the_grid_builds_the_rows_that_reach_into_the_view() {
         let (width, height) = (1225., 868.);
         let layout = grid_layout(300, width, height);
-        let built = grid_rows_in_view(layout, height);
-        let top = |row: usize| layout.pad_top + row as f32 * (layout.tile_height + TILE_GAP);
-        for row in 0..layout.rows {
-            assert!(top(row) >= height || row < built, "row {row} is in view");
+        let content = grid_content_height(layout);
+        let top = |row: usize| layout.pad_top + row as f32 * grid_row_pitch(layout);
+        for scrolled in [0., 63., 64., 500., 1234.5, content - height] {
+            let built = grid_rows_in_view(layout, height, scrolled);
+            for row in 0..layout.rows {
+                let in_view = top(row + 1) > scrolled && top(row) < scrolled + height;
+                assert_eq!(built.contains(&row), in_view, "row {row} at {scrolled}");
+            }
+            assert!(built.len() * layout.columns < 60, "{built:?} of {layout:?}");
         }
-        assert!(
-            built * layout.columns < 60,
-            "{built} rows of {}",
-            layout.columns
+        assert_eq!(
+            grid_rows_in_view(layout, height, content - height).end,
+            layout.rows,
+            "the last row is reached"
         );
-        // A grid that fits builds every row.
-        let fits = grid_layout(9, width, height);
-        assert_eq!(grid_rows_in_view(fits, height), fits.rows);
+    }
+
+    /// Up to 25 tiles are made small enough to fit; more keep their size and the grid scrolls.
+    #[test]
+    fn the_grid_scrolls_from_26_tiles_on() {
+        for (width, height) in [(1225., 868.), (905., 688.), (640., 400.)] {
+            for count in 1..=25 {
+                let layout = grid_layout(count, width, height);
+                assert!(
+                    grid_content_height(layout) <= height + 0.01,
+                    "{count} tiles"
+                );
+                assert_eq!(grid_rows_in_view(layout, height, 0.), 0..layout.rows);
+            }
+            assert!(grid_content_height(grid_layout(60, width, height)) > height);
+        }
     }
 
     #[test]

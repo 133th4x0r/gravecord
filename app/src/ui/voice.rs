@@ -3335,6 +3335,88 @@ mod crowded_voice_tests {
         });
     }
 
+    /// The people whose tile is in the grid now.
+    fn call_tiles(cx: &mut VisualTestContext) -> Vec<Id> {
+        (FIRST..FIRST + PEOPLE)
+            .filter(|id| {
+                let selector = Box::leak(format!("vtile-{id}").into_boxed_str());
+                cx.debug_bounds(selector).is_some()
+            })
+            .collect()
+    }
+
+    /// The grid of a call of 300 people scrolls to the last of them. Only the tiles in view are built and keep their
+    /// camera; another channel takes the grid away, and it comes back at its top.
+    #[test]
+    fn the_grid_of_a_big_call_scrolls_to_everyone() {
+        window_test(|cx| {
+            let (root, cx) = crowded(cx);
+            root.update(cx, |root, cx| {
+                for person in 0..PEOPLE {
+                    root.stores.dispatch(
+                        "VOICE_STATE_UPDATE",
+                        &json!({
+                            "guild_id": GUILD.to_string(), "channel_id": VOICE.to_string(),
+                            "user_id": (FIRST + person).to_string(), "session_id": format!("s{person}"),
+                            "self_video": true,
+                        }),
+                    );
+                }
+                root.open_call(GUILD, VOICE);
+                root.channel = Some(VOICE);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let offscreen = |cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, _| root.vv.offscreen_cameras.clone())
+            };
+            let show = |channel: Id, cx: &mut VisualTestContext| {
+                root.update(cx, |root, cx| {
+                    root.channel = Some(channel);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            };
+            let mut seen = std::collections::HashSet::new();
+            let mut last = f32::MAX;
+            loop {
+                let tiles = call_tiles(cx);
+                assert!(
+                    !tiles.is_empty() && tiles.len() < 60,
+                    "{} tiles",
+                    tiles.len()
+                );
+                let hidden = offscreen(cx);
+                assert!(tiles.iter().all(|id| !hidden.contains(id)));
+                assert_eq!(tiles.len() + hidden.len(), PEOPLE as usize);
+                seen.extend(tiles);
+                let at =
+                    root.read_with(cx, |root, _| f32::from(root.vv.grids[0].scroll.offset().y));
+                if at == last {
+                    break;
+                }
+                last = at;
+                root.update(cx, |root, cx| {
+                    let next = gpui::point(gpui::px(0.), gpui::px(at - 200.));
+                    root.vv.grids[0].scroll.set_offset(next);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            assert!(last < -1000., "scrolled to {last}");
+            assert_eq!(seen.len(), PEOPLE as usize, "everyone was in view once");
+            assert!(offscreen(cx).contains(&FIRST));
+            show(TEXT, cx);
+            assert!(offscreen(cx).is_empty());
+            show(VOICE, cx);
+            assert_eq!(
+                root.read_with(cx, |root, _| f32::from(root.vv.grids[0].scroll.offset().y)),
+                0.
+            );
+            assert!(call_tiles(cx).contains(&FIRST));
+        });
+    }
+
     /// A camera tile below the view is not drawn, and the wait for its first picture ends with it.
     #[test]
     fn the_tiles_out_of_view_stop_waiting_for_a_picture() {
