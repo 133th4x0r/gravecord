@@ -4548,6 +4548,7 @@ impl Root {
                     self.interaction_dispatched(&name, &data, cx);
                 }
                 if name == "READY" {
+                    self.kb_sync_hooks();
                     self.invalidate_all_command_indexes();
                     self.voice_after_dispatch(&name, cx);
                     self.rejoin_call_after_update(cx);
@@ -5100,7 +5101,6 @@ impl Root {
                 if Some(channel) == self.channel || self.stores.current_user.is_some() {
                     self.ready = true;
                 }
-                self.kb_sync_hooks();
             }
             Update::MessagesLoaded { spec, page } => {
                 self.messages_retry_attempts.remove(&spec.channel);
