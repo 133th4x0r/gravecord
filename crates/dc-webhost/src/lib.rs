@@ -946,6 +946,36 @@ pub struct Shown {
     pub view: Px,
 }
 
+/// Whether the window in front is a surface of this process. A click in a page activates its surface, so the app's own
+/// window reads as inactive while the app is still the one in use. `None` while Windows has no window in front, which
+/// it does for a moment between two.
+#[cfg(windows)]
+pub fn surface_in_front() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    // SAFETY: reads which window is in front, its process and its class; the buffer outlives the call that fills it.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_invalid() {
+            return None;
+        }
+        let mut process = 0;
+        GetWindowThreadProcessId(front, Some(&mut process));
+        let mut name = [0u16; 32];
+        let length = GetClassNameW(front, &mut name).max(0) as usize;
+        Some(
+            process == std::process::id()
+                && name[..length] == *Popup::class_name().as_wide(),
+        )
+    }
+}
+
+#[cfg(not(windows))]
+pub fn surface_in_front() -> Option<bool> {
+    Some(false)
+}
+
 /// A webview child surface. It lives on a thread of its own: WebView2 waits for its environment and controller with a
 /// message pump, and a pump on the UI thread would run the UI framework's queued work while it is mid-update.
 pub struct WebHost {

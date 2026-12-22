@@ -21,8 +21,9 @@
 //! tooltip, a toast, a coachmark: [`layer_probe`]) lies over it.
 //!
 //! The provider players (`provider_player.rs`) use the same boxes and the same paint-time placement.
-//! The chat's Spotify windows also step aside when the owning window loses activation. Windows can bring an
-//! owned popup forward ahead of the owner's first frame on Alt+Tab, so keep the still until that frame is drawn.
+//! The chat's views also step aside when another app comes to the front. Windows can bring an owned popup forward
+//! ahead of the owner's first frame on Alt+Tab, so keep the still until that frame is drawn. A click in a page brings
+//! its view's own window to the front: the app is still the one in use then, and the view stays for the click.
 use super::Root;
 use dc_webhost::{Area, Placement, Placer, WebHost};
 use gpui::{
@@ -435,7 +436,37 @@ pub(super) struct WebFrames {
     channel: Option<dc_state::Id>,
     /// Monotonic frame counter used to pick the least-recently-seen hidden frame if `MAX_FRAMES` is reached.
     tick: u64,
+    /// A view's window is in front, and [`Root::watch_web_frames_front`] waits for it to go.
+    watching_front: bool,
 }
+
+/// What the windows in front mean for the chat's views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// The app is in use: its own window is active, or one of its views is in front after a click in its page.
+    App,
+    /// No window is in front: Windows is between two, and the next one tells.
+    Unsettled,
+    Elsewhere,
+}
+
+/// `front` is [`dc_webhost::surface_in_front`].
+fn in_use(window_active: bool, front: Option<bool>) -> Use {
+    match front {
+        _ if window_active => Use::App,
+        Some(true) => Use::App,
+        None => Use::Unsettled,
+        Some(false) => Use::Elsewhere,
+    }
+}
+
+fn app_in_use(window: &Window) -> bool {
+    window.is_window_active() || dc_webhost::surface_in_front() == Some(true)
+}
+
+/// How often the window in front is looked at while a view of the app is there: its going away is told to no window of
+/// the app's own.
+const FRONT_CHECK: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// On the first frame back the still moves with the chat. Do not raise
 /// the live popup while the window manager is switching applications.
@@ -572,7 +603,7 @@ impl WebFrames {
                 let mut record = painted.borrow_mut();
                 let reused = super::regions::reused_views_this_frame();
                 record.finish(&reused);
-                let needs_open = window.is_window_active() && record.has_unlinked_frame();
+                let needs_open = record.has_unlinked_frame() && app_in_use(window);
                 if record.last_hits.is_empty() && record.layered.is_empty() && !needs_open {
                     return;
                 }
@@ -581,7 +612,7 @@ impl WebFrames {
                 window.on_next_frame(move |window, cx| {
                     let mut record = painted.borrow_mut();
                     let layers_changed = record.test_layers(window);
-                    let needs_open = window.is_window_active() && record.has_unlinked_frame();
+                    let needs_open = record.has_unlinked_frame() && app_in_use(window);
                     drop(record);
                     if layers_changed || needs_open {
                         cx.notify(root);
@@ -903,6 +934,50 @@ impl Root {
     /// Hide before the application stops drawing, even when it is minimized
     /// immediately. Keep the player and its playback state in the same host.
     pub(super) fn web_frames_activation(&mut self, active: bool, cx: &mut Context<Self>) {
+        if !active
+            && self.web_frames.frames.values().any(|frame| frame.visible)
+            && in_use(false, dc_webhost::surface_in_front()) != Use::Elsewhere
+        {
+            self.watch_web_frames_front(cx);
+            return;
+        }
+        self.web_frames_settled(active, cx);
+    }
+
+    /// A view's own window is in front: the views stay until another app's window is.
+    fn watch_web_frames_front(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.web_frames.watching_front, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let mut unsettled = 0;
+            loop {
+                cx.background_executor().timer(FRONT_CHECK).await;
+                let Ok(goes_on) = this.update(cx, |this, cx| {
+                    let active = super::motion::window_active();
+                    let mut now = in_use(active, dc_webhost::surface_in_front());
+                    unsettled = if now == Use::Unsettled { unsettled + 1 } else { 0 };
+                    if unsettled > 2 {
+                        now = Use::Elsewhere;
+                    }
+                    if now == Use::Elsewhere {
+                        this.web_frames_settled(false, cx);
+                    }
+                    let goes_on = !active && now != Use::Elsewhere;
+                    this.web_frames.watching_front = goes_on;
+                    goes_on
+                }) else {
+                    return;
+                };
+                if !goes_on {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn web_frames_settled(&mut self, active: bool, cx: &mut Context<Self>) {
         let frames = &mut self.web_frames;
         frames.owner_drawn = false;
         if frames.frames.is_empty() && !frames.painted.borrow().has_unlinked_frame() {
@@ -957,7 +1032,7 @@ impl Root {
         for anchor in evicted {
             painted.unlink(&anchor);
         }
-        let active = window.is_window_active();
+        let active = app_in_use(window);
         let drawn = std::mem::replace(&mut self.web_frames.owner_drawn, active);
         if active && !drawn {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -1047,6 +1122,15 @@ impl Root {
 mod tests {
     use super::*;
     use gpui::{point, size};
+
+    #[test]
+    fn a_click_in_a_view_leaves_the_app_in_use() {
+        // The click activated the view's own window, so the app's window is not active any more.
+        assert_eq!(in_use(false, Some(true)), Use::App);
+        assert_eq!(in_use(true, Some(false)), Use::App);
+        assert_eq!(in_use(false, None), Use::Unsettled);
+        assert_eq!(in_use(false, Some(false)), Use::Elsewhere);
+    }
 
     #[test]
     fn switching_back_presents_the_owner_before_the_live_embed() {
