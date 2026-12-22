@@ -1592,7 +1592,8 @@ impl Root {
                             .flex_col()
                             .items_start()
                             .gap(px(8.))
-                            .when_some(image, |this, image| {
+                            // The cover's place is there before its picture, so nothing moves when it arrives.
+                            .when(create.image.is_some(), |this| {
                                 this.child(
                                     div()
                                         .id("event-image-change")
@@ -1601,13 +1602,13 @@ impl Root {
                                         .rounded(px(8.))
                                         .overflow_hidden()
                                         .cursor_pointer()
-                                        .child(
+                                        .children(image.map(|image| {
                                             gpui::img(image)
                                                 .debug_selector(|| "event-form-cover".into())
                                                 .size_full()
                                                 .object_fit(gpui::ObjectFit::Cover)
-                                                .rounded(px(8.)),
-                                        )
+                                                .rounded(px(8.))
+                                        }))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.event_pick_image(cx);
                                         })),
