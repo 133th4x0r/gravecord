@@ -670,7 +670,7 @@ impl Root {
                 let picture = self.picture_with_kind(
                     message,
                     id,
-                    (0, Some(&media.url)),
+                    (0, media),
                     (THUMBNAIL as f32, THUMBNAIL as f32, true),
                     [8.; 4],
                     description.as_deref(),
@@ -911,7 +911,7 @@ impl Root {
         &self,
         message: &Message,
         id: &str,
-        (index, url): (usize, Option<&str>),
+        (index, media): (usize, &dc_state::components::Media),
         (width, height, cover): (f32, f32, bool),
         corners: [f32; 4],
         description: Option<&str>,
@@ -920,8 +920,11 @@ impl Root {
         menu_kind: PictureMenu,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let url = Some(media.url.as_str());
         let key = media_key(message.id, id, index);
         let shown = self.images.get(&key).cloned();
+        let loading = !obscured && shown.is_none() && !self.image_has_failed(&key);
+        let layer = self.picture_loading(&key, loading, media.placeholder.as_deref(), corners, cx);
         let [tl, tr, br, bl] = corners.map(px);
         let interactive = !obscured && !self.components.inert.get() && url.is_some();
         let alt = interactive
@@ -1011,6 +1014,7 @@ impl Root {
             .when(shown.is_none() || video, |this| {
                 this.bg(color("--background-base-low"))
             })
+            .children(layer)
             .when_some(shown, |this, image| {
                 this.child(
                     img(image)
@@ -1224,7 +1228,7 @@ impl Root {
         let tile = self.picture_with_kind(
             message,
             id,
-            (index, Some(&item.media.url)),
+            (index, &item.media),
             (w, h, cover),
             corners,
             item.description.as_deref(),
@@ -2099,6 +2103,7 @@ mod tests {
             width,
             height,
             content_type: Some("image/jpeg".to_owned()),
+            placeholder: None,
         }
     }
 

@@ -389,6 +389,24 @@ fn wanted_url_for(message: &Message, key: &str, animate: bool) -> Option<String>
         .find_map(|(candidate, url)| (candidate == key).then_some(url))
 }
 
+/// The ThumbHash of the embed picture under `key`.
+fn placeholder_for<'a>(message: &'a Message, key: &str) -> Option<&'a str> {
+    message.embeds.iter().enumerate().find_map(|(index, embed)| {
+        let media = |part: &str, media: Option<&'a EmbedMedia>| {
+            media.filter(|_| image_key(message.id, index, part) == key)
+        };
+        media("image", embed.images.first().or(embed.image.as_ref()))
+            .or_else(|| media("thumbnail", embed.thumbnail.as_ref().or(embed.video.as_ref())))
+            .or_else(|| {
+                embed.images.iter().enumerate().skip(1).find_map(|(number, image)| {
+                    media(&format!("gallery:{number}"), Some(image))
+                })
+            })?
+            .placeholder
+            .as_deref()
+    })
+}
+
 /// The pictures of an embed the media viewer pages through, with their keys: the gallery, else the image, else a
 /// GIFV's poster.
 pub(super) fn viewer_pictures(
@@ -1253,6 +1271,13 @@ impl Root {
                         this.open_lightbox(&clicked, &open, cx);
                     }))
             })
+            .children(self.picture_loading(
+                &key,
+                !ready && !self.image_has_failed(&key),
+                placeholder_for(message, &key),
+                [crate::ui::theme_radius(4.); 4],
+                cx,
+            ))
             .children(rendered)
             // The same Image component draws an embed's picture: one that did not load shows its error state
             // instead of an empty box.
@@ -2513,6 +2538,7 @@ mod tests {
                 height: 300,
                 description: None,
                 flags: 0,
+                placeholder: None,
             }),
             content_scan_version: Some(4),
             ..Embed::default()

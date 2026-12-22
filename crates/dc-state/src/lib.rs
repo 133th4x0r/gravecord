@@ -1562,6 +1562,8 @@ pub struct Attachment {
     pub flags: u64,
     /// The image description (alt text) the sender wrote.
     pub description: Option<String>,
+    /// The ThumbHash drawn while the picture loads ([`placeholder`]).
+    pub placeholder: Option<String>,
     /// `duration_secs`: the length of a voice message, in seconds.
     pub duration_secs: Option<f64>,
     /// `waveform`: the base64 bytes a voice message's player draws its bars from.
@@ -1599,6 +1601,7 @@ impl Attachment {
             size: value["size"].as_u64().unwrap_or(0),
             flags: value["flags"].as_u64().unwrap_or(0),
             description: text(&value["description"]).filter(|text| !text.is_empty()),
+            placeholder: placeholder(value),
             duration_secs: value["duration_secs"].as_f64(),
             waveform: text(&value["waveform"]),
             clip_created_at: text(&value["clip_created_at"]).filter(|s| !s.is_empty()),
@@ -1705,6 +1708,14 @@ pub struct EmbedMedia {
     pub description: Option<String>,
     /// `flags`; `IS_ANIMATED` (32) is `srcIsAnimated`.
     pub flags: u64,
+    /// The ThumbHash drawn while the picture loads ([`placeholder`]).
+    pub placeholder: Option<String>,
+}
+
+/// The `placeholder` of a media item: module 251843 draws only version 1, a base64 ThumbHash.
+pub(crate) fn placeholder(value: &Value) -> Option<String> {
+    text(&value["placeholder"])
+        .filter(|hash| !hash.is_empty() && value["placeholder_version"].as_u64() == Some(1))
 }
 
 impl EmbedMedia {
@@ -1719,6 +1730,7 @@ impl EmbedMedia {
             height,
             description: text(&value["description"]).filter(|text| !text.is_empty()),
             flags: value["flags"].as_u64().unwrap_or(0),
+            placeholder: placeholder(value),
         })
     }
 
@@ -1918,6 +1930,7 @@ impl Embed {
                     height: video["height"].as_u64().unwrap_or(0) as u32,
                     description: None,
                     flags: 0,
+                    placeholder: placeholder(video),
                 });
             }
             let provider = text(&value["provider"]["name"]);
@@ -6431,6 +6444,22 @@ mod tests {
         guild.apply_update(&serde_json::json!({"home_header":null,"rules_channel_id":null}));
         assert!(guild.home_header.is_none());
         assert!(guild.rules_channel_id.is_none());
+    }
+
+    #[test]
+    fn a_placeholder_is_kept_only_in_the_version_the_client_draws() {
+        let media = |version: Value| {
+            json!({
+                "id": "1", "filename": "a.png", "url": "u", "width": 4, "height": 3,
+                "placeholder": "n0gKFIKAlGtheYVyiJeUfyn6iA==", "placeholder_version": version,
+            })
+        };
+        for (version, kept) in [(json!(1), true), (json!(2), false), (Value::Null, false)] {
+            let value = media(version);
+            let attachment = Attachment::from_value(&value).unwrap();
+            assert_eq!(attachment.placeholder.is_some(), kept);
+            assert_eq!(EmbedMedia::from_value(&value).unwrap().placeholder.is_some(), kept);
+        }
     }
 
     #[test]
