@@ -85,6 +85,11 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// The capture build counts what goes through the same allocator (`perf::CountingAlloc`).
+#[cfg(not(feature = "capture"))]
+#[global_allocator]
+static ALLOCATOR: dc_proto::scratch::Alloc = dc_proto::scratch::Alloc;
+
 /// Icons live in `app/assets/icons`, geometry extracted from the pinned build.
 struct Assets {
     root: PathBuf,

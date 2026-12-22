@@ -2039,7 +2039,9 @@ impl Client {
             let value = if text.is_empty() {
                 Value::Null
             } else {
-                serde_json::from_str(&text).unwrap_or(Value::Null)
+                dc_proto::scratch::scope_for(text.len(), || {
+                    serde_json::from_str(&text).unwrap_or(Value::Null)
+                })
             };
             if status.is_success() {
                 self.captcha_super_properties
