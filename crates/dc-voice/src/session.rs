@@ -996,6 +996,32 @@ impl ReceiveDropDiag {
     }
 }
 
+/// How long someone's audio may fail decryption after a resume: past `RATCHET_EXPIRY` of `davey` (10 s) no frame can
+/// still belong to keys that were replaced.
+const RESUMED_UNDECRYPTABLE: Duration = Duration::from_secs(10);
+
+/// After an in-place resume, since when each participant's audio has failed decryption with none decrypted in
+/// between. A group change that was missed during the outage and not sent again leaves both sides with keys the other
+/// does not have, and nothing later repairs it while the group stays as it is. The official client has no such check.
+#[derive(Default)]
+struct ResumedAudio {
+    resumed: bool,
+    failing: HashMap<u64, Instant>,
+}
+
+impl ResumedAudio {
+    fn decrypted(&mut self, user: u64) {
+        self.failing.remove(&user);
+    }
+
+    /// True once the audio of `user` failed for [`RESUMED_UNDECRYPTABLE`].
+    fn failed(&mut self, user: u64, now: Instant) -> bool {
+        self.resumed
+            && now.saturating_duration_since(*self.failing.entry(user).or_insert(now))
+                >= RESUMED_UNDECRYPTABLE
+    }
+}
+
 pub(crate) struct SessionGuard {
     playout: Arc<CallPlayout>,
     rtc_stats: Arc<RtcStatsStore>,
@@ -1074,6 +1100,7 @@ pub(crate) async fn run(
     let mut arrival_gap_max = Duration::ZERO;
     let mut tally_at = Instant::now() + Duration::from_secs(5);
     let mut receive_drops = ReceiveDropDiag::new(Instant::now());
+    let mut resumed_audio = ResumedAudio::default();
     let mut udp: Option<UdpSocket> = None;
     let mut udp_peer: Option<SocketAddr> = None;
     // Declared after `udp`, so the flow is taken out of qWAVE before the socket closes.
@@ -2420,10 +2447,14 @@ pub(crate) async fn run(
                     Err(reason) => {
                         decryption_failures += 1;
                         receive_drops.record_decrypt_failure(reason);
+                        if resumed_audio.failed(user, arrived) {
+                            return Err("Audio stays undecryptable after a resume; connecting again");
+                        }
                         continue;
                     }
                 };
                 tally[3] += 1;
+                resumed_audio.decrypted(user);
                 remote_speaking.on_audio_packet(user, &opus, arrived);
                 let _ = playout.push_packet_for(session_gen, rtp.ssrc, rtp.sequence, rtp.timestamp, &opus);
             },
@@ -2846,6 +2877,10 @@ pub(crate) async fn run(
                                 resume_attempts = 0;
                                 last_healthy_at = Instant::now();
                                 wants_video_at = Instant::now();
+                                resumed_audio = ResumedAudio {
+                                    resumed: true,
+                                    ..Default::default()
+                                };
                                 info!(
                                     media_silent_ms = last_inbound_at.elapsed().as_millis() as u64,
                                     seq_ack,

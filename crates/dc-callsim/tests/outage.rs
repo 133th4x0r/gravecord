@@ -354,6 +354,27 @@ fn an_outage_past_the_resume_window_starts_over() {
     });
 }
 
+/// The server sends nothing of what the session missed: the group went on without it.
+#[test]
+fn a_group_change_that_was_never_sent_again_starts_the_connection_over() {
+    run(Outage {
+        name: "missed-join",
+        replay: Replay::None,
+        joins_meanwhile: true,
+        ..RESUMED
+    });
+}
+
+#[test]
+fn a_departure_that_was_never_sent_again_starts_the_connection_over() {
+    run(Outage {
+        name: "missed-leave",
+        replay: Replay::None,
+        leaves_meanwhile: true,
+        ..RESUMED
+    });
+}
+
 /// The camera off before it finished opening stays off.
 #[test]
 fn a_camera_turned_off_while_it_opens_is_closed() {
