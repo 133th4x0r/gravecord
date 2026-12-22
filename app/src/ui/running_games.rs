@@ -413,8 +413,12 @@ impl Root {
     }
 
     /// Not in the pinned client: RichPresence hub's local activity (`u64::MAX - 2`).
-    pub(super) fn set_rich_presence_hub_activity(&mut self, activity: Option<serde_json::Value>) {
-        if self.detect.local.update(u64::MAX - 2, None, activity, None) {
+    pub(super) fn set_rich_presence_activity(
+        &mut self,
+        slot: u64,
+        activity: Option<serde_json::Value>,
+    ) {
+        if self.detect.local.update(slot, None, activity, None) {
             self.refresh_own_presence();
         }
     }

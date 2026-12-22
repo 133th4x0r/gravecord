@@ -7706,13 +7706,16 @@ async fn fetch_rich_presence_json(url: &str, headers: &[(String, String)]) -> Va
     let res = match req.send().await {
         Ok(res) => res,
         Err(err) => {
-            return json!({"ok": false, "error": err.to_string()});
+            // The address can carry a login (Subsonic): it stays out of the error.
+            return json!({"ok": false, "error": err.without_url().to_string()});
         }
     };
     let status = res.status().as_u16();
     let bytes = match res.bytes().await {
         Ok(b) => b,
-        Err(err) => return json!({"ok": false, "status": status, "error": err.to_string()}),
+        Err(err) => {
+            return json!({"ok": false, "status": status, "error": err.without_url().to_string()});
+        }
     };
     if status >= 400 {
         return json!({"ok": false, "status": status, "error": format!("HTTP {status}")});
