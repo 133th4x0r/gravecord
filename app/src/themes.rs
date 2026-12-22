@@ -1414,6 +1414,36 @@ pub fn active_layout(base_theme: Theme) -> Option<ThemeLayout> {
     ensure_compiled_locked(&mut rt, base_theme).layout
 }
 
+/// The opaque colour the active CSS themes give the window's own background boxes.
+pub fn active_window_fill(base_theme: Theme) -> Option<Rgba> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme)
+        .background
+        .fill
+        .map(rgba)
+}
+
+/// The page header height the active CSS themes set with `--custom-channel-header-height`.
+pub fn active_channel_header_height(base_theme: Theme) -> Option<f32> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).channel_header_height
+}
+
+/// The space the active CSS themes keep round the settings window with `--custom-viewport-padding`.
+pub fn active_viewport_padding(base_theme: Theme) -> Option<f32> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).viewport_padding
+}
+
 /// The title bar height the active CSS themes set with `--custom-app-top-bar-height`.
 pub fn active_top_bar_height(base_theme: Theme) -> Option<f32> {
     if !ACTIVE.load(Ordering::Relaxed) {

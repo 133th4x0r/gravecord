@@ -110,6 +110,8 @@ pub(crate) enum Panel {
     DmItemSelectedBefore,
     /// `.scroller_5dqHTG`: the server list inner scroller.
     GuildScroller,
+    /// The unread and selection mark beside a server's icon.
+    RailPill,
     /// `.svg_hqZPsU > mask`: the server icon rounded mask.
     GuildIconMask,
     /// `.wrapper_XpIUHy` / `.avatar_2i8Bfm` / `.replyAvatar_2i8Bfm`: user avatar boxes.
@@ -345,6 +347,7 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         | "interactiveSelected_zln_tS::before"
         | "interactiveSelected_zln_tS:before" => Panel::DmItemSelectedBefore,
         "scroller_5dqHTG" => Panel::GuildScroller,
+        "item__o8_Xq" => Panel::RailPill,
         "wrapper_XpIUHy" | "avatar_2i8Bfm" | "replyAvatar_2i8Bfm" => Panel::Avatar,
         "mentioned_SY_P2T:before" | "mentioned_SY_P2T::before" => Panel::MentionEdge,
         "replying_SY_P2T:before" | "replying_SY_P2T::before" => Panel::ReplyEdge,
@@ -380,6 +383,7 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "right",
     "bottom",
     "left",
+    "width",
     "height",
     "max-width",
     "transform",
@@ -415,6 +419,8 @@ pub struct ThemeRadii {
     pub rail_icon: Option<f32>,
     /// Whether avatar status indicators should render as small squares instead of round masks.
     pub square_status: bool,
+    /// The corner an `!important` rule on `*` gives every box but the ones it excludes.
+    pub universal: Option<f32>,
 }
 
 impl ThemeRadii {
@@ -429,6 +435,23 @@ impl ThemeRadii {
             || self.avatar.is_some()
             || self.rail_icon.is_some()
             || self.square_status
+            || self.universal.is_some()
+    }
+
+    /// The corner of a box whose official radius is `stock`: an important universal rule's, else the theme's value of
+    /// the `--radius-*` token that length belongs to (`9999.` is `--radius-round`), else `stock`.
+    pub fn corner(self, stock: f32) -> f32 {
+        let token = match stock {
+            4. => self.xs,
+            8. => self.sm,
+            12. => self.md,
+            16. => self.lg,
+            24. => self.xl,
+            32. => self.xxl,
+            n if n >= 999. => self.round,
+            _ => None,
+        };
+        self.universal.or(token).unwrap_or(stock)
     }
 
     pub fn xs_or(self, default: f32) -> f32 {
@@ -1219,6 +1242,8 @@ pub struct ThemeShell {
     pub reply_edge: Option<u32>,
     pub control_size: Option<f32>,
     pub control_colors: [Option<u32>; 3],
+    /// Side of the standard minimize, maximize and close buttons while they sit in a page header.
+    pub button_size: Option<f32>,
     pub home_icon: HomeIcon,
     pub home_size: Option<f32>,
     pub home_color: Option<u32>,
@@ -1236,6 +1261,16 @@ pub struct ThemeShell {
     /// Server list inner scroller top/bottom padding (`.scroller_5dqHTG`).
     pub rail_padding_top: Option<f32>,
     pub rail_padding_bottom: Option<f32>,
+    /// The mark at the server list's edge (`.item__o8_Xq`), when the theme moves it off the edge.
+    pub rail_pill: Option<RailPill>,
+}
+
+/// Where a theme puts the server list's unread and selection mark inside its 8px wide box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RailPill {
+    pub left: f32,
+    pub width: f32,
+    pub radius: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1297,6 +1332,10 @@ impl ThemeShell {
             control_size: controls
                 .then(|| length("--window-control-size", 10., 20.).unwrap_or(14.)),
             control_colors: ["--idle", "--online", "--dnd"].map(|key| parse_color(get(key))),
+            button_size: (get("--custom-window-controls") == "off"
+                && get("--top-bar-button-position") == "titlebar")
+                .then(|| length("--window-control-size", 10., 20.).map(|size| 2. * size))
+                .flatten(),
             home_icon,
             home_size,
             home_color: tint_home
@@ -1324,6 +1363,7 @@ impl ThemeShell {
             rail_width: length("--custom-guild-list-width", 48., 96.),
             rail_padding_top: None,
             rail_padding_bottom: None,
+            rail_pill: None,
         }
     }
 }
@@ -1478,6 +1518,17 @@ pub(crate) fn derive_layout(
             rail_padding_top: len(Panel::GuildScroller, "padding-top").map(|n| n.clamp(0., 32.)),
             rail_padding_bottom: len(Panel::GuildScroller, "padding-bottom")
                 .map(|n| n.clamp(0., 32.)),
+            // `.item__o8_Xq` (441674): 8px wide in a box of 8px that clips it, 4px of it left of the edge.
+            rail_pill: len(Panel::RailPill, "margin-left")
+                .filter(|left| (0. ..8.).contains(left))
+                .map(|left| RailPill {
+                    left,
+                    width: len(Panel::RailPill, "width")
+                        .unwrap_or(8.)
+                        .clamp(0., 8. - left),
+                    radius: universal_radius_important
+                        .or_else(|| len(Panel::RailPill, "border-radius")),
+                }),
             ..shell
         },
     })
@@ -1555,6 +1606,7 @@ pub(crate) fn derive_radii(
         avatar,
         rail_icon,
         square_status,
+        universal: univ_important.then_some(univ_val).flatten(),
     }
 }
 

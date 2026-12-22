@@ -1129,7 +1129,7 @@ impl Root {
         div()
             .parity_below("chat-header", 1.)
             .flex_none()
-            .h(px(49.))
+            .h(px(super::channel_header_height()))
             .overflow_hidden()
             .when(super::theme_layout().is_none(), |header| {
                 header

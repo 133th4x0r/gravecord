@@ -54,6 +54,10 @@ pub struct ThemeBackground {
     pub shading: Option<u32>,
     /// Optional overall wallpaper opacity (`0.0..=1.0`, default `1.0`).
     pub opacity: f32,
+    /// The opaque colour (`0xRRGGBBAA`) a theme's own rule gives the window's topmost background box (`.bg_Fd0FEH`,
+    /// or one under it when it is cleared); `None` while official's fill shows there.
+    #[serde(default)]
+    pub fill: Option<u32>,
 }
 
 impl ThemeBackground {
@@ -139,6 +143,10 @@ pub struct ResolvedTheme {
     /// The title bar's height from `--custom-app-top-bar-height` (module 300559 sizes the bar and its window buttons
     /// with it), when the theme sets it.
     pub top_bar_height: Option<f32>,
+    /// The height of the page headers from `--custom-channel-header-height`, when the theme sets it.
+    pub channel_header_height: Option<f32>,
+    /// The space round the settings window from `--custom-viewport-padding`, when the theme sets it on the app.
+    pub viewport_padding: Option<f32>,
     /// Overridden corner radii from `--radius-*` variables, universal `border-radius`, and avatar/rail masks.
     pub radii: ThemeRadii,
     /// Small border labels extracted from `::before` / `::after { content: "..." }` on known panels.
@@ -430,15 +438,21 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     // midnight and system24 give 12px; a negative one is dropped and the height kept below 96px. When a theme fixes
     // a rotated horizontal rail onto the top bar, `--custom-app-top-bar-height` reserves space for that rail inside
     // Chromium's bar; gravecord keeps the horizontal rail in its own row, so the title bar stays stock height.
-    let top_bar = "--custom-app-top-bar-height";
-    let top_bar_height = (!guilds_overlay_top_bar(&resolved_panel_props)
-        && raw_vars.contains_key(top_bar))
-        .then(|| resolved_vars.get(top_bar))
-        .flatten()
-        .map(String::as_str)
-        .and_then(eval_length)
-        .filter(|height| *height >= 0.)
-        .map(|height| height.min(96.));
+    let own_length = |name: &str| {
+        raw_vars
+            .contains_key(name)
+            .then(|| resolved_vars.get(name))
+            .flatten()
+            .map(String::as_str)
+            .and_then(eval_length)
+            .filter(|length| *length >= 0.)
+            .map(|length| length.min(96.))
+    };
+    let top_bar_height = (!guilds_overlay_top_bar(&resolved_panel_props))
+        .then(|| own_length("--custom-app-top-bar-height"))
+        .flatten();
+    let channel_header_height = own_length("--custom-channel-header-height");
+    let viewport_padding = own_length("--custom-viewport-padding");
 
     let custom_vars_count = resolved_vars.len();
     let resolved_tokens = tokens.len();
@@ -455,6 +469,8 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         background,
         layout,
         top_bar_height,
+        channel_header_height,
+        viewport_padding,
         radii,
         panel_labels,
         surfaces,
@@ -3587,6 +3603,17 @@ fn extract_background(
             break;
         }
     }
+    // The colour seen in the window's gaps: the topmost box that is not cleared, when a theme's rule filled it.
+    bg.fill = BgLayer::ALL
+        .into_iter()
+        .rev()
+        .find_map(|layer| match fills.get(&layer) {
+            Some((_, Some(color))) if color & 0xff == 0 => None,
+            Some((_, fill)) => Some(*fill),
+            None => layer.filled_by_default().then_some(None),
+        })
+        .flatten()
+        .filter(|color| color & 0xff == 0xff);
 
     // 2. A wallpaper variable the boxes never read, when no box carries a picture: it counts only if a live rule
     //    elsewhere reads it (Frosted Glass's only reader is the retired `.bg__960e4`, so official shows none).
@@ -3831,6 +3858,28 @@ body {
         assert_eq!(panel_top.and_then(eval_length), Some(40.));
         // Set on a component, it is not the app's.
         assert_eq!(height(".bar_3zSH5d { --custom-app-top-bar-height: 50px; }"), None);
+    }
+
+    #[test]
+    fn page_headers_and_the_settings_window_follow_the_app_lengths() {
+        // midnight's `top-bar.css`, with system24's border and top bar.
+        let css = "body { --border-thickness: 2px; --top-bar-height: 12px; --top-bar-button-position: titlebar;
+                --custom-app-top-bar-height: var(--top-bar-height); }
+            #app-mount {
+                --custom-channel-header-height: calc(var(--guildbar-avatar-size) + var(--space-xs) + var(--border-thickness) * 2);
+                .subtitleContainer_z_gUBg { height: var(--custom-channel-header-height); }
+            }
+            @container body style(--top-bar-button-position: titlebar) {
+                #app-mount, .modal__F9ieB {
+                    --custom-viewport-padding: calc(var(--space-40) + var(--custom-app-top-bar-height) + var(--border-thickness));
+                }
+            }";
+        let theme = compile_stylesheets(&[css], Theme::Darker);
+        assert_eq!(theme.channel_header_height, Some(52.));
+        assert_eq!(theme.viewport_padding, Some(54.));
+        let stock = compile_stylesheets(&["body { --gap: 12px; }"], Theme::Darker);
+        assert_eq!(stock.channel_header_height, None);
+        assert_eq!(stock.viewport_padding, None);
     }
 
     #[test]
@@ -4452,6 +4501,46 @@ body {
     }
 
     #[test]
+    fn the_rail_mark_and_the_moved_window_buttons_take_the_themes_sizes() {
+        // midnight's `.item__o8_Xq` rule and its window button options.
+        let css = "body { --custom-guild-list-padding: 12px; --top-bar-button-position: titlebar;
+                --custom-window-controls: off; --window-control-size: 14px; }
+            .item__o8_Xq {
+                width: 4px;
+                border-radius: 4px;
+                margin-left: calc((var(--custom-guild-list-padding) - 4px) / 2);
+            }";
+        let shell = |sources: &[&str]| {
+            compile_stylesheets(sources, Theme::Darker)
+                .layout
+                .unwrap()
+                .shell
+        };
+        let themed = shell(&[PANELS_CSS, css]);
+        assert_eq!(themed.button_size, Some(28.));
+        let mark = themed.rail_pill.expect("rail mark");
+        assert_eq!((mark.left, mark.width, mark.radius), (4., 4., Some(4.)));
+        // system24's unrounding squares it.
+        let square = shell(&[PANELS_CSS, css, "* { border-radius: 0 !important; }"]);
+        assert_eq!(square.rail_pill.unwrap().radius, Some(0.));
+        // Buttons in the title bar, or drawn as circles, keep their own size.
+        assert_eq!(
+            shell(&[
+                PANELS_CSS,
+                css,
+                "body { --top-bar-button-position: serverlist; }"
+            ])
+            .button_size,
+            None
+        );
+        assert_eq!(
+            shell(&[PANELS_CSS, css, "body { --custom-window-controls: on; }"]).button_size,
+            None
+        );
+        assert_eq!(shell(&[PANELS_CSS]).rail_pill, None);
+    }
+
+    #[test]
     fn panel_options_follow_the_cascade_and_ignore_unknown_masks() {
         let options = r#"
             body {
@@ -4950,6 +5039,33 @@ body {
     }
 
     #[test]
+    fn the_window_takes_the_colour_a_theme_gives_its_topmost_background_box() {
+        let fill = |css: &str| compile_stylesheets(&[css], Theme::Darker).background.fill;
+        // midnight's colour rule, then system24's own over it.
+        let midnight = ":root { --colors: on; }
+            body { --bg-3: #1d1d1d; --background-base-low: #141414; --app-frame-background: var(--bg-3); }
+            @container body style(--colors: on) { .bg_Fd0FEH { background: var(--bg-3); } }";
+        assert_eq!(fill(midnight), Some(0x1d1d_1dff));
+        let system24 =
+            format!("{midnight} .bg_Fd0FEH {{ background: var(--background-base-low); }}");
+        assert_eq!(fill(&system24), Some(0x1414_14ff));
+        // midnight's `--remove-bg-layer` clears the box, and official's fill of the one under it shows.
+        let cleared = format!("{system24} .bg_Fd0FEH {{ background: transparent !important; }}");
+        assert_eq!(fill(&cleared), None);
+        assert_eq!(
+            fill(&format!("{cleared} .app_QbT-Jy {{ background: #202020; }}")),
+            Some(0x2020_20ff)
+        );
+        // Under official's own fill a theme's colour stays hidden, and a translucent one is not the window's colour.
+        assert_eq!(fill("body { background: #202020; }"), None);
+        assert_eq!(
+            fill(".bg_Fd0FEH { background-color: rgba(32, 32, 32, 0.5); }"),
+            None
+        );
+        assert_eq!(fill(":root { --background-base-lowest: #202020; }"), None);
+    }
+
+    #[test]
     fn a_picture_on_a_body_before_that_covers_the_window_shows_under_the_app() {
         let shown = |css: &str| compile_stylesheets(&[css], Theme::Darker).background.image_url;
         let url = Some("https://example.com/a.png".to_owned());
@@ -5059,6 +5175,19 @@ body {
         assert_eq!(square.radii.avatar, Some(0.));
         assert_eq!(square.radii.rail_icon, Some(0.));
         assert!(square.radii.square_status);
+        // The important rule reaches the corners no `--radius-*` token sizes too.
+        assert_eq!(square.radii.universal, Some(0.));
+        assert_eq!(
+            [2., 8., 10., 9999.].map(|stock| square.radii.corner(stock)),
+            [0.; 4]
+        );
+        // Without it a token rounds only the corners of its own length.
+        let tokens = compile_stylesheets(&["body { --radius-sm: 2px; }"], Theme::Darker);
+        assert_eq!(tokens.radii.universal, None);
+        assert_eq!(
+            [4., 8., 10.].map(|stock| tokens.radii.corner(stock)),
+            [4., 2., 10.]
+        );
 
         // Switching `--round-pfp: on` keeps panels/rail square but leaves avatars & status round.
         let round_pfp = compile_stylesheets(&[base, "body { --round-pfp: on; }"], Theme::Darker);

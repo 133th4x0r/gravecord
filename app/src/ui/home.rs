@@ -1207,7 +1207,7 @@ impl Root {
             .child(
                 div()
                     .flex_none()
-                    .h(px(49.))
+                    .h(px(super::channel_header_height()))
                     .border_b_1()
                     .border_color(color("--border-subtle"))
                     .pl(px(1. + self.ui_density().space_xs()))
@@ -1832,7 +1832,7 @@ fn no_private_channels_art() -> impl IntoElement {
                         .top(px(6.))
                         .w(px(144.))
                         .h(px(20.))
-                        .rounded(px(10.))
+                        .rounded(px(crate::ui::theme_radius(10.)))
                         .bg(fill),
                 )
         }))

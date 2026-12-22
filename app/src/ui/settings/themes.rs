@@ -344,6 +344,8 @@ impl Root {
         let fallback = gpui::rgba(base.color("--background-base-lowest"));
         let surface = if super::client_theme::active().is_some() || themes::has_backdrop() {
             fallback
+        } else if let Some(fill) = themes::active_window_fill(base) {
+            crate::ui::with_saturation(fill)
         } else if let Some(frame) = crate::ui::theme_layout()
             .and_then(|_| themes::color_override("--app-frame-background", base))
         {

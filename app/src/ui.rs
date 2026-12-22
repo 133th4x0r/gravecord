@@ -1354,6 +1354,33 @@ pub(crate) fn top_bar_height() -> f32 {
     crate::themes::active_top_bar_height(theme()).unwrap_or(32.)
 }
 
+/// The height of a page's header bar, its bottom border included: `--custom-channel-header-height`, 49px in the
+/// bundle's stylesheets unless a theme sets it.
+pub(crate) fn channel_header_height() -> f32 {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return 49.;
+    }
+    crate::themes::active_channel_header_height(theme()).unwrap_or(49.)
+}
+
+/// The space a CSS theme keeps round the settings window (`--custom-viewport-padding`).
+pub(crate) fn theme_viewport_padding() -> Option<f32> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_viewport_padding(theme())
+}
+
+/// The corner of a box whose official radius is `stock`, as the active CSS theme rounds it; `9999.` for a fully round
+/// one.
+pub(crate) fn theme_radius(stock: f32) -> f32 {
+    theme_radii().corner(stock)
+}
+
 /// Theme geometry is independent of whether the optional floating panel styles are active.
 fn horizontal_rail() -> Option<dc_themes::layout::HorizontalServerList> {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -10686,7 +10713,7 @@ impl Root {
         if !layout.shell.chat_header_bar
             || (self.desktop_tabs_enabled && self.channel_tabs.tabs.len() > 1)
             || plugin_hooks::collapsible_ui::title_bar_collapsed()
-            || (!self.composer_reachable() && !friends_page)
+            || (!self.composer_reachable() && !friends_page && !self.header_panel_page())
             || self.library_active()
             || self.message_requests_active()
             || self.onboarding_flow_active()
@@ -10711,10 +10738,100 @@ impl Root {
         )
     }
 
-    /// Keep popouts 4px below either the 49px chat header or the title bar.
+    /// Whether the page shown is one that [`Self::theme_page_panels`] splits into a header panel and a body panel. The
+    /// order is the one the window picks its page in.
+    fn header_panel_page(&self) -> bool {
+        if self.discover_active()
+            || (self.guild.is_none() && self.channel.is_none() && self.nitro_open)
+            || self.quests_active()
+        {
+            return false;
+        }
+        if self.shop_active() {
+            return true;
+        }
+        if self.message_requests_active()
+            || self.library_active()
+            || self.guild.is_none()
+            || self.guild_unavailable(self.guild)
+            || self
+                .member_view
+                .as_ref()
+                .is_some_and(|view| Some(view.guild) == self.guild)
+            || self.onboarding_flow_active()
+            || self.voice_view_open()
+            || self.stage_view_open()
+        {
+            return false;
+        }
+        self.guild_guide_open || (self.channel_browser_open && self.channel.is_none())
+    }
+
+    /// A page whose header bar is a panel of its own under a floating-panel theme, with the page's body in a second
+    /// panel a gap below it (midnight's `.shop_Mqg79R > div > .container_ybUK7Z` over `.shopViewWrapper_Mqg79R`). The
+    /// header takes the Inbox and the window buttons while the title bar is folded away.
+    pub(super) fn theme_page_panels(
+        &self,
+        layout: dc_themes::ThemeLayout,
+        header: AnyElement,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = if self.chat_title_gap().is_some() {
+            div()
+                .flex()
+                .items_center()
+                .w_full()
+                .pr(px(4.))
+                .child(div().flex_1().min_w(px(0.)).child(header))
+                .child(self.titlebar_actions(true, cx))
+                .into_any_element()
+        } else {
+            header
+        };
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                theme_panel("panel-frame-page-header", layout, header)
+                    .parity("page-header-panel")
+                    .flex_none()
+                    .mb(px(layout.gap)),
+            )
+            .child(
+                theme_panel("panel-frame-page", layout, body)
+                    .parity("page-body-panel")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden(),
+            )
+            .into_any_element()
+    }
+
+    /// The width the Inbox and the window buttons take at the end of a page header ([`Self::titlebar_actions`]): a 24px
+    /// button and its 12px, the 9px of the divider, the three window buttons, and the header's own 4px. 0 while they
+    /// are in the title bar.
+    pub(super) fn docked_title_width(&self) -> f32 {
+        if self.chat_title_gap().is_none() {
+            return 0.;
+        }
+        let buttons = match theme_layout().and_then(|layout| layout.shell.control_size) {
+            Some(size) => 6. * size + 4.,
+            None => 3. * window_button_size(),
+        };
+        36. + 9. + buttons + 4.
+    }
+
+    /// Keep popouts 4px below either the page header or the title bar.
     fn title_popout_top(&self) -> f32 {
-        self.chat_title_gap()
-            .map_or(top_bar_height() + 4., |gap| gap + 49. + 4.)
+        self.chat_title_gap().map_or(top_bar_height() + 4., |gap| {
+            gap + channel_header_height() + 4.
+        })
     }
 
     fn theme_chat_header(
@@ -11018,11 +11135,20 @@ impl Root {
                     .w(px(1.))
                     // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`,
                     // `calc(var(--custom-app-top-bar-height) - var(--space-12))` tall.
-                    .h(px((top_bar_height() - 12.).max(0.)))
+                    // midnight's `.winButtons_3zSH5d::before` in a page header: 16px.
+                    .h(px(if embedded {
+                        16.
+                    } else {
+                        (top_bar_height() - 12.).max(0.)
+                    }))
                     .mr(px(8.))
                     .bg(color("--border-subtle")),
             )
-            .child(window_controls())
+            .child(window_controls_sized(if embedded {
+                window_button_size()
+            } else {
+                top_bar_height()
+            }))
     }
 
     fn rail_item(&self, guild: &Guild, cx: &mut Context<Self>) -> impl IntoElement {
@@ -11328,9 +11454,13 @@ impl Root {
             return view.child(list).into_any_element();
         }
         // wrapper_5dqHTG reserves the observed panel border-box height + var(--space-xs) - 16px.
-        let reserved = (self.user_panel_height.unwrap_or(px(58.))
-            + px(density.space_xs() - 16.))
-        .max(px(0.));
+        // A floating-panel theme's margin on the list (`.guilds_pog62O`, the same element) replaces it: the panel around
+        // the list already ends where the theme wants it.
+        let reserved = if layout.is_some() {
+            px(0.)
+        } else {
+            (self.user_panel_height.unwrap_or(px(58.)) + px(density.space_xs() - 16.)).max(px(0.))
+        };
         // `.guilds_pog62O` (795186): the fill, corners and border a theme gives the server list.
         let frame = theme_frame().guilds;
         div()
@@ -12541,8 +12671,12 @@ impl Root {
         let section_divider_h = density.section_divider_height();
         let plain_link_w = self.sidebar_row_width() + 8. - space_xs;
         let has_boosts = self.sidebar_has_boosts();
-        let mut top_content_height =
-            if has_banner { 81. } else { 0. } + 12. + section_divider_h;
+        let mut top_content_height = if has_banner {
+            130. - channel_header_height()
+        } else {
+            0.
+        } + 12.
+            + section_divider_h;
         if channel_notice.is_some() {
             top_content_height += 56.;
         }
@@ -13057,7 +13191,7 @@ impl Root {
                     .parity_below("guild-header", 1.)
                     .relative()
                     .flex_none()
-                    .h(px(49.))
+                    .h(px(channel_header_height()))
                     .when(show_header_border, |header| {
                         // `.header_XH4OpX`: `border-bottom: 1px solid var(--border-subtle)`.
                         header
@@ -13191,7 +13325,7 @@ impl Root {
                                 .flex()
                                 .flex_col()
                                 .overflow_y_scroll()
-                                .when(has_banner, |list| list.child(div().flex_none().h(px(81.))))
+                                .when(has_banner, |list| list.child(div().flex_none().h(px(130. - channel_header_height()))))
                                 .child(
                                     div()
                                         .relative()
@@ -13600,7 +13734,7 @@ impl Root {
             )
             .size(px(32.))
             .relative()
-            .rounded_l(px(8.))
+            .rounded_l(px(theme_radius(8.)))
             .flex()
             .items_center()
             .justify_center()
@@ -13661,7 +13795,7 @@ impl Root {
                 .w(px(16.))
                 .h(px(32.))
                 .ml(px(1.))
-                .rounded_r(px(8.))
+                .rounded_r(px(theme_radius(8.)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -13702,8 +13836,8 @@ impl Root {
             .id("user-panel-row")
             .relative()
             .h(px(56.))
-            .rounded_b(px(7.))
-            .when(top_rounded, |this| this.rounded_t(px(7.)))
+            .rounded_b(px(theme_radius(7.)))
+            .when(top_rounded, |this| this.rounded_t(px(theme_radius(7.))))
             .overflow_hidden()
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 this.account_panel_hover(*inside, cx);
@@ -14692,7 +14826,7 @@ impl Root {
         div()
             .parity_below("chat-header", 1.)
             .flex_none()
-            .h(px(49.))
+            .h(px(channel_header_height()))
             // A floating-panel theme's header is a panel of its own (`crate::ui::theme_panel`): no fill, no border.
             .when(!in_call_area && theme_layout().is_none(), |this| {
                 // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
@@ -21434,8 +21568,21 @@ fn circular_controls(size: f32, colors: [Option<u32>; 3]) -> AnyElement {
         .into_any_element()
 }
 
+/// The side of a standard window button outside the title bar: the size a floating-panel theme gives the buttons it
+/// moves into the page header, else the title bar's height.
+fn window_button_size() -> f32 {
+    theme_layout()
+        .and_then(|layout| layout.shell.button_size)
+        .unwrap_or_else(top_bar_height)
+}
+
 /// Minimize, maximize and close. They sit in the official `systemBar`, above every layer and its scrim.
 fn window_controls() -> AnyElement {
+    window_controls_sized(window_button_size())
+}
+
+/// [`window_controls`] with standard buttons `size` wide and tall.
+fn window_controls_sized(size: f32) -> AnyElement {
     // Under the desktop's own title bar its buttons are the window's; gravecord's would only repeat them.
     if !crate::window_frame::own_window_controls() {
         return div().into_any_element();
@@ -21457,7 +21604,6 @@ fn window_controls() -> AnyElement {
         } else {
             "--interactive-text-hover"
         };
-        let size = top_bar_height();
         div()
             .id(id)
             .group(id)
@@ -21488,9 +21634,11 @@ fn window_controls() -> AnyElement {
                     }),
             )
     };
+    let moved = theme_layout().is_some_and(|layout| layout.shell.button_size == Some(size));
     div()
+        .parity("window-controls")
         .flex()
-        .gap(px(4.))
+        .gap(px(if moved { 0. } else { 4. }))
         .child(control("min", "minimize", WindowControlArea::Min))
         .child(control("max", "maximize", WindowControlArea::Max))
         .child(control("close", "close", WindowControlArea::Close))
@@ -23434,6 +23582,7 @@ impl Render for Root {
                         } else if self.quests_active() {
                             self.quests_page(window, cx)
                         } else if self.shop_active() {
+                            chat_page = layout.is_some();
                             self.shop_page(cx)
                         } else if self.message_requests_active() {
                             self.message_requests_page(window, rows.into_any_element(), cx)
@@ -23469,8 +23618,10 @@ impl Render for Root {
                         } else if self.stage_view_open() {
                             self.stage_view(cx)
                         } else if self.guild_guide_open && self.guild.is_some() {
+                            chat_page = layout.is_some();
                             self.guild_guide_view(cx)
                         } else if self.channel_browser_open && self.guild.is_some() {
+                            chat_page = layout.is_some() && self.channel.is_none();
                             self.channel_browser_view(window, cx, rows.into_any_element())
                         } else if self.current_channel().is_some_and(Channel::is_forum) {
                             self.forum_view_in(window, cx)
@@ -26251,6 +26402,116 @@ mod tests {
             measure("body { --top-bar-height: 12px; --custom-app-top-bar-height: var(--top-bar-height); }"),
             12.
         );
+    }
+
+    /// midnight's floating panels with system24's sizes: the Shop, Channels & Roles and the Server Guide are a header
+    /// panel over a body panel, the header holds the window buttons, and the server list reaches its panel's bottom.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_floating_panel_theme_splits_pages_into_a_header_and_a_body_panel() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        const CSS: &str = "
+            body {
+                --gap: 12px;
+                --border-thickness: 2px;
+                --top-bar-height: 12px;
+                --top-bar-button-position: titlebar;
+                --custom-app-top-bar-height: var(--top-bar-height);
+                --custom-window-controls: off;
+                --window-control-size: 14px;
+            }
+            #app-mount { --custom-channel-header-height: calc(40px + 8px + var(--border-thickness) * 2); }
+            .guilds_pog62O { margin: 0 var(--gap) 0 0; border: var(--border-thickness) solid #333; }
+        ";
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install(CSS);
+                assert_eq!(super::channel_header_height(), 52.);
+                assert_eq!(super::window_button_size(), 28.);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "me"},
+                            "guilds": [{
+                                "id": "500",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "features": ["COMMUNITY"],
+                                "channels": [{"id": "501", "type": 0, "name": "general", "position": 0}],
+                                "roles": [
+                                    {"id": "500", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "me"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    cx.notify();
+                });
+                let window = cx.window_handle();
+                cx.simulate_window_resize(window, size(px(1400.), px(800.)));
+
+                for page in ["shop", "browser", "guide"] {
+                    root.update(cx, |root, cx| {
+                        if page == "shop" {
+                            root.set_shop_open(cx);
+                        } else {
+                            root.select(500, Some(501));
+                            root.channel = None;
+                            root.channel_browser_open = page == "browser";
+                            root.guild_guide_open = page == "guide";
+                        }
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    let probes: std::collections::HashMap<String, [f32; 4]> =
+                        crate::parity::snapshot().into_iter().collect();
+                    let probe = |id: &str| {
+                        *probes
+                            .get(id)
+                            .unwrap_or_else(|| panic!("{page}: no {id} probe"))
+                    };
+                    let header = probe("page-header-panel");
+                    let body = probe("page-body-panel");
+                    // Channels & Roles is a pixel taller (`.header_xTP3zy`).
+                    let expected = if page == "browser" { 53. } else { 52. };
+                    assert_eq!(header[3], expected, "{page}: {header:?}");
+                    assert_eq!(body[1], header[1] + header[3] + 12., "{page}: {body:?}");
+                    assert_eq!(body[1] + body[3], 788., "{page}: {body:?}");
+                    assert_eq!([body[0], body[2]], [header[0], header[2]], "{page}");
+                    if crate::window_frame::own_window_controls() {
+                        let controls = probe("window-controls");
+                        assert_eq!([controls[2], controls[3]], [84., 28.], "{page}");
+                        assert!(
+                            controls[1] >= header[1]
+                                && controls[1] + controls[3] <= header[1] + header[3],
+                            "{page}: {controls:?} outside {header:?}"
+                        );
+                    }
+                    let rail = probe("rail");
+                    assert!(
+                        (rail[1] + rail[3] - 788.).abs() < 0.5,
+                        "{page}: the server list stops early: {rail:?}"
+                    );
+                }
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

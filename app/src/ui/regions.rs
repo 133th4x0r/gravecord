@@ -469,7 +469,10 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
         // The channel list and the direct message list, default 303 wide.
         Kind::Sidebar => style_of_sidebar(303.),
         // `.title_f75fb0`: 48 plus its 1px bottom border.
-        Kind::Header => style.flex_none().w_full().h(px(49.)),
+        Kind::Header => style
+            .flex_none()
+            .w_full()
+            .h(px(super::channel_header_height())),
         Kind::Messages => style.flex_1().min_h(px(0.)).w_full(),
         // The member list, density-dependent width (256 / 264 / 268).
         Kind::Members => style_of_members(264.),
@@ -484,7 +487,10 @@ pub(crate) fn style_of(kind: Kind) -> StyleRefinement {
         // Over the whole column: the panel places itself 8px from its left and bottom (`panels_pog62O`).
         Kind::UserPanel => style.absolute().inset_0(),
         // The Shop's bar: 48 and its 1px bottom border.
-        Kind::ShopHeader => style.flex_none().w_full().h(px(49.)),
+        Kind::ShopHeader => style
+            .flex_none()
+            .w_full()
+            .h(px(super::channel_header_height())),
     }
 }
 

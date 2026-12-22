@@ -1065,9 +1065,13 @@ impl Root {
                 let picture = self.images.get(&avatar_source(&user).0).cloned();
                 div()
                     .size(px(16.))
-                    .rounded_full()
+                    .rounded(px(crate::ui::theme_radii().avatar_or(8.)))
                     .when(index != last, |this| this.mr(px(-3.)))
-                    .children(picture.map(|picture| img(picture).size(px(16.)).rounded_full()))
+                    .children(picture.map(|picture| {
+                        img(picture)
+                            .size(px(16.))
+                            .rounded(px(crate::ui::theme_radii().avatar_or(8.)))
+                    }))
             }))
     }
 
@@ -1094,14 +1098,14 @@ impl Root {
                 }
                 div()
                     .size(px(18.))
-                    .rounded(px(6.))
+                    .rounded(px(crate::ui::theme_radius(6.)))
                     .p(px(1.))
                     .bg(bg)
                     .when(index != last, |this| this.mr(px(-3.)))
                     .child(
                         div()
                             .size(px(16.))
-                            .rounded(px(5.))
+                            .rounded(px(crate::ui::theme_radius(5.)))
                             .overflow_hidden()
                             .bg(color("--background-mod-muted"))
                             .flex()
@@ -1113,7 +1117,7 @@ impl Root {
                             .children(picture.map(|img_arc| {
                                 img(img_arc)
                                     .size(px(16.))
-                                    .rounded(px(5.))
+                                    .rounded(px(crate::ui::theme_radius(5.)))
                                     .object_fit(gpui::ObjectFit::Cover)
                             }))
                             .when(!self.images.contains_key(&format!("guild:{}", spec.id)), |this| {

@@ -762,7 +762,7 @@ impl Root {
                                 div()
                                     .flex_none()
                                     .w(px(4.))
-                                    .rounded(px(4.))
+                                    .rounded(px(crate::ui::theme_radius(4.)))
                                     .bg(color("--spine-default")),
                             )
                             .child(
@@ -957,7 +957,7 @@ impl Root {
                     .when(card_embed, |this| this.ml(px(4.)))
                     .py(px(8.))
                     .px(px(12.))
-                    .rounded(px(20.))
+                    .rounded(px(crate::ui::theme_radius(20.)))
                     .bg(rgba(0x00000099))
                     .group_hover(group.clone(), |style| {
                         style.bg(rgba(0x000000e0)).text_color(color("--white"))
@@ -1025,7 +1025,7 @@ impl Root {
             .id(SharedString::from(format!("{group}-obscure-toggle")))
             .parity("embed-sensitive-toggle")
             .size(px(32.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .bg(color("--control-overlay-secondary-background-default"))
             .hover(|style| style.bg(color("--control-overlay-secondary-background-hover")))
             .flex()
@@ -1175,7 +1175,7 @@ impl Root {
                     } else {
                         ObjectFit::Contain
                     })
-                    .rounded(px(4.))
+                    .rounded(px(crate::ui::theme_radius(4.)))
                     .into_any_element()
             }
         });
@@ -1188,7 +1188,7 @@ impl Root {
             .relative()
             .w(width)
             .h(height)
-            .rounded(px(4.))
+            .rounded(px(crate::ui::theme_radius(4.)))
             .overflow_hidden()
             .when(!ready, |this| this.bg(color("--background-base-low")))
             .on_mouse_up(
@@ -1323,7 +1323,7 @@ impl Root {
                     .relative()
                     .w(width)
                     .h(height)
-                    .rounded(px(4.))
+                    .rounded(px(crate::ui::theme_radius(4.)))
                     .overflow_hidden()
                     .bg(color("--black"))
                     .children(self.web_frame_still(super::provider_player::ANCHOR))
@@ -1373,7 +1373,7 @@ impl Root {
                 .child(
                     div()
                         .p(px(12.))
-                        .rounded(px(24.))
+                        .rounded(px(crate::ui::theme_radius(24.)))
                         .bg(color("--black"))
                         .opacity(0.6)
                         .when(playable, |this| {
@@ -1395,7 +1395,7 @@ impl Root {
                     div()
                         .h(px(48.))
                         .p(px(12.))
-                        .rounded(px(24.))
+                        .rounded(px(crate::ui::theme_radius(24.)))
                         .bg(color("--opacity-black-60"))
                         .flex()
                         .items_center()
@@ -1467,7 +1467,7 @@ impl Root {
                         .w(width)
                         .h(height)
                         .object_fit(ObjectFit::Cover)
-                        .rounded(px(4.))
+                        .rounded(px(crate::ui::theme_radius(4.)))
                 }))
                 .child(overlay)
                 .into_any_element(),
@@ -1523,7 +1523,7 @@ impl Root {
                         playable,
                         cx,
                     )
-                    .rounded(px(0.))
+                    .rounded(px(crate::ui::theme_radius(0.)))
                 }))
         };
         let left = column(left, cx);
@@ -1532,7 +1532,7 @@ impl Root {
             .flex()
             .gap(px(4.))
             .h(px(height))
-            .rounded(px(4.))
+            .rounded(px(crate::ui::theme_radius(4.)))
             .overflow_hidden()
             .child(left)
             .child(right)
@@ -1691,7 +1691,7 @@ impl Root {
             .group(group.clone())
             .relative()
             .flex()
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .overflow_hidden()
             .when(hidden_spoiler, |this| {
                 this.bg(color("--spoiler-hidden-background"))
