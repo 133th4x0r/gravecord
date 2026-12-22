@@ -399,6 +399,7 @@ impl Images {
     ) -> Option<Arc<Image>> {
         self.evicted.remove(&key);
         self.thinned.remove(&key);
+        crate::net::picture_queue::settled(&key);
         self.forgotten_unpainted.borrow_mut().remove(&image.id);
         self.touched.borrow_mut().insert(key.clone(), at_ms);
         let prev = self.map.insert(key, image);
@@ -452,6 +453,7 @@ impl Images {
                 && self.thinned.contains(key)
                 && !super::image_cache::tracks(image.id)
             {
+                self.left_a_place(key.as_ref(), at_ms);
                 self.lost.borrow_mut().push(key.as_ref().to_owned());
                 self.misses.borrow_mut().push(key.as_ref().to_owned());
                 DRAW_MISSES.with(|count| count.set(count.get() + 1));
@@ -472,11 +474,28 @@ impl Images {
             // A picture that failed to load and waits for its next try: not one that was shown and went away.
             self.misses.borrow_mut().push(key.as_ref().to_owned());
         }
-        if found.is_none() && crate::latency::enabled() {
-            crate::latency::image_wanted(key.as_ref());
-            note_latency(key.as_ref(), None);
+        if found.is_none() {
+            self.left_a_place(key.as_ref(), at_ms);
         }
         found
+    }
+
+    /// Whether `key` arrived. A view that asks draws something else until it does, as one that misses it does.
+    pub(super) fn contains_key(&self, key: &str) -> bool {
+        let here = self.map.contains_key(key);
+        if !here {
+            self.left_a_place(key, now_ms());
+        }
+        here
+    }
+
+    /// A view drew without `key`: its load goes before those nobody looks at.
+    pub(super) fn left_a_place(&self, key: &str, at_ms: u64) {
+        crate::net::picture_queue::missing(key, at_ms);
+        if crate::latency::enabled() {
+            crate::latency::image_wanted(key);
+            note_latency(key, None);
+        }
     }
 
     /// Lets the encoded bytes of drawn pictures go once the sprite atlas holds them (`hollow`, by image id): each

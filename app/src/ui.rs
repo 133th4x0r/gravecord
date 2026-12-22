@@ -7424,7 +7424,11 @@ impl Root {
     /// Whether `key` has failed to download (permanent 4xx such as 404, or retries exhausted): drives
     /// "Image failed to load." on attachments (module 251843) and `UnknownGameIcon` on activity cards (module 263577).
     pub(crate) fn image_has_failed(&self, key: &str) -> bool {
-        self.images.retries.is_resting(key)
+        let failed = self.images.retries.is_resting(key);
+        if failed {
+            self.images.left_a_place(key, image_retry::now_ms());
+        }
+        failed
     }
 
     /// Capture only: `image state <prefix>`: each picture whose key starts with `prefix`, arrived (with its encoded
@@ -7467,6 +7471,7 @@ impl Root {
     /// transient failures go out at their next draw, and true says every view must be drawn again for that draw to
     /// come (a picture that arrived for one region alone redraws only that region).
     fn image_arrived(&mut self, key: &str) -> bool {
+        crate::net::picture_queue::settled(key);
         self.images.retries.arrived(key)
             && !self.images.retries.online(image_retry::now_ms()).is_empty()
     }
@@ -7523,7 +7528,7 @@ impl Root {
             self.request_image(key, url);
         }
         for key in self.images.take_misses() {
-            if self.images.contains_key(&key) {
+            if self.images.peek_id(&key).is_some() {
                 continue;
             }
             if let Some(url) = self.images.take_evicted_url(&key) {
@@ -7563,6 +7568,7 @@ impl Root {
         failure: image_retry::Failure,
         cx: &mut Context<Self>,
     ) {
+        crate::net::picture_queue::settled(&key);
         if self.images.has_bytes(&key) {
             return;
         }
@@ -25427,7 +25433,7 @@ fn request_image_in(
     if requested.insert(key.clone()) {
         images.retries.sent(&key, &url);
         send(Request::Image { key, url });
-    } else if !images.contains_key(&key)
+    } else if images.peek_id(&key).is_none()
         || (key.starts_with("lightbox:") && !images.has_bytes(&key))
     {
         if !images.retries.is_tracked(&key) {
@@ -25463,7 +25469,7 @@ fn sync_guild_asset_in(
                 images.retries.forget(&key);
                 requested.remove(&key);
                 request_image_in(images, requested, send, key, url);
-            } else if !images.contains_key(&key) {
+            } else if images.peek_id(&key).is_none() {
                 request_image_in(images, requested, send, key, url);
             }
         }

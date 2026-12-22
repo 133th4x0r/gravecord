@@ -294,7 +294,7 @@ impl Root {
         let images = &self.images;
         let missing = self
             .emoji_cells
-            .take_missing(candidates, |key| images.contains_key(key));
+            .take_missing(candidates, |key| images.peek_id(key).is_some());
         if !missing.is_empty() {
             let _ = self.requests.send(Request::EmojiCells(missing));
         }
