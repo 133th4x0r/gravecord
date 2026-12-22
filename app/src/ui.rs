@@ -8222,12 +8222,8 @@ impl Root {
         // Only the rows near the visible part are built; spacers of the exact height stand in for the rest.
         let full_heights = self.member_row_heights(list);
         let filtered_indices = self.client_side_block_member_indices(all_rows, self.guild);
-        let visible_rows: Vec<(usize, &MemberRow)> = match &filtered_indices {
-            Some(indices) => indices.iter().map(|&idx| (idx, &all_rows[idx])).collect(),
-            None => all_rows.iter().enumerate().collect(),
-        };
-        let heights: Vec<f32> = match &filtered_indices {
-            Some(indices) => indices.iter().map(|&idx| full_heights[idx]).collect(),
+        let heights = match &filtered_indices {
+            Some(indices) => full_heights.only(indices),
             None => full_heights,
         };
         let scroll = &self.member_window.scroll;
@@ -8235,7 +8231,7 @@ impl Root {
             known if known > 0. => known,
             _ => self.viewport.1,
         };
-        let rows_total: f32 = heights.iter().sum();
+        let rows_total = heights.total();
         // What sits above the first row (the inventory section): the content's height less the rows'.
         let before = if scroll.bounds().size.height > px(0.) {
             (f32::from(scroll.max_offset().y) + view - rows_total).max(0.)
@@ -8249,17 +8245,16 @@ impl Root {
         if crate::perf::legacy("members") {
             built = 0..heights.len();
         }
-        let above: f32 = heights[..built.start].iter().sum();
-        let below: f32 = heights[built.end..].iter().sum();
+        let above = heights.above(built.start);
+        let below = rows_total - heights.above(built.end);
         let rows: Vec<AnyElement> = if all_rows.is_empty() && self.guild.is_some() {
             // Module 295160 (`placeholder_ks3kJR`, stylesheet 141504): placeholder rows while the member list loads.
             (0..12).map(Self::member_placeholder_row).collect()
         } else {
-            visible_rows
-                .into_iter()
-                .skip(built.start)
-                .take(built.len())
-                .map(|(row_index, row)| {
+            built
+                .map(|shown| {
+                let row_index = filtered_indices.as_ref().map_or(shown, |rows| rows[shown]);
+                let row = &all_rows[row_index];
                 // 289287 `renderSection`: a section's header comes from its group, sent or not.
                 let header;
                 let row = match list.and_then(|list| list.group_at(row_index)) {

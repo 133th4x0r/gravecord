@@ -1490,7 +1490,7 @@ impl Root {
         let heights = self.member_row_heights(Some(list));
         let mut covered = 0.;
         let mut visible = 0usize;
-        for height in heights {
+        for height in heights.iter() {
             if covered >= self.viewport.1 {
                 break;
             }
