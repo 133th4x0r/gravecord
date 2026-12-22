@@ -225,6 +225,7 @@ mod sidebar_window;
 mod small_dialogs;
 mod spoiler_gate;
 mod spotify_activity;
+mod spotify_card;
 mod stage;
 mod stage_requests;
 mod sticker_player;
@@ -2634,6 +2635,7 @@ pub struct Root {
     guild_stack_pending: std::cell::RefCell<HashSet<String>>,
     /// The voice message players: loaded clips, each pill's position and bars, the shared speed and volume.
     voice_hub: std::rc::Rc<std::cell::RefCell<voice_message::Hub>>,
+    spotify_cards: std::cell::RefCell<spotify_card::Cards>,
     voice_rec: std::rc::Rc<std::cell::RefCell<voice_message::RecState>>,
     /// Capture only: the key and length of the message `voice demo` added.
     #[cfg(feature = "capture")]
@@ -3468,6 +3470,7 @@ impl Root {
             voice_backdrops: std::cell::RefCell::new(HashMap::new()),
             guild_stack_pending: std::cell::RefCell::new(HashSet::new()),
             voice_hub: std::rc::Rc::new(std::cell::RefCell::new(voice_message::Hub::new())),
+            spotify_cards: std::cell::RefCell::default(),
             voice_rec: std::rc::Rc::new(std::cell::RefCell::new(voice_message::RecState::new())),
             #[cfg(feature = "capture")]
             voice_demo_key: None,
@@ -5248,6 +5251,9 @@ impl Root {
                 }
                 // Not in the pinned client: DownloadAllAttachments' outcome (`plugin_hooks/download_all.rs`).
                 if self.download_all_answered(&key, &body, cx) {
+                    return;
+                }
+                if self.spotify_page_fetched(&key, &body, cx) {
                     return;
                 }
                 if self.guild_picker_dumper_answered(&key, &body, cx)

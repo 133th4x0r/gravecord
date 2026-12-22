@@ -3010,6 +3010,11 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_au(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // Capture only: `spotify-card <verb> <kind>/<id>` drives a Spotify card (see `ui/spotify_card/demo.rs`).
+            ["spotify-card", rest @ ..] => {
+                let line = root.update(cx, |root, cx| root.script_spotify_card(rest, cx));
+                let _ = writeln!(output, "{line}");
+            }
             ["vm", rest @ ..] => {
                 let line = root.update(cx, |root, cx| root.script_vm(rest, cx));
                 let _ = writeln!(output, "{line}");

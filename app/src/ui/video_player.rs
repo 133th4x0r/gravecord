@@ -1190,6 +1190,7 @@ impl Root {
     pub(super) fn media_left_channel(&mut self) {
         self.video_hub.borrow_mut().release_inline();
         self.voice_hub.borrow_mut().drop_play_intents();
+        self.spotify_left_channel();
         // Sent whatever the status says: it lags, and a play clicked just before leaving may not show in it yet. The
         // clip editor's preview is not a message's media and keeps playing.
         let engine = crate::sounds::voice_player();

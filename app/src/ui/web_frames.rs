@@ -1,7 +1,6 @@
-//! Frames a provider draws itself inside the chat, as the official list mounts their iframes: today the Spotify embed
-//! (module 265705 `K` picks it for a `link` embed of provider "Spotify" on open.spotify.com; module 628137 draws
-//! `open.spotify.com/embed/<type>/<id>` 300 to 400 wide, 80 tall for a track, 232 for an episode or show, 352 for an
-//! album, artist or playlist).
+//! Frames a provider draws itself inside the chat, as the official list mounts their iframes: today the TIDAL player of
+//! the TidalEmbeds plugin (`plugin_hooks/tidal_embeds.rs`), 300 to 400 wide. Spotify's links have a card of the app's
+//! own (`spotify_card.rs`).
 //!
 //! Each frame is a system web view (`dc_webhost::WebHost::player`, transparent, so the provider's rounded corners show
 //! the chat behind them) laid over a box of the frame's size. In the official client the iframe is part of the page:
@@ -231,8 +230,6 @@ struct Frame {
     visible: bool,
     /// Monotonic frame counter of the last paint that showed this frame, for LRU eviction when full.
     last_seen: u64,
-    /// Last applied Spotify embed volume percentage (`plugin_hooks/fix_spotify_embeds.rs`).
-    spotify_volume: Option<u32>,
 }
 
 /// What the paint of a frame says about the boxes web views sit over. Shared with the boxes' paint callbacks.
@@ -524,7 +521,6 @@ fn reconcile_slots(
                 web: None,
                 visible: false,
                 last_seen: now,
-                spotify_volume: None,
             },
         );
     }
@@ -625,219 +621,6 @@ impl WebFrames {
         .left_0()
         .size_0()
     }
-}
-
-/// `utm_source=discord&utm_medium=desktop` (module 272984 `A`).
-const UTM: &str = "?utm_source=discord&utm_medium=desktop";
-
-/// Maximum number of fallback Spotify frames synthesized per message (`renderEmbeds` / chat sanity cap).
-const MAX_SPOTIFY_FALLBACKS: usize = 5;
-
-/// Parses a `https://open.spotify.com/...` URL into its Spotify embed URL and height (`M0` / `K` of modules
-/// 272984 & 265705), stripping `/intl-xx/` locale prefixes and handling `user/<name>/playlist/<id>` paths.
-pub(super) fn spotify_embed_from_url(url: &str) -> Option<(String, f32)> {
-    let parsed = reqwest::Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    if parsed.host_str() != Some("open.spotify.com") {
-        return None;
-    }
-    let parts: Vec<&str> = parsed
-        .path()
-        .split('/')
-        .filter(|part| !part.is_empty() && !part.starts_with("intl-"))
-        .collect();
-    let (kind, id) = match parts.as_slice() {
-        [user, _, playlist, id, ..] if user.eq_ignore_ascii_case("user") => {
-            if !playlist.eq_ignore_ascii_case("playlist") {
-                return None;
-            }
-            ("playlist", *id)
-        }
-        [kind, id, ..] => (*kind, *id),
-        _ => return None,
-    };
-    let kind = kind.to_ascii_lowercase();
-    // 628137 `e`: the frame's height by resource type (`M0` of module 272984).
-    let height = match kind.as_str() {
-        "track" => 80.,
-        "episode" | "show" => 232.,
-        "album" | "artist" | "playlist" => 352.,
-        _ => return None,
-    };
-    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some((
-        format!("https://open.spotify.com/embed/{kind}/{id}{UTM}"),
-        height,
-    ))
-}
-
-/// The Spotify player for an embed, with its height, when the official client would draw one (265705 `K` and the
-/// test before it): a `link` embed whose provider is "Spotify" at open.spotify.com, `/intl-xx/` left out of the path,
-/// `<type>/<id>` or `user/<name>/playlist/<id>`.
-pub(super) fn spotify_frame(embed: &dc_state::Embed) -> Option<(String, f32)> {
-    if embed.kind != "link"
-        || !embed
-            .provider
-            .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case("Spotify"))
-    {
-        return None;
-    }
-    spotify_embed_from_url(embed.url.as_deref()?)
-}
-
-/// Extracts fallback Spotify embeds directly from `message.content` when Discord's unfurler returned no matching
-/// embed, while skipping fenced code blocks, inline code spans, and angle-bracketed `<url>` suppressed links.
-pub(super) fn spotify_fallback_frames(
-    content: &str,
-    existing: &[dc_state::Embed],
-) -> Vec<(String, f32)> {
-    let mut seen: HashSet<String> = existing
-        .iter()
-        .filter_map(spotify_frame)
-        .map(|(embed_url, _)| embed_url)
-        .collect();
-    for embed in existing {
-        if let Some(url) = embed.url.as_deref()
-            && let Some((embed_url, _)) = spotify_embed_from_url(url)
-        {
-            seen.insert(embed_url);
-        }
-    }
-
-    let mut out = Vec::new();
-    let bytes = content.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && out.len() < MAX_SPOTIFY_FALLBACKS {
-        let line_start = i == 0 || bytes[i - 1] == b'\n';
-        if line_start {
-            // Skip up to 3 leading spaces on fenced code block lines.
-            let mut j = i;
-            let mut spaces = 0;
-            while j < bytes.len() && bytes[j] == b' ' && spaces < 3 {
-                j += 1;
-                spaces += 1;
-            }
-            if j + 3 <= bytes.len() && (&bytes[j..j + 3] == b"```" || &bytes[j..j + 3] == b"~~~") {
-                let fence = bytes[j];
-                let fence_len = bytes[j..].iter().take_while(|&&b| b == fence).count();
-                // Skip past closing fence line, or end of message if unclosed.
-                if let Some(nl) = content[j + fence_len..].find('\n') {
-                    let mut line_at = j + fence_len + nl + 1;
-                    let mut closed = false;
-                    while line_at < bytes.len() {
-                        let next_nl = content[line_at..]
-                            .find('\n')
-                            .map_or(bytes.len(), |n| line_at + n + 1);
-                        let line = content[line_at..next_nl].trim_start_matches(' ');
-                        if line.bytes().take_while(|&b| b == fence).count() >= fence_len
-                            && line[line.bytes().take_while(|&b| b == fence).count()..]
-                                .trim()
-                                .is_empty()
-                        {
-                            i = next_nl;
-                            closed = true;
-                            break;
-                        }
-                        line_at = next_nl;
-                    }
-                    if closed {
-                        continue;
-                    }
-                }
-                break;
-            }
-        }
-
-        // Inline code spans (`...`).
-        if bytes[i] == b'`' && (i == 0 || bytes[i - 1] != b'\\') {
-            let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-            let mut scan = i + ticks;
-            let mut found_end = None;
-            while scan < bytes.len() {
-                if bytes[scan] == b'`' {
-                    let run = bytes[scan..].iter().take_while(|&&b| b == b'`').count();
-                    if run == ticks {
-                        found_end = Some(scan + run);
-                        break;
-                    }
-                    scan += run;
-                } else {
-                    scan += 1;
-                }
-            }
-            if let Some(end) = found_end {
-                i = end;
-                continue;
-            }
-            i += ticks;
-            continue;
-        }
-
-        // Angle-bracketed autolink (`<https://...>` / `<http://...>`) suppresses embeds in Discord.
-        if bytes[i] == b'<'
-            && (i == 0 || bytes[i - 1] != b'\\')
-            && (content[i..].starts_with("<https://") || content[i..].starts_with("<http://"))
-            && let Some(gt) = content[i + 1..].find('>')
-        {
-            let inner = &content[i + 1..i + 1 + gt];
-            if !inner.chars().any(char::is_whitespace) && !inner.contains('<') {
-                i = i + 1 + gt + 1;
-                continue;
-            }
-        }
-
-        let rest = &content[i..];
-        let scheme_len = if rest.starts_with("https://") {
-            Some("https://".len())
-        } else if rest.starts_with("http://") {
-            Some("http://".len())
-        } else {
-            None
-        };
-        if let Some(scheme_len) = scheme_len {
-            let boundary_ok = i == 0 || {
-                let prev = content[..i].chars().next_back();
-                prev.is_some_and(|c| !c.is_alphanumeric() && !matches!(c, '=' | '/' | '?' | '&'))
-            };
-            if boundary_ok {
-                let body = &rest[scheme_len..];
-                let mut end = 0usize;
-                let mut parens = 0usize;
-                for (at, ch) in body.char_indices() {
-                    if ch.is_whitespace() || matches!(ch, '<' | '>') {
-                        break;
-                    }
-                    if ch == '(' {
-                        parens += 1;
-                    } else if ch == ')' {
-                        if parens == 0 {
-                            break;
-                        }
-                        parens -= 1;
-                    }
-                    end = at + ch.len_utf8();
-                }
-                let raw_url = rest[..scheme_len + end]
-                    .trim_end_matches(['.', ',', ':', ';', '"', '\'', ']', ')']);
-                if let Some((embed_url, height)) = spotify_embed_from_url(raw_url)
-                    && seen.insert(embed_url.clone())
-                {
-                    out.push((embed_url, height));
-                }
-                i += (scheme_len + end).max(1);
-                continue;
-            }
-        }
-
-        i += content[i..].chars().next().map_or(1, char::len_utf8);
-    }
-
-    out
 }
 
 impl Root {
@@ -1000,7 +783,7 @@ impl Root {
     /// frame. Where a view sits is not set here: the box's paint sends it ([`Painted::place`]).
     ///
     /// Frames stay alive (hidden and suspended by WebView2) while scrolling within the same channel/DM so
-    /// scrolling back never reloads Spotify embeds; switching channels tears them all down immediately.
+    /// scrolling back never reloads a player; switching channels tears them all down immediately.
     pub(super) fn web_frames_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current_channel = self.channel;
         // A chat without frames costs a frame nothing here.
@@ -1063,12 +846,6 @@ impl Root {
                     match WebHost::player(window, dir, placement, &frame.url, Some(REFERER)) {
                         Ok(web) => {
                             web.set_visible(visible);
-                            if let Some((pct, script)) =
-                                super::plugin_hooks::fix_spotify_embeds::script_for_url(&frame.url)
-                            {
-                                web.evaluate(&script);
-                                frame.spotify_volume = Some(pct);
-                            }
                             painted.link(anchor, web.placer(), placement);
                             frame.web = Some(web);
                             frame.visible = visible;
@@ -1084,13 +861,6 @@ impl Root {
                     if visible != frame.visible {
                         web.set_visible(visible);
                         frame.visible = visible;
-                    }
-                    if let Some((pct, script)) =
-                        super::plugin_hooks::fix_spotify_embeds::script_for_url(&frame.url)
-                        && frame.spotify_volume != Some(pct)
-                    {
-                        web.evaluate(&script);
-                        frame.spotify_volume = Some(pct);
                     }
                 }
             }
@@ -1140,15 +910,6 @@ mod tests {
         assert!(!may_show_player(true, false, false));
         assert!(!may_show_player(true, true, true));
         assert!(may_show_player(true, true, false));
-    }
-
-    fn spotify(kind: &str, provider: &str, url: &str) -> dc_state::Embed {
-        dc_state::Embed {
-            kind: kind.to_owned(),
-            provider: Some(provider.to_owned()),
-            url: Some(url.to_owned()),
-            ..Default::default()
-        }
     }
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
@@ -1295,59 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn spotify_links_get_the_official_player_and_height() {
-        let frame = |url: &str| spotify_frame(&spotify("link", "Spotify", url));
-        assert_eq!(
-            frame("https://open.spotify.com/album/5WrpCQmbTUZuzNxGCPUFSV"),
-            Some((
-                "https://open.spotify.com/embed/album/5WrpCQmbTUZuzNxGCPUFSV?utm_source=discord&utm_medium=desktop"
-                    .to_owned(),
-                352.
-            ))
-        );
-        assert_eq!(
-            frame("https://open.spotify.com/track/abc?si=1").map(|f| f.1),
-            Some(80.)
-        );
-        assert_eq!(
-            frame("https://open.spotify.com/intl-de/track/abc").map(|f| f.1),
-            Some(80.)
-        );
-        assert_eq!(
-            frame("https://open.spotify.com/episode/abc").map(|f| f.1),
-            Some(232.)
-        );
-        assert_eq!(
-            frame("https://open.spotify.com/user/me/playlist/abc").map(|f| f.0),
-            Some(
-                "https://open.spotify.com/embed/playlist/abc?utm_source=discord&utm_medium=desktop"
-                    .to_owned()
-            )
-        );
-        // Not a player: other hosts, providers, embed types, unknown kinds, odd ids.
-        assert!(frame("https://example.com/album/abc").is_none());
-        assert!(frame("https://open.spotify.com/genre/abc").is_none());
-        assert!(frame("https://open.spotify.com/user/me").is_none());
-        assert!(frame("https://open.spotify.com/album/a%22b").is_none());
-        assert!(
-            spotify_frame(&spotify(
-                "article",
-                "Spotify",
-                "https://open.spotify.com/album/abc"
-            ))
-            .is_none()
-        );
-        assert!(
-            spotify_frame(&spotify(
-                "link",
-                "Other",
-                "https://open.spotify.com/album/abc"
-            ))
-            .is_none()
-        );
-    }
-
-    #[test]
     fn same_channel_scroll_keeps_frames_alive_and_channel_switch_clears_them() {
         let mut frames = HashMap::new();
         let mut cached_channel = Some(100);
@@ -1475,50 +1183,5 @@ mod tests {
         painted.unlink("webframe:1:0");
         painted.mark_failed("webframe:1:0");
         assert!(!painted.has_unlinked_frame());
-    }
-
-    #[test]
-    fn spotify_fallback_frames_extracts_bare_and_masked_links_and_skips_suppressed_or_existing() {
-        let track_url = "https://open.spotify.com/track/24bnCCysWnbNRNUT4LpHcP?si=123";
-        let expected_track = "https://open.spotify.com/embed/track/24bnCCysWnbNRNUT4LpHcP?utm_source=discord&utm_medium=desktop";
-
-        assert_eq!(
-            spotify_fallback_frames(track_url, &[]),
-            vec![(expected_track.to_owned(), 80.)]
-        );
-        // Masked link without angle brackets still yields the embed without trailing `)'.
-        assert_eq!(
-            spotify_fallback_frames(
-                "[listen](https://open.spotify.com/intl-tr/album/5WrpCQmbTUZuzNxGCPUFSV)",
-                &[]
-            ),
-            vec![(
-                "https://open.spotify.com/embed/album/5WrpCQmbTUZuzNxGCPUFSV?utm_source=discord&utm_medium=desktop"
-                    .to_owned(),
-                352.
-            )]
-        );
-        // Angle-bracketed autolinks, masked angle links, inline code, and fenced code blocks are ignored.
-        let suppressed = format!(
-            "<https://open.spotify.com/track/aaa>\n\
-             [no](<https://open.spotify.com/track/bbb>)\n\
-             `https://open.spotify.com/track/ccc`\n\
-             ```\nhttps://open.spotify.com/track/ddd\n```\n\
-             check {track_url}."
-        );
-        assert_eq!(
-            spotify_fallback_frames(&suppressed, &[]),
-            vec![(expected_track.to_owned(), 80.)]
-        );
-        // Deduplicated against existing embeds from Discord.
-        let existing = vec![spotify("link", "Spotify", track_url)];
-        assert!(spotify_fallback_frames(track_url, &existing).is_empty());
-
-        // Capped at 5 fallback embeds per message.
-        let many = (0..8)
-            .map(|i| format!("https://open.spotify.com/track/id{i}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert_eq!(spotify_fallback_frames(&many, &[]).len(), 5);
     }
 }

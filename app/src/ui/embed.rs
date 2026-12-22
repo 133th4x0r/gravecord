@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// `gridContainer_XyW1ZT` max-width.
 const GRID_MAX: f32 = 516.;
+/// Where the cards of a message's bare Spotify links are counted from: past its embeds.
+const SPOTIFY_FALLBACK_INDEX: usize = 1000;
 /// The 4px coloured edge and the 1px border opposite it.
 const BORDERS: f32 = 5.;
 /// `grid_XyW1ZT` padding: 12px start, 16px end.
@@ -876,16 +878,13 @@ impl Root {
             .filter_map(|(index, embed)| self.embed(message, index, embed, suppress, cx))
             .collect();
         if message.flags & SUPPRESS_EMBEDS == 0 {
-            for (index, (url, height)) in
-                super::web_frames::spotify_fallback_frames(&message.content, &message.embeds)
-                    .into_iter()
+            for (index, link) in
+                super::spotify_card::fallback_links(&message.content, &message.embeds)
+                    .iter()
                     .enumerate()
             {
-                cards.push(self.web_frame_box(
-                    format!("{}:spotify:{index}", message.id),
-                    url,
-                    height,
-                ));
+                let index = SPOTIFY_FALLBACK_INDEX + index;
+                cards.push(self.spotify_embed(message, index, link, None, cx));
             }
         }
         (!cards.is_empty()).then(|| {
@@ -897,6 +896,39 @@ impl Root {
                 .children(cards)
                 .into_any_element()
         })
+    }
+
+    /// The Spotify card of `link`, under its spoiler or sensitive content cover when it has one. `embed` is `None` for
+    /// a link Discord sent no embed for.
+    fn spotify_embed(
+        &self,
+        message: &Message,
+        index: usize,
+        link: &super::spotify_card::Link,
+        embed: Option<&Embed>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let reason = self.embed_obscure_reason(message, embed.unwrap_or(&Embed::default()));
+        let visible = reason.is_none_or(|_| is_embed_revealed(message.id, index));
+        let card = self.spotify_card(message.id, index, link, embed, !visible, cx);
+        let Some(reason) = reason else {
+            return card.into_any_element();
+        };
+        let radius = super::theme_radii().sm_or(8.);
+        let group = SharedString::from(format!("spotify-cover-{}-{index}", message.id));
+        let card = card.group(group.clone());
+        if !reason.is_sensitive() {
+            return card
+                .when(!visible, |card| {
+                    card.child(self.spoiler_overlay(&group, message.id, index, radius, false, cx))
+                })
+                .into_any_element();
+        }
+        card.when(!visible, |card| {
+            card.child(Self::sensitive_cover(reason, &group, radius))
+        })
+        .child(self.embed_sensitive_toggle_button(&group, message.id, index, visible, false, cx))
+        .into_any_element()
     }
 
     /// "When posted as links to chat" off: `hideMedia`, no media and no thumbnail in any embed.
@@ -1791,10 +1823,10 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let message_id = message.id;
-        // 265705: a Spotify link is Spotify's own player, not a card.
-        if let Some((url, height)) = super::web_frames::spotify_frame(embed)
-            .or_else(|| super::plugin_hooks::tidal_embeds::tidal_frame(embed))
-        {
+        if let Some(link) = super::spotify_card::Link::of_embed(embed) {
+            return Some(self.spotify_embed(message, index, &link, Some(embed), cx));
+        }
+        if let Some((url, height)) = super::plugin_hooks::tidal_embeds::tidal_frame(embed) {
             return Some(self.web_frame_box(format!("{message_id}:{index}"), url, height));
         }
         let hide_media = self.embed_media_hidden();

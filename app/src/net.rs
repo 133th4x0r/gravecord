@@ -17,6 +17,7 @@ use tracing::{debug, warn};
 pub(crate) mod file_upload;
 pub(crate) mod picture_queue;
 mod song_spotlight;
+pub(crate) mod spotify_embed;
 pub(crate) mod warm_pages;
 
 pub enum Update {
@@ -435,6 +436,12 @@ pub enum Request {
     PluginSongSpotlightRender {
         key: String,
         song: crate::plugins::song_spotlight::Song,
+    },
+    /// Not in the pinned client: Spotify's public page of `<kind>/<id>` for the Spotify card, without an account or
+    /// cookies. The outcome is `Update::Fetched { key, body }` with a `spotify_embed::Answer`.
+    SpotifyEmbed {
+        key: String,
+        page: String,
     },
     /// Not in the pinned client: SongSpotlight validates imported songs via `plain::client`.
     PluginSongSpotlightValidate {
@@ -1724,6 +1731,7 @@ impl Request {
             Request::PluginSekaiFontLoad { .. } => "PluginSekaiFontLoad",
             Request::PluginSongSpotlightResolve { .. } => "PluginSongSpotlightResolve",
             Request::PluginSongSpotlightRender { .. } => "PluginSongSpotlightRender",
+            Request::SpotifyEmbed { .. } => "SpotifyEmbed",
             Request::PluginSongSpotlightValidate { .. } => "PluginSongSpotlightValidate",
             Request::PluginSongSpotlightHttp { .. } => "PluginSongSpotlightHttp",
             Request::PluginFileUpload { .. } => "PluginFileUpload",
@@ -1791,6 +1799,7 @@ impl Request {
             | Request::PluginSekaiFontLoad { .. }
             | Request::PluginSongSpotlightResolve { .. }
             | Request::PluginSongSpotlightRender { .. }
+            | Request::SpotifyEmbed { .. }
             | Request::PluginSongSpotlightValidate { .. }
             | Request::PluginTranslate { .. }
             | Request::PluginTranslateExt { .. }
@@ -5182,6 +5191,15 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched {
                         key,
                         body: json!({"ok": render.is_some(), "render": render}),
+                    });
+                });
+            }
+            Request::SpotifyEmbed { key, page } => {
+                tokio::spawn(async move {
+                    let answer = spotify_embed::fetch(&page).await;
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!(answer),
                     });
                 });
             }

@@ -97,7 +97,7 @@ enum BadgeTone {
     Warning,
 }
 
-fn failure_toast_message(reason: FailureReason) -> String {
+pub(super) fn failure_toast_message(reason: FailureReason) -> String {
     match reason {
         FailureReason::NoActiveDevice => {
             "No active Spotify device found — open Spotify and try again.".to_owned()
@@ -1435,6 +1435,9 @@ impl Root {
             // device refreshes, player controls). Their replies never move the Listen Along session: a failed sync
             // command arrives separately with its generation (`spotify_sync_failed`).
             cx.notify();
+            return;
+        }
+        if self.spotify_whole_answered(request, &reply, cx) {
             return;
         }
         if !self.spotify_actions.pending.contains_key(&request) {
