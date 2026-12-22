@@ -188,11 +188,9 @@ impl Root {
             ..BoxStyle::default()
         });
         pieces.push(icon);
-        pieces.extend(
-            spans
-                .iter()
-                .map(|span| self.piece(span, muted, size, 400., emoji)),
-        );
+        let key = (message.id, crate::inline::TRANSLATION_BLOCK);
+        let (translated, covered) = self.spoiler_pieces(&spans, key, muted, (size, 400., emoji));
+        pieces.extend(translated);
         let name = crate::plugins::translate_plus::language_name(&src);
         pieces.push(self.piece(
             &plain(format!(" (translated from {name} - ")),
@@ -229,6 +227,10 @@ impl Root {
                                         this.invalidate_message_row_height(id);
                                         cx.notify();
                                     });
+                                } else if let Some(spoiler) =
+                                    piece.checked_sub(1).and_then(|at| covered.get(at)).copied().flatten()
+                                {
+                                    let _ = root.update(cx, |this, cx| this.reveal_spoiler(spoiler, cx));
                                 } else if let Some(Some((url, label))) =
                                     piece.checked_sub(1).and_then(|at| links.get(at)).cloned()
                                 {

@@ -161,6 +161,7 @@ impl Root {
         }
         let me = self.stores.current_user.as_ref().map(|current| current.id);
         let other = Some(user) != me;
+        self.cover_profile_spoilers(user);
         self.clear_profile_popout();
         self.close_competing_popouts(super::keyboard::Layer::Profile);
         let mut route = format!(
@@ -470,14 +471,14 @@ impl Root {
             .child(
                 div()
                     .h(px(105.))
-                    .rounded_t(px(6.))
+                    .rounded_t(px((crate::ui::theme_radius(8.) - 2.).max(0.)))
                     .overflow_hidden()
                     .relative()
                     .bg(banner)
                     .children(banner_img.map(|image| {
                         img(image)
                             .size_full()
-                            .rounded_t(px(6.))
+                            .rounded_t(px((crate::ui::theme_radius(8.) - 2.).max(0.)))
                             .object_fit(gpui::ObjectFit::Cover)
                     }))
                     .children(live_banner),
@@ -489,12 +490,12 @@ impl Root {
                     .left(px(8.))
                     .top(px(53.))
                     .size(px(92.))
-                    .rounded_full()
+                    .rounded(px(crate::ui::theme_radii().avatar_or(46.)))
                     .bg(palette.top)
                     .child(
                         div()
                             .size(px(92.))
-                            .rounded_full()
+                            .rounded(px(crate::ui::theme_radii().avatar_or(46.)))
                             .bg(palette.overlay)
                             .flex()
                             .items_center()
@@ -510,7 +511,7 @@ impl Root {
                                     .group("self-popout-avatar")
                                     .relative()
                                     .size(px(80.))
-                                    .rounded_full()
+                                    .rounded(px(crate::ui::theme_radii().avatar_or(40.)))
                                     .cursor_pointer()
                                     .child(self.profile_avatar_hoverable(
                                         &user,
@@ -543,7 +544,7 @@ impl Root {
             .top(px(8.))
             .right(px(12.))
             .size(px(32.))
-            .rounded_full()
+            .rounded(px(crate::ui::theme_radius(9999.)))
             .border_1()
             .border_color(color("--opacity-white-8"))
             .bg(color("--control-overlay-secondary-background-default"))
@@ -684,7 +685,7 @@ impl Root {
                                 .mx(px(1.))
                                 .flex_none()
                                 .size(px(4.))
-                                .rounded_full()
+                                .rounded(px(crate::ui::theme_radius(9999.)))
                                 .bg(default),
                         )
                         .child(self.with_tip(
@@ -791,7 +792,7 @@ impl Root {
                     this.open_profile_editor(cx);
                 }))
                 .h(px(32.))
-                .rounded(px(8.))
+                .rounded(px(crate::ui::theme_radius(8.)))
                 .border_1()
                 .border_color(primary_border)
                 .bg(primary_bg)
@@ -858,7 +859,7 @@ impl Root {
             .max_h(window.viewport_size().height - px(20. + height_cut))
             .p(px(2.))
             .children(frame_back)
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .bg(linear_gradient(
                 180.,
                 linear_color_stop(palette.top, 0.),
@@ -868,7 +869,7 @@ impl Root {
             .child(
                 div()
                     .relative()
-                    .rounded(px(6.))
+                    .rounded(px((crate::ui::theme_radius(8.) - 2.).max(0.)))
                     .overflow_hidden()
                     .max_h(window.viewport_size().height - px(24. + height_cut))
                     .bg(palette.overlay)
@@ -1022,7 +1023,7 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
                 .when(!modal, |button| button.flex_1())
                 .when(modal, |button| button.flex_none().px(px(11.)))
                 .h(px(32.))
-                .rounded(px(8.))
+                .rounded(px(crate::ui::theme_radius(8.)))
                 .border_1()
                 .border_color(color("--control-secondary-border-default"))
                 .bg(color("--control-secondary-background-default"))
@@ -1052,7 +1053,7 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
         };
     // The edge is two 2px gradient borders (#b377f3 to #3e70dd); gpui draws one color, so it takes the first.
     div()
-        .rounded(px(8.))
+        .rounded(px(crate::ui::theme_radius(8.)))
         .border_2()
         .border_color(gpui::rgb(0xb377f3))
         .bg(color("--background-surface-highest"))

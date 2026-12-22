@@ -7409,6 +7409,23 @@ index 9835786..530144d 100644
 
          log::trace!(
              "read clipboard as format {:?}",
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index f6ee76a..2a89262 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -1782,6 +1782,12 @@ impl PlatformWindow for X11Window {
+         }
+     }
+ 
++    fn trim_gpu_memory(&self) {
++        if let Some(renderer) = &mut self.0.state.borrow_mut().renderer {
++            renderer.trim_gpu_memory();
++        }
++    }
++
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+         self.0
+             .state
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
 index b24300b..a8ff6de 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
@@ -7453,7 +7470,7 @@ index cbc962b..ba36bd6 100644
      }
  }
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 6647a8e..8c02d12 100644
+index 6647a8e..e1340fc 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -1886,6 +1886,16 @@ impl PlatformWindow for WaylandWindow {
@@ -7473,6 +7490,19 @@ index 6647a8e..8c02d12 100644
      fn request_attention(&self) {}
  
      fn is_active(&self) -> bool {
+@@ -2069,6 +2079,12 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn trim_gpu_memory(&self) {
++        if let Some(renderer) = &mut self.borrow_mut().renderer {
++            renderer.trim_gpu_memory();
++        }
++    }
++
+     fn schedule_frame(&self) {
+         self.0.schedule_frame();
+     }
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
 index 32a6a54..b0addd5 100644
 --- a/crates/gpui_macos/src/window.rs
@@ -7589,10 +7619,46 @@ index 2a190a2..0bfbb46 100644
              }
          }
 diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
-index 7750675..4937d52 100644
+index 7750675..85d202f 100644
 --- a/crates/gpui_wgpu/src/cosmic_text_system.rs
 +++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
-@@ -830,6 +830,7 @@ impl CosmicTextSystemState {
+@@ -169,6 +169,11 @@ impl PlatformTextSystem for CosmicTextSystem {
+         self.0.write().add_fonts(fonts)
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
++    fn add_font_files(&self, paths: Vec<std::path::PathBuf>) -> Result<()> {
++        self.0.write().add_font_files(&paths)
++    }
++
+     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
+         self.0.write().missing_glyph_sink = sink;
+     }
+@@ -335,6 +340,23 @@ impl CosmicTextSystemState {
+         Ok(())
+     }
+ 
++    /// Registers the files by path. The database maps a file when one of its faces is used, so
++    /// its bytes are never copied to the heap. An unreadable file fails before any is registered.
++    #[cfg(not(target_family = "wasm"))]
++    fn add_font_files(&mut self, paths: &[std::path::PathBuf]) -> Result<()> {
++        let failed =
++            |path: &std::path::Path| format!("failed to read font file: {}", path.display());
++        for path in paths {
++            std::fs::File::open(path).with_context(|| failed(path))?;
++        }
++        self.font_ids_by_family_cache.clear();
++        let db = self.font_system.db_mut();
++        for path in paths {
++            db.load_font_file(path).with_context(|| failed(path))?;
++        }
++        Ok(())
++    }
++
+     #[profiling::function]
+     fn load_family(
+         &mut self,
+@@ -830,6 +852,7 @@ impl CosmicTextSystemState {
                  runs.push(ShapedRun {
                      font_id,
                      glyphs: vec![shaped_glyph],
@@ -7600,6 +7666,40 @@ index 7750675..4937d52 100644
                  });
              }
          }
+@@ -1236,6 +1259,33 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn font_files_are_registered_by_path_and_not_copied() -> Result<()> {
++        let fonts =
++            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/lilex");
++        let regular = fonts.join("Lilex-Regular.ttf");
++        let text_system = CosmicTextSystem::new_without_system_fonts("Lilex");
++
++        // One missing file registers none of them.
++        let with_missing = vec![regular.clone(), fonts.join("missing.ttf")];
++        assert!(text_system.add_font_files(with_missing).is_err());
++        assert!(text_system.all_font_names().is_empty());
++
++        text_system.add_font_files(vec![regular])?;
++        assert_eq!(text_system.all_font_names(), ["Lilex"]);
++        let font_id = text_system.font_id(&gpui::font("Lilex"))?;
++        assert!(text_system.glyph_for_char(font_id, 'a').is_some());
++        let state = text_system.0.read();
++        assert!(
++            state
++                .font_system
++                .db()
++                .faces()
++                .all(|face| !matches!(face.source, cosmic_text::fontdb::Source::Binary(_)))
++        );
++        Ok(())
++    }
++
+     fn fid(i: usize) -> FontId {
+         FontId(i)
+     }
 diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atlas.rs
 index b2a7bfe..7c81842 100644
 --- a/crates/gpui_wgpu/src/wgpu_atlas.rs
@@ -7628,11 +7728,395 @@ index b2a7bfe..7c81842 100644
              })
          };
          let insert = |key: AtlasKey| {
+diff --git a/crates/gpui_wgpu/src/wgpu_context.rs b/crates/gpui_wgpu/src/wgpu_context.rs
+index 5563a76..6eb7ec0 100644
+--- a/crates/gpui_wgpu/src/wgpu_context.rs
++++ b/crates/gpui_wgpu/src/wgpu_context.rs
+@@ -129,24 +129,37 @@ pub struct CompositorGpuHint {
+ }
+ 
+ impl WgpuContext {
++    /// Creates the context for a window, with the window's surface on the same instance.
++    ///
++    /// An instance keeps an OpenGL display, context and driver for as long as it lives, even when
++    /// the adapter in use is a Vulkan one. So OpenGL is loaded only when Vulkan alone has no
++    /// adapter that would be chosen over an OpenGL one and can draw to the window.
+     #[cfg(not(target_family = "wasm"))]
+-    pub fn new(
+-        instance: wgpu::Instance,
+-        surface: &wgpu::Surface<'_>,
+-        config: &WgpuSurfaceConfig,
+-        compositor_gpu: Option<CompositorGpuHint>,
+-    ) -> anyhow::Result<Self> {
+-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
+-    }
+-
+-    #[cfg(not(target_family = "wasm"))]
+-    pub fn new_rejecting_software(
+-        instance: wgpu::Instance,
+-        surface: &wgpu::Surface<'_>,
++    pub fn new_with_surface(
++        display: impl Fn() -> Box<dyn wgpu::wgt::WgpuHasDisplayHandle>,
++        create_surface: impl Fn(&wgpu::Instance) -> anyhow::Result<wgpu::Surface<'static>>,
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+-    ) -> anyhow::Result<Self> {
+-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
++        reject_software: bool,
++    ) -> anyhow::Result<(Self, wgpu::Surface<'static>)> {
++        let attempt = |backends| {
++            let instance = Self::instance(backends, Some(display()));
++            let surface = create_surface(&instance)?;
++            let context = Self::new_with_options(
++                instance,
++                &surface,
++                config,
++                compositor_gpu,
++                reject_software,
++                backends,
++            )?;
++            anyhow::Ok((context, surface))
++        };
++        match attempt(wgpu::Backends::VULKAN) {
++            Ok(created) => return Ok(created),
++            Err(error) => log::info!("Loading OpenGL beside Vulkan: {error:#}"),
++        }
++        attempt(wgpu::Backends::VULKAN | wgpu::Backends::GL)
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+@@ -156,6 +169,7 @@ impl WgpuContext {
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+         reject_software: bool,
++        backends: wgpu::Backends,
+     ) -> anyhow::Result<Self> {
+         let device_id_filter = Self::device_id_filter();
+ 
+@@ -169,6 +183,7 @@ impl WgpuContext {
+                 config,
+                 compositor_gpu.as_ref(),
+                 reject_software,
++                backends,
+             ))?;
+ 
+         Ok(Self::from_native_adapter_and_device(
+@@ -208,7 +223,7 @@ impl WgpuContext {
+         any(test, feature = "bench-support", feature = "test-support")
+     ))]
+     fn create_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
+-        let instance = Self::instance(None);
++        let instance = Self::instance(wgpu::Backends::VULKAN | wgpu::Backends::GL, None);
+         let device_id_filter = Self::device_id_filter();
+         let (adapter, device, queue, dual_source_blending, color_texture_format, target_format) =
+             gpui::block_on(async {
+@@ -477,9 +492,12 @@ impl WgpuContext {
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+-    pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
++    fn instance(
++        backends: wgpu::Backends,
++        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
++    ) -> wgpu::Instance {
+         wgpu::Instance::new(wgpu::InstanceDescriptor {
+-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
++            backends,
+             flags: wgpu::InstanceFlags::default(),
+             backend_options: wgpu::BackendOptions::default(),
+             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+@@ -515,6 +533,7 @@ impl WgpuContext {
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<&CompositorGpuHint>,
+         reject_software: bool,
++        backends: wgpu::Backends,
+     ) -> anyhow::Result<(
+         wgpu::Adapter,
+         wgpu::Device,
+@@ -552,6 +571,16 @@ impl WgpuContext {
+         for adapter in adapters {
+             let info = adapter.get_info();
+ 
++            if !backends.contains(wgpu::Backends::GL)
++                && !Self::outranks_opengl(&info, device_id_filter, compositor_gpu)
++            {
++                anyhow::bail!(
++                    "an OpenGL adapter may be better than {} ({:?})",
++                    info.name,
++                    info.device_type
++                );
++            }
++
+             if reject_software && info.device_type == wgpu::DeviceType::Cpu {
+                 log::info!(
+                     "Skipping software renderer: {} ({:?})",
+@@ -606,45 +635,68 @@ impl WgpuContext {
+         compositor_gpu: Option<&CompositorGpuHint>,
+     ) {
+         adapters.sort_by_key(|adapter| {
+-            let info = adapter.get_info();
+-            // Backends like OpenGL report device=0 for all adapters, so
+-            // device-based matching is only meaningful when non-zero.
+-            let device_known = info.device != 0;
+-            let user_override: u8 = match device_id_filter {
+-                Some(id) if device_known && info.device == id => 0,
+-                _ => 1,
+-            };
+-            let compositor_match: u8 = match compositor_gpu {
+-                Some(hint)
+-                    if device_known
+-                        && info.vendor == hint.vendor_id
+-                        && info.device == hint.device_id =>
+-                {
+-                    0
+-                }
+-                _ => 1,
+-            };
+-            let type_priority: u8 = match info.device_type {
+-                wgpu::DeviceType::DiscreteGpu => 0,
+-                wgpu::DeviceType::IntegratedGpu => 1,
+-                wgpu::DeviceType::Other => 2,
+-                wgpu::DeviceType::VirtualGpu => 3,
+-                wgpu::DeviceType::Cpu => 4,
+-            };
+-            let backend_priority: u8 = match info.backend {
+-                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
+-                _ => 1,
+-            };
+-
+-            (
+-                user_override,
+-                compositor_match,
+-                type_priority,
+-                backend_priority,
+-            )
++            Self::adapter_rank(&adapter.get_info(), device_id_filter, compositor_gpu)
+         });
+     }
+ 
++    /// The place of an adapter in the order above, lowest first.
++    #[cfg(not(target_family = "wasm"))]
++    fn adapter_rank(
++        info: &wgpu::AdapterInfo,
++        device_id_filter: Option<u32>,
++        compositor_gpu: Option<&CompositorGpuHint>,
++    ) -> (u8, u8, u8, u8) {
++        // Backends like OpenGL report device=0 for all adapters, so
++        // device-based matching is only meaningful when non-zero.
++        let device_known = info.device != 0;
++        let user_override: u8 = match device_id_filter {
++            Some(id) if device_known && info.device == id => 0,
++            _ => 1,
++        };
++        let compositor_match: u8 = match compositor_gpu {
++            Some(hint)
++                if device_known
++                    && info.vendor == hint.vendor_id
++                    && info.device == hint.device_id =>
++            {
++                0
++            }
++            _ => 1,
++        };
++        let type_priority: u8 = match info.device_type {
++            wgpu::DeviceType::DiscreteGpu => 0,
++            wgpu::DeviceType::IntegratedGpu => 1,
++            wgpu::DeviceType::Other => 2,
++            wgpu::DeviceType::VirtualGpu => 3,
++            wgpu::DeviceType::Cpu => 4,
++        };
++        let backend_priority: u8 = match info.backend {
++            wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
++            _ => 1,
++        };
++
++        (
++            user_override,
++            compositor_match,
++            type_priority,
++            backend_priority,
++        )
++    }
++
++    /// Whether the adapter comes before every OpenGL one. OpenGL reports no device id, so it never
++    /// matches the user's or the compositor's GPU, and calls no GPU better than integrated.
++    #[cfg(not(target_family = "wasm"))]
++    fn outranks_opengl(
++        info: &wgpu::AdapterInfo,
++        device_id_filter: Option<u32>,
++        compositor_gpu: Option<&CompositorGpuHint>,
++    ) -> bool {
++        let best_opengl =
++            wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Gl);
++        Self::adapter_rank(info, device_id_filter, compositor_gpu)
++            < Self::adapter_rank(&best_opengl, device_id_filter, compositor_gpu)
++    }
++
+     /// Try to use an adapter with a surface by creating a device and testing configuration.
+     /// Returns the device and queue if successful, allowing them to be reused.
+     #[cfg(not(target_family = "wasm"))]
+@@ -769,7 +821,37 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{DeviceErrorState, parse_pci_id};
++    use super::{CompositorGpuHint, DeviceErrorState, WgpuContext, parse_pci_id};
++
++    #[test]
++    fn vulkan_alone_is_enough_only_when_no_opengl_adapter_could_win() {
++        let vulkan = |device_type, device| wgpu::AdapterInfo {
++            vendor: 0x1002,
++            device,
++            ..wgpu::AdapterInfo::new(device_type, wgpu::Backend::Vulkan)
++        };
++        let enough = |info: &wgpu::AdapterInfo| WgpuContext::outranks_opengl(info, None, None);
++        assert!(enough(&vulkan(wgpu::DeviceType::DiscreteGpu, 1)));
++        assert!(enough(&vulkan(wgpu::DeviceType::IntegratedGpu, 1)));
++        // A hardware OpenGL driver is used before these.
++        assert!(!enough(&vulkan(wgpu::DeviceType::Other, 1)));
++        assert!(!enough(&vulkan(wgpu::DeviceType::VirtualGpu, 1)));
++        assert!(!enough(&vulkan(wgpu::DeviceType::Cpu, 1)));
++
++        // The GPU the user or the compositor names comes first whatever its type.
++        let virtual_gpu = vulkan(wgpu::DeviceType::VirtualGpu, 7);
++        let hint = CompositorGpuHint {
++            vendor_id: 0x1002,
++            device_id: 7,
++        };
++        assert!(WgpuContext::outranks_opengl(&virtual_gpu, Some(7), None));
++        assert!(WgpuContext::outranks_opengl(
++            &virtual_gpu,
++            None,
++            Some(&hint)
++        ));
++        assert!(!WgpuContext::outranks_opengl(&virtual_gpu, Some(8), None));
++    }
+ 
+     #[test]
+     fn device_errors_are_observed_independently() {
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index 46f9ffd..ce3a553 100644
+index 46f9ffd..8f8e315 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
-@@ -1559,6 +1559,7 @@ impl WgpuRendererCore {
+@@ -298,47 +298,35 @@ impl WgpuRenderer {
+     where
+         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
+     {
++        // The caller guarantees that the window handle is valid for the lifetime of this
++        // renderer. In practice, the RawWindow struct is created from the native window
++        // handles and the surface is dropped before the window.
+         let window_handle = window
+             .window_handle()
+-            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
+-
+-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+-            // Fall back to the display handle already provided via InstanceDescriptor::display.
+-            raw_display_handle: None,
+-            raw_window_handle: window_handle.as_raw(),
+-        };
+-
+-        // Use the existing context's instance if available, otherwise create a new one.
+-        // The surface must be created with the same instance that will be used for
+-        // adapter selection, otherwise wgpu will panic.
+-        let instance = gpu_context
+-            .borrow()
+-            .as_ref()
+-            .map(|ctx| ctx.instance.clone())
+-            .unwrap_or_else(|| WgpuContext::instance(Some(Box::new(window.clone()))));
+-
+-        // Safety: The caller guarantees that the window handle is valid for the
+-        // lifetime of this renderer. In practice, the RawWindow struct is created
+-        // from the native window handles and the surface is dropped before the window.
+-        let surface = unsafe {
+-            instance
+-                .create_surface_unsafe(target)
+-                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
+-        };
++            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?
++            .as_raw();
+ 
++        // The surface must be created with the same instance that is used for adapter
++        // selection, otherwise wgpu will panic: the existing context's if there is one,
++        // else the one the new context is made with.
+         let mut ctx_ref = gpu_context.borrow_mut();
+         let surface_configured = ctx_ref.is_none();
+-        let context = match ctx_ref.as_mut() {
++        let (context, surface) = match ctx_ref.as_mut() {
+             Some(context) => {
++                let surface = create_surface(&context.instance, window_handle)?;
+                 context.check_compatible_with_surface(&surface)?;
+-                context
++                (context, surface)
++            }
++            None => {
++                let (context, surface) = WgpuContext::new_with_surface(
++                    || Box::new(window.clone()),
++                    |instance| create_surface(instance, window_handle),
++                    &config,
++                    compositor_gpu,
++                    false,
++                )?;
++                (ctx_ref.insert(context), surface)
+             }
+-            None => ctx_ref.insert(WgpuContext::new(
+-                instance,
+-                &surface,
+-                &config,
+-                compositor_gpu,
+-            )?),
+         };
+ 
+         let atlas = Arc::new(WgpuAtlas::from_context(context));
+@@ -1144,6 +1132,14 @@ impl WgpuRenderer {
+         self.max_texture_size
+     }
+ 
++    /// Drops the window-sized path textures, which the next frame with a path makes again, and
++    /// lets the device free what finished frames no longer use.
++    pub fn trim_gpu_memory(&mut self) {
++        if let Some(core) = self.core_mut() {
++            core.trim_gpu_memory();
++        }
++    }
++
+     pub fn draw(&mut self, scene: &Scene) -> bool {
+         #[cfg(target_family = "wasm")]
+         if self.device_lost() {
+@@ -1404,6 +1400,7 @@ impl WgpuRendererCore {
+ 
+     /// Path rendering goes through an intermediate texture that must match the frame
+     /// target's dimensions, so the textures are keyed by size and rebuilt on mismatch.
++    /// Called only for a frame with paths, since the textures are as large as the window.
+     fn ensure_intermediate_textures(&mut self, size: Size<DevicePixels>) {
+         let width = size.width.0 as u32;
+         let height = size.height.0 as u32;
+@@ -1438,6 +1435,14 @@ impl WgpuRendererCore {
+         resources.path_msaa_view = path_msaa_view;
+     }
+ 
++    fn trim_gpu_memory(&mut self) {
++        let resources = &mut self.resources;
++        resources.invalidate_intermediate_textures();
++        if let Err(e) = resources.device.poll(wgpu::PollType::Poll) {
++            warn!("Failed to poll device during trim: {e:?}");
++        }
++    }
++
+     fn render_frame(
+         &mut self,
+         scene: &Scene,
+@@ -1458,7 +1463,9 @@ impl WgpuRendererCore {
+         );
+ 
+         self.atlas.before_frame();
+-        self.ensure_intermediate_textures(size);
++        if !scene.paths.is_empty() {
++            self.ensure_intermediate_textures(size);
++        }
+ 
+         let gamma_params = GammaParams {
+             gamma_ratios: self.rendering_params.gamma_ratios,
+@@ -1559,6 +1566,7 @@ impl WgpuRendererCore {
                          instance_range(range),
                          &mut pass,
                      ),
@@ -7640,6 +8124,79 @@ index 46f9ffd..ce3a553 100644
                      PrimitiveBatch::Paths(range) => {
                          let paths = &scene.paths[range];
                          if paths.is_empty() {
+@@ -2270,13 +2278,12 @@ impl WgpuRenderer {
+             // may need more time to come back (e.g. after suspend/resume).
+             std::thread::sleep(std::time::Duration::from_millis(350));
+ 
+-            let instance = WgpuContext::instance(Some(Box::new(window.clone())));
+-            let surface = create_surface(&instance, window_handle.as_raw())?;
+-            let new_context = WgpuContext::new_rejecting_software(
+-                instance,
+-                &surface,
++            let (new_context, surface) = WgpuContext::new_with_surface(
++                || Box::new(window.clone()),
++                |instance| create_surface(instance, window_handle.as_raw()),
+                 &config,
+                 self.compositor_gpu,
++                true,
+             )?;
+             *gpu_context.borrow_mut() = Some(new_context);
+             surface
+@@ -2591,7 +2598,7 @@ fn create_surface(
+                 raw_display_handle: None,
+                 raw_window_handle,
+             })
+-            .map_err(|e| anyhow::anyhow!("{e}"))
++            .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))
+     }
+ }
+ 
+@@ -2771,6 +2778,45 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn path_textures_exist_only_from_a_path_until_a_trim() -> anyhow::Result<()> {
++        let mut renderer = WgpuHeadlessRenderer::new()?;
++        let has_textures = |renderer: &WgpuHeadlessRenderer| {
++            let resources = &renderer.core.resources;
++            resources.path_intermediate_texture.is_some() || resources.path_msaa_texture.is_some()
++        };
++        let size = device_size(64, 64);
++
++        let mut quads = Scene::default();
++        quads.insert_primitive(solid_quad(0.0, 0.0, 64.0, 64.0, gpui::blue()));
++        quads.finish();
++        renderer.render_scene(&quads, size)?;
++        assert!(!has_textures(&renderer));
++
++        let mut path = gpui::Path::new(gpui::point(gpui::px(0.0), gpui::px(0.0)));
++        path.line_to(gpui::point(gpui::px(64.0), gpui::px(0.0)));
++        path.line_to(gpui::point(gpui::px(0.0), gpui::px(64.0)));
++        path.content_mask = ContentMask {
++            bounds: path.bounds,
++        };
++        path.color = gpui::red().into();
++        let mut paths = Scene::default();
++        paths.insert_primitive(path.scale(1.0));
++        paths.finish();
++
++        for _ in 0..2 {
++            let image = renderer.render_scene_to_image(&paths, size)?;
++            assert_pixel(&image, 8, 8, RED);
++            assert_pixel(&image, 60, 60, BLACK);
++            assert!(has_textures(&renderer));
++
++            renderer.core.trim_gpu_memory();
++            assert!(!has_textures(&renderer));
++        }
++        Ok(())
++    }
++
+     #[cfg(target_os = "linux")]
+     #[test]
+     fn headless_renderer_rejects_invalid_sizes() -> anyhow::Result<()> {
 diff --git a/crates/gpui_windows/Cargo.toml b/crates/gpui_windows/Cargo.toml
 index 37e4a2f..156f7ac 100644
 --- a/crates/gpui_windows/Cargo.toml

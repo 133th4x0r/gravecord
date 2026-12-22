@@ -3649,9 +3649,10 @@ fn panel_margin_block(viewport_width: f32) -> f32 {
     }
 }
 
-/// `--custom-viewport-padding` of `modal__F9ieB`: 40, and the 32px top bar more above 1600 CSS pixels.
+/// `--custom-viewport-padding` of `modal__F9ieB`: 40, and the 32px top bar more above 1600 CSS pixels, unless a CSS
+/// theme sets it.
 fn modal_padding(viewport_width: f32) -> f32 {
-    if viewport_width > 1600. { 72. } else { 40. }
+    super::theme_viewport_padding().unwrap_or(if viewport_width > 1600. { 72. } else { 40. })
 }
 
 /// The width of the content column: the modal less its border and the sidebar; the whole window less the sidebar
@@ -3702,9 +3703,22 @@ fn mask_phone(phone: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        age_gated_article, devices, mask_email, mask_phone, panel_margin_block, run_ranges,
-        scroll_thumb,
+        age_gated_article, devices, mask_email, mask_phone, modal_padding, panel_margin_block,
+        run_ranges, scroll_thumb,
     };
+
+    #[test]
+    fn a_theme_sets_the_space_round_the_settings_window() {
+        {
+            let _stock = crate::themes::TestQuickCssGuard::install(":root { --gap: 12px; }");
+            assert_eq!([modal_padding(1280.), modal_padding(1920.)], [40., 72.]);
+        }
+        // midnight's `top-bar.css` with system24's border.
+        let _theme = crate::themes::TestQuickCssGuard::install(
+            "#app-mount, .modal__F9ieB { --custom-viewport-padding: calc(40px + 12px + 2px); }",
+        );
+        assert_eq!([modal_padding(1280.), modal_padding(1920.)], [54., 54.]);
+    }
 
     /// `.panel_nNq2Vb` keeps 64px above and below, 80px from a 1080px wide window down.
     #[test]

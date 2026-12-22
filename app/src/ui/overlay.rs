@@ -1012,6 +1012,9 @@ impl Root {
 
     /// Where the window is shown now and how, or none: `dc_overlay::decision::visible`.
     pub(super) fn overlay_target(&self) -> Option<(OverlayMethod, Rect)> {
+        if crate::plugins::passcode_lock::locked() {
+            return None;
+        }
         let (inputs, rect) = self.overlay_inputs();
         let method = decision::visible(&inputs)?;
         Some((method, rect?))

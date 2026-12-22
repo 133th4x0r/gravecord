@@ -1129,7 +1129,7 @@ impl Root {
         div()
             .parity_below("chat-header", 1.)
             .flex_none()
-            .h(px(49.))
+            .h(px(super::channel_header_height()))
             .overflow_hidden()
             .when(super::theme_layout().is_none(), |header| {
                 header
@@ -1378,7 +1378,7 @@ impl Root {
             .text_size(px(14.))
             .line_height(px(18.))
             .font_weight(FontWeight(500.))
-            .text_color(color("--white"))
+            .text_color(color("--control-primary-text-default"))
             .on_click(cx.listener(|this, _, _, cx| this.send_friend_request(cx)))
             .child(dc_intl::tr("Send Friend Request"));
         let wrapper = div()
