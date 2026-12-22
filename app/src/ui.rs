@@ -670,6 +670,14 @@ fn theme_title_bar_bg() -> Option<gpui::Rgba> {
     theme_page_surfaces()?.title_bar_bg.map(rgba)
 }
 
+/// What the active CSS theme makes of the loading screen. Rules on it hold under a colour theme too: they paint text.
+fn theme_loader() -> Option<dc_themes::ThemeLoader> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    crate::themes::active_loader(theme())
+}
+
 /// The title the active CSS theme writes in the chat header over the member list, and its text style.
 fn theme_members_title() -> Option<(String, dc_themes::LabelStyle)> {
     let style = theme_page_surfaces()?.members_title;

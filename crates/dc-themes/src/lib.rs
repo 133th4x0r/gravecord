@@ -8,6 +8,7 @@
 pub mod aliases;
 pub mod color;
 pub mod layout;
+pub mod loader;
 pub mod meta;
 pub mod parser;
 pub mod settings;
@@ -24,6 +25,7 @@ pub use layout::{
     ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelStyle, MentionLook, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
     ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
 };
+pub use loader::{LoaderArt, LoaderFont, LoaderShine, ThemeLoader};
 pub use meta::{ThemeMeta, parse_meta};
 pub use parser::{
     FontFaceSpec, GradientSpec, LetterSpacing, ResolvedTheme, ThemeBackground, ThemeDiagnostics, UnderColourTheme,

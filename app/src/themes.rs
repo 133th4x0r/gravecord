@@ -1283,6 +1283,15 @@ pub fn active_ui_letter_spacing(base_theme: Theme) -> Option<dc_themes::LetterSp
     ensure_compiled_locked(&mut rt, base_theme).ui_letter_spacing
 }
 
+/// What the active CSS themes make of the loading screen (module 805955).
+pub fn active_loader(base_theme: Theme) -> Option<dc_themes::ThemeLoader> {
+    if !is_active() {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).loader.clone()
+}
+
 /// Active code/monospace font override from CSS themes (`--font-code`, `--code-font`).
 pub fn active_code_font(base_theme: Theme) -> Option<String> {
     if !is_active() {

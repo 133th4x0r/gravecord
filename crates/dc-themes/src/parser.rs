@@ -5,8 +5,9 @@
 use crate::{MAX_EXPANDED, MAX_NESTING};
 use crate::aliases::expand_aliases;
 use crate::color::{eval_numeric, parse_color, split_top_level, split_ws_top_level};
+use crate::loader::{ThemeLoader, derive_loader, parse_keyframes};
 use crate::layout::{
-    ChatCard, IconBox, IconPart, IconTints, LABEL_PROPS, MessageCard, PANEL_PROPS, Panel,
+    ChatCard, IconBox, IconPart, IconTints, LABEL_PROPS, LOADER_PROPS, MessageCard, PANEL_PROPS, Panel,
     PanelLabel, PanelLabelSlot, PanelLabels, ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces,
     UserDock, derive_chat_card, derive_frame, derive_icon_tints, derive_layout, derive_message_card,
     derive_radii, derive_surfaces, derive_user_dock, discord_length_default, eval_length,
@@ -171,6 +172,8 @@ pub struct ResolvedTheme {
     pub horizontal_guilds: bool,
     /// Icon colours from `svg` and `path` rules inside the boxes of [`IconBox`].
     pub icons: IconTints,
+    /// What the theme makes of the loading screen.
+    pub loader: Option<ThemeLoader>,
     /// A theme can style the direct messages tile independently of the window.
     pub home_fill: Option<HomeFill>,
     /// Diagnostic counts & warnings for the user.
@@ -319,6 +322,8 @@ struct CollectState {
     unsupported_rules: usize,
     unsupported_samples: Vec<String>,
     containers: Vec<ContainerBlock>,
+    /// The `background-position` steps of each `@keyframes`, as shares of the way through and of the free space.
+    keyframes: HashMap<String, Vec<(f32, f32)>>,
     order_seq: usize,
     /// How many `@media`, `@supports`, `@layer` and `@container` blocks enclose the rules being read.
     depth: usize,
@@ -460,6 +465,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let user_dock = derive_user_dock(&resolved_panel_props);
     let horizontal_guilds = guilds_rotated_horizontal(&resolved_panel_props);
     let icons = derive_icon_tints(&resolved_panel_props);
+    let loader = derive_loader(&resolved_panel_props, &state.keyframes);
     let held: Vec<PanelDecl> = extra_panel
         .iter()
         .filter(|d| crate::layout::holds_under_colour_theme(d.panel, &d.decl.name, d.decl.important))
@@ -520,6 +526,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         user_dock,
         horizontal_guilds,
         icons,
+        loader,
         diagnostics: ThemeDiagnostics {
             total_rules: state.total_rules,
             matched_rules: state.matched_rules,
@@ -916,6 +923,15 @@ fn parse_at_rule(
                 Ok::<_, cssparser::ParseError<'_, ()>>(())
             });
         }
+        "keyframes" | "-webkit-keyframes" if has_block && !imports_only => {
+            let _ = parser.parse_nested_block(|nested| {
+                let steps = parse_keyframes(nested, parse_declaration_block);
+                if !steps.is_empty() {
+                    state.keyframes.insert(prelude.trim_matches(['"', '\'']).to_owned(), steps);
+                }
+                Ok::<_, cssparser::ParseError<'_, ()>>(())
+            });
+        }
         "media" if has_block => {
             let matches_media = imports_only || media_matches(&prelude, base_theme);
             let _ = parser.parse_nested_block(|nested| {
@@ -1210,7 +1226,8 @@ fn push_panel_decls(
             }
             continue;
         }
-        if !PANEL_PROPS.contains(&name.as_str()) {
+        let loader = LOADER_PROPS.contains(&name.as_str()) && panels.iter().any(|(panel, _)| panel.is_loader());
+        if !loader && !PANEL_PROPS.contains(&name.as_str()) {
             continue;
         }
         let hides = matches!(name.as_str(), "display" | "opacity");
@@ -1234,7 +1251,9 @@ fn push_panel_decls(
                 // same cascade as background-color, leaving panel images and gradients to
                 // the regular background code. On the frame boxes, the header bar and the
                 // chat only a value without an image is a fill.
-                let name = if longhand == "background" {
+                let name = if longhand == "background" && panel == Panel::LoaderArt {
+                    "background-image".to_owned()
+                } else if longhand == "background" {
                     let frame_fill = matches!(
                         panel,
                         Panel::Guilds
@@ -1550,6 +1569,8 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
         ] => (Panel::PluginThumbOn, 3),
         [.., ".svg_hqZPsU", "mask"] => (Panel::GuildIconMask, 2),
         [.., ".wrapper_XpIUHy", "svg", "foreignObject"] => (Panel::Avatar, 3),
+        [.., ".content_oDjP9R", ".spinner_oDjP9R"] => (Panel::LoaderSpinner, 2),
+        [.., ".content_oDjP9R", ".text_oDjP9R"] => (Panel::LoaderText, 2),
         [.., ".svg_XpIUHy", "foreignObject"] => (Panel::Avatar, 2),
         [.., ".svg_XpIUHy", "rect" | "circle" | "g"] => (Panel::AvatarStatusHide, 2),
         [.., ".chat_z_gUBg", ".subtitleContainer_z_gUBg"] => (Panel::ChatHeader, 2),

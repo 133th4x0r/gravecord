@@ -161,8 +161,22 @@ pub(crate) enum Panel {
     MentionFill,
     MentionFillHover,
     MentionMark,
+    /// `.content_oDjP9R`: the loading screen's content (module 805955).
+    LoaderContent,
+    /// `.content_oDjP9R::before`.
+    LoaderArt,
+    /// `.spinner_oDjP9R`: the loading screen's clip.
+    LoaderSpinner,
+    /// `.text_oDjP9R`: the tip under the clip.
+    LoaderText,
     /// The `svg` or the `path` of an icon inside one of the boxes of [`IconBox`].
     Icon(IconBox, IconPart),
+}
+
+impl Panel {
+    pub(crate) fn is_loader(self) -> bool {
+        matches!(self, Self::LoaderContent | Self::LoaderArt | Self::LoaderSpinner | Self::LoaderText)
+    }
 }
 
 /// A box whose icons a theme colours with `<box> svg { color }` or `<box> path { color | fill }`. Official icons draw
@@ -292,6 +306,10 @@ pub(crate) fn derive_icon_tints(props: &HashMap<(Panel, String), String>) -> Ico
 pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
     Some(match class {
         "sidebar_pog62O" => Panel::Sidebar,
+        "content_oDjP9R" => Panel::LoaderContent,
+        "content_oDjP9R::before" | "content_oDjP9R:before" => Panel::LoaderArt,
+        "spinner_oDjP9R" => Panel::LoaderSpinner,
+        "text_oDjP9R" => Panel::LoaderText,
         "container_J1Adu_:hover" => Panel::MemberHover,
         "channel_zln_tS:hover" => Panel::DirectHover,
         "unread_TNyK-N" => Panel::UnreadDot,
@@ -400,6 +418,21 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "text-transform",
     "width",
     "opacity",
+];
+
+/// What the loading screen's boxes are read for besides [`PANEL_PROPS`].
+pub(crate) const LOADER_PROPS: &[&str] = &[
+    "gap",
+    "font-family",
+    "line-height",
+    "white-space",
+    "background-image",
+    "background-clip",
+    "-webkit-background-clip",
+    "-webkit-text-fill-color",
+    "background-size",
+    "background-position",
+    "animation",
 ];
 
 /// Overridden corner radii from CSS `--radius-*` tokens, universal `border-radius`,
@@ -1620,10 +1653,16 @@ pub(crate) fn parse_css_content(raw: &str) -> Option<String> {
     {
         return None;
     }
-    let quote = trimmed.chars().next()?;
-    if quote != '\'' && quote != '"' {
-        return None;
-    }
+    let text = parse_css_string(trimmed)?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The text of the CSS string `raw` starts with, its escapes read: `\` and up to six hex digits is that character (a
+/// space after them belongs to the escape), `\` and a line end is nothing, `\` and anything else is that character.
+pub(crate) fn parse_css_string(raw: &str) -> Option<String> {
+    let mut chars = raw.chars().peekable();
+    let quote = chars.next().filter(|ch| matches!(ch, '\'' | '"'))?;
     let mut out = String::new();
     let mut chars = trimmed[1..].chars();
     while let Some(ch) = chars.next() {
@@ -1637,6 +1676,24 @@ pub(crate) fn parse_css_content(raw: &str) -> Option<String> {
             }
         } else {
             out.push(ch);
+            continue;
+        }
+        let mut code = 0u32;
+        let mut digits = 0;
+        while digits < 6
+            && let Some(digit) = chars.peek().and_then(|ch| ch.to_digit(16))
+        {
+            chars.next();
+            code = code * 16 + digit;
+            digits += 1;
+        }
+        if digits > 0 {
+            chars.next_if(char::is_ascii_whitespace);
+            out.push(char::from_u32(code).filter(|ch| *ch != '\0').unwrap_or('\u{fffd}'));
+        } else if let Some(escaped) = chars.next()
+            && escaped != '\n'
+        {
+            out.push(escaped);
         }
     }
     None
