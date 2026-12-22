@@ -280,7 +280,7 @@ impl SplashApp {
         let hwnd_raw = self.hwnd.0 as isize;
         let exe = self.exe.clone();
         let dir = self.dir.clone();
-        let options = clone_options(&self.options);
+        let options = self.options.clone();
         let shared = self.shared.clone();
         std::thread::spawn(move || {
             let hwnd = HWND(hwnd_raw as *mut c_void);
@@ -330,7 +330,7 @@ impl SplashApp {
                 if let Ok(mut slot) = self.shared.lock.lock() {
                     *slot = None;
                 }
-                winsys::launch(&self.dir.join("gravecord.exe"), &self.dir);
+                let _ = winsys::launch(&self.dir.join("gravecord.exe"), &self.dir);
                 unsafe {
                     let _ = DestroyWindow(self.hwnd);
                 }
@@ -550,25 +550,13 @@ impl SplashApp {
     }
 }
 
-fn clone_options(src: &Options) -> Options {
-    Options {
-        silent: src.silent,
-        uninstall: src.uninstall,
-        dir: src.dir.clone(),
-        no_register: src.no_register,
-        desktop: src.desktop,
-        launch: src.launch,
-        purge_data: src.purge_data,
-        reg_key: src.reg_key.clone(),
-        shortcut_name: src.shortcut_name.clone(),
-        data_dir: src.data_dir.clone(),
-        screenshot: None,
-        screenshot_page: None,
-        screenshot_progress: None,
-        screenshot_dpi: None,
-        screenshot_version: None,
-        screenshot_button: None,
-    }
+fn env_is(name: &str, value: &str) -> bool {
+    std::env::var_os(name).is_some_and(|set| set == value)
+}
+
+/// The app was started minimized: no window is shown for its update.
+fn start_hidden() -> bool {
+    env_is("GRAVECORD_SETUP_SPLASH", "0")
 }
 
 fn run_install_steps(
@@ -585,7 +573,9 @@ fn run_install_steps(
         "Checking update package\u{2026}",
     );
     let payload::Loaded { archive, stub } = payload::load(exe)?;
-    let archive = archive.ok_or_else(|| anyhow::anyhow!("this setup has no payload"))?;
+    let archive = archive
+        .ok_or_else(|| anyhow::anyhow!("this setup has no payload"))?
+        .resolve(dir)?;
     shared.set_version(&archive.version);
 
     let old = install::read_manifest(dir);
@@ -594,20 +584,29 @@ fn run_install_steps(
     let plan = install::Plan::silent(dir.to_path_buf(), old.as_ref(), desktop.as_deref(), options);
     let app_exe = plan.dir.join("gravecord.exe");
 
-    shared.set_stage(
-        hwnd,
-        INDETERMINATE,
-        "Installing update\u{2026}",
-        "Closing gravecord\u{2026}",
-    );
-    anyhow::ensure!(
-        winsys::ask_to_close(&app_exe, Duration::from_secs(10)),
-        "gravecord is still running. Close it and click Retry update."
-    );
+    let close = |permille: u32| {
+        shared.set_stage(
+            hwnd,
+            permille,
+            "Installing update\u{2026}",
+            "Closing gravecord\u{2026}",
+        );
+        anyhow::ensure!(
+            winsys::ask_to_close(&app_exe, Duration::from_secs(10)),
+            "gravecord is still running. Close it and click Retry update."
+        );
+        Ok(())
+    };
+    // Updating from the app's own button leaves its window in use until the files are ready to be swapped in. At a
+    // launch there is only its splash, which goes at once.
+    let app_in_use = env_is("GRAVECORD_SETUP_APP_IN_USE", "1");
+    if !app_in_use {
+        close(INDETERMINATE)?;
+    }
 
     let mut last_pct = u32::MAX;
     let mut last_label = String::new();
-    install::install(&archive, &stub, &plan, &mut |permille, label| {
+    let mut progress = |permille: u32, label: &str| {
         let pct = permille / 10;
         if pct != last_pct || label != last_label {
             last_pct = pct;
@@ -619,7 +618,12 @@ fn run_install_steps(
                 wording::step_words(label),
             );
         }
-    })?;
+    };
+    let prepared = install::prepare(&archive, &stub, &plan, &mut progress)?;
+    if app_in_use {
+        close(890)?;
+    }
+    prepared.finish(&mut progress)?;
 
     shared.starting.store(true, Ordering::Relaxed);
     shared.set_stage(
@@ -633,8 +637,14 @@ fn run_install_steps(
         *slot = None;
     }
     if options.launch {
-        winsys::launch(&app_exe, &plan.dir);
-        winsys::wait_for_app_start(&app_exe, Duration::from_secs(3));
+        // A hidden update (the app started minimized) has no window to hand over from.
+        let drawn = (!start_hidden())
+            .then(|| winsys::AppDrawn::listen(&plan.dir))
+            .flatten();
+        let app = winsys::launch(&app_exe, &plan.dir);
+        if let (Some(drawn), Some(app)) = (drawn, app) {
+            drawn.wait(&app, Duration::from_secs(15));
+        }
     }
     Ok(())
 }
@@ -803,8 +813,7 @@ pub fn run_update(options: Options, exe: &Path, default_dir: PathBuf) -> anyhow:
         Some(chosen) => paths::resolve_from_disk(chosen).map_err(anyhow::Error::msg)?,
         None => default_dir,
     };
-    let start_hidden = std::env::var_os("GRAVECORD_SETUP_SPLASH").is_some_and(|v| v == "0");
-    let start_inactive = std::env::var_os("GRAVECORD_SETUP_INACTIVE").is_some_and(|v| v == "1");
+    let start_inactive = env_is("GRAVECORD_SETUP_INACTIVE", "1");
 
     winsys::com_init();
     let shared = Arc::new(Shared::default());
@@ -908,7 +917,7 @@ pub fn run_update(options: Options, exe: &Path, default_dir: PathBuf) -> anyhow:
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
 
-        if !start_hidden {
+        if !start_hidden() {
             let cmd = if start_inactive {
                 SW_SHOWNOACTIVATE
             } else {
@@ -1026,6 +1035,8 @@ pub fn screenshot(
 
 #[cfg(test)]
 mod tests {
+    use dc_release::update_mark::VIEW;
+
     use super::*;
 
     #[test]

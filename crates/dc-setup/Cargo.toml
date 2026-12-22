@@ -17,6 +17,7 @@ dc-tokens.workspace = true
 dc-release = { path = "../dc-release" }
 zstd.workspace = true
 sha2 = "0.10"
+qbsdiff = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
