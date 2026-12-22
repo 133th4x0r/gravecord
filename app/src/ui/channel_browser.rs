@@ -1262,8 +1262,7 @@ impl Root {
         let guild_id = guild.id;
         // `nb`: with prompts, the tab bar sits under the header and the Customize tab replaces the list.
         let tabs = has_prompts(guild).then(|| self.channels_roles_tabs(guild, browser.section, cx));
-        // The page takes a floating-panel theme's header panel while no channel is previewed beside it.
-        let split = super::theme_layout().filter(|_| self.channel.is_none());
+        let split = super::theme_layout();
         if tabs.is_some() && browser.section == Section::Customize {
             if let Some(layout) = split {
                 let body = div()
@@ -1513,14 +1512,15 @@ impl Root {
                     ),
             )
             .into_any_element();
-        if let Some(layout) = split {
-            return self.theme_page_panels(
+        let page = match split {
+            Some(layout) => self.theme_page_panels(
                 layout,
                 browser_header(guild).into_any_element(),
                 page,
                 cx,
-            );
-        }
+            ),
+            None => page,
+        };
         if self.channel.is_none() {
             return page;
         }

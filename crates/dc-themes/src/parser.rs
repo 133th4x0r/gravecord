@@ -1570,6 +1570,7 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
         [.., ".svg_hqZPsU", "mask"] => (Panel::GuildIconMask, 2),
         [.., ".wrapper_XpIUHy", "svg", "foreignObject"] => (Panel::Avatar, 3),
         [.., ".svg_SZ8p4i", "foreignObject"] => (Panel::MaskedArt, 2),
+        [.., ".container_FrbQJp", ".container_ybUK7Z"] => (Panel::SideChatHeader, 2),
         [.., ".content_oDjP9R", ".spinner_oDjP9R"] => (Panel::LoaderSpinner, 2),
         [.., ".content_oDjP9R", ".text_oDjP9R"] => (Panel::LoaderText, 2),
         [.., ".svg_XpIUHy", "foreignObject"] => (Panel::Avatar, 2),
@@ -1633,6 +1634,9 @@ fn match_panel_label_selectors(
         let (panel, scopes, mut specificity) = match (class_token, rest) {
             (".container_ybUK7Z", [prefix @ .., ".container_zrUwGA"]) => {
                 (Panel::FriendsHeader, prefix, 20u16)
+            }
+            (".container_ybUK7Z", [prefix @ .., ".container_FrbQJp"]) => {
+                (Panel::SideChatHeader, prefix, 20u16)
             }
             _ => {
                 let Some(panel) = class_token.strip_prefix('.').and_then(panel_of_class) else {
@@ -2822,6 +2826,8 @@ fn derive_panel_labels(
         PanelLabelSlot::FriendsHeader,
         PanelLabelSlot::FriendsList,
         PanelLabelSlot::FriendsActivity,
+        PanelLabelSlot::Call,
+        PanelLabelSlot::SideChatHeader,
     ] {
         let get = |hover: bool, prop: &str| {
             expanded
@@ -5474,7 +5480,9 @@ body {
 @container body style(--panel-labels: on) {
     .container_zrUwGA > .container_ybUK7Z,
     .peopleColumn_zrUwGA,
-    .nowPlayingColumn_zrUwGA {
+    .nowPlayingColumn_zrUwGA,
+    .container_FrbQJp > .container_ybUK7Z,
+    .callContainer_hbKzX7 {
         &::after {
             display: block;
             color: var(--label-color);
@@ -5492,6 +5500,8 @@ body {
     .container_zrUwGA > .container_ybUK7Z:after { content: 'friends'; }
     .peopleColumn_zrUwGA::after { content: 'friends list'; }
     .nowPlayingColumn_zrUwGA::after { content: 'activity'; }
+    .container_FrbQJp > .container_ybUK7Z::after { content: 'thread'; }
+    .callContainer_hbKzX7::after { content: 'vc'; }
 }
 "#;
         let res = compile_stylesheets(&[css], Theme::Darker);
@@ -5516,6 +5526,10 @@ body {
             res.panel_labels.friends_activity.as_ref().map(|l| l.text.as_str()),
             Some("activity")
         );
+        for (label, text) in [(&res.panel_labels.call, "vc"), (&res.panel_labels.side_chat_header, "thread")] {
+            let label = label.as_ref().expect(text);
+            assert_eq!((label.text.as_str(), label.color), (text, Some(0x8080_80ff)));
+        }
     }
 
     /// Runs `test` on a thread with a 1 MiB stack, so recursing once per nesting level overflows it.

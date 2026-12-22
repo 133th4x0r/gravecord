@@ -1519,6 +1519,8 @@ fn panel_label_slot(id: &'static str) -> Option<dc_themes::PanelLabelSlot> {
         "panel-frame-members" => dc_themes::PanelLabelSlot::Members,
         "panel-frame-account-frame" => dc_themes::PanelLabelSlot::Panels,
         "panel-frame-input-frame" => dc_themes::PanelLabelSlot::Composer,
+        "panel-frame-call" => dc_themes::PanelLabelSlot::Call,
+        "panel-frame-side-header" => dc_themes::PanelLabelSlot::SideChatHeader,
         "panel-frame-friends-header" => dc_themes::PanelLabelSlot::FriendsHeader,
         "panel-frame-friends-list" => dc_themes::PanelLabelSlot::FriendsList,
         "panel-frame-friends-activity" => dc_themes::PanelLabelSlot::FriendsActivity,
@@ -1602,6 +1604,38 @@ fn theme_side_panel(
         .ml(px(layout.gap))
         .overflow_hidden()
         .into_any_element()
+}
+
+/// A chat beside a page (`.container_FrbQJp`): its header and its body are panels as the page's are. `width` holds what
+/// the theme's gap has over the 8px resize handle before it (`padding-left: calc(var(--gap) - 8px)`).
+pub(super) fn theme_side_chat(
+    layout: dc_themes::ThemeLayout,
+    width: f32,
+    header: impl IntoElement,
+    body: impl IntoElement,
+) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(width))
+        .h_full()
+        .pl(px((layout.gap - 8.).max(0.)))
+        .flex()
+        .flex_col()
+        .child(
+            theme_panel("panel-frame-side-header", layout, header)
+                .parity("side-header-panel")
+                .flex_none()
+                .mb(px(layout.gap)),
+        )
+        .child(
+            theme_panel("panel-frame-side-chat", layout, body)
+                .parity("side-body-panel")
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .overflow_hidden(),
+        )
 }
 
 fn side_panel_width(width: f32) -> f32 {
@@ -2895,6 +2929,8 @@ pub struct Root {
     stream_report: Option<stream_report::Form>,
     tip_anchors: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     user_panel_height: Option<Pixels>,
+    /// The header of the page drawn in this frame holds the title bar's buttons ([`Root::docked_title_buttons`]).
+    title_docked: std::cell::Cell<bool>,
     inventory: inventory_feed::State,
     inventory_popout: inventory_popout::State,
     /// The popout a sticker in a message opens.
@@ -3632,6 +3668,7 @@ impl Root {
             stream_report: None,
             tip_anchors: Rc::default(),
             user_panel_height: None,
+            title_docked: std::cell::Cell::new(false),
             inventory: inventory_feed::State::restore(),
             inventory_popout: inventory_popout::State::default(),
             sticker_popout: None,
@@ -3819,7 +3856,7 @@ impl Root {
         let title_h = if plugin_hooks::collapsible_ui::title_bar_collapsed() {
             0.
         } else {
-            32.
+            self.chat_title_gap().unwrap_or_else(top_bar_height)
         };
         let dev_h = plugin_hooks::discord_dev_banner::banner_lines().map_or(0., |lines| {
             8. + lines.len() as f32 * 16. + lines.len().saturating_sub(1) as f32 * 2.
@@ -3829,6 +3866,7 @@ impl Root {
             - title_h
             - dev_h
             - notice_h
+            - theme_layout().map_or(0., |layout| layout.gap)
             - rail_inset(false)
             - rail_inset(true))
         .max(1.)
@@ -3871,7 +3909,7 @@ impl Root {
         let top_h = if plugin_hooks::collapsible_ui::title_bar_collapsed() {
             0.
         } else {
-            self.chat_title_gap().unwrap_or(32.)
+            self.chat_title_gap().unwrap_or_else(top_bar_height)
         };
         div()
             .id("sidebar-resize-handle")
@@ -10779,37 +10817,15 @@ impl Root {
         }
     }
 
-    /// A floating theme can dock the Inbox and window controls next to
-    /// search or into the Friends header. Keep the regular bar for calls, special routes and narrow panes.
+    /// The height of the bare strip a floating-panel theme leaves of the title bar when it moves the bar's buttons
+    /// over the page (`--top-bar-button-position: titlebar`: `.trailing_3zSH5d` is absolute at the page's top right).
+    /// `None` keeps the regular bar, as with the tab strip in it.
     pub(super) fn chat_title_gap(&self) -> Option<f32> {
         let layout = theme_layout()?;
-        let friends_page = self.guild.is_none()
-            && self.channel.is_none()
-            && self.friends_initialized()
-            && !self.nitro_open
-            && !self.discover_active()
-            && !self.quests_active()
-            && !self.shop_active()
-            && !self.message_requests_active()
-            && !self.library_active()
-            && !self.in_favorites();
         if !layout.shell.chat_header_bar
             || (self.desktop_tabs_enabled && self.channel_tabs.tabs.len() > 1)
             || plugin_hooks::collapsible_ui::title_bar_collapsed()
-            || (!self.composer_reachable() && !friends_page && !self.header_panel_page())
-            || self.library_active()
-            || self.message_requests_active()
-            || self.onboarding_flow_active()
-            || self.onboarding_blocked()
-            || self.forum_post_in_split_viewport()
-            || self.new_thread.is_some()
-            || self.thread_side_docked()
-            || self.call.is_some()
-            || (self.guild.is_none()
-                && self
-                    .channel
-                    .is_some_and(|id| !self.dm_call_people(id).is_empty()))
-            || self.viewport.0 - self.combined_sidebar_width() - self.theme_layout_inset() < 700.
+            || (self.vv.fullscreen && self.call.is_some())
         {
             return None;
         }
@@ -10821,33 +10837,58 @@ impl Root {
         )
     }
 
-    /// Whether the page shown is one that [`Self::theme_page_panels`] splits into a header panel and a body panel. The
-    /// order is the one the window picks its page in.
-    fn header_panel_page(&self) -> bool {
-        if self.discover_active()
-            || (self.guild.is_none() && self.channel.is_none() && self.nitro_open)
-            || self.quests_active()
-        {
-            return false;
+    /// A page header with the title bar's buttons at its end, while they are over the page.
+    fn docked_title_buttons(
+        &self,
+        header: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.chat_title_gap().is_none() {
+            return header;
         }
-        if self.shop_active() {
-            return true;
-        }
-        if self.message_requests_active()
-            || self.library_active()
-            || self.guild.is_none()
-            || self.guild_unavailable(self.guild)
-            || self
-                .member_view
-                .as_ref()
-                .is_some_and(|view| Some(view.guild) == self.guild)
-            || self.onboarding_flow_active()
-            || self.voice_view_open()
-            || self.stage_view_open()
-        {
-            return false;
-        }
-        self.guild_guide_open || (self.channel_browser_open && self.channel.is_none())
+        self.title_docked.set(true);
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .pr(px(4.))
+            .child(div().flex_1().min_w(px(0.)).child(header))
+            .child(self.titlebar_actions(true, cx))
+            .into_any_element()
+    }
+
+    /// The title bar's buttons laid over the top right corner of a page whose header does not hold them. Their
+    /// `opacity` and 8px `translateY` follow the call's controls while it is idle, as
+    /// `.idle_rTsZa_ … .trailing_3zSH5d` has them; the pointer on them holds the idle off.
+    fn floating_title_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
+        let in_call = self
+            .call
+            .as_ref()
+            .is_some_and(|call| Some(call.channel) == self.channel)
+            && !self.call_popped_out();
+        let idles = in_call
+            && !self.voice_chat_docked()
+            && (self.voice_view_open() || (self.dm_call_shown() && self.dmc.video));
+        let shown = if idles {
+            self.call_idle_t(self.controls_shown())
+        } else {
+            1.
+        };
+        div()
+            .parity("floating-title-buttons")
+            .id("floating-title-buttons")
+            .absolute()
+            .top(px(-8. * (1. - shown)))
+            .right(px(4.))
+            .h(px(channel_header_height()))
+            .opacity(shown)
+            .flex()
+            .items_center()
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                this.set_control_hover("title-buttons", *inside, cx);
+            }))
+            .child(self.titlebar_actions(true, cx))
+            .into_any_element()
     }
 
     /// A page whose header bar is a panel of its own under a floating-panel theme, with the page's body in a second
@@ -10860,17 +10901,30 @@ impl Root {
         body: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let header = if self.chat_title_gap().is_some() {
-            div()
-                .flex()
-                .items_center()
-                .w_full()
-                .pr(px(4.))
-                .child(div().flex_1().min_w(px(0.)).child(header))
-                .child(self.titlebar_actions(true, cx))
-                .into_any_element()
+        self.theme_page_panels_with(layout, header, body, None, cx)
+    }
+
+    /// [`Self::theme_page_panels`] with `aside` (a member list in its own panel) at the end of the body's row.
+    pub(super) fn theme_page_panels_with(
+        &self,
+        layout: dc_themes::ThemeLayout,
+        header: AnyElement,
+        body: AnyElement,
+        aside: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // With a chat open beside the page the buttons are over that chat's header.
+        let beside = if self.message_requests_active() {
+            self.message_requests_panel_open()
+        } else if self.channel_browser_open {
+            self.channel.is_some()
         } else {
+            self.forum_post_in_split_viewport()
+        };
+        let header = if beside {
             header
+        } else {
+            self.docked_title_buttons(header, cx)
         };
         div()
             .flex_1()
@@ -10885,29 +10939,59 @@ impl Root {
                     .mb(px(layout.gap)),
             )
             .child(
-                theme_panel("panel-frame-page", layout, body)
-                    .parity("page-body-panel")
+                div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .flex_col()
-                    .overflow_hidden(),
+                    .child(
+                        theme_panel("panel-frame-page", layout, body)
+                            .parity("page-body-panel")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden(),
+                    )
+                    .children(aside),
             )
             .into_any_element()
     }
 
-    /// The width the Inbox and the window buttons take at the end of a page header ([`Self::titlebar_actions`]): a 24px
-    /// button and its 12px, the 9px of the divider, the three window buttons, and the header's own 4px. 0 while they
-    /// are in the title bar.
+    /// The width the Inbox and the window buttons take at the end of a page header ([`Self::titlebar_actions`]): 24px
+    /// and its 12px for each button before the divider, the 9px of the divider, the three window buttons, and the
+    /// header's own 4px. 0 while they are in the title bar, and in a window of the call's own.
     pub(super) fn docked_title_width(&self) -> f32 {
-        if self.chat_title_gap().is_none() {
+        if self.vv.popout_render || self.chat_title_gap().is_none() {
             return 0.;
         }
-        let buttons = match theme_layout().and_then(|layout| layout.shell.control_size) {
-            Some(size) => 6. * size + 4.,
-            None => 3. * window_button_size(),
+        let window_buttons = if crate::window_frame::own_window_controls() {
+            match theme_layout().and_then(|layout| layout.shell.control_size) {
+                Some(size) => 6. * size + 4.,
+                None => 3. * window_button_size(),
+            }
+        } else {
+            0.
         };
-        36. + 9. + buttons + 4.
+        let friends = self.stores.experiments.variant("2026-02-friends-list") == Some(1);
+        let buttons = 1
+            + usize::from(friends)
+            + usize::from(plugin_hooks::message_logger_enhanced::show_logs_button())
+            + usize::from(plugin_hooks::passcode_lock::enabled());
+        // `update_button`: 24px and 16px.
+        let update = match update_button::presentation(&crate::updater::state()) {
+            Some(_) => 40.,
+            None => 0.,
+        };
+        36. * buttons as f32 + update + 9. + window_buttons + 4.
+    }
+
+    /// The right padding of a header that ends `outside` px before the page's right edge: its own `base`, more where
+    /// the title bar's buttons are over the page (`--top-bar-right-margin`), 8px clear of them.
+    pub(super) fn title_clearance(&self, base: f32, outside: f32) -> f32 {
+        match self.docked_title_width() {
+            0. => base,
+            width => (width + 8. - outside).max(base),
+        }
     }
 
     /// Keep popouts 4px below either the page header or the title bar.
@@ -10923,17 +11007,12 @@ impl Root {
         header: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content = if self.chat_title_gap().is_some() {
-            div()
-                .flex()
-                .items_center()
-                .w_full()
-                .pr(px(4.))
-                .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(header))
-                .child(self.titlebar_actions(true, cx))
-                .into_any_element()
-        } else {
+        // `.chat_z_gUBg.threadSidebarOpen_z_gUBg .toolbar_ybUK7Z`: no room is kept with a chat open beside this one.
+        let content = if self.new_thread.is_some() || self.thread_side.is_some() {
             header
+        } else {
+            let header = div().w_full().overflow_hidden().child(header);
+            self.docked_title_buttons(header.into_any_element(), cx)
         };
         theme_panel("panel-frame-header", layout, content)
             .flex_none()
@@ -14908,6 +14987,13 @@ impl Root {
             && post_forum.is_none()
             && dm_user.is_none()
             && group_channel.is_none();
+        let right = if in_call_area {
+            self.title_clearance(8., 0.)
+        } else if members_title.is_some() {
+            8. + self.member_list_width()
+        } else {
+            8.
+        };
         div()
             .parity_below("chat-header", 1.)
             .flex_none()
@@ -14921,12 +15007,7 @@ impl Root {
                 .bg(settings::client_theme::header_bar_background())
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
-            .pr(px(8.
-                + if members_title.is_some() {
-                    self.member_list_width()
-                } else {
-                    0.
-                }))
+            .pr(px(right))
             .relative()
             .children(members_title.map(|(title, style)| {
                 div()
@@ -23672,17 +23753,20 @@ impl Render for Root {
                         None => (rail, sidebar),
                     };
                     let mut chat_page = false;
+                    self.title_docked.set(false);
                     let content =
                         if self.discover_active() {
                             self.discover_page(window, cx)
                         } else if self.guild.is_none() && self.channel.is_none() && self.nitro_open {
                             self.nitro_page(window, cx)
                         } else if self.quests_active() {
+                            chat_page = layout.is_some();
                             self.quests_page(window, cx)
                         } else if self.shop_active() {
                             chat_page = layout.is_some();
                             self.shop_page(cx)
                         } else if self.message_requests_active() {
+                            chat_page = layout.is_some();
                             self.message_requests_page(window, rows.into_any_element(), cx)
                         } else if self.library_active() {
                             self.library_view(window, cx)
@@ -23690,6 +23774,8 @@ impl Render for Root {
                             self.favorites_empty_state(cx)
                         } else if self.guild.is_none() && self.channel.is_none() {
                             chat_page = self.friends_initialized();
+                            // `home.rs` puts them in the page's header; the page may come from its cache.
+                            self.title_docked.set(chat_page);
                             self.regions.place(
                                 regions::Kind::Friends,
                                 regions::style_of(regions::Kind::Friends),
@@ -23702,6 +23788,7 @@ impl Render for Root {
                             .as_ref()
                             .is_some_and(|view| Some(view.guild) == self.guild)
                         {
+                            chat_page = layout.is_some();
                             self.member_safety_view(cx)
                         } else if self.onboarding_flow_active() {
                             self.onboarding_flow_page(window, cx)
@@ -23712,18 +23799,22 @@ impl Render for Root {
                             // Module 140354 in place of the channel, header included (`gk` of 596339).
                             self.onboarding_blocked_page(cx)
                         } else if self.voice_view_open() {
+                            chat_page = layout.is_some();
                             self.voice_view(window, cx)
                         } else if self.stage_view_open() {
+                            chat_page = layout.is_some();
                             self.stage_view(cx)
                         } else if self.guild_guide_open && self.guild.is_some() {
                             chat_page = layout.is_some();
                             self.guild_guide_view(cx)
                         } else if self.channel_browser_open && self.guild.is_some() {
-                            chat_page = layout.is_some() && self.channel.is_none();
+                            chat_page = layout.is_some();
                             self.channel_browser_view(window, cx, rows.into_any_element())
                         } else if self.current_channel().is_some_and(Channel::is_forum) {
+                            chat_page = layout.is_some();
                             self.forum_view_in(window, cx)
                         } else if let Some(split) = forum_split {
+                            chat_page = layout.is_some();
                             self.forum_split_view(split, window, cx)
                                 .unwrap_or_else(|| div().into_any_element())
                         } else if self.guild.is_some() && self.channel.is_none() {
@@ -23781,8 +23872,10 @@ impl Render for Root {
                                         // (`resizeHandle_FrbQJp`) before the panel. Under a colour theme the
                                         // borders are drawn over the rows (see `themed_chat_borders`); the
                                         // handle's gap is a sibling showing the window's frame.
-                                        .when(beside_panel && !themed, |chat| {
-                                            chat.border_r_1().rounded_tr(px(12.)).mr(px(8.))
+                                        .when(beside_panel && !themed, |chat| match layout {
+                                            // The panels end in their own borders.
+                                            Some(_) => chat.mr(px(8.)),
+                                            None => chat.border_r_1().rounded_tr(px(12.)).mr(px(8.)),
                                         })
                                         .when(beside_panel && themed, |chat| {
                                             chat.child(
@@ -24251,6 +24344,21 @@ impl Render for Root {
                                     .min_w(px(0.))
                                     .overflow_hidden()
                                     .into_any_element()
+                            };
+                            let content = if self.chat_title_gap().is_some() && !self.title_docked.get() {
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h_full()
+                                    .child(content)
+                                    .child(self.floating_title_buttons(cx))
+                                    .into_any_element()
+                            } else {
+                                // Nothing reports that the pointer left buttons that are gone.
+                                self.set_control_hover("title-buttons", false, cx);
+                                content
                             };
                             div()
                                 .flex()
@@ -26596,6 +26704,171 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    /// `--top-bar-button-position: titlebar` moves the title bar's buttons over every page, not the chat alone: the bar
+    /// is the gap above the panels, and the buttons are in the page's header or over its top right corner.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_title_bars_buttons_are_over_every_page_of_a_theme_that_moves_them() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        const CSS: &str = "
+            body {
+                --gap: 12px;
+                --border-thickness: 2px;
+                --top-bar-height: 12px;
+                --top-bar-button-position: titlebar;
+                --custom-app-top-bar-height: var(--top-bar-height);
+                --custom-window-controls: off;
+                --window-control-size: 14px;
+            }
+            #app-mount { --custom-channel-header-height: calc(40px + 8px + var(--border-thickness) * 2); }
+            .guilds_pog62O { margin: 0 var(--gap) 0 0; border: var(--border-thickness) solid #333; }
+        ";
+        const PLAIN: &str = ":root { --text-muted: #777777; }";
+        for css in [CSS, PLAIN] {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let moved = css == CSS;
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let (root, cx) =
+                        app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                    root.update(cx, |root, cx| {
+                        root.stores.dispatch(
+                            "READY",
+                            &json!({
+                                "user": {"id": "1", "username": "me"},
+                                "guilds": [{
+                                    "id": "500",
+                                    "name": "Guild",
+                                    "owner_id": "1",
+                                    "channels": [
+                                        {"id": "501", "type": 0, "name": "general", "position": 0},
+                                        {"id": "502", "type": 2, "name": "voice", "position": 1},
+                                        {"id": "503", "type": 15, "name": "forum", "position": 2,
+                                         "topic": "a guideline wider than the window ".repeat(20)}
+                                    ],
+                                    "roles": [
+                                        {"id": "500", "name": "@everyone", "position": 0,
+                                         "permissions": "1049600"}
+                                    ],
+                                    "members": [{"user": {"id": "1", "username": "me"}, "roles": []}]
+                                }]
+                            }),
+                        );
+                        root.ready = true;
+                        cx.notify();
+                    });
+                    let window = cx.window_handle();
+                    cx.simulate_window_resize(window, size(px(1600.), px(800.)));
+
+                    // Whether the page's own header holds the buttons.
+                    for (page, docked) in [
+                        ("chat", true),
+                        ("voice", false),
+                        ("voice chat", false),
+                        ("library", false),
+                        ("discover", false),
+                        ("nitro", false),
+                        ("forum", true),
+                        ("quests", true),
+                        ("requests", true),
+                        ("onboarding", false),
+                    ] {
+                        root.update(cx, |root, cx| {
+                            match page {
+                                "chat" => root.select(500, Some(501)),
+                                "onboarding" => {
+                                    root.select(500, Some(501));
+                                    root.script_onboarding_blocked();
+                                    assert!(root.onboarding_blocked());
+                                }
+                                "voice" => root.select(500, Some(502)),
+                                "voice chat" => {
+                                    root.select(500, Some(502));
+                                    root.vv.chat_open.insert(502);
+                                }
+                                "library" => {
+                                    root.set_library_open(super::library::Tab::Games, cx);
+                                }
+                                "discover" => root.open_discover(super::discover::Place::Servers, cx),
+                                "nitro" => root.open_nitro(cx),
+                                "forum" => root.select(500, Some(503)),
+                                "quests" => root.set_quests_open(cx),
+                                _ => root.set_message_requests_open(cx),
+                            }
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        crate::parity::clear();
+                        root.update(cx, |_, cx| cx.notify());
+                        cx.run_until_parked();
+                        let probes: std::collections::HashMap<String, [f32; 4]> =
+                            crate::parity::snapshot().into_iter().collect();
+                        let probe = |id: &str| {
+                            *probes
+                                .get(id)
+                                .unwrap_or_else(|| panic!("{page}: no {id} probe"))
+                        };
+                        let over = probes.contains_key("floating-title-buttons");
+                        if !moved {
+                            assert_eq!(probe("titlebar")[3], 32., "{page}");
+                            assert!(!over && !probes.contains_key("page-header-panel"), "{page}");
+                            continue;
+                        }
+                        assert_eq!(probe("titlebar")[3], 12., "{page}");
+                        assert_eq!(over, !docked, "{page}");
+                        // The page starts under the 12px gap, its header 52px tall.
+                        let place = if page == "chat" {
+                            let header = probe("chat-header");
+                            [header[0], header[1], header[2], header[3] - 1.]
+                        } else if docked {
+                            probe("page-header-panel")
+                        } else {
+                            probe("floating-title-buttons")
+                        };
+                        assert_eq!([place[1], place[3]], [12., 52.], "{page}: {place:?}");
+                        // A long topic does not push the page past the window's edge.
+                        if docked && page != "chat" {
+                            assert_eq!(place[0] + place[2], 1588., "{page}: {place:?}");
+                        }
+                        if crate::window_frame::own_window_controls() {
+                            let controls = probe("window-controls");
+                            assert_eq!(controls[0] + controls[2], 1584., "{page}: {controls:?}");
+                            assert_eq!(controls[1] + controls[3] / 2., 38., "{page}: {controls:?}");
+                            if page == "quests" {
+                                let orbs = probe("quests-orbs");
+                                assert!(orbs[0] + orbs[2] < controls[0], "{orbs:?} {controls:?}");
+                            }
+                        }
+                        if page == "voice chat" {
+                            // The chat beside the call: a header panel over a body panel, a gap after the call.
+                            let header = probe("side-header-panel");
+                            let body = probe("side-body-panel");
+                            assert_eq!([header[1], header[3]], [12., 52.], "{header:?}");
+                            assert_eq!(body[1], header[1] + header[3] + 12., "{body:?}");
+                            assert_eq!(body[0] + body[2], 1588., "{body:?}");
+                        }
+                    }
+                    // The narrowest window keeps them there too.
+                    cx.simulate_window_resize(window, size(px(940.), px(500.)));
+                    root.update(cx, |root, _| {
+                        assert_eq!(root.viewport.0, 940.);
+                        assert_eq!(root.chat_title_gap(), moved.then_some(12.));
+                    });
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        }
     }
 
     #[test]

@@ -149,7 +149,7 @@ fn on() -> bool {
     !crate::plugins::bypassed() && crate::plugin_on!("MessageLoggerEnhanced")
 }
 
-fn show_logs_button() -> bool {
+pub(in crate::ui) fn show_logs_button() -> bool {
     on() && crate::plugins::with(|state| state.value(ID, "ShowLogsButton") == Value::Bool(true))
 }
 

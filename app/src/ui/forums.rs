@@ -2479,17 +2479,13 @@ impl Root {
                 )
                 .child(
                     div()
-                        .w(px(POST_DIVIDER))
+                        .w(px(POST_DIVIDER + POST_HANDLE))
                         .flex_none()
                         .h_full()
-                        .bg(color("--background-base-lowest")),
-                )
-                .child(
-                    div()
-                        .w(px(POST_HANDLE))
-                        .flex_none()
-                        .h_full()
-                        .bg(color("--background-base-lowest")),
+                        // Between a floating-panel theme's panels the window shows.
+                        .when(super::theme_layout().is_none(), |gap| {
+                            gap.bg(color("--background-base-lowest"))
+                        }),
                 )
                 .child(panel)
                 .into_any_element(),
@@ -2498,6 +2494,7 @@ impl Root {
 
     /// The panel of an open post: its header (title, More, Close), the messages and the composer.
     fn forum_post_panel(&mut self, forum: Id, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let layout = super::theme_layout();
         let title = self.current_thread().map(|t| t.name).unwrap_or_default();
         let thread = self.channel;
         let guild = self.guild;
@@ -2524,13 +2521,17 @@ impl Root {
         };
         let header = div()
             .flex_none()
-            .h(px(49.))
-            .border_b_1()
-            .border_color(color("--background-mod-subtle"))
-            .bg(color("--background-base-lower"))
+            .h(px(super::channel_header_height()))
+            // A floating-panel theme's header is a panel with a border of its own.
+            .when(layout.is_none(), |header| {
+                header
+                    .border_b_1()
+                    .border_color(color("--background-mod-subtle"))
+                    .bg(color("--background-base-lower"))
+            })
             .pl(px(16.))
             // The toolbar ends 9px short of the panel edge (1271 of 1280 in pt-forum-post-open).
-            .pr(px(9.))
+            .pr(px(self.title_clearance(9., 0.)))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -2603,6 +2604,29 @@ impl Root {
                     cx.notify();
                 },
             )));
+        let messages = self.regions.place(
+            super::regions::Kind::Messages,
+            super::regions::style_of(super::regions::Kind::Messages),
+        );
+        let composer = if self.screening_pending() {
+            self.screening_composer(cx)
+        } else if self.follow_blocker_applies() {
+            self.follow_composer(cx)
+        } else {
+            self.regions
+                .place_composer()
+                .unwrap_or_else(|| self.composer_bar(cx).into_any_element())
+        };
+        if let Some(layout) = layout {
+            let body = div()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(messages)
+                .child(composer);
+            return super::theme_side_chat(layout, width, header, body).into_any_element();
+        }
         div()
             .w(px(width))
             .flex_none()
@@ -2613,19 +2637,8 @@ impl Root {
             .border_color(color("--border-subtle"))
             .bg(color("--background-base-lower"))
             .child(header)
-            .child(self.regions.place(
-                super::regions::Kind::Messages,
-                super::regions::style_of(super::regions::Kind::Messages),
-            ))
-            .child(if self.screening_pending() {
-                self.screening_composer(cx)
-            } else if self.follow_blocker_applies() {
-                self.follow_composer(cx)
-            } else {
-                self.regions
-                    .place_composer()
-                    .unwrap_or_else(|| self.composer_bar(cx).into_any_element())
-            })
+            .child(messages)
+            .child(composer)
             .into_any_element()
     }
 
@@ -3138,10 +3151,14 @@ impl Root {
             self.notify_open && self.notify_anchor == Some("forum-col-notifications");
         div()
             .flex_none()
-            .h(px(49.))
-            .border_b_1()
-            .border_color(color("--background-mod-subtle"))
-            .bg(color("--background-base-lower"))
+            .h(px(super::channel_header_height()))
+            // A floating-panel theme's header is a panel with a border of its own.
+            .when(super::theme_layout().is_none(), |header| {
+                header
+                    .border_b_1()
+                    .border_color(color("--background-mod-subtle"))
+                    .bg(color("--background-base-lower"))
+            })
             .pl(px(15.))
             .pr(px(8.))
             .flex()
@@ -4031,7 +4048,7 @@ impl Root {
         let list_width = split.unwrap_or(
             self.page_width_for(self.viewport.0)
                 - if self.show_members {
-                    1. + self.member_list_width()
+                    Self::member_list_separation() + self.member_list_width()
                 } else {
                     0.
                 },
@@ -4067,7 +4084,67 @@ impl Root {
         .pt(px(20.))
         .when(gallery, |row| row.px(px(24.)).pt(px(24.)))
         .pb(px(24.));
-        let content = div()
+        let header = if split.is_some() {
+            self.forum_column_header(&channel, cx).into_any_element()
+        } else {
+            self.header(cx).into_any_element()
+        };
+        // `scrollerBase_tqapBM auto_tqapBM`: the list keeps a stable 16px gutter, thumb 4px clear of it
+        // (`pt-forum-bugs-current`: x 1003..1010, y 86..215).
+        let list = div()
+            .id("forum-scroll")
+            .parity("forum-list")
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .child(rows)
+            .child(super::scrollbar::list_vertical(
+                list_state,
+                super::scrollbar::AUTO,
+                false,
+                None,
+                None,
+            ));
+        let members = super::motion::side_panel::step(
+            super::motion::side_panel::Slot::ForumMembers,
+            show_members,
+            Self::member_list_separation() + self.member_list_width(),
+        );
+        // midnight's `.chat_z_gUBg > .subtitleContainer_z_gUBg`, `.container_BkGrJJ` and
+        // `.content_z_gUBg > .membersWrap_86es0b`.
+        if let Some(layout) = super::theme_layout() {
+            let body = div().relative().flex().flex_1().min_h(px(0.)).child(list);
+            let members = members.map(|frame| {
+                let panel = div()
+                    .flex_none()
+                    .w(px(frame.full_width))
+                    .h_full()
+                    .pl(px(layout.gap))
+                    .child(
+                        super::theme_panel(
+                            "panel-frame-members",
+                            layout,
+                            self.member_panel(cx),
+                        )
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .when(!super::has_theme_panel_labels(), |p| p.overflow_hidden()),
+                    )
+                    .into_any_element();
+                super::motion::side_panel::wrap(frame, panel)
+            });
+            return self.theme_page_panels_with(
+                layout,
+                header,
+                body.into_any_element(),
+                members,
+                cx,
+            );
+        }
+        div()
             .flex()
             .flex_col()
             .flex_1()
@@ -4075,64 +4152,34 @@ impl Root {
             .h_full()
             .pt(px(1.))
             .bg(color("--background-base-lower"))
-            .child(if split.is_some() {
-                self.forum_column_header(&channel, cx).into_any_element()
-            } else {
-                self.header(cx).into_any_element()
-            })
+            .child(header)
             .child(
                 div()
                     .relative()
                     .flex()
                     .flex_1()
                     .min_h(px(0.))
-                    // `scrollerBase_tqapBM auto_tqapBM`: the list keeps a stable 16px gutter, thumb 4px clear of it
-                    // (`pt-forum-bugs-current`: x 1003..1010, y 86..215).
-                    .child(
-                        div()
-                            .id("forum-scroll")
-                            .parity("forum-list")
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .min_w(px(0.))
+                    .child(list)
+                    .when_some(members, |row, frame| {
+                        let panel = div()
+                            .flex_none()
+                            .w(px(frame.full_width))
                             .h_full()
-                            .child(rows)
-                            .child(super::scrollbar::list_vertical(
-                                list_state,
-                                super::scrollbar::AUTO,
-                                false,
-                                None,
-                                None,
-                            )),
-                    )
-                    .when_some(
-                        super::motion::side_panel::step(
-                            super::motion::side_panel::Slot::ForumMembers,
-                            show_members,
-                            1. + self.member_list_width(),
-                        ),
-                        |row, frame| {
-                            let panel = div()
-                                .flex_none()
-                                .w(px(frame.full_width))
-                                .h_full()
-                                .flex()
-                                .flex_row()
-                                .child(
-                                    div()
-                                        .w(px(1.))
-                                        .flex_none()
-                                        .h_full()
-                                        .bg(color("--background-mod-subtle")),
-                                )
-                                .child(self.member_panel(cx))
-                                .into_any_element();
-                            row.child(super::motion::side_panel::wrap(frame, panel))
-                        },
-                    ),
-            );
-        content.into_any_element()
+                            .flex()
+                            .flex_row()
+                            .child(
+                                div()
+                                    .w(px(1.))
+                                    .flex_none()
+                                    .h_full()
+                                    .bg(color("--background-mod-subtle")),
+                            )
+                            .child(self.member_panel(cx))
+                            .into_any_element();
+                        row.child(super::motion::side_panel::wrap(frame, panel))
+                    }),
+            )
+            .into_any_element()
     }
 
     pub(super) fn forum_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

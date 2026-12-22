@@ -253,6 +253,15 @@ pub(super) fn voice_chat_layout(container_width: f32, chat_open: bool) -> (f32, 
     }
 }
 
+/// The call's panel under a floating-panel theme (`.callContainer_hbKzX7`, `.callContainer_DwQMm_`).
+pub(super) fn call_panel(layout: dc_themes::ThemeLayout, body: AnyElement) -> gpui::Div {
+    super::theme_panel("panel-frame-call", layout, body)
+        .size_full()
+        .when(!super::has_theme_panel_labels(), |panel| {
+            panel.overflow_hidden()
+        })
+}
+
 /// The four checkboxes of the More Options menu; all on until the person changes them.
 pub(super) fn call_setting(key: &str) -> bool {
     storage::get(key)
@@ -1968,8 +1977,11 @@ impl Root {
             (0., 0.)
         } else {
             (
-                self.combined_sidebar_width(),
-                32. + super::rail_inset(false),
+                // Past a floating-panel theme's gaps, all but the one after the page.
+                self.combined_sidebar_width() + self.theme_layout_inset()
+                    - super::theme_layout().map_or(0., |layout| layout.gap),
+                self.chat_title_gap().unwrap_or_else(super::top_bar_height)
+                    + super::rail_inset(false),
             )
         }
     }
@@ -2109,6 +2121,7 @@ impl Root {
         } else {
             self.disconnected_view(guild, channel, width, height, cx)
         };
+        let layout = super::theme_layout();
         let mut view = div()
             .parity("voice-view")
             .id("voice-view")
@@ -2116,8 +2129,10 @@ impl Root {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .overflow_hidden()
-            .bg(mid("--background-base-lowest"))
+            .when(layout.is_none(), |view| {
+                view.overflow_hidden()
+                    .bg(mid("--background-base-lowest"))
+            })
             // Module 156652: a press wakes the controls as a move does; the pointer leaving the area makes it idle at once.
             .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
                 this.voice_view_moved(cx);
@@ -2140,7 +2155,10 @@ impl Root {
                     .left_0()
                     .bottom_0()
                     .right(px(chat_room))
-                    .child(body),
+                    .child(match layout {
+                        Some(layout) => call_panel(layout, body).into_any_element(),
+                        None => body,
+                    }),
             );
         if chat {
             view = view.child(self.voice_chat_panel(guild, channel, chat_width, cx));
@@ -4021,7 +4039,14 @@ impl Root {
             .left_0()
             .right_0()
             .h(px(49.))
-            .px(px(16.))
+            .pl(px(16.))
+            // `.video_hbKzX7.sidebarOpen_hbKzX7 .toolbar_ybUK7Z`: with the chat docked beside the call the title bar's
+            // buttons are over the chat.
+            .pr(px(if self.voice_chat_docked() {
+                16.
+            } else {
+                self.title_clearance(16., 0.)
+            }))
             .flex()
             .items_center()
             // `renderHeader` of module 540462 wraps the header in module 447404: the pointer over it holds the idle
@@ -5838,6 +5863,98 @@ impl Root {
             .map(|c| c.name.clone())
             .or_else(|| self.current_channel().map(|channel| channel.name.clone()))
             .unwrap_or_default();
+        // The popped-out window has no theme panels, and a chat over the call stays one surface.
+        let layout = super::theme_layout().filter(|_| {
+            overflow
+                && !self.vv.fullscreen
+                && voice_chat_layout(self.call_column_width(0.), true).0 > 0.
+        });
+        let clearance = if overflow {
+            self.title_clearance(9., 0.)
+        } else {
+            9.
+        };
+        let header = div()
+            .flex_none()
+            .h(px(if layout.is_some() {
+                super::channel_header_height()
+            } else {
+                49.
+            }))
+            .pl(px(15.))
+            .pr(px(clearance))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .when(layout.is_none(), |header| {
+                header
+                    .border_b_1()
+                    .border_color(color("--background-mod-subtle"))
+            })
+            .text_size(px(16.))
+            .line_height(px(20.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--text-strong"))
+            .child(icon("voice_view_chat", 20., "--channels-default"))
+            .child(div().flex_1().child(name))
+            .when(overflow, |header| {
+                header.child(
+                    div()
+                        .id("voice-chat-overflow")
+                        .size(px(32.))
+                        .rounded(px(crate::ui::theme_radius(4.)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color("--background-mod-subtle")))
+                        .on_click(cx.listener(
+                            move |this, event: &gpui::ClickEvent, _, cx| {
+                                this.tip = None;
+                                this.open_context_menu(
+                                    super::context_menu::Target::ChannelChatPanelOverflow(
+                                        channel,
+                                    ),
+                                    event.position(),
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            },
+                        ))
+                        .child(icon("more_horizontal", 20., "--interactive-icon-default")),
+                )
+            })
+            .child(
+                div()
+                    .id("voice-chat-close")
+                    .size(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.vv.chat_open.remove(&channel);
+                        cx.notify();
+                    }))
+                    .child(icon("close", 16., "--interactive-icon-default")),
+            );
+        if let Some(layout) = layout {
+            let body = div()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h(px(0.)).relative().child(rows))
+                .child(composer);
+            // The call ends where the 8px of the resize handle start.
+            return super::theme_side_chat(layout, panel_width - 8., header, body)
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .occlude()
+                .into_any_element();
+        }
         div()
             .absolute()
             .top_0()
@@ -5852,71 +5969,12 @@ impl Root {
             .border_t_1()
             .border_color(color("--background-mod-subtle"))
             .bg(color("--background-base-lower"))
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(49.))
-                    .pl(px(15.))
-                    .pr(px(9.))
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .border_b_1()
-                    .border_color(color("--background-mod-subtle"))
-                    .text_size(px(16.))
-                    .line_height(px(20.))
-                    .font_weight(FontWeight(500.))
-                    .text_color(color("--text-strong"))
-                    .child(icon("voice_view_chat", 20., "--channels-default"))
-                    .child(div().flex_1().child(name))
-                    .when(overflow, |header| {
-                        header.child(
-                            div()
-                                .id("voice-chat-overflow")
-                                .size(px(32.))
-                                .rounded(px(crate::ui::theme_radius(4.)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|style| style.bg(color("--background-mod-subtle")))
-                                .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, _, cx| {
-                                        this.tip = None;
-                                        this.open_context_menu(
-                                            super::context_menu::Target::ChannelChatPanelOverflow(
-                                                channel,
-                                            ),
-                                            event.position(),
-                                            cx,
-                                        );
-                                        cx.stop_propagation();
-                                    },
-                                ))
-                                .child(icon("more_horizontal", 20., "--interactive-icon-default")),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("voice-chat-close")
-                            .size(px(32.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.vv.chat_open.remove(&channel);
-                                cx.notify();
-                            }))
-                            .child(icon("close", 16., "--interactive-icon-default")),
-                    ),
-            )
+            .child(header)
             .child(div().flex_1().min_h(px(0.)).relative().child(rows))
             .child(composer)
             .into_any_element()
     }
 
-    /// The first row of a voice channel's chat: "Welcome to General!".
     /// Width of the docked voice/stage chat panel for the current layout (fullscreen or windowed).
     pub(super) fn active_voice_chat_width(&self) -> f32 {
         let container_width = if self.vv.fullscreen && self.call.is_some() {
@@ -5948,6 +6006,7 @@ impl Root {
         in_voice || in_stage
     }
 
+    /// The first row of a voice channel's chat: "Welcome to General!".
     pub(super) fn voice_welcome(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let channel = self.current_channel()?;
         let target = channel.id;

@@ -46,6 +46,11 @@ pub(super) fn read_in(state: &crate::plugins::State) -> Option<Settings> {
     })
 }
 
+/// Whether the title bar has the lock button.
+pub(in crate::ui) fn enabled() -> bool {
+    settings().is_some()
+}
+
 /// The settings while the plugin is on.
 fn settings() -> Option<Settings> {
     if crate::plugins::bypassed() {

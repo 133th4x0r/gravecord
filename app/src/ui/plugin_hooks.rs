@@ -266,7 +266,7 @@ pub(in crate::ui) use message_logger::{
     message_logger_history, message_logger_logged, message_logger_menu, message_logger_on,
     message_logger_scope, scoped_token,
 };
-mod message_logger_enhanced;
+pub(in crate::ui) mod message_logger_enhanced;
 pub(in crate::ui) use message_logger_enhanced::{
     IMAGE_PREFIX as MLE_IMAGE_PREFIX, message_logger_enhanced_on, message_logger_enhanced_view_open,
 };

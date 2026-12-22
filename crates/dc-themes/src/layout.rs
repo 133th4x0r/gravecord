@@ -163,6 +163,10 @@ pub(crate) enum Panel {
     MentionMark,
     /// `.svg_SZ8p4i > foreignObject` (867873): the box module 573435 cuts a mask into: a party's overlapping avatars.
     MaskedArt,
+    /// `.callContainer_hbKzX7`: a voice channel's call (880162).
+    CallContainer,
+    /// `.container_FrbQJp > .container_ybUK7Z`: the header of the chat beside a page: a thread, a call's chat.
+    SideChatHeader,
     /// `.content_oDjP9R`: the loading screen's content (module 805955).
     LoaderContent,
     /// `.content_oDjP9R::before`.
@@ -308,6 +312,7 @@ pub(crate) fn derive_icon_tints(props: &HashMap<(Panel, String), String>) -> Ico
 pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
     Some(match class {
         "sidebar_pog62O" => Panel::Sidebar,
+        "callContainer_hbKzX7" => Panel::CallContainer,
         "content_oDjP9R" => Panel::LoaderContent,
         "content_oDjP9R::before" | "content_oDjP9R:before" => Panel::LoaderArt,
         "spinner_oDjP9R" => Panel::LoaderSpinner,
@@ -534,6 +539,8 @@ pub enum PanelLabelSlot {
     FriendsHeader,
     FriendsList,
     FriendsActivity,
+    Call,
+    SideChatHeader,
 }
 
 impl PanelLabelSlot {
@@ -549,6 +556,8 @@ impl PanelLabelSlot {
             Panel::FriendsHeader => Self::FriendsHeader,
             Panel::FriendsList => Self::FriendsList,
             Panel::FriendsActivity => Self::FriendsActivity,
+            Panel::CallContainer => Self::Call,
+            Panel::SideChatHeader => Self::SideChatHeader,
             _ => return None,
         })
     }
@@ -582,6 +591,8 @@ pub struct PanelLabels {
     pub friends_header: Option<PanelLabel>,
     pub friends_list: Option<PanelLabel>,
     pub friends_activity: Option<PanelLabel>,
+    pub call: Option<PanelLabel>,
+    pub side_chat_header: Option<PanelLabel>,
 }
 
 impl PanelLabels {
@@ -596,6 +607,8 @@ impl PanelLabels {
             && self.friends_header.is_none()
             && self.friends_list.is_none()
             && self.friends_activity.is_none()
+            && self.call.is_none()
+            && self.side_chat_header.is_none()
     }
 
     pub fn get(&self, slot: PanelLabelSlot) -> Option<&PanelLabel> {
@@ -610,6 +623,8 @@ impl PanelLabels {
             PanelLabelSlot::FriendsHeader => self.friends_header.as_ref(),
             PanelLabelSlot::FriendsList => self.friends_list.as_ref(),
             PanelLabelSlot::FriendsActivity => self.friends_activity.as_ref(),
+            PanelLabelSlot::Call => self.call.as_ref(),
+            PanelLabelSlot::SideChatHeader => self.side_chat_header.as_ref(),
         }
     }
 
@@ -625,6 +640,8 @@ impl PanelLabels {
             PanelLabelSlot::FriendsHeader => self.friends_header = Some(label),
             PanelLabelSlot::FriendsList => self.friends_list = Some(label),
             PanelLabelSlot::FriendsActivity => self.friends_activity = Some(label),
+            PanelLabelSlot::Call => self.call = Some(label),
+            PanelLabelSlot::SideChatHeader => self.side_chat_header = Some(label),
         }
     }
 }
@@ -1673,17 +1690,11 @@ pub(crate) fn parse_css_string(raw: &str) -> Option<String> {
     let mut chars = raw.chars().peekable();
     let quote = chars.next().filter(|ch| matches!(ch, '\'' | '"'))?;
     let mut out = String::new();
-    let mut chars = trimmed[1..].chars();
     while let Some(ch) = chars.next() {
         if ch == quote {
-            let trimmed_out = out.trim();
-            return (!trimmed_out.is_empty()).then(|| trimmed_out.to_owned());
+            return Some(out);
         }
-        if ch == '\\' {
-            if let Some(esc) = chars.next() {
-                out.push(esc);
-            }
-        } else {
+        if ch != '\\' {
             out.push(ch);
             continue;
         }
