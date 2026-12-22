@@ -386,6 +386,7 @@ impl Root {
     }
 
     fn clips_mic_situation(&self) -> ClipMicSituation {
+        #[cfg(windows)]
         let own_stream = self.own_stream_active() && dc_clips::recorder().is_stream_attached();
         #[cfg(windows)]
         let game_capture_running = !own_stream
