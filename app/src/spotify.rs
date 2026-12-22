@@ -245,9 +245,34 @@ pub(crate) struct ObservedPlayer {
     pub is_playing: bool,
     pub is_ad: bool,
     pub position_ms: i64,
+    /// `progress_ms` as the frame said it.
+    pub raw_progress_ms: i64,
+    /// `position_ms` is the likely position, not one the frame can be trusted with (`place_frame`).
+    pub doubtful: bool,
+    /// The track before this one, for `BEFORE_KEPT` after the change.
+    pub before: Option<Before>,
+}
+
+/// Where the track before the current one was: frames of the new track can still say so.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Before {
+    /// The start its position implied while it played.
+    started_ms: Option<i64>,
+    /// The position of its last frame.
+    position_ms: i64,
+    until: Instant,
 }
 
 impl ObservedPlayer {
+    /// Where the playback is `captured_server_ms` later if nothing touched it.
+    fn expected_position_ms(&self, captured_server_ms: i64) -> i64 {
+        if !self.is_playing || self.is_ad {
+            return self.position_ms;
+        }
+        self.position_ms
+            .saturating_add(captured_server_ms.saturating_sub(self.captured_server_ms).max(0))
+    }
+
     fn matches_track(&self, target: &str) -> bool {
         self.track_id.as_deref() == Some(target)
             || self.raw_id.as_deref() == Some(target)
@@ -292,11 +317,127 @@ pub(crate) fn adjust_snapshot_position(
     }
 }
 
+/// Two positions of the same playback are closer than this.
+const SAME_PLAYBACK_MS: i64 = 1_500;
+
+/// How long a frame of a new track is checked against the track before it.
+const BEFORE_KEPT: Duration = Duration::from_secs(5);
+
+/// What a frame says about the position, after `adjust_snapshot_position`.
+struct Frame {
+    position_ms: i64,
+    raw_progress_ms: i64,
+    /// How long ago the frame says the playback last changed; nothing for a polled snapshot.
+    age_ms: Option<i64>,
+    duration_ms: Option<i64>,
+    is_playing: bool,
+    captured_server_ms: i64,
+}
+
+impl Before {
+    fn of(previous: &ObservedPlayer, captured_mono: Instant) -> Self {
+        Self {
+            started_ms: previous.is_playing.then(|| implied_start_ms(previous)),
+            position_ms: previous.position_ms,
+            until: captured_mono + BEFORE_KEPT,
+        }
+    }
+
+    /// Whether `frame` carries this track's position under the new track's name.
+    fn carried_into(&self, frame: &Frame) -> bool {
+        let near = |a: i64, b: i64| a.abs_diff(b) <= SAME_PLAYBACK_MS as u64;
+        frame.position_ms > 2 * SAME_PLAYBACK_MS
+            && (near(frame.position_ms, self.position_ms)
+                || self.started_ms.is_some_and(|started| {
+                    near(frame.captured_server_ms - frame.position_ms, started)
+                }))
+    }
+}
+
+/// The position to believe, and whether it is only a guess that has to be asked for (`Confirm`).
+///
+/// The frames around a track change are not all to be taken literally: the first ones can name the new track with the
+/// position the track before it was at, and a frame that comes for another reason (the device, the queue) can repeat
+/// the position of its `timestamp`, which is long over. Taken as they are, the first puts the new track's start before
+/// it was chosen and the second puts it as late as the frame is old.
+fn place_frame(
+    frame: &Frame,
+    before: Option<&Before>,
+    same_track: Option<&ObservedPlayer>,
+) -> (i64, bool) {
+    let trusted = (frame.position_ms, false);
+    let fresh_age = frame
+        .age_ms
+        .filter(|age| frame.is_playing && (0..=MAX_FRAME_AGE_MS).contains(age));
+    let carried = before.is_some_and(|before| before.carried_into(frame));
+    let Some(previous) = same_track else {
+        return if carried {
+            (fresh_age.unwrap_or(0), true)
+        } else {
+            trusted
+        };
+    };
+    let expected = previous.expected_position_ms(frame.captured_server_ms);
+    if carried {
+        return (expected, true);
+    }
+    let Some(age_ms) = frame
+        .age_ms
+        .filter(|_| frame.is_playing && previous.is_playing && !previous.is_ad)
+    else {
+        return trusted;
+    };
+    let near = |position: i64| position.abs_diff(expected) <= SAME_PLAYBACK_MS as u64;
+    if near(frame.position_ms) {
+        return trusted;
+    }
+    if age_ms > MAX_FRAME_AGE_MS {
+        let since_then = frame.raw_progress_ms.saturating_add(age_ms);
+        return if near(since_then) {
+            (since_then, false)
+        } else {
+            (expected, true)
+        };
+    }
+    // The same position again although time went on; a track on repeat really is back at its start.
+    let repeated = frame.raw_progress_ms == previous.raw_progress_ms
+        && frame
+            .duration_ms
+            .is_none_or(|duration| expected < duration - 2 * SAME_PLAYBACK_MS);
+    if repeated { (expected, true) } else { trusted }
+}
+
+/// Publishes `observed` unless a newer frame is already there: a poll that was overtaken by the dealer describes the
+/// past.
+fn publish_observation(
+    obs_tx: &watch::Sender<Option<ObservedPlayer>>,
+    observed: &ObservedPlayer,
+) -> bool {
+    obs_tx.send_if_modified(|latest| {
+        if latest
+            .as_ref()
+            .is_some_and(|latest| latest.captured_mono > observed.captured_mono)
+        {
+            return false;
+        }
+        *latest = Some(observed.clone());
+        true
+    })
+}
+
+fn overtaken(obs_tx: &watch::Sender<Option<ObservedPlayer>>, captured_mono: Instant) -> bool {
+    obs_tx
+        .borrow()
+        .as_ref()
+        .is_some_and(|latest| latest.captured_mono > captured_mono)
+}
+
 fn capture_observation(
     api: &Spotify,
     state: &Value,
     polled: bool,
     captured_mono: Instant,
+    previous: Option<&ObservedPlayer>,
 ) -> (ObservedPlayer, Value) {
     let captured_server_ms = api.server_now_ms();
     let captured_spotify_ms = api.spotify_now_ms();
@@ -326,6 +467,40 @@ fn capture_observation(
         item["linked_from"]["id"].as_str().map(str::to_owned)
     };
     let track_id = linked_from_id.clone().or_else(|| raw_id.clone());
+    let previous = previous.filter(|previous| previous.track_id.is_some());
+    let same_track = previous.filter(|previous| previous.track_id == track_id);
+    let before = match same_track {
+        Some(previous) => previous.before.filter(|before| before.until > captured_mono),
+        None => previous
+            .filter(|previous| !previous.is_ad)
+            .map(|previous| Before::of(previous, captured_mono)),
+    };
+    let (adjusted_progress, doubtful) = if !is_ad && track_id.is_some() {
+        let frame = Frame {
+            position_ms: adjusted_progress,
+            raw_progress_ms: raw_progress,
+            age_ms: state["timestamp"]
+                .as_i64()
+                .filter(|&ts| ts > 0 && !polled)
+                .map(|ts| captured_spotify_ms.saturating_sub(ts)),
+            duration_ms,
+            is_playing,
+            captured_server_ms,
+        };
+        let (position_ms, doubtful) = place_frame(&frame, before.as_ref(), same_track);
+        if same_track.is_none() || doubtful {
+            tracing::info!(
+                "Spotify: {} at {position_ms} ms{}, the {} said {raw_progress} ms, age {:?}",
+                if same_track.is_some() { "same track" } else { "new track" },
+                if doubtful { " (to be confirmed)" } else { "" },
+                if polled { "player" } else { "frame" },
+                frame.age_ms,
+            );
+        }
+        (position_ms, doubtful)
+    } else {
+        (adjusted_progress, false)
+    };
     let observed = ObservedPlayer {
         captured_mono,
         captured_server_ms,
@@ -335,6 +510,9 @@ fn capture_observation(
         is_playing,
         is_ad,
         position_ms: adjusted_progress,
+        raw_progress_ms: raw_progress,
+        doubtful,
+        before,
     };
     let mut normalized = state.clone();
     if normalized.is_object() {
@@ -469,6 +647,10 @@ struct ConnectionTiming {
     pong_timeout: Duration,
     adaptive_probe: Duration,
     refresh_debounce: Duration,
+    /// How long after a track change the player is asked where it really is.
+    confirm_track: Duration,
+    /// The same after a frame whose position was only guessed.
+    confirm_guess: Duration,
 }
 
 impl ConnectionTiming {
@@ -477,6 +659,8 @@ impl ConnectionTiming {
         pong_timeout: Duration::from_secs(10),
         adaptive_probe: Duration::from_secs(25),
         refresh_debounce: Duration::from_secs(3),
+        confirm_track: Duration::from_millis(2_000),
+        confirm_guess: Duration::from_millis(700),
     };
 }
 
@@ -949,10 +1133,13 @@ async fn poll_player(
 ) -> Option<ObservedPlayer> {
     let captured_mono = Instant::now();
     let state = api.player().await.ok()?;
-    let (obs, normalized) = capture_observation(api, &state, true, captured_mono);
-    let _ = obs_tx.send(Some(obs.clone()));
-    if let Ok(Some(event)) =
-        player_state_event_at(api, account, &normalized, obs.captured_server_ms, last).await
+    let previous = obs_tx.borrow().clone();
+    let (obs, normalized) =
+        capture_observation(api, &state, true, captured_mono, previous.as_ref());
+    if publish_observation(obs_tx, &obs)
+        && let Ok(Some(event)) =
+            player_state_event_at(api, account, &normalized, obs.captured_server_ms, last).await
+        && !overtaken(obs_tx, captured_mono)
     {
         dispatch(updates, "SPOTIFY_PLAYER_STATE", event);
     }
@@ -987,6 +1174,7 @@ async fn settled_reading(
             continue;
         };
         if observation_matches(&obs, target, first.captured_mono)
+            && !obs.doubtful
             && implied_start_ms(&obs) - implied_start_ms(&first) > MOVED_START_MS
         {
             return obs;
@@ -1427,7 +1615,7 @@ async fn settled_drift(
         compute_drift_ms(target.host_start_ms, target.host_ahead_bias_ms, obs)
     };
     let early = drift(&first);
-    if !(-SETTLE_IMMEDIATE_MS..=SETTLE_IMMEDIATE_MS + lead_ms).contains(&early) {
+    if !first.doubtful && !(-SETTLE_IMMEDIATE_MS..=SETTLE_IMMEDIATE_MS + lead_ms).contains(&early) {
         return early;
     }
     let obs = settled_reading(
@@ -1973,6 +2161,71 @@ fn event_with_context_at(
     event
 }
 
+/// A question to the player after a frame that began or resumed a track or whose position was guessed.
+#[derive(Clone, Copy)]
+struct Confirm {
+    at: Instant,
+    /// Right after a track change the player can still answer with the old position too: an answer further into the
+    /// track than it can be is asked for once more. One that is behind is a track that took long to load.
+    new_track: bool,
+}
+
+/// Asks the player where it is and passes the answer on, unless the dealer was faster.
+#[allow(clippy::too_many_arguments)]
+fn spawn_confirm(
+    jobs: &mut JoinSet<Job>,
+    api: Arc<Spotify>,
+    updates: mpsc::UnboundedSender<Update>,
+    account: String,
+    last: LastContext,
+    obs_tx: watch::Sender<Option<ObservedPlayer>>,
+    new_track: bool,
+    again_after: Duration,
+) {
+    jobs.spawn(async move {
+        let mut again = new_track;
+        loop {
+            let captured_mono = Instant::now();
+            let previous = obs_tx.borrow().clone();
+            let state = api.player().await?;
+            // The second answer is taken as it is.
+            let (obs, normalized) = capture_observation(
+                &api,
+                &state,
+                true,
+                captured_mono,
+                previous.as_ref().filter(|_| again),
+            );
+            let off = previous
+                .as_ref()
+                .filter(|previous| obs.is_playing && previous.track_id == obs.track_id)
+                .map_or(0, |previous| {
+                    obs.position_ms - previous.expected_position_ms(obs.captured_server_ms)
+                });
+            if again && (obs.doubtful || off > SAME_PLAYBACK_MS) {
+                again = false;
+                tokio::time::sleep(again_after).await;
+                if overtaken(&obs_tx, captured_mono) {
+                    return Ok(());
+                }
+                continue;
+            }
+            if off.abs() > SAME_PLAYBACK_MS {
+                tracing::info!("Spotify: position corrected by {off} ms");
+            }
+            if publish_observation(&obs_tx, &obs)
+                && let Some(event) =
+                    player_state_event_at(&api, &account, &normalized, obs.captured_server_ms, &last)
+                        .await?
+                && !overtaken(&obs_tx, captured_mono)
+            {
+                dispatch(&updates, "SPOTIFY_PLAYER_STATE", event);
+            }
+            return Ok(());
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_player_probe(
     jobs: &mut JoinSet<Job>,
@@ -1985,11 +2238,14 @@ fn spawn_player_probe(
     jobs.spawn(async move {
         let captured_mono = Instant::now();
         let state = api.player().await?;
-        let (obs, normalized) = capture_observation(&api, &state, true, captured_mono);
-        let _ = obs_tx.send(Some(obs.clone()));
-        if let Some(event) =
-            player_state_event_at(&api, &account, &normalized, obs.captured_server_ms, &last)
-                .await?
+        let previous = obs_tx.borrow().clone();
+        let (obs, normalized) =
+            capture_observation(&api, &state, true, captured_mono, previous.as_ref());
+        if publish_observation(&obs_tx, &obs)
+            && let Some(event) =
+                player_state_event_at(&api, &account, &normalized, obs.captured_server_ms, &last)
+                    .await?
+            && !overtaken(&obs_tx, captured_mono)
         {
             dispatch(&updates, "SPOTIFY_PLAYER_STATE", event);
         }
@@ -2026,11 +2282,14 @@ fn scan(
         if !profile {
             let captured_mono = Instant::now();
             let state = api.player().await?;
-            let (obs, normalized) = capture_observation(&api, &state, true, captured_mono);
-            let _ = obs_tx.send(Some(obs.clone()));
-            if let Some(event) =
-                player_state_event_at(&api, &account, &normalized, obs.captured_server_ms, &last)
-                    .await?
+            let previous = obs_tx.borrow().clone();
+            let (obs, normalized) =
+                capture_observation(&api, &state, true, captured_mono, previous.as_ref());
+            if publish_observation(&obs_tx, &obs)
+                && let Some(event) =
+                    player_state_event_at(&api, &account, &normalized, obs.captured_server_ms, &last)
+                        .await?
+                && !overtaken(&obs_tx, captured_mono)
             {
                 dispatch(&updates, "SPOTIFY_PLAYER_STATE", event);
             }
@@ -2071,7 +2330,7 @@ async fn connection(
     let initial_mono = Instant::now();
     let initial = match api.player().await {
         Ok(state) => {
-            let (obs, normalized) = capture_observation(&api, &state, true, initial_mono);
+            let (obs, normalized) = capture_observation(&api, &state, true, initial_mono, None);
             let _ = obs_tx.send(Some(obs.clone()));
             player_state_event_at(&api, account, &normalized, obs.captured_server_ms, &last).await?
         }
@@ -2105,6 +2364,7 @@ async fn connection(
     );
     let mut awaiting_pong: Option<Instant> = None;
     let mut last_player_event = Instant::now();
+    let mut confirm: Option<Confirm> = None;
     let mut refresh = false;
     let mut refresh_after = Instant::now();
     loop {
@@ -2154,6 +2414,24 @@ async fn connection(
                         obs_tx.clone(),
                     );
                 }
+            }
+            _ = async {
+                match confirm {
+                    Some(due) => tokio::time::sleep_until(due.at).await,
+                    None => std::future::pending::<()>().await,
+                }
+            }, if confirm.is_some() => {
+                let new_track = confirm.take().is_some_and(|due| due.new_track);
+                spawn_confirm(
+                    &mut jobs,
+                    api.clone(),
+                    updates.clone(),
+                    account.into(),
+                    last.clone(),
+                    obs_tx.clone(),
+                    new_track,
+                    timing.confirm_track,
+                );
             }
             reg = async {
                 (&mut register_task.as_mut().expect("guarded by if").0).await
@@ -2222,18 +2500,41 @@ async fn connection(
                                 last_player_event = received_mono;
                                 let raw_state = &event["event"]["state"];
                                 // Timestamp and publish to `watch` BEFORE any async playlist fetch.
-                                let (obs, normalized) =
-                                    capture_observation(&api, raw_state, false, received_mono);
+                                let before = obs_tx.borrow().clone();
+                                let (obs, normalized) = capture_observation(
+                                    &api,
+                                    raw_state,
+                                    false,
+                                    received_mono,
+                                    before.as_ref(),
+                                );
                                 let captured_server_ms = obs.captured_server_ms;
+                                let new_track = before.as_ref().is_none_or(|before| {
+                                    before.track_id != obs.track_id || !before.is_playing
+                                });
+                                if !obs.is_playing || obs.is_ad || obs.track_id.is_none() {
+                                    confirm = None;
+                                } else if new_track {
+                                    confirm = Some(Confirm {
+                                        at: received_mono + timing.confirm_track,
+                                        new_track: true,
+                                    });
+                                } else if obs.doubtful && confirm.is_none() {
+                                    confirm = Some(Confirm {
+                                        at: received_mono + timing.confirm_guess,
+                                        new_track: false,
+                                    });
+                                }
                                 let _ = obs_tx.send(Some(obs));
                                 let previous = last.lock().ok().and_then(|held| held.clone());
                                 match dc_state::spotify::context_source(&normalized, previous.as_ref()) {
                                     dc_state::spotify::ContextSource::Playlist(_) => {
-                                        let (api, updates, account, last) = (
+                                        let (api, updates, account, last, obs_tx) = (
                                             api.clone(),
                                             updates.clone(),
                                             account.to_owned(),
                                             last.clone(),
+                                            obs_tx.clone(),
                                         );
                                         jobs.spawn(async move {
                                             if let Some(event) = player_state_event_at(
@@ -2244,6 +2545,7 @@ async fn connection(
                                                 &last,
                                             )
                                             .await?
+                                                && !overtaken(&obs_tx, received_mono)
                                             {
                                                 dispatch(&updates, "SPOTIFY_PLAYER_STATE", event);
                                             }
@@ -2548,6 +2850,9 @@ mod tests {
                 is_playing: true,
                 is_ad: false,
                 position_ms: 10_000,
+                raw_progress_ms: 10_000,
+                doubtful: false,
+                before: None,
             }));
         });
         let res = sync_play_verified_with(
@@ -2643,6 +2948,9 @@ mod tests {
             is_playing: true,
             is_ad: false,
             position_ms: 10_000,
+            raw_progress_ms: 10_000,
+            doubtful: false,
+            before: None,
         }));
         let mut saw_b = false;
         let mut saw_a_reply = false;
@@ -2795,6 +3103,7 @@ mod tests {
                     pong_timeout: Duration::from_millis(40),
                     adaptive_probe: Duration::from_secs(60),
                     refresh_debounce: Duration::from_secs(3),
+                    ..ConnectionTiming::LIVE
                 },
             ),
         )
@@ -2877,6 +3186,7 @@ mod tests {
                     pong_timeout: Duration::from_secs(10),
                     adaptive_probe: Duration::from_secs(60),
                     refresh_debounce: Duration::from_secs(3),
+                    ..ConnectionTiming::LIVE
                 },
             ),
         )
@@ -3119,6 +3429,9 @@ mod tests {
                     is_playing: true,
                     is_ad: false,
                     position_ms: 65_200,
+                    raw_progress_ms: 65_200,
+                    doubtful: false,
+                    before: None,
                 }));
             }
         });
@@ -3186,6 +3499,9 @@ mod tests {
                 is_playing: true,
                 is_ad: false,
                 position_ms: 0,
+                raw_progress_ms: 0,
+                doubtful: false,
+                before: None,
             }));
             let _ = requests.wait_for(|n| *n >= 2).await;
             let sought = t0.elapsed();
@@ -3198,6 +3514,9 @@ mod tests {
                 is_playing: true,
                 is_ad: false,
                 position_ms: 75_040,
+                raw_progress_ms: 75_040,
+                doubtful: false,
+                before: None,
             }));
             sought
         });

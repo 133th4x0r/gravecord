@@ -534,6 +534,14 @@ impl Root {
             .initial_sync_generations
             .retain(|_, tracked| *tracked != generation);
         self.spotify_loading_changed();
+        // The host's start moved while the command ran.
+        if let Some(plan) = self
+            .stores
+            .spotify
+            .take_host_move(generation, dc_http::spotify::server_now_ms())
+        {
+            self.spotify_perform(0, Operation::SyncSeek(plan));
+        }
         cx.notify();
     }
 
@@ -615,6 +623,7 @@ impl Root {
                 cx.notify();
             }
             SyncStep::Seek(plan) => {
+                tracing::info!("Spotify listen along: the host moved to {} ms", plan.position_ms);
                 self.spotify_actions.host_gone_at = None;
                 self.spotify_perform(0, Operation::SyncSeek(plan));
                 self.spotify_sync_hint();
@@ -622,6 +631,10 @@ impl Root {
                 cx.notify();
             }
             SyncStep::Replay(plan) => {
+                tracing::info!(
+                    "Spotify listen along: the host plays another track, at {} ms",
+                    plan.position_ms
+                );
                 self.spotify_actions.host_gone_at = None;
                 self.spotify_actions.held_play = None;
                 let mut hold = false;
@@ -700,6 +713,7 @@ impl Root {
             if let Some(context) = self.stores.spotify.take_sync_context(generation, metadata) {
                 plan.context_uri = Some(context);
             }
+            self.stores.spotify.retarget_play(&mut plan);
             self.spotify_perform(0, Operation::SyncPlay(plan));
         }
     }
