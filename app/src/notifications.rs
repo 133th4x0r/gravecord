@@ -157,7 +157,8 @@ pub struct Runtime {
 }
 impl Runtime {
     pub fn new(updates: UnboundedSender<Update>) -> Self {
-        let capture = storage::is_capture_run();
+        // Tests make many roots: none may start the worker, which clears the user's own notifications.
+        let capture = storage::is_capture_run() || cfg!(test);
         #[cfg(windows)]
         let taskbar_generation = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         #[cfg(windows)]
