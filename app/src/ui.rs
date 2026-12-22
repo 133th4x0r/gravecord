@@ -4968,6 +4968,12 @@ impl Root {
                 let hooked = self.plugins_loaded_page(channel, true, false, &page);
                 let for_open = Some(channel) == self.channel;
                 let anchor = for_open.then(|| self.scroll_anchor()).flatten();
+                if let Some((reading, _)) = anchor
+                    && self.newest_page_misses(channel, reading, &page)
+                {
+                    self.reload_around(channel, reading);
+                    return;
+                }
                 // The first page of a channel just opened (`restoreScroll` runs once, as its list mounts).
                 let first_open = for_open && self.take_opening(channel);
                 self.messages_retry_attempts.remove(&channel);
@@ -6600,7 +6606,7 @@ impl Root {
                             if first_ready {
                                 self.reopen_at_first_ready(chan);
                             }
-                            self.reload_newest_page(chan);
+                            self.reload_after_ready(chan, anchor);
                         }
                         self.rebuild_rows();
                         self.restore_scroll_anchor(anchor);
@@ -6620,7 +6626,7 @@ impl Root {
                         if first_ready {
                             self.reopen_at_first_ready(dm_id);
                         }
-                        self.reload_newest_page(dm_id);
+                        self.reload_after_ready(dm_id, anchor);
                         self.stores.calls.connect_channel(dm_id, true, false);
                         self.calls_after_dispatch_effects();
                         self.rebuild_rows();

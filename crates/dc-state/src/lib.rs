@@ -3040,6 +3040,11 @@ impl Stores {
         if name == "READY" {
             // `CONNECTION_OPEN` (module 596344 `H`): every window is stale until it is loaded again.
             for window in self.windows.values_mut() {
+                // A jump whose page is not on its way (it failed, or it landed) is over: its target would keep the
+                // window from being loaded again.
+                if !window.loading_more {
+                    window.clear_jump();
+                }
                 window.ready = false;
                 window.loading_more = false;
             }
@@ -5735,7 +5740,7 @@ impl Stores {
             jump: spec.jump.clone(),
             has_more_before: more_before,
             has_more_after: more_after,
-            avoid_initial_scroll: false,
+            avoid_initial_scroll: spec.avoid_initial_scroll,
             request_start_ms: (spec.started_ms > 0).then_some(spec.started_ms),
         };
         self.touch_channel(channel);

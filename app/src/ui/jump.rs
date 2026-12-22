@@ -490,15 +490,70 @@ impl Root {
         self.note_first_page_ask(channel);
     }
 
-    /// After READY, the channel left open asks for its newest page again, unless that page would be set aside
-    /// ([`should_ignore_initial_load`]): asking for it would cancel the page of a jump still on its way.
-    pub(super) fn reload_newest_page(&mut self, channel: Id) {
-        if !should_ignore_initial_load(
-            &self.stores.window(channel),
-            self.message_jump_pending_for(channel),
-        ) {
-            self.load_newest_page(channel);
+    /// After READY, the channel left open is loaded again (module 123363 `G`). The page of a jump still on its way is
+    /// left to come. A window cut off from the newest message, or one a jump is landing in, is loaded around the
+    /// message being read (`anchor`) or landed on; any other asks for its newest page.
+    ///
+    /// The pinned client does the first only for a message in the route, and otherwise replaces a cut off window with
+    /// the newest page, which loses the place.
+    pub(super) fn reload_after_ready(&mut self, channel: Id, anchor: Option<(Id, f32)>) {
+        let window = self.stores.window(channel);
+        if window.jump_target_id.is_some() {
+            return;
         }
+        let landing = self
+            .jump
+            .pending
+            .as_ref()
+            .filter(|pending| pending.channel == channel && !pending.land_unread)
+            .map(|pending| pending.message);
+        let reading = window
+            .has_more_after
+            .then(|| {
+                anchor.map(|(message, _)| message).or_else(|| {
+                    let messages = self.stores.messages.get(&channel)?;
+                    messages.last().map(|message| message.id)
+                })
+            })
+            .flatten();
+        match landing.or(reading) {
+            Some(message) => self.reload_around(channel, message),
+            None => self.load_newest_page(channel),
+        }
+    }
+
+    /// `jumpToMessage` with `avoidInitialScroll` (module 123363 `G`): the page around `message` replaces the window
+    /// and the view keeps its place.
+    pub(super) fn reload_around(&mut self, channel: Id, message: Id) {
+        self.fetch(FetchSpec {
+            channel,
+            limit: super::plugin_hooks::better_backreading::message_count(
+                message_window::JUMP_PAGE,
+            ),
+            jump: Some(Jump::to_message(message, false, None)),
+            last_message_id: self.stores.read_states.latest.get(&channel).copied(),
+            started_ms: now_ms(),
+            avoid_initial_scroll: true,
+            ..FetchSpec::default()
+        });
+    }
+
+    /// Whether the newest page of a stale window starts after `reading`, the message at the top of the view: more
+    /// arrived while the session was gone than the page holds, and it would take the place away.
+    pub(super) fn newest_page_misses(
+        &self,
+        channel: Id,
+        reading: Id,
+        page: &serde_json::Value,
+    ) -> bool {
+        !self.stores.window(channel).ready
+            && page
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|message| message["id"].as_str()?.parse::<Id>().ok())
+                .min()
+                .is_some_and(|oldest| oldest > reading)
     }
 
     /// A request for `channel`'s first page went out: from the next frame on it is watched
@@ -908,6 +963,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let channel = spec.channel;
+        // A page above or below the window from before READY: the open channel's window is being loaded again, and
+        // this page alone would replace it (`loadComplete` while not `ready`) and lose the place.
+        if Some(channel) == self.channel
+            && spec.is_before() != spec.is_after()
+            && !self.stores.window(channel).ready
+            && !self.has_no_page(channel)
+        {
+            return;
+        }
         // Not in the pinned client: the plugins' look at a loaded page (`plugin_hooks.rs`).
         let newest = spec.before.is_none() && spec.after.is_none() && spec.jump.is_none();
         let first = spec.before.is_some()
@@ -923,6 +987,12 @@ impl Root {
             self.take_opening(channel);
         }
         self.stores.messages_loaded(&spec, &page);
+        // No jump sequence was counted, so the target is not scrolled to (module 730276).
+        if spec.avoid_initial_scroll
+            && let Some(window) = self.stores.windows.get_mut(&channel)
+        {
+            window.clear_jump();
+        }
         if self
             .stores
             .windows
