@@ -198,6 +198,17 @@ pub(super) fn play_time(activity: &Value, now: i64) -> Option<String> {
     Some(dc_intl::format(key, &[("duration", duration.into())]))
 }
 
+/// Start and end of an activity drawn with a progress bar in place of the elapsed time (module 53257): listening or
+/// watching, with both timestamps. A game with an end keeps its timer.
+fn playback_span(activity: &Value) -> Option<(i64, i64)> {
+    if !matches!(activity["type"].as_u64(), Some(2 | 3)) {
+        return None;
+    }
+    let start = millis(&activity["timestamps"]["start"])?;
+    let end = millis(&activity["timestamps"]["end"])?;
+    (end > start).then_some((start, end))
+}
+
 pub(super) fn elapsed(activity: &Value, now: i64) -> Option<String> {
     let start =
         millis(&activity["timestamps"]["start"]).or_else(|| millis(&activity["created_at"]))?;
@@ -1264,10 +1275,8 @@ impl Root {
                 } else {
                     "activity_game"
                 };
-                let has_end = millis(&activity["timestamps"]["end"]).is_some_and(|end| {
-                    millis(&activity["timestamps"]["start"]).is_some_and(|start| end > start)
-                });
-                let duration = if !bot && matches!(kind, 0 | 2 | 3 | 5) && !has_end {
+                let playback = playback_span(activity);
+                let duration = if !bot && matches!(kind, 0 | 2 | 3 | 5) && playback.is_none() {
                     elapsed(activity, now / 1000 * 1000)
                 } else {
                     None
@@ -1403,12 +1412,7 @@ impl Root {
                             .children(new_player_badge),
                     );
                 }
-                if let (Some(start), Some(end)) = (
-                    millis(&activity["timestamps"]["start"]),
-                    millis(&activity["timestamps"]["end"]),
-                ) && end > start
-                    && matches!(kind, 0 | 2 | 3 | 5)
-                {
+                if let Some((start, end)) = playback {
                     let now = dc_http::spotify::server_now_ms();
                     let progress =
                         ((now - start) as f32 / (end - start) as f32).clamp(0., 1.);
@@ -2674,6 +2678,17 @@ mod tests {
         assert_eq!(elapsed(&a, 3660000).as_deref(), Some("0:02"));
         assert_eq!(elapsed(&a, 3663000).as_deref(), Some("1:01:02"));
         assert_eq!(elapsed(&a, 0).as_deref(), Some("1:01:02"));
+    }
+    #[test]
+    fn only_timed_listening_and_watching_draw_a_progress_bar() {
+        let timed = |kind: u64| json!({"type": kind, "timestamps": {"start": 1000, "end": 5000}});
+        assert_eq!(playback_span(&timed(2)), Some((1000, 5000)));
+        assert_eq!(playback_span(&timed(3)), Some((1000, 5000)));
+        for kind in [0, 1, 4, 5] {
+            assert_eq!(playback_span(&timed(kind)), None, "type {kind}");
+        }
+        assert_eq!(playback_span(&json!({"type": 3, "timestamps": {"start": 1000}})), None);
+        assert_eq!(playback_span(&json!({"type": 2, "timestamps": {"start": 5000, "end": 1000}})), None);
     }
     #[test]
     fn connect_account_follows_the_token_lookup() {
