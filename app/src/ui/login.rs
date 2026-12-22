@@ -2314,7 +2314,7 @@ pub(super) fn wandering_cubes() -> impl IntoElement {
                     window.paint_path(path, color("--brand-400"));
                 }
             }
-            window.request_animation_frame();
+            super::regions::request_frame(window);
         },
     )
     .size(px(32.))

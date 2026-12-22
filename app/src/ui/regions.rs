@@ -281,6 +281,18 @@ pub(crate) fn wake_main(cx: &mut App) {
     }
 }
 
+/// Whether the main view can be redrawn without its regions (`wake_main`).
+pub(crate) fn main_apart() -> bool {
+    PULSE.get().is_some()
+}
+
+/// Asks for the next frame of something that moves where it is painted now: `Window::request_animation_frame` that
+/// redraws the view it is painted in and, for one the main view paints itself, none of the regions.
+pub(crate) fn request_frame(window: &Window) {
+    let view = window.current_view();
+    window.on_next_frame(move |_, cx| wake_views(cx, &[view]));
+}
+
 /// Redraws the Shop's scroller and the main view's own drawing (the Shop's header, its dialogs and menus), and none
 /// of the other regions: for a Shop picture that arrived.
 #[track_caller]
@@ -446,6 +458,32 @@ impl Regions {
         let ids = self.views.iter().map(Entity::entity_id).collect();
         IDS.with(|cell| *cell.borrow_mut() = (Some(root.entity_id()), ids));
         self.pulse = Some(cx.new(|_| Pulse));
+    }
+
+    /// Counts how often each region (by its kind) and the main view alone (last) are asked to draw again.
+    #[cfg(all(test, feature = "capture"))]
+    pub(crate) fn watch_for_tests(
+        &self,
+        cx: &mut App,
+    ) -> (
+        std::rc::Rc<[std::cell::Cell<u32>; KINDS + 1]>,
+        Vec<Subscription>,
+    ) {
+        let counts: std::rc::Rc<[std::cell::Cell<u32>; KINDS + 1]> = Default::default();
+        let count = |index: usize| {
+            let counts = counts.clone();
+            move || counts[index].set(counts[index].get() + 1)
+        };
+        let mut watching = Vec::new();
+        for (index, view) in self.views.iter().enumerate() {
+            let count = count(index);
+            watching.push(cx.observe(view, move |_, _| count()));
+        }
+        if let Some(pulse) = &self.pulse {
+            let count = count(KINDS);
+            watching.push(cx.observe(pulse, move |_, _| count()));
+        }
+        (counts, watching)
     }
 
     /// The pulse as a child of the main view's tree; an empty element before `ensure`. From the first time it is

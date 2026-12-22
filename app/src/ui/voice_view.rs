@@ -1388,6 +1388,7 @@ impl Root {
         !self.vv.idle.idle(now)
     }
 
+    /// The user with this id; one the stores do not know yet has only its id.
     pub(super) fn user_of(&self, id: Id) -> User {
         self.stores
             .users
@@ -1399,7 +1400,10 @@ impl Root {
                     .clone()
                     .filter(|user| user.id == id)
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|| User {
+                id,
+                ..Default::default()
+            })
     }
 
     /// `useAvatarColor` (module 654107): the avatar's dominant colour, computed off the UI thread once the avatar has
