@@ -2035,7 +2035,7 @@ mod cover_tests {
     use super::super::super::Root;
     use super::super::super::image_crop::{Purpose, UploadType};
     use super::super::{event_cover_key, event_cover_size, event_cover_url};
-    use crate::net::{RequestQueue, request_channel};
+    use crate::net::{Request, RequestQueue, request_channel};
     use gpui::{Entity, Modifiers, TestAppContext, VisualContext, VisualTestContext, px, size};
     use serde_json::{Value, json};
 
@@ -2150,7 +2150,7 @@ mod cover_tests {
     #[test]
     fn editing_shows_the_events_cover_and_can_remove_it() {
         window_test(|app| {
-            let (root, _queue, cx) = info_step(app);
+            let (root, mut queue, cx) = info_step(app);
             root.update_in(cx, |root, window, cx| {
                 root.stores.dispatch(
                     "FETCH_GUILD_EVENT",
@@ -2179,10 +2179,12 @@ mod cover_tests {
             let size = event_cover_size();
             let key = event_cover_key(777, "coverhash", size);
             root.update(cx, |root, cx| {
+                root.flush_image_demands(cx);
+                let cover = event_cover_url(777, "coverhash", size);
                 assert!(
-                    root.images
-                        .take_wants()
-                        .contains(&(key.clone(), event_cover_url(777, "coverhash", size))),
+                    std::iter::from_fn(|| queue.try_recv()).any(|request| {
+                        matches!(request, Request::Image { key: asked, url } if asked == key && url == cover)
+                    }),
                     "the form asks for the cover"
                 );
                 let body = root.edit_event_body(cx).expect("the save has a body");
