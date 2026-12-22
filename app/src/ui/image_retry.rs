@@ -332,6 +332,56 @@ pub(super) fn draw_misses() -> u64 {
     DRAW_MISSES.with(std::cell::Cell::get)
 }
 
+/// What an arrived picture redraws.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Redraw {
+    /// No view drew without it: nothing on screen changes.
+    Nothing,
+    /// The areas whose reader bits are set (`regions::reader_bit`) drew without it.
+    Areas(u32),
+    /// Somewhere else, or nobody knows.
+    Everything,
+}
+
+/// Which areas of the window drew without which picture.
+#[derive(Default)]
+struct Places {
+    /// By key, the reader bits; 0 once a view that named no area missed it.
+    left: HashMap<String, u32>,
+    /// Places were forgotten since the last full redraw, which leaves them again.
+    forgot: bool,
+}
+
+impl Places {
+    /// The places remembered at most: keys that never arrive would add up.
+    const MOST: usize = 4096;
+
+    fn leave(&mut self, key: &str, reader: u32) {
+        if let Some(readers) = self.left.get_mut(key) {
+            *readers = if reader == 0 || *readers == 0 {
+                0
+            } else {
+                *readers | reader
+            };
+            return;
+        }
+        if self.left.len() >= Self::MOST {
+            self.left.clear();
+            self.forgot = true;
+        }
+        self.left.insert(key.to_owned(), reader);
+    }
+
+    fn redraw_for(&mut self, key: &str) -> Redraw {
+        match self.left.remove(key) {
+            _ if std::mem::take(&mut self.forgot) => Redraw::Everything,
+            None => Redraw::Nothing,
+            Some(0) => Redraw::Everything,
+            Some(readers) => Redraw::Areas(readers),
+        }
+    }
+}
+
 /// The downloaded pictures by key, with their retry state, LRU touch timestamps, and re-fetch URLs.
 /// `get` refreshes a picture's recency and notes a draw that misses a resting or evicted picture, so
 /// `Root::image_demands` asks for it again without every draw site tracking its own URL.
@@ -354,6 +404,9 @@ pub(super) struct Images {
     gone: Vec<u64>,
     /// Untracked image ids still in `map` whose unpainted decoded asset was already cleared until next access.
     forgotten_unpainted: RefCell<HashSet<u64>>,
+    /// The pictures views drew without having them, and the areas that did (`dc_state::presence::reader`, 0 for an
+    /// area not known).
+    places: RefCell<Places>,
     /// High-water length of `map` since the last shrink: `hashbrown::HashMap::capacity` subtracts deleted
     /// tombstones, so comparing `peak_map_len` against `map.len()` reliably detects oversized bucket tables.
     peak_map_len: usize,
@@ -399,6 +452,7 @@ impl Images {
     ) -> Option<Arc<Image>> {
         self.evicted.remove(&key);
         self.thinned.remove(&key);
+        self.places.get_mut().left.remove(&key);
         crate::net::picture_queue::settled(&key);
         self.forgotten_unpainted.borrow_mut().remove(&image.id);
         self.touched.borrow_mut().insert(key.clone(), at_ms);
@@ -489,13 +543,22 @@ impl Images {
         here
     }
 
-    /// A view drew without `key`: its load goes before those nobody looks at.
+    /// A view drew without `key`: its load goes before those nobody looks at, and the area is drawn again when it
+    /// arrives.
     pub(super) fn left_a_place(&self, key: &str, at_ms: u64) {
         crate::net::picture_queue::missing(key, at_ms);
+        self.places
+            .borrow_mut()
+            .leave(key, dc_state::presence::reader());
         if crate::latency::enabled() {
             crate::latency::image_wanted(key);
             note_latency(key, None);
         }
+    }
+
+    /// `key` arrived for the first time or again: what has to be drawn again for it.
+    pub(super) fn redraw_for(&mut self, key: &str) -> Redraw {
+        self.places.get_mut().redraw_for(key)
     }
 
     /// Lets the encoded bytes of drawn pictures go once the sprite atlas holds them (`hollow`, by image id): each
@@ -1242,6 +1305,33 @@ mod tests {
 
     fn failed_in_flight(retries: &mut Retries, key: &str, now: u64, jitter: f64) -> Option<Retry> {
         retries.failed(key, Failure::Transient, now, jitter)
+    }
+
+    #[test]
+    fn an_arrival_redraws_who_drew_without_it() {
+        let mut images = Images::default();
+        assert_eq!(images.redraw_for("places:a"), Redraw::Nothing);
+        for reader in [1 << 2, 1 << 4] {
+            let _area = dc_state::presence::reading(reader);
+            assert!(images.get("places:a").is_none());
+            assert!(!images.contains_key("places:b"));
+        }
+        // Drawn once where no area is named.
+        assert!(images.get("places:b").is_none());
+        assert_eq!(images.redraw_for("places:a"), Redraw::Areas(1 << 2 | 1 << 4));
+        assert_eq!(images.redraw_for("places:b"), Redraw::Everything);
+        // It is here now: the next arrival has nobody waiting for it.
+        assert_eq!(images.redraw_for("places:a"), Redraw::Nothing);
+    }
+
+    #[test]
+    fn places_forgotten_for_room_redraw_everything_once() {
+        let mut places = Places::default();
+        for n in 0..=Places::MOST {
+            places.leave(&n.to_string(), 1);
+        }
+        assert_eq!(places.redraw_for("0"), Redraw::Everything);
+        assert_eq!(places.redraw_for("1"), Redraw::Nothing);
     }
 
     #[test]

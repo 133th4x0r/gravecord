@@ -728,6 +728,100 @@ impl Root {
     }
 }
 
+#[cfg(all(test, feature = "capture"))]
+mod picture_tests {
+    use super::*;
+    use crate::net::{Update, request_channel};
+    use serde_json::json;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Pictures of a page come in by the hundred, most of them out of sight: those redraw nothing, and one a view left
+    /// a place for redraws the areas that show it.
+    #[test]
+    fn an_arrived_picture_redraws_the_areas_that_drew_without_it() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                cx.simulate_resize(gpui::size(px(1280.), px(720.)));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "me"},
+                            "guilds": [],
+                            "private_channels": [{
+                                "id": "41", "type": 1,
+                                "recipients": [{"id": "4", "username": "a", "avatar": "abc"}],
+                            }],
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(Some(41));
+                    root.update(
+                        Update::Messages {
+                            channel: 41,
+                            page: json!([]),
+                            started_ms: 0,
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let redrawn: Rc<[Cell<u32>; KINDS]> = Rc::default();
+                let views = root.read_with(cx, |root, _| root.regions.views.clone());
+                let _subs: Vec<Subscription> = views
+                    .iter()
+                    .enumerate()
+                    .map(|(index, view)| {
+                        let redrawn = redrawn.clone();
+                        cx.update(|_, cx| {
+                            cx.observe(view, move |_, _| {
+                                redrawn[index].set(redrawn[index].get() + 1);
+                            })
+                        })
+                    })
+                    .collect();
+                let mut arrive = |key: &str| {
+                    root.update(cx, |root, cx| {
+                        let bytes = key.as_bytes().to_vec();
+                        root.update(
+                            Update::Image {
+                                key: key.to_owned(),
+                                bytes,
+                            },
+                            cx,
+                        );
+                    });
+                    cx.run_until_parked();
+                    redrawn.iter().map(Cell::take).collect::<Vec<u32>>()
+                };
+                assert_eq!(arrive("avatar:77:nobody"), [0; KINDS]);
+                let user = dc_state::User {
+                    id: 4,
+                    avatar: Some("abc".into()),
+                    ..Default::default()
+                };
+                let areas = arrive(&super::super::avatar_source(&user).0);
+                // The title bar shows it too, on the open tab.
+                for shown in [Kind::Sidebar, Kind::Titlebar] {
+                    assert!(areas[shown as usize] > 0, "{areas:?}");
+                }
+                for without in [Kind::Rail, Kind::Composer, Kind::UserPanel] {
+                    assert_eq!(areas[without as usize], 0, "{areas:?}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
 /// Which regions are cached views. All regions are cached by default so animations inside one area (such as
 /// sidebar nameplates or composer cursor blinks) reuse the other areas' previous frames. The capture build can
 /// override them (`GRAVECORD_REGIONS=0` turns all off, `all` or a comma-separated list enables specific regions).

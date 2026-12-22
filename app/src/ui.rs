@@ -6405,10 +6405,20 @@ impl Root {
                     && self.profile_editor.is_none()
                     && self.full_profile.is_none()
                     && self.profile.is_none();
+                // A picture that takes the place of another one redraws whatever shows that one.
+                let redraw = match self.images.redraw_for(&key) {
+                    _ if self.images.peek_id(&key).is_some() => image_retry::Redraw::Everything,
+                    #[cfg(feature = "capture")]
+                    _ if crate::perf::legacy("picture_redraw") => image_retry::Redraw::Everything,
+                    redraw => redraw,
+                };
                 self.images.insert(key, image);
                 if network_back {
                     // Pictures resting after the failures go out again as the views draw them.
                     cx.notify();
+                    return;
+                }
+                if redraw == image_retry::Redraw::Nothing {
                     return;
                 }
                 if picker_only {
@@ -6417,6 +6427,11 @@ impl Root {
                 }
                 if shop {
                     regions::wake_shop(cx);
+                    return;
+                }
+                if let image_retry::Redraw::Areas(readers) = redraw
+                    && regions::wake_kinds(cx, &regions::kinds_of(readers))
+                {
                     return;
                 }
             }
