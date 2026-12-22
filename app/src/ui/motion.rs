@@ -651,6 +651,11 @@ struct Motion {
     local_from: HashMap<gpui::EntityId, f64>,
     views: HashMap<gpui::EntityId, ViewFrames>,
     view: Option<gpui::EntityId>,
+    /// The view whose element is being painted while its style is read (`painted_in`): what moves there is that
+    /// view's own.
+    painting: Option<gpui::EntityId>,
+    /// The views something moved in while they were painted, until a driver asked for their next frame.
+    painted: Vec<gpui::EntityId>,
     /// Set while values are read for something that is not drawn (`unseen`): their movement asks for no frame.
     unseen: bool,
     /// The main view, once it was built.
@@ -709,6 +714,15 @@ impl Motion {
             return self.mark_local();
         }
         if self.unseen {
+            return;
+        }
+        if let Some(view) = self.painting.filter(|_| self.frozen.is_none()) {
+            if self.views.contains_key(&view) {
+                self.local_views.insert(view);
+            }
+            if !self.painted.contains(&view) {
+                self.painted.push(view);
+            }
             return;
         }
         match self.view {
@@ -1683,6 +1697,14 @@ pub fn over_regions<R>(read: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Reads the style of an element while `view` paints it: a value that moves there asks for the next frame of that view
+/// alone, since nothing else reads it.
+fn painted_in(view: gpui::EntityId, read: impl FnOnce()) {
+    let was = with(|motion| motion.painting.replace(view));
+    read();
+    with(|motion| motion.painting = was);
+}
+
 /// Names the main view, whose layers [`over_regions`] tells apart from what its regions draw.
 pub fn set_main_view(view: gpui::EntityId) {
     with(|motion| motion.main_view = Some(view));
@@ -2015,39 +2037,44 @@ pub trait Transitions: gpui::InteractiveElement + Sized {
     /// A transition that differs by direction, as the stylesheets write it: the `:hover` rule carries the
     /// duration used while the pointer enters (`hovering`), the base rule the one used while it leaves (`resting`).
     fn transition_pair(self, props: Props, hovering: Css, resting: Css) -> Self {
-        self.style_transition(move |style, id, hovered, _| {
+        self.style_transition(move |style, id, hovered, window| {
             let css = if hovered { hovering } else { resting };
-            if props.background {
-                let target = match style.background.as_ref().and_then(|fill| fill.color()) {
-                    Some(fill) => fill.as_solid().map(to_rgba),
-                    None => None,
-                };
-                let wanted = target.unwrap_or(Rgba {
-                    r: 0.,
-                    g: 0.,
-                    b: 0.,
-                    a: 0.,
-                });
-                let shown = color(id ^ 0x01, wanted, css);
-                if target.is_some() || shown.a > 0.001 {
-                    style.background = Some(gpui::Fill::Color(shown.into()));
-                }
-            }
-            if props.color
-                && let Some(text) = style.text.color
-            {
-                style.text.color = Some(color(id ^ 0x02, to_rgba(text), css).into());
-            }
-            if props.border_color
-                && let Some(border) = style.border_color
-            {
-                style.border_color = Some(color(id ^ 0x03, to_rgba(border), css).into());
-            }
-            if props.opacity {
-                let shown = value(id ^ 0x04, style.opacity.unwrap_or(1.), css);
-                style.opacity = Some(shown);
-            }
+            painted_in(window.current_view(), || step_style(style, id, props, css));
         })
+    }
+}
+
+/// Puts the covered properties of `style` where their transitions are; `id` is the element's.
+fn step_style(style: &mut gpui::Style, id: u64, props: Props, css: Css) {
+    if props.background {
+        let target = match style.background.as_ref().and_then(|fill| fill.color()) {
+            Some(fill) => fill.as_solid().map(to_rgba),
+            None => None,
+        };
+        let wanted = target.unwrap_or(Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 0.,
+        });
+        let shown = color(id ^ 0x01, wanted, css);
+        if target.is_some() || shown.a > 0.001 {
+            style.background = Some(gpui::Fill::Color(shown.into()));
+        }
+    }
+    if props.color
+        && let Some(text) = style.text.color
+    {
+        style.text.color = Some(color(id ^ 0x02, to_rgba(text), css).into());
+    }
+    if props.border_color
+        && let Some(border) = style.border_color
+    {
+        style.border_color = Some(color(id ^ 0x03, to_rgba(border), css).into());
+    }
+    if props.opacity {
+        let shown = value(id ^ 0x04, style.opacity.unwrap_or(1.), css);
+        style.opacity = Some(shown);
     }
 }
 
@@ -2320,6 +2347,16 @@ pub fn driver() -> AnyElement {
                 if crate::latency::enabled() {
                     latency_frame_end(window, cx);
                 }
+                // Painted after their region's own driver, or in a view that has none.
+                let late: Vec<_> = with(|motion| std::mem::take(&mut motion.painted))
+                    .into_iter()
+                    .filter(|view| *view != root)
+                    .collect();
+                if !late.is_empty() {
+                    paced(window, cx, std::time::Duration::ZERO, move |cx| {
+                        super::regions::wake_views(cx, &late);
+                    });
+                }
                 let (wake, wait) = with(|motion| {
                     let live = motion.frozen.is_none();
                     let moving = motion.local_views.contains(&root);
@@ -2503,6 +2540,7 @@ pub fn region_driver() -> AnyElement {
         |_, _, window, cx| {
             let view = window.current_view();
             let wait = with(|motion| {
+                motion.painted.retain(|painted| *painted != view);
                 let moving = motion.wants_frame(view);
                 let wait = motion
                     .frame_wait(moving, view)

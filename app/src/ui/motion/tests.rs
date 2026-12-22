@@ -857,6 +857,46 @@ fn an_animation_in_a_region_marks_only_that_region_active() {
     leave_view();
 }
 
+/// A button's hover colour runs while the button is painted, after the render of its view ended: it redraws that view,
+/// not the window.
+#[test]
+fn a_transition_of_a_painted_element_asks_for_its_own_view_only() {
+    let (root, region) = (gpui::EntityId::from(1), gpui::EntityId::from(2));
+    reset_for_tests();
+    begin_frame(false);
+    begin_view(root);
+    begin_view(region);
+    leave_view();
+    let paint = |view, id, opacity| {
+        let mut style = gpui::Style {
+            opacity: Some(opacity),
+            ..Default::default()
+        };
+        painted_in(view, || {
+            step_style(&mut style, id, Props::OPACITY, css(60_000., Ease::Linear));
+        });
+    };
+    paint(region, 9, 0.);
+    with(|motion| assert!(motion.painted.is_empty(), "at rest"));
+    paint(region, 9, 1.);
+    with(|motion| {
+        assert!(!motion.active, "not the whole window");
+        assert_eq!(motion.painted, [region]);
+        assert!(motion.wants_frame(region));
+        assert!(!motion.wants_frame(root));
+        assert!(motion.active_views.is_empty());
+    });
+    // One in the main view leaves its regions alone.
+    begin_view(region);
+    leave_view();
+    paint(root, 10, 0.);
+    paint(root, 10, 1.);
+    with(|motion| {
+        assert!(motion.local_views.contains(&root));
+        assert_eq!(root_wake(true, motion.active, false, true), RootWake::Main);
+    });
+}
+
 /// The popped-out call window draws less often than the main one. An open menu there (Pop Out's More menu) read its
 /// entrance between main-window draws; counted against those, it looked unmounted and faded in again: it blinked.
 /// Read under the window's own view, it stays at rest however many main draws pass.
