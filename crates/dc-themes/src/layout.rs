@@ -59,6 +59,10 @@ pub(crate) enum Panel {
     TimestampCompact,
     /// A timestamp rule less specific than official's compact one: it reaches the time only with `!important`.
     TimestampCompactWeak,
+    /// A timestamp of the message under the pointer (`li[id^="chat-messages-"]:hover .timestamp_2i8Bfm`).
+    TimestampHovered,
+    /// `.mention.interactive` in a message: the chip of a user, role or channel.
+    MentionChip,
     /// `.messagesWrapper_8AE1Qq`: the message list when the input is a separate panel.
     Messages,
     /// `.container_86es0b`: the member list.
@@ -148,6 +152,13 @@ pub(crate) enum Panel {
     CategoryLabel,
     /// `.membersGroup_86es0b`: a group's heading in the member list.
     MemberGroupLabel,
+    /// The `::after` of the chat header while the member list is open: a title over the list's column.
+    MembersTitle,
+    /// `.mentioned_SY_P2T::before` and `::after`, where a theme fills the row with one and marks its edge with the
+    /// other.
+    MentionFill,
+    MentionFillHover,
+    MentionMark,
     /// The `svg` or the `path` of an icon inside one of the boxes of [`IconBox`].
     Icon(IconBox, IconPart),
 }
@@ -383,6 +394,8 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "font-size",
     "font-weight",
     "text-transform",
+    "width",
+    "opacity",
 ];
 
 /// Overridden corner radii from CSS `--radius-*` tokens, universal `border-radius`,
@@ -601,6 +614,10 @@ pub struct ThemeSurfaces {
     pub timestamp_alt_color: Option<u32>,
     /// The colour of a compact message's time. A timestamp a theme hides (`display: none`) is transparent in all three.
     pub timestamp_compact_color: Option<u32>,
+    /// Whether the header's and a compact message's time are drawn only while the pointer is on the message.
+    pub timestamps_on_hover: bool,
+    /// The corner radius of a mention's chip.
+    pub mention_radius: Option<f32>,
     /// The fill of the title bar, where a theme that lays the server list over it puts both.
     pub title_bar_bg: Option<u32>,
     /// The backdrops of a composer drawn as three shapes: the attach button, the text and the other buttons.
@@ -611,6 +628,19 @@ pub struct ThemeSurfaces {
     /// The lettering of a category's name and of a member group's heading.
     pub category_label: LabelStyle,
     pub member_group_label: LabelStyle,
+    /// The size and weight of the title over the member list, whose text is `ResolvedTheme::members_title`.
+    pub members_title: LabelStyle,
+    /// How a theme draws a message that mentions the user.
+    pub mention: Option<MentionLook>,
+}
+
+/// A mention's fill over the whole row, in place of the stock tint, and the mark on its left edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MentionLook {
+    pub background: u32,
+    pub hover: u32,
+    pub mark: Option<u32>,
+    pub mark_width: f32,
 }
 
 /// The fill and hairline of the round shapes behind a composer's buttons.
@@ -636,7 +666,14 @@ pub(crate) fn holds_under_colour_theme(panel: Panel, prop: &str, important: bool
         || !matches!(prop, "background-color" | "color" | "fill" | "border-color" | "border" | "border-top")
         || matches!(
             panel,
-            Panel::ChatCard | Panel::ComposerBackdrop | Panel::ComposerButtonsPill | Panel::RailDivider
+            Panel::ChatCard
+                | Panel::ComposerBackdrop
+                | Panel::ComposerButtonsPill
+                | Panel::MembersTitle
+                | Panel::MentionFill
+                | Panel::MentionFillHover
+                | Panel::MentionMark
+                | Panel::RailDivider
         )
 }
 
@@ -712,8 +749,14 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
     let rail_divider_color = (!rail_divider_hidden)
         .then(|| fill(Panel::RailDivider).filter(|c| c & 0xff != 0))
         .flatten();
+    let clear = |panel: Panel| {
+        get(panel, "opacity").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v <= 0.)
+    };
+    let timestamps_on_hover =
+        clear(Panel::Timestamp) == Some(true) && clear(Panel::TimestampHovered) == Some(false);
     let timestamp = |panel: Panel| {
-        let hidden = get(panel, "display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+        let hidden = get(panel, "display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
+            || (clear(panel) == Some(true) && clear(Panel::TimestampHovered) != Some(false));
         if hidden { Some(0) } else { color(panel, "color") }
     };
     let hidden = |panel: Panel| {
@@ -725,7 +768,7 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         size: first_length(panel, "font-size")
             .filter(|size| *size > 0.)
             .map(|size| size.clamp(8., 18.)),
-        weight: get(panel, "font-weight").and_then(crate::parser::parse_font_weight),
+        weight: get(panel, "font-weight").and_then(parse_font_weight),
     };
     let composer_bubbles = fill(Panel::ComposerButtonsPill)
         .filter(|c| c & 0xff != 0 && backdrop_bg.is_some())
@@ -737,6 +780,16 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
             background,
             border_color: get(Panel::ComposerButtonsPill, "box-shadow")
                 .and_then(parse_inset_border_shadow),
+        });
+    // Official's `::before` is a 2px bar: only one that spans the row is a fill.
+    let mention = get(Panel::MentionFill, "width")
+        .filter(|width| matches!(width.trim(), "auto" | "100%"))
+        .and_then(|_| fill(Panel::MentionFill))
+        .map(|background| MentionLook {
+            background,
+            hover: fill(Panel::MentionFillHover).unwrap_or(background),
+            mark: fill(Panel::MentionMark).filter(|c| c & 0xff != 0),
+            mark_width: first_length(Panel::MentionMark, "width").unwrap_or(2.).clamp(1., 8.),
         });
     ThemeSurfaces {
         settings_sidebar_bg: color(Panel::SettingsSidebar, "background-color"),
@@ -767,12 +820,16 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         timestamp_color: timestamp(Panel::Timestamp),
         timestamp_alt_color: timestamp(Panel::TimestampAlt),
         timestamp_compact_color: timestamp(Panel::TimestampCompact),
+        timestamps_on_hover,
+        mention_radius: first_length(Panel::MentionChip, "border-radius").map(|r| r.clamp(0., 11.)),
         title_bar_bg: fill(Panel::TitleBar).filter(|c| c & 0xff != 0),
         composer_bubbles,
         composer_gift_hidden: hidden(Panel::ComposerGift),
         composer_apps_hidden: hidden(Panel::ComposerApps),
         category_label: label(Panel::CategoryLabel),
         member_group_label: label(Panel::MemberGroupLabel),
+        members_title: label(Panel::MembersTitle),
+        mention,
     }
 }
 

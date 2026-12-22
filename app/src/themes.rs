@@ -1326,6 +1326,15 @@ pub fn active_under_colour_theme(base_theme: Theme) -> dc_themes::UnderColourThe
     ensure_compiled_locked(&mut rt, base_theme).colour_theme
 }
 
+/// The title the active theme writes over the member list's column in the chat header.
+pub fn active_members_title(base_theme: Theme) -> Option<String> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).members_title.clone()
+}
+
 /// The card the active theme draws a message's text on (`.messageContent_2i8Bfm`, 738015).
 pub fn active_message_card(base_theme: Theme) -> Option<dc_themes::MessageCard> {
     if !ACTIVE.load(Ordering::Relaxed) {

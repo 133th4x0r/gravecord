@@ -17,7 +17,7 @@ pub mod settings;
 pub(crate) const MAX_NESTING: usize = 64;
 
 pub use layout::{
-    ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelStyle, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
+    ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelStyle, MentionLook, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
     ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
 };
 pub use meta::{ThemeMeta, parse_meta};

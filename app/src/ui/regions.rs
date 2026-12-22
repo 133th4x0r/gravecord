@@ -650,8 +650,11 @@ impl Root {
                     .flex_1()
                     .min_h(px(0.))
                     .child(self.messages_entry(cx));
-                let chat = if let Some(cover) =
-                    super::settings::client_theme::fade_cover("--background-base-lower", solid_at)
+                let chat = if super::theme_chat_card().is_none()
+                    && let Some(cover) = super::settings::client_theme::fade_cover(
+                        "--background-base-lower",
+                        solid_at,
+                    )
                 {
                     // A built-in colour theme masks the scrollbar as well.
                     chat.child(rows).child(

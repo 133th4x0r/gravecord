@@ -149,6 +149,8 @@ pub struct ResolvedTheme {
     pub frame: ThemeFrame,
     /// What is left of `surfaces`, `frame` and `icons` while a colour theme is on.
     pub colour_theme: UnderColourTheme,
+    /// The title a theme writes over the member list's column in the chat header.
+    pub members_title: Option<String>,
     /// The card a theme draws a message's text on, from its `.messageContent_2i8Bfm` rule.
     pub message_card: Option<MessageCard>,
     /// An inset rounded chat panel painted behind messages (`chatContent_*::before`).
@@ -395,6 +397,20 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let surfaces = derive_surfaces(&resolved_panel_props);
     let frame = derive_frame(&resolved_panel_props);
     let message_card = derive_message_card(&resolved_panel_props);
+    for (prop, token) in
+        [("background-color", "--mention-background"), ("color", "--mention-foreground")]
+    {
+        if let Some(value) = resolved_panel_props.get(&(Panel::MentionChip, prop.to_owned()))
+            && let Some(color) = parse_color(value)
+        {
+            tokens.insert(token.to_owned(), color);
+        }
+    }
+    let members_title = resolved_panel_props
+        .get(&(Panel::MembersTitle, "content".to_owned()))
+        .map(|content| content.trim().trim_matches(['"', '\'']).trim())
+        .filter(|title| !title.is_empty() && title.chars().count() <= 40 && *title != "none")
+        .map(str::to_owned);
     let chat_card = derive_chat_card(&resolved_panel_props);
     let user_dock = derive_user_dock(&resolved_panel_props);
     let horizontal_guilds = guilds_rotated_horizontal(&resolved_panel_props);
@@ -444,6 +460,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         surfaces,
         frame,
         colour_theme,
+        members_title,
         message_card,
         chat_card,
         user_dock,
@@ -1142,14 +1159,16 @@ fn push_panel_decls(
         if !PANEL_PROPS.contains(&name.as_str()) {
             continue;
         }
+        let hides = matches!(name.as_str(), "display" | "opacity");
         for (longhand, side) in expand_box_shorthand(&name, &value) {
             for &(panel, specificity) in panels {
                 let panel = match panel {
                     Panel::HeaderBarWeak if important => Panel::HeaderBar,
-                    // Official's timestamp rules set no `display`, so any rule that does wins.
-                    Panel::TimestampWeak if important || name == "display" => Panel::Timestamp,
-                    Panel::TimestampAltWeak if important || name == "display" => Panel::TimestampAlt,
-                    Panel::TimestampCompactWeak if important || name == "display" => Panel::TimestampCompact,
+                    // Official's timestamp rules set no `display`, and an `opacity` only on the time that shows on
+                    // hover anyway, so any rule that sets one wins.
+                    Panel::TimestampWeak if important || hides => Panel::Timestamp,
+                    Panel::TimestampAltWeak if important || hides => Panel::TimestampAlt,
+                    Panel::TimestampCompactWeak if important || hides => Panel::TimestampCompact,
                     Panel::HeaderBarWeak
                     | Panel::TimestampWeak
                     | Panel::TimestampAltWeak
@@ -1177,6 +1196,10 @@ fn push_panel_decls(
                             | Panel::ComposerInner
                             | Panel::ComposerButtonsPill
                             | Panel::TitleBar
+                            | Panel::MentionFill
+                            | Panel::MentionFillHover
+                            | Panel::MentionMark
+                            | Panel::MentionChip
                             | Panel::RailDivider
                             | Panel::UserButtons
                             | Panel::AccountButton
@@ -1778,6 +1801,12 @@ fn is_structural_ancestor(panel: Panel, seg: &str) -> bool {
                 | (Panel::UserButtons, "panels_pog62O")
         );
     }
+    if matches!(
+        panel,
+        Panel::MentionFill | Panel::MentionFillHover | Panel::MentionMark | Panel::MentionChip
+    ) {
+        return lower.starts_with("li[id^=\"chat-messages-");
+    }
     let Some(attr) = parse_attr_class_seg(seg) else {
         return false;
     };
@@ -1837,6 +1866,20 @@ fn attr_panel_selector<'a>(segments: &'a [&'a str]) -> Option<(Panel, &'a [&'a s
     {
         return Some((Panel::ChatHeader, before, 11));
     }
+    // Official's own chip is `.wrapper_NDaLCQ`, so a rule needs two classes to win.
+    if matches!(last, ".mention.interactive" | ".interactive.mention" | ":is(.mention).interactive") {
+        return Some((Panel::MentionChip, rest, 20));
+    }
+    // `chat_:has(member list) > subtitleContainer_ > section::after` -> `Panel::MembersTitle`
+    if matches!(last, "section::after" | "section:after")
+        && let [before @ .., chat, header] = rest
+        && parse_attr_class_seg(header).is_some_and(|p| p.prefix == "subtitleContainer_")
+        && parse_attr_class_seg(chat).is_some_and(|p| {
+            p.prefix == "chat_" && p.has_arg.is_some_and(|has| has.contains("container_86es0b"))
+        })
+    {
+        return Some((Panel::MembersTitle, before, 32));
+    }
     // `form [class*="channelTextArea_"] :is([class*="buttons_"], [class*="attachWrapper_"]) :is(button, [role="button"])`
     let last_unwrapped = last
         .strip_prefix(":is(")
@@ -1857,7 +1900,11 @@ fn attr_panel_selector<'a>(segments: &'a [&'a str]) -> Option<(Panel, &'a [&'a s
 
     let seg = parse_attr_class_seg(last)?;
     if seg.stateful {
-        return None;
+        let hovered_mention = seg.prefix == "mentioned_"
+            && seg.has_arg.is_none()
+            && seg.not_arg.is_none()
+            && (last.ends_with(":hover::before") || last.ends_with(":hover:before"));
+        return hovered_mention.then_some((Panel::MentionFillHover, rest, 31));
     }
     match (seg.prefix, seg.pseudo) {
         ("guilds_", None) if seg.has_arg.is_none() && seg.not_arg.is_none() => {
@@ -1918,6 +1965,16 @@ fn attr_panel_selector<'a>(segments: &'a [&'a str]) -> Option<(Panel, &'a [&'a s
                 }) =>
         {
             Some((Panel::ComposerButtonsPill, rest, 11))
+        }
+        ("mentioned_", Some("::before" | ":before"))
+            if seg.has_arg.is_none() && seg.not_arg.is_none() =>
+        {
+            Some((Panel::MentionFill, rest, 21))
+        }
+        ("mentioned_", Some("::after" | ":after"))
+            if seg.has_arg.is_none() && seg.not_arg.is_none() =>
+        {
+            Some((Panel::MentionMark, rest, 21))
         }
         ("bar_", None) if seg.has_arg.is_none() && seg.not_arg.is_none() && !rest.is_empty() => {
             Some((Panel::TitleBar, rest, 10))
@@ -2082,6 +2139,11 @@ fn timestamp_panels(segments: &[&str], base_theme: Theme) -> Option<Vec<(Panel, 
         ".compact_2i8Bfm.wrapper_2i8Bfm",
     ];
     let (&last, ancestors) = segments.split_last()?;
+    // `[class*="timestamp_"]:not([class*="markup_"] *)`: all but the times written in a message.
+    let last = match last.split_once(":not(") {
+        Some((base, not)) if not.contains("markup_") || not.contains("messageContent_") => base,
+        _ => last,
+    };
     let element = last == "time";
     let alt_only = match last {
         "time" | ".timestamp_2i8Bfm" => false,
@@ -2089,6 +2151,14 @@ fn timestamp_panels(segments: &[&str], base_theme: Theme) -> Option<Vec<(Panel, 
         _ if timestamp_attribute(last) => false,
         _ => return None,
     };
+    let is_item = |seg: &str| seg.starts_with("li[id^=") && seg.contains("chat-messages-") && seg.ends_with(']');
+    if let [scopes @ .., item] = ancestors
+        && let Some(item) = item.strip_suffix(":hover")
+        && (is_item(item) || MESSAGE.contains(&item))
+        && scopes.iter().all(|seg| match_single_selector(seg, base_theme).is_some())
+    {
+        return Some(vec![(Panel::TimestampHovered, 0)]);
+    }
     let compact_only = ancestors.iter().any(|seg| COMPACT.contains(seg));
     let cozy_only = ancestors.iter().any(|seg| seg.contains(".cozy_2i8Bfm"));
     let ancestors: Vec<&str> = ancestors
@@ -2098,7 +2168,9 @@ fn timestamp_panels(segments: &[&str], base_theme: Theme) -> Option<Vec<(Panel, 
         .collect();
     if ancestors
         .iter()
-        .any(|seg| !MESSAGE.contains(seg) && match_single_selector(seg, base_theme).is_none())
+        .any(|seg| {
+            !MESSAGE.contains(seg) && !is_item(seg) && match_single_selector(seg, base_theme).is_none()
+        })
     {
         return None;
     }
@@ -4806,6 +4878,7 @@ body {
             "span[class*=\"timestamp_\"] { display: none; }",
             ".timestamp_2i8Bfm { display: none !important; }",
             ".timestamp_2i8Bfm { color: transparent !important; }",
+            "[class*=\"timestamp_\"] { opacity: 0 }",
         ] {
             let found = compile_stylesheets(&[css], Theme::Darker).surfaces;
             assert_eq!(
@@ -5542,6 +5615,23 @@ body {
                 font-weight: 700 !important;
                 text-transform: uppercase;
             }
+            :is([class^="chat_"], [class*=" chat_"]):has(> .content_z_gUBg > .container_86es0b) > :is([class^="subtitleContainer_"], [class*=" subtitleContainer_"]) > section::after {
+                content: "Members";
+                font-size: 20px;
+                font-weight: 600;
+            }
+            li[id^="chat-messages-"] > [role="article"]:is([class*="mentioned_"])::before { width: auto; background: rgb(var(--ink) / 0.045); }
+            li[id^="chat-messages-"] > [role="article"]:is([class*="mentioned_"]):hover::before { background: rgb(var(--ink) / 0.07); }
+            li[id^="chat-messages-"] > [role="article"]:is([class*="mentioned_"])::after { content: ""; width: 3px; background: #ececf1; }
+            li[id^="chat-messages-"] :is(.mention, .channelMention).interactive {
+                border-radius: 999px !important;
+                --chip: rgb(236 236 241 / 0.2);
+                background: var(--chip) !important;
+                color: #f9f9fb !important;
+            }
+            li[id^="chat-messages-"] :is(.mention, .channelMention).interactive:is(:hover, [aria-expanded="true"]) { --chip: red; }
+            li[id^="chat-messages-"] [class*="timestamp_"]:not(:is([class*="markup_"], [class*="messageContent_"]) *) { opacity: 0; }
+            li[id^="chat-messages-"]:hover [class*="timestamp_"]:not(:is([class*="markup_"], [class*="messageContent_"]) *) { opacity: 1; }
         "#;
 
         let dark = compile_stylesheets(&[css], Theme::Darker);
@@ -5602,6 +5692,22 @@ body {
             crate::LabelStyle { uppercase: true, size: Some(11.), weight: Some(600) }
         );
         assert_eq!(dark.surfaces.member_group_label.weight, Some(700));
+        assert_eq!(dark.members_title.as_deref(), Some("Members"));
+        assert_eq!(dark.tokens["--mention-background"], 0xecec_f133);
+        assert_eq!(dark.tokens["--mention-foreground"], 0xf9f9_fbff);
+        assert_eq!(dark.surfaces.mention_radius, Some(11.));
+        assert!(dark.surfaces.timestamps_on_hover);
+        assert_eq!(dark.surfaces.timestamp_color, None);
+        assert_eq!(dark.surfaces.members_title.weight, Some(600));
+        assert_eq!(
+            dark.surfaces.mention,
+            Some(crate::MentionLook {
+                background: 0xffff_ff0b,
+                hover: 0xffff_ff12,
+                mark: Some(0xecec_f1ff),
+                mark_width: 3.,
+            })
+        );
         assert!(!dark.surfaces.composer_gift_hidden && !dark.surfaces.composer_apps_hidden);
         let bare = compile_stylesheets(&[css, ":root { --gift: off; --apps: off; }"], Theme::Darker);
         assert!(bare.surfaces.composer_gift_hidden && bare.surfaces.composer_apps_hidden);

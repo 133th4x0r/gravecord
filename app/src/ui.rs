@@ -637,6 +637,28 @@ fn theme_title_bar_bg() -> Option<gpui::Rgba> {
     theme_page_surfaces()?.title_bar_bg.map(rgba)
 }
 
+/// The title the active CSS theme writes in the chat header over the member list, and its text style.
+fn theme_members_title() -> Option<(String, dc_themes::LabelStyle)> {
+    let style = theme_page_surfaces()?.members_title;
+    Some((crate::themes::active_members_title(theme())?, style))
+}
+
+/// How the active CSS theme draws a message that mentions the user, in place of the stock tint and bar.
+fn theme_mention_look() -> Option<dc_themes::MentionLook> {
+    theme_page_surfaces()?.mention
+}
+
+/// The mark such a theme draws on the row's left edge, 6px short of its top and bottom.
+fn theme_mention_mark(look: dc_themes::MentionLook) -> Option<gpui::Div> {
+    look.mark.map(|mark| {
+        message_edge(rgba(mark), None)
+            .top(px(6.))
+            .bottom(px(6.))
+            .w(px(look.mark_width))
+            .rounded_r(px(look.mark_width))
+    })
+}
+
 /// `label` as the theme's `text-transform` shows it.
 fn theme_label(label: String, style: dc_themes::LabelStyle) -> String {
     if style.uppercase { label.to_uppercase() } else { label }
@@ -11500,6 +11522,17 @@ impl Root {
         self.ui_density().member_list_width()
     }
 
+    /// Whether a server's member list stands beside the chat: a thread, the New Thread panel and search results take
+    /// its place.
+    fn member_list_shown(&self) -> bool {
+        self.show_members
+            && self.guild.is_some()
+            && !plugin_hooks::collapsible_ui::members_list_collapsed()
+            && self.new_thread.is_none()
+            && self.thread_side.is_none()
+            && self.search.as_ref().is_none_or(|search| search.shown.is_none())
+    }
+
     /// `--custom-category-channel-space-before-category`: 16px, `--space-8` at Compact.
     fn category_space_before(&self) -> f32 {
         self.ui_density().category_space_before()
@@ -14593,6 +14626,9 @@ impl Root {
             .channel
             .is_some_and(|channel| self.stores.has_unread_pins(channel));
         let header_fill = settings::client_theme::header_bar_background();
+        let members_title = (!in_call_area && self.member_list_shown())
+            .then(theme_members_title)
+            .flatten();
         let header_tint = theme_icon_tint(dc_themes::IconBox::HeaderBar);
         let header_box_tint = theme_icon_box_color(dc_themes::IconBox::HeaderBar);
         let tool = |name: &str| {
@@ -14666,7 +14702,29 @@ impl Root {
                 .bg(settings::client_theme::header_bar_background())
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
-            .pr(px(8.))
+            .pr(px(8.
+                + if members_title.is_some() {
+                    self.member_list_width()
+                } else {
+                    0.
+                }))
+            .relative()
+            .children(members_title.map(|(title, style)| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(self.member_list_width()))
+                    .pl(px(16.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(style.size.unwrap_or(16.)))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight(style.weight.unwrap_or(400) as f32))
+                    .text_color(color("--text-strong"))
+                    .child(div().truncate().child(title))
+            }))
             .flex()
             .items_center()
             .children(self.favorites_breadcrumb())
@@ -15799,7 +15857,7 @@ impl Root {
             Some(pill(0., 4., "--spoiler-hidden-background"))
         } else if let Some((icon, _)) = channel_pill {
             // Module 232042: the icon of the channel's type (`QG`, module 147036) before its name.
-            let mut channel = pill(2., 3., "--mention-background");
+            let mut channel = pill(2., mention_radius(), "--mention-background");
             channel.icon = Some((icon.into(), px(16.), px(20.)));
             Some(channel)
         } else if matches!(span.kind, Kind::Game(_)) {
@@ -15808,7 +15866,7 @@ impl Root {
             game.icon = Some(("icons/activity_game.svg".into(), px(size), px(size + 3.)));
             Some(game)
         } else if mention {
-            let mut mention_box = pill(2., 3., "--mention-background");
+            let mut mention_box = pill(2., mention_radius(), "--mention-background");
             if let Some((color, _)) = role_look {
                 mention_box.background = role_tint(color, 0.1);
             }
@@ -18082,6 +18140,7 @@ impl Root {
                 // warning tint with a 2px warning bar. The hover tints differ per state.
                 let replying = self.replying.as_ref().is_some_and(|reply| reply.id == id);
                 let mentioned = !replying && self.mentions_me(message);
+                let mention_look = mentioned.then(theme_mention_look).flatten();
                 let ephemeral =
                     !replying && message.flags & dc_state::components::FLAG_EPHEMERAL != 0;
                 // `.guildOfficialMessage_SY_P2T` (official_messages): its own hover tint, its text colour.
@@ -18095,7 +18154,10 @@ impl Root {
                 } else if mentioned {
                     (
                         Some("--message-mentioned-background-default"),
-                        message_background("--message-mentioned-background-hover"),
+                        mention_look.map_or_else(
+                            || message_background("--message-mentioned-background-hover"),
+                            |look| rgba(look.hover).into(),
+                        ),
                         Some("--icon-feedback-warning"),
                     )
                 } else if let Some(look) = official {
@@ -18129,7 +18191,12 @@ impl Root {
                     .relative()
                     .rounded_r(px(4.))
                     .children(self.flash_layers(id))
-                    .when_some(rest, |this, token| this.bg(message_background(token)))
+                    .when_some(rest, |this, token| {
+                        this.bg(match mention_look {
+                            Some(look) => rgba(look.background).into(),
+                            None => message_background(token),
+                        })
+                    })
                     .when(ephemeral && !mentioned, |this| {
                         this.bg(gpui::Rgba {
                             a: 0.05,
@@ -18137,7 +18204,10 @@ impl Root {
                         })
                     })
                     .when(selected, |this| this.bg(over))
-                    .children(bar.map(|token| message_marker(token, replying)))
+                    .children(match mention_look {
+                        Some(look) => theme_mention_mark(look),
+                        None => bar.map(|token| message_marker(token, replying)),
+                    })
                     .pl(px(72.))
                     .pr(px(24.))
                     .pt(px(2.))
@@ -18338,6 +18408,9 @@ impl Root {
                     .timestamp_compact_color
                     .map(rgba)
                     .unwrap_or_else(|| color("--text-muted"));
+                let time_shown = pointer || !theme_timestamps().timestamps_on_hover;
+                let [header_time_color, compact_time_color] = [header_time_color, compact_time_color]
+                    .map(|tint| if time_shown { tint } else { gpui::Rgba { a: 0., ..tint } });
                 let row = div().pr(px(16.));
                 if !*head && !compact {
                     // `.timestamp.alt` with `timestampVisibleOnHover` (stylesheet 738015): the short time in the
@@ -21094,6 +21167,11 @@ fn message_emoji(span: &Span) -> Option<emoji_popout::Kind> {
 }
 
 /// A rounded box behind inline text: mentions, stamps and spoilers.
+/// A mention's corner radius: 3px (`.wrapper_NDaLCQ`), or the active CSS theme's.
+fn mention_radius() -> f32 {
+    theme_page_surfaces().and_then(|surfaces| surfaces.mention_radius).unwrap_or(3.)
+}
+
 pub(crate) fn pill(padding: f32, radius: f32, background: &str) -> BoxStyle {
     BoxStyle {
         picture: None,
@@ -23648,15 +23726,7 @@ impl Render for Root {
                                                             );
                                                             None
                                                         } else {
-                                                            let shown = self.show_members
-                                                                && self.new_thread.is_none()
-                                                                && self.thread_side.is_none()
-                                                                && self
-                                                                    .search
-                                                                    .as_ref()
-                                                                    .is_none_or(|search| {
-                                                                        search.shown.is_none()
-                                                                    });
+                                                            let shown = self.member_list_shown();
                                                             motion::side_panel::step(
                                                                 motion::side_panel::Slot::Members,
                                                                 shown,
