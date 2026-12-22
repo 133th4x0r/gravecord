@@ -7995,7 +7995,7 @@ index 5563a76..6eb7ec0 100644
      #[test]
      fn device_errors_are_observed_independently() {
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index 46f9ffd..f7fea2c 100644
+index 46f9ffd..8f8e315 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
 @@ -298,47 +298,35 @@ impl WgpuRenderer {
@@ -8090,7 +8090,22 @@ index 46f9ffd..f7fea2c 100644
      fn ensure_intermediate_textures(&mut self, size: Size<DevicePixels>) {
          let width = size.width.0 as u32;
          let height = size.height.0 as u32;
-@@ -1458,7 +1455,9 @@ impl WgpuRendererCore {
+@@ -1438,6 +1435,14 @@ impl WgpuRendererCore {
+         resources.path_msaa_view = path_msaa_view;
+     }
+ 
++    fn trim_gpu_memory(&mut self) {
++        let resources = &mut self.resources;
++        resources.invalidate_intermediate_textures();
++        if let Err(e) = resources.device.poll(wgpu::PollType::Poll) {
++            warn!("Failed to poll device during trim: {e:?}");
++        }
++    }
++
+     fn render_frame(
+         &mut self,
+         scene: &Scene,
+@@ -1458,7 +1463,9 @@ impl WgpuRendererCore {
          );
  
          self.atlas.before_frame();
@@ -8101,7 +8116,7 @@ index 46f9ffd..f7fea2c 100644
  
          let gamma_params = GammaParams {
              gamma_ratios: self.rendering_params.gamma_ratios,
-@@ -1559,6 +1558,7 @@ impl WgpuRendererCore {
+@@ -1559,6 +1566,7 @@ impl WgpuRendererCore {
                          instance_range(range),
                          &mut pass,
                      ),
@@ -8109,7 +8124,7 @@ index 46f9ffd..f7fea2c 100644
                      PrimitiveBatch::Paths(range) => {
                          let paths = &scene.paths[range];
                          if paths.is_empty() {
-@@ -2270,13 +2270,12 @@ impl WgpuRenderer {
+@@ -2270,13 +2278,12 @@ impl WgpuRenderer {
              // may need more time to come back (e.g. after suspend/resume).
              std::thread::sleep(std::time::Duration::from_millis(350));
  
@@ -8127,7 +8142,7 @@ index 46f9ffd..f7fea2c 100644
              )?;
              *gpu_context.borrow_mut() = Some(new_context);
              surface
-@@ -2591,7 +2590,7 @@ fn create_surface(
+@@ -2591,7 +2598,7 @@ fn create_surface(
                  raw_display_handle: None,
                  raw_window_handle,
              })
@@ -8136,7 +8151,7 @@ index 46f9ffd..f7fea2c 100644
      }
  }
  
-@@ -2771,6 +2770,45 @@ mod tests {
+@@ -2771,6 +2778,45 @@ mod tests {
          Ok(())
      }
  
