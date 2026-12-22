@@ -1,5 +1,5 @@
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 75da2eb..3df5ceb 100644
+index 75da2eb..2a1649f 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -983,6 +983,8 @@ pub struct App {
@@ -92,7 +92,19 @@ index 75da2eb..3df5ceb 100644
      #[inline(always)]
      pub(crate) fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
          self.start_update();
-@@ -1866,6 +1910,9 @@ impl App {
+@@ -1624,6 +1668,11 @@ impl App {
+                     // where DispatchTree::root_node_id asserts on empty nodes
+                     let clear = window.draw(cx);
+                     clear.clear(cx);
++                    #[cfg(target_os = "windows")]
++                    if let Err(error) = window.platform_window.finish_opening() {
++                        cx.windows.remove(id);
++                        return Err(error);
++                    }
+ 
+                     cx.window_handles.insert(id, window.handle);
+                     cx.windows.get_mut(id).unwrap().replace(Box::new(window));
+@@ -1866,6 +1915,9 @@ impl App {
  
      /// Writes data to the platform clipboard.
      pub fn write_to_clipboard(&self, item: ClipboardItem) {
@@ -102,7 +114,7 @@ index 75da2eb..3df5ceb 100644
          self.platform.write_to_clipboard(item)
      }
  
-@@ -1942,7 +1989,11 @@ impl App {
+@@ -1942,7 +1994,11 @@ impl App {
      }
  
      /// Directs the platform's default browser to open the given URL.
@@ -115,7 +127,7 @@ index 75da2eb..3df5ceb 100644
          self.platform.open_url(url);
      }
  
-@@ -2033,6 +2084,11 @@ impl App {
+@@ -2033,6 +2089,11 @@ impl App {
          &self,
          options: PathPromptOptions,
      ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
@@ -127,7 +139,7 @@ index 75da2eb..3df5ceb 100644
          self.platform.prompt_for_paths(options)
      }
  
-@@ -2047,16 +2103,27 @@ impl App {
+@@ -2047,16 +2108,27 @@ impl App {
          directory: &Path,
          suggested_name: Option<&str>,
      ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
@@ -155,7 +167,7 @@ index 75da2eb..3df5ceb 100644
          self.platform.open_with_system(path)
      }
  
-@@ -2281,12 +2348,17 @@ impl App {
+@@ -2281,12 +2353,17 @@ impl App {
      }
  
      fn apply_refresh_effect(&mut self) {
@@ -173,7 +185,7 @@ index 75da2eb..3df5ceb 100644
      }
  
      fn apply_notify_global_observers_effect(&mut self, type_id: TypeId) {
-@@ -3126,12 +3198,50 @@ impl App {
+@@ -3126,12 +3203,50 @@ impl App {
          self.loading_assets.remove(&asset_id);
      }
  
@@ -226,7 +238,7 @@ index 75da2eb..3df5ceb 100644
      }
  
      /// Starts loading an uncached asset and returns its result once available.
-@@ -3163,7 +3273,14 @@ impl App {
+@@ -3163,7 +3278,14 @@ impl App {
      }
  
      /// Tell GPUI that an entity has changed and observers of it should be notified.
@@ -241,7 +253,7 @@ index 75da2eb..3df5ceb 100644
          let window_invalidators = mem::take(
              self.window_invalidators_by_entity
                  .entry(entity_id)
-@@ -3210,6 +3327,28 @@ impl App {
+@@ -3210,6 +3332,28 @@ impl App {
          self.platform.can_select_mixed_files_and_dirs()
      }
  
@@ -270,7 +282,7 @@ index 75da2eb..3df5ceb 100644
      /// Removes an image from the sprite atlas on all windows.
      ///
      /// If the current window is being updated, it will be removed from `App.windows`, you can use `current_window` to specify the current window.
-@@ -3888,3 +4027,50 @@ mod test {
+@@ -3888,3 +4032,50 @@ mod test {
          MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
      }
  }
@@ -2883,7 +2895,7 @@ index 0000000..788c6db
 +    }
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..7d0136f 100644
+index b84bcc5..91d66c6 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -42,8 +42,8 @@ use crate::{
@@ -2910,7 +2922,7 @@ index b84bcc5..7d0136f 100644
      /// Requests that the operating system draw attention to this window.
      fn request_attention(&self) {}
      fn is_active(&self) -> bool;
-@@ -1323,10 +1329,31 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1323,10 +1329,37 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn on_display_changed(&self, callback: Box<dyn FnMut()>);
      fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
      fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
@@ -2921,6 +2933,12 @@ index b84bcc5..7d0136f 100644
      fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
      fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
      fn draw(&self, scene: &Scene);
++    /// Called once after the window's first draw. A window opened before its graphics device was ready makes here what
++    /// it presents with.
++    #[cfg(target_os = "windows")]
++    fn finish_opening(&self) -> Result<()> {
++        Ok(())
++    }
 +    /// Packed DXGI adapter LUID (`((high as u32 as u64) << 32) | (low as u64)`) of the GPU rendering this window,
 +    /// when available.
 +    fn gpu_adapter_luid(&self) -> Option<u64> {
@@ -2942,7 +2960,7 @@ index b84bcc5..7d0136f 100644
      fn schedule_frame(&self) {}
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
      fn is_subpixel_rendering_supported(&self) -> bool;
-@@ -1547,6 +1574,17 @@ pub trait PlatformDispatcher: Send + Sync {
+@@ -1547,6 +1580,17 @@ pub trait PlatformDispatcher: Send + Sync {
  #[expect(missing_docs)]
  pub trait PlatformTextSystem: Send + Sync {
      fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
@@ -2960,7 +2978,7 @@ index b84bcc5..7d0136f 100644
      /// Installs a nonblocking sink for unresolved grapheme clusters.
      fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
      /// Get all available font names.
-@@ -1688,6 +1726,7 @@ impl PlatformTextSystem for NoopTextSystem {
+@@ -1688,6 +1732,7 @@ impl PlatformTextSystem for NoopTextSystem {
              runs.push(ShapedRun {
                  font_id: FontId(0),
                  glyphs,
@@ -2968,7 +2986,7 @@ index b84bcc5..7d0136f 100644
              });
          } else {
              position = px(0.);
-@@ -1803,6 +1842,22 @@ pub trait PlatformAtlas {
+@@ -1803,6 +1848,22 @@ pub trait PlatformAtlas {
      ) -> Result<Option<AtlasTile>>;
      fn remove(&self, key: &AtlasKey);
  
@@ -2991,7 +3009,7 @@ index b84bcc5..7d0136f 100644
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, _key: &AtlasKey) -> bool {
          false
-@@ -1819,6 +1874,11 @@ pub trait AtlasBackend {
+@@ -1819,6 +1880,11 @@ pub trait AtlasBackend {
      ) -> Result<AtlasTile>;
  
      fn remove(&mut self, tile: AtlasTile);
@@ -3003,7 +3021,7 @@ index b84bcc5..7d0136f 100644
  }
  
  #[doc(hidden)]
-@@ -1839,8 +1899,19 @@ impl<Backend> AtlasState<Backend> {
+@@ -1839,8 +1905,19 @@ impl<Backend> AtlasState<Backend> {
          self.tiles_by_key.contains_key(key)
      }
  
@@ -3023,7 +3041,7 @@ index b84bcc5..7d0136f 100644
          reset_backend(&mut self.backend);
      }
  }
-@@ -1876,7 +1947,53 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+@@ -1876,8 +1953,54 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
      pub fn remove(&mut self, key: &AtlasKey) {
          if let Some(tile) = self.tiles_by_key.remove(key) {
              self.backend.remove(tile);
@@ -3032,8 +3050,8 @@ index b84bcc5..7d0136f 100644
 +            {
 +                self.tiles_by_key.shrink_to_fit();
 +            }
-+        }
-+    }
+         }
+     }
 +
 +    /// See [`PlatformAtlas::replace`].
 +    pub fn replace(&mut self, key: &AtlasKey, size: Size<DevicePixels>, bytes: &[u8]) -> bool {
@@ -3072,12 +3090,13 @@ index b84bcc5..7d0136f 100644
 +            && self.tiles_by_key.capacity() > self.tiles_by_key.len().saturating_mul(4)
 +        {
 +            self.tiles_by_key.shrink_to_fit();
-         }
++        }
 +        evicted
-     }
++    }
  }
  
-@@ -1917,6 +2034,10 @@ impl AtlasBackend for HeadlessAtlasBackend {
+ /// A sprite atlas for windows without a GPU. It hands out uniquely identified
+@@ -1917,6 +2040,10 @@ impl AtlasBackend for HeadlessAtlasBackend {
          })
      }
  
@@ -3088,7 +3107,7 @@ index b84bcc5..7d0136f 100644
      fn remove(&mut self, _tile: AtlasTile) {}
  }
  
-@@ -1933,6 +2054,10 @@ impl PlatformAtlas for HeadlessAtlas {
+@@ -1933,6 +2060,10 @@ impl PlatformAtlas for HeadlessAtlas {
          self.0.lock().remove(key);
      }
  
@@ -3099,7 +3118,7 @@ index b84bcc5..7d0136f 100644
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, key: &AtlasKey) -> bool {
          self.0.lock().contains(key)
-@@ -2016,7 +2141,7 @@ pub enum AtlasTextureKind {
+@@ -2016,7 +2147,7 @@ pub enum AtlasTextureKind {
      Subpixel = 2,
  }
  
@@ -3108,7 +3127,7 @@ index b84bcc5..7d0136f 100644
  #[repr(C)]
  #[expect(missing_docs)]
  pub struct TileId(pub u32);
-@@ -3095,6 +3220,42 @@ pub enum CursorStyle {
+@@ -3095,6 +3226,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -3151,7 +3170,7 @@ index b84bcc5..7d0136f 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3360,24 +3521,65 @@ pub struct Image {
+@@ -3360,24 +3527,65 @@ pub struct Image {
      pub id: u64,
  }
  
@@ -3218,7 +3237,7 @@ index b84bcc5..7d0136f 100644
  
      let mut data = image.into_rgba8();
      for pixel in data.chunks_exact_mut(4) {
-@@ -3421,13 +3623,20 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+@@ -3421,13 +3629,20 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
  }
  
  pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
@@ -3240,7 +3259,7 @@ index b84bcc5..7d0136f 100644
      }
  }
  
-@@ -3493,23 +3702,51 @@ impl Image {
+@@ -3493,23 +3708,51 @@ impl Image {
  
      /// Convert the clipboard image to an `ImageData` object.
      pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
@@ -3303,7 +3322,7 @@ index b84bcc5..7d0136f 100644
      }
  
      /// Get the format of the clipboard image
-@@ -3703,6 +3940,7 @@ mod atlas_tests {
+@@ -3703,6 +3946,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -3311,7 +3330,7 @@ index b84bcc5..7d0136f 100644
          })
      }
  
-@@ -3772,6 +4010,102 @@ mod atlas_tests {
+@@ -3772,6 +4016,102 @@ mod atlas_tests {
          assert_eq!(state.backend.removed_tiles, vec![tile]);
          Ok(())
      }
@@ -10521,11 +10540,20 @@ index 82ff963..b9580b1 100644
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_atlas.rs b/crates/gpui_windows/src/directx_atlas.rs
-index 622c1cb..5e58981 100644
+index 622c1cb..61c8c44 100644
 --- a/crates/gpui_windows/src/directx_atlas.rs
 +++ b/crates/gpui_windows/src/directx_atlas.rs
-@@ -10,9 +10,65 @@ use windows::Win32::Graphics::{
+@@ -3,43 +3,104 @@ use parking_lot::Mutex;
+ use windows::Win32::Graphics::{
+     Direct3D11::{
+         D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+-        ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
++        ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
+     },
+     Dxgi::Common::*,
+ };
  
++use crate::SharedDirectXDevices;
  use gpui::{
      AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
 -    AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
@@ -10591,7 +10619,9 @@ index 622c1cb..5e58981 100644
  pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
  
  struct DirectXAtlasTextures {
-@@ -21,12 +77,17 @@ struct DirectXAtlasTextures {
+-    device: ID3D11Device,
+-    device_context: ID3D11DeviceContext,
++    devices: SharedDirectXDevices,
      monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
      polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
      subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
@@ -10610,7 +10640,15 @@ index 622c1cb..5e58981 100644
      texture: ID3D11Texture2D,
      view: [Option<ID3D11ShaderResourceView>; 1],
      live_atlas_keys: u32,
-@@ -40,6 +101,7 @@ impl DirectXAtlas {
+ }
+ 
+ impl DirectXAtlas {
+-    pub(crate) fn new(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Self {
++    pub(crate) fn new(devices: SharedDirectXDevices) -> Self {
+         DirectXAtlas(Mutex::new(AtlasState::new(DirectXAtlasTextures {
+-            device: device.clone(),
+-            device_context: device_context.clone(),
++            devices,
              monochrome_textures: Default::default(),
              polychrome_textures: Default::default(),
              subpixel_textures: Default::default(),
@@ -10618,7 +10656,21 @@ index 622c1cb..5e58981 100644
          })))
      }
  
-@@ -68,6 +130,7 @@ impl DirectXAtlas {
+@@ -56,18 +117,14 @@ impl DirectXAtlas {
+         Some(texture.view.clone())
+     }
+ 
+-    pub(crate) fn handle_device_lost(
+-        &self,
+-        device: &ID3D11Device,
+-        device_context: &ID3D11DeviceContext,
+-    ) {
++    pub(crate) fn handle_device_lost(&self, devices: SharedDirectXDevices) {
+         let mut lock = self.0.lock();
+         lock.clear(|textures| {
+-            textures.device = device.clone();
+-            textures.device_context = device_context.clone();
++            textures.devices = devices;
              textures.monochrome_textures = AtlasTextureList::default();
              textures.polychrome_textures = AtlasTextureList::default();
              textures.subpixel_textures = AtlasTextureList::default();
@@ -10626,7 +10678,7 @@ index 622c1cb..5e58981 100644
          });
      }
  }
-@@ -80,12 +143,28 @@ impl PlatformAtlas for DirectXAtlas {
+@@ -80,12 +137,28 @@ impl PlatformAtlas for DirectXAtlas {
              Option<(Size<DevicePixels>, std::borrow::Cow<'a, [u8]>)>,
          >,
      ) -> anyhow::Result<Option<AtlasTile>> {
@@ -10656,7 +10708,12 @@ index 622c1cb..5e58981 100644
  }
  
  impl AtlasBackend for DirectXAtlasTextures {
-@@ -105,6 +184,13 @@ impl AtlasBackend for DirectXAtlasTextures {
+@@ -101,10 +174,17 @@ impl AtlasBackend for DirectXAtlasTextures {
+         let texture = self
+             .texture(tile.texture_id)
+             .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
+-        texture.upload(&self.device_context, tile.bounds, bytes);
++        texture.upload(&self.devices.wait().device_context, tile.bounds, bytes);
          Ok(tile)
      }
  
@@ -10664,13 +10721,13 @@ index 622c1cb..5e58981 100644
 +        let Some(texture) = self.texture(tile.texture_id) else {
 +            return false;
 +        };
-+        texture.upload(&self.device_context, tile.bounds, bytes)
++        texture.upload(&self.devices.wait().device_context, tile.bounds, bytes)
 +    }
 +
      fn remove(&mut self, tile: AtlasTile) {
          let id = tile.texture_id;
  
-@@ -119,7 +205,9 @@ impl AtlasBackend for DirectXAtlasTextures {
+@@ -119,7 +199,9 @@ impl AtlasBackend for DirectXAtlasTextures {
          };
  
          if let Some(mut texture) = texture_slot.take() {
@@ -10681,7 +10738,7 @@ index 622c1cb..5e58981 100644
              texture.decrement_ref_count();
              if texture.is_unreferenced() {
                  textures.free_list.push(texture.id.index as usize);
-@@ -136,7 +224,9 @@ impl DirectXAtlasTextures {
+@@ -136,7 +218,9 @@ impl DirectXAtlasTextures {
          size: Size<DevicePixels>,
          texture_kind: AtlasTextureKind,
      ) -> Option<AtlasTile> {
@@ -10692,7 +10749,7 @@ index 622c1cb..5e58981 100644
              let textures = match texture_kind {
                  AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
                  AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
-@@ -146,13 +236,14 @@ impl DirectXAtlasTextures {
+@@ -146,13 +230,14 @@ impl DirectXAtlasTextures {
              if let Some(tile) = textures
                  .iter_mut()
                  .rev()
@@ -10708,7 +10765,7 @@ index 622c1cb..5e58981 100644
          texture.allocate(size)
      }
  
-@@ -160,18 +251,10 @@ impl DirectXAtlasTextures {
+@@ -160,18 +245,10 @@ impl DirectXAtlasTextures {
          &mut self,
          min_size: Size<DevicePixels>,
          kind: AtlasTextureKind,
@@ -10730,7 +10787,29 @@ index 622c1cb..5e58981 100644
          let pixel_format;
          let bind_flag;
          let bytes_per_pixel;
-@@ -236,7 +319,10 @@ impl DirectXAtlasTextures {
+@@ -211,7 +288,9 @@ impl DirectXAtlasTextures {
+         unsafe {
+             // This only returns None if the device is lost, which we will recreate later.
+             // So it's ok to return None here.
+-            self.device
++            self.devices
++                .wait()
++                .device
+                 .CreateTexture2D(&texture_desc, None, Some(&mut texture))
+                 .ok()?;
+         }
+@@ -225,7 +304,9 @@ impl DirectXAtlasTextures {
+         let index = texture_list.free_list.pop();
+         let view = unsafe {
+             let mut view = None;
+-            self.device
++            self.devices
++                .wait()
++                .device
+                 .CreateShaderResourceView(&texture, None, Some(&mut view))
+                 .ok()?;
+             [view]
+@@ -236,7 +317,10 @@ impl DirectXAtlasTextures {
                  kind,
              },
              bytes_per_pixel,
@@ -10742,7 +10821,7 @@ index 622c1cb..5e58981 100644
              texture,
              view,
              live_atlas_keys: 0,
-@@ -262,7 +348,25 @@ impl DirectXAtlasTextures {
+@@ -262,7 +346,25 @@ impl DirectXAtlasTextures {
  
  impl DirectXAtlasTexture {
      fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
@@ -10769,7 +10848,7 @@ index 622c1cb..5e58981 100644
          let tile = AtlasTile {
              texture_id: self.id,
              tile_id: allocation.id.into(),
-@@ -281,7 +385,7 @@ impl DirectXAtlasTexture {
+@@ -281,7 +383,7 @@ impl DirectXAtlasTexture {
          device_context: &ID3D11DeviceContext,
          bounds: Bounds<DevicePixels>,
          bytes: &[u8],
@@ -10778,7 +10857,7 @@ index 622c1cb..5e58981 100644
          // `UpdateSubresource` reads `row_pitch * height` bytes from `bytes` based on the
          // `D3D11_BOX` below. If the caller hands us a slice shorter than that, the driver would
          // over-read past the end of the source buffer (potentially by multiple megabytes), so bail
-@@ -298,7 +402,7 @@ impl DirectXAtlasTexture {
+@@ -298,7 +400,7 @@ impl DirectXAtlasTexture {
                  bounds.size.height.0,
                  expected,
              );
@@ -10787,7 +10866,7 @@ index 622c1cb..5e58981 100644
          }
          unsafe {
              device_context.UpdateSubresource(
-@@ -317,6 +421,7 @@ impl DirectXAtlasTexture {
+@@ -317,6 +419,7 @@ impl DirectXAtlasTexture {
                  0,
              );
          }
@@ -10795,7 +10874,49 @@ index 622c1cb..5e58981 100644
      }
  
      fn decrement_ref_count(&mut self) {
-@@ -376,6 +481,7 @@ mod tests {
+@@ -342,15 +445,21 @@ fn etagere_point_to_device(value: etagere::Point) -> Point<DevicePixels> {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::DirectXDevices;
+     use gpui::{ImageId, RenderImageParams};
+     use std::borrow::Cow;
+     use windows::Win32::{
+         Foundation::HMODULE,
+         Graphics::{
+             Direct3D::D3D_DRIVER_TYPE_WARP,
+-            Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice},
++            Direct3D11::{
++                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
++                ID3D11Device, ID3D11DeviceContext,
++            },
++            Dxgi::{IDXGIAdapter1, IDXGIDevice},
+         },
+     };
++    use windows::core::Interface;
+ 
+     fn create_atlas() -> Option<DirectXAtlas> {
+         let mut device: Option<ID3D11Device> = None;
+@@ -369,13 +478,25 @@ mod tests {
+             )
+         }
+         .ok()?;
+-        Some(DirectXAtlas::new(&device?, &device_context?))
++        let device = device?;
++        let adapter: IDXGIAdapter1 =
++            unsafe { device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()? }
++                .cast()
++                .ok()?;
++        let devices = DirectXDevices {
++            dxgi_factory: unsafe { adapter.GetParent().ok()? },
++            adapter,
++            device,
++            device_context: device_context?,
++        };
++        Some(DirectXAtlas::new(devices.into()))
+     }
+ 
+     fn make_image_key(image_id: usize) -> AtlasKey {
          AtlasKey::Image(RenderImageParams {
              image_id: ImageId(image_id),
              frame_index: 0,
@@ -10803,7 +10924,7 @@ index 622c1cb..5e58981 100644
          })
      }
  
-@@ -389,15 +495,61 @@ mod tests {
+@@ -389,15 +510,61 @@ mod tests {
              .expect("callback returns Some")
      }
  
@@ -10868,7 +10989,7 @@ index 622c1cb..5e58981 100644
          };
          let big = Size {
              width: DevicePixels(700),
-@@ -408,7 +560,7 @@ mod tests {
+@@ -408,7 +575,7 @@ mod tests {
          let big_key_a = make_image_key(2);
          let big_key_b = make_image_key(3);
  
@@ -10877,7 +10998,7 @@ index 622c1cb..5e58981 100644
          let tile_a = insert_tile(&atlas, big_key_a.clone(), big);
          assert_eq!(keeper_tile.texture_id, tile_a.texture_id);
  
-@@ -417,4 +569,232 @@ mod tests {
+@@ -417,4 +584,232 @@ mod tests {
          let tile_b = insert_tile(&atlas, big_key_b, big);
          assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
      }
@@ -11111,10 +11232,16 @@ index 622c1cb..5e58981 100644
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_devices.rs b/crates/gpui_windows/src/directx_devices.rs
-index 8e65e6e..c087949 100644
+index 8e65e6e..bb7a251 100644
 --- a/crates/gpui_windows/src/directx_devices.rs
 +++ b/crates/gpui_windows/src/directx_devices.rs
-@@ -10,6 +10,7 @@ use windows::Win32::{
+@@ -1,3 +1,5 @@
++use std::sync::{Arc, OnceLock};
++
+ use anyhow::{Context, Result};
+ use gpui_util::ResultExt;
+ use itertools::Itertools;
+@@ -10,6 +12,7 @@ use windows::Win32::{
          },
          Direct3D11::{
              D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG,
@@ -11122,7 +11249,7 @@ index 8e65e6e..c087949 100644
              D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS,
              D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
          },
-@@ -35,6 +36,12 @@ pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T
+@@ -35,6 +38,12 @@ pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T
          .context("DirectXRenderer failed to recover from lost device after multiple attempts")
  }
  
@@ -11135,7 +11262,89 @@ index 8e65e6e..c087949 100644
  #[derive(Clone)]
  pub(crate) struct DirectXDevices {
      pub(crate) adapter: IDXGIAdapter1,
-@@ -147,11 +154,16 @@ fn get_device(
+@@ -43,6 +52,81 @@ pub(crate) struct DirectXDevices {
+     pub(crate) device_context: ID3D11DeviceContext,
+ }
+ 
++/// DirectX devices that a thread may still be creating.
++pub(crate) type SharedDirectXDevices = MadeOnce<DirectXDevices>;
++
++/// A value that is made once, by a thread started for it or by the first caller that needs it. Clones share it.
++pub(crate) struct MadeOnce<T: 'static> {
++    value: Arc<OnceLock<Result<T>>>,
++    make: fn() -> Result<T>,
++}
++
++impl<T> Clone for MadeOnce<T> {
++    fn clone(&self) -> Self {
++        Self {
++            value: self.value.clone(),
++            make: self.make,
++        }
++    }
++}
++
++impl<T: Send + Sync> MadeOnce<T> {
++    /// Starts a thread that makes the value. Without the thread, the first [`get`](Self::get) makes it.
++    pub(crate) fn start(name: &str, make: fn() -> Result<T>) -> Self {
++        let this = Self {
++            value: Arc::default(),
++            make,
++        };
++        let started = this.clone();
++        std::thread::Builder::new()
++            .name(name.to_owned())
++            .spawn(move || {
++                started.get().ok();
++            })
++            .log_err();
++        this
++    }
++
++    /// The value, waiting while another thread makes it.
++    pub(crate) fn get(&self) -> std::result::Result<&T, &anyhow::Error> {
++        self.value.get_or_init(self.make).as_ref()
++    }
++
++    /// Whether [`get`](Self::get) returns without waiting.
++    pub(crate) fn is_ready(&self) -> bool {
++        self.value.get().is_some()
++    }
++}
++
++impl SharedDirectXDevices {
++    pub(crate) fn create_on_thread() -> Self {
++        Self::start("DirectXDevices", Self::create)
++    }
++
++    fn create() -> Result<DirectXDevices> {
++        DirectXDevices::new().context("Creating DirectX devices")
++    }
++
++    /// The devices, waiting while they are being created.
++    ///
++    /// # Panics
++    ///
++    /// Panics if DirectX can't be initialized, since the app can't draw.
++    pub(crate) fn wait(&self) -> &DirectXDevices {
++        self.get()
++            .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"))
++    }
++}
++
++impl From<DirectXDevices> for SharedDirectXDevices {
++    fn from(devices: DirectXDevices) -> Self {
++        Self {
++            value: Arc::new(OnceLock::from(Ok(devices))),
++            make: Self::create,
++        }
++    }
++}
++
+ impl DirectXDevices {
+     pub(crate) fn new() -> Result<Self> {
+         let debug_layer_available = check_debug_layer_available();
+@@ -147,11 +231,16 @@ fn get_device(
      debug_layer_available: bool,
  ) -> Result<ID3D11Device> {
      let mut device: Option<ID3D11Device> = None;
@@ -11153,8 +11362,56 @@ index 8e65e6e..c087949 100644
      unsafe {
          D3D11CreateDevice(
              adapter,
+@@ -192,3 +281,47 @@ fn get_device(
+         ))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::{AtomicU32, Ordering};
++
++    #[test]
++    fn a_shared_value_is_made_once_and_everyone_waits_for_it() {
++        static MADE: AtomicU32 = AtomicU32::new(0);
++        let shared = MadeOnce::start("made-once", || {
++            std::thread::sleep(std::time::Duration::from_millis(50));
++            Ok(MADE.fetch_add(1, Ordering::SeqCst))
++        });
++        let readers: Vec<_> = (0..4)
++            .map(|_| {
++                let shared = shared.clone();
++                std::thread::spawn(move || *shared.get().unwrap())
++            })
++            .collect();
++        assert_eq!(*shared.get().unwrap(), 0);
++        for reader in readers {
++            assert_eq!(reader.join().unwrap(), 0);
++        }
++        assert!(shared.is_ready());
++        assert_eq!(MADE.load(Ordering::SeqCst), 1);
++    }
++
++    /// Devices that cannot be created on the thread end the app with the message they always did.
++    #[test]
++    fn failed_devices_are_reported_by_the_first_one_to_need_them() {
++        let devices = SharedDirectXDevices::start("DirectXDevices", || {
++            Err(anyhow::anyhow!("no adapter").context("Creating DirectX devices"))
++        });
++        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            devices.wait();
++        }))
++        .unwrap_err();
++        assert_eq!(
++            panic.downcast_ref::<String>().unwrap(),
++            "failed to initialize DirectX: Creating DirectX devices: no adapter"
++        );
++        assert!(devices.get().is_err());
++    }
++}
 diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 4cce3e0..b8b90cd 100644
+index 4cce3e0..21eae17 100644
 --- a/crates/gpui_windows/src/directx_renderer.rs
 +++ b/crates/gpui_windows/src/directx_renderer.rs
 @@ -1,4 +1,5 @@
@@ -11196,7 +11453,21 @@ index 4cce3e0..b8b90cd 100644
  pub(crate) struct FontInfo {
      pub gamma_ratios: [f32; 4],
      pub grayscale_enhanced_contrast: f32,
-@@ -49,42 +58,233 @@ pub(crate) struct DirectXRenderer {
+@@ -39,52 +48,246 @@ pub(crate) struct FontInfo {
+ pub(crate) struct DirectXRenderer {
+     hwnd: HWND,
+     atlas: Arc<DirectXAtlas>,
++    /// The devices of a window opened while they were still being created, until everything below is made with them
++    /// (`create_pending`).
++    pending_devices: Option<SharedDirectXDevices>,
+     devices: Option<DirectXRendererDevices>,
+     resources: Option<DirectXResources>,
+     globals: DirectXGlobalElements,
+-    pipelines: DirectXRenderPipelines,
++    pipelines: Option<DirectXRenderPipelines>,
+     direct_composition: Option<DirectComposition>,
+     font_info: &'static FontInfo,
+ 
      width: u32,
      height: u32,
  
@@ -11435,13 +11706,14 @@ index 4cce3e0..b8b90cd 100644
      quad_pipeline: PipelineState<Quad>,
      path_rasterization_pipeline: PipelineState<PathRasterizationSprite>,
      path_sprite_pipeline: PipelineState<PathSprite>,
-@@ -92,12 +292,14 @@ struct DirectXRenderPipelines {
+@@ -92,12 +295,15 @@ struct DirectXRenderPipelines {
      mono_sprites: PipelineState<MonochromeSprite>,
      subpixel_sprites: PipelineState<SubpixelSprite>,
      poly_sprites: PipelineState<PolychromeSprite>,
 +    nv12_surfaces: PipelineState<Nv12SurfaceInstance>,
  }
  
++#[derive(Default)]
  struct DirectXGlobalElements {
      global_params_buffer: Option<ID3D11Buffer>,
      batch_params_buffer: Option<ID3D11Buffer>,
@@ -11450,7 +11722,7 @@ index 4cce3e0..b8b90cd 100644
  }
  
  struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
-@@ -138,12 +340,20 @@ impl DirectXRendererDevices {
+@@ -138,12 +344,20 @@ impl DirectXRendererDevices {
              Some(device.cast().context("Creating DXGI device")?)
          };
          let annotation = device_context.cast().ok();
@@ -11471,22 +11743,109 @@ index 4cce3e0..b8b90cd 100644
              dxgi_device,
              annotation,
          })
-@@ -193,7 +403,14 @@ impl DirectXRenderer {
-             font_info: Self::get_font_info(),
-             width: 1,
-             height: 1,
+@@ -153,19 +367,58 @@ impl DirectXRendererDevices {
+ impl DirectXRenderer {
+     pub(crate) fn new(
+         hwnd: HWND,
+-        directx_devices: &DirectXDevices,
++        directx_devices: &SharedDirectXDevices,
+         disable_direct_composition: bool,
+     ) -> Result<Self> {
+         if disable_direct_composition {
+             log::info!("Direct Composition is disabled.");
+         }
+ 
+-        let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
+-            .context("Creating DirectX devices")?;
+-        let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
++        let mut renderer = DirectXRenderer {
++            hwnd,
++            atlas: Arc::new(DirectXAtlas::new(directx_devices.clone())),
++            pending_devices: Some(directx_devices.clone()),
++            devices: None,
++            resources: None,
++            globals: DirectXGlobalElements::default(),
++            pipelines: None,
++            direct_composition: None,
++            font_info: Self::get_font_info(),
++            width: 1,
++            height: 1,
 +            disable_direct_composition,
 +            nv12_textures: Default::default(),
 +            opened_fences: Default::default(),
 +            shared_nv12_slots: Default::default(),
 +            surface_pools: Default::default(),
 +            rendered_frames: 0,
-             skip_draws: false,
++            skip_draws: false,
 +            swap_chain_detached: false,
-         })
++        };
++        if directx_devices.is_ready() {
++            renderer.create_pending()?;
++        }
++        Ok(renderer)
++    }
+ 
+-        let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
+-            .context("Creating DirectX resources")?;
++    /// Makes the swap chain and the pipelines of a renderer that was created before its devices were ready, waiting
++    /// for the devices. Does nothing after that.
++    pub(crate) fn create_pending(&mut self) -> Result<()> {
++        let Some(directx_devices) = self.pending_devices.clone() else {
++            return Ok(());
++        };
++        let disable_direct_composition = self.disable_direct_composition;
++        let devices =
++            DirectXRendererDevices::new(directx_devices.wait(), disable_direct_composition)
++                .context("Creating DirectX devices")?;
++        let resources = DirectXResources::new(
++            &devices,
++            self.width,
++            self.height,
++            self.hwnd,
++            disable_direct_composition,
++        )
++        .context("Creating DirectX resources")?;
+         let globals = DirectXGlobalElements::new(&devices.device)
+             .context("Creating DirectX global elements")?;
+         let pipelines = DirectXRenderPipelines::new(&devices.device)
+@@ -174,39 +427,45 @@ impl DirectXRenderer {
+         let direct_composition = if disable_direct_composition {
+             None
+         } else {
+-            let composition = DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)
+-                .context("Creating DirectComposition")?;
++            let composition =
++                DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)
++                    .context("Creating DirectComposition")?;
+             composition
+                 .set_swap_chain(&resources.swap_chain)
+                 .context("Setting swap chain for DirectComposition")?;
+             Some(composition)
+         };
+ 
+-        Ok(DirectXRenderer {
+-            hwnd,
+-            atlas,
+-            devices: Some(devices),
+-            resources: Some(resources),
+-            globals,
+-            pipelines,
+-            direct_composition,
+-            font_info: Self::get_font_info(),
+-            width: 1,
+-            height: 1,
+-            skip_draws: false,
+-        })
++        self.devices = Some(devices);
++        self.resources = Some(resources);
++        self.globals = globals;
++        self.pipelines = Some(pipelines);
++        self.direct_composition = direct_composition;
++        self.pending_devices = None;
++        Ok(())
      }
  
-@@ -201,12 +418,23 @@ impl DirectXRenderer {
+     pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
          self.atlas.clone()
      }
  
@@ -11512,7 +11871,7 @@ index 4cce3e0..b8b90cd 100644
              .device_context;
          update_buffer(
              device_context,
-@@ -246,13 +474,156 @@ impl DirectXRenderer {
+@@ -246,13 +505,156 @@ impl DirectXRenderer {
          let result = unsafe {
              self.resources
                  .as_ref()
@@ -11670,7 +12029,7 @@ index 4cce3e0..b8b90cd 100644
      pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
          try_to_recover_from_device_lost(|| {
              self.handle_device_lost_impl(directx_devices)
-@@ -261,7 +632,14 @@ impl DirectXRenderer {
+@@ -261,7 +663,15 @@ impl DirectXRenderer {
      }
  
      fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -11680,13 +12039,14 @@ index 4cce3e0..b8b90cd 100644
 +        // fail, the renderer is left without devices, and a draw must not reach for them.
 +        self.skip_draws = true;
 +        self.swap_chain_detached = false;
++        self.pending_devices = None;
 +        // Release lost-device NV12 texture, shared slot, fence, and SRV COM refs before reporting live objects or
 +        // tearing down the device, so they do not stay pinned if recovery fails mid-way.
 +        self.clear_nv12_caches();
  
          unsafe {
              #[cfg(debug_assertions)]
-@@ -286,6 +664,10 @@ impl DirectXRenderer {
+@@ -286,6 +696,10 @@ impl DirectXRenderer {
              self.devices.take();
          }
  
@@ -11697,7 +12057,25 @@ index 4cce3e0..b8b90cd 100644
          let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
              .context("Recreating DirectX devices")?;
          let resources = DirectXResources::new(
-@@ -335,8 +717,13 @@ impl DirectXRenderer {
+@@ -311,7 +725,7 @@ impl DirectXRenderer {
+         };
+ 
+         self.atlas
+-            .handle_device_lost(&devices.device, &devices.device_context);
++            .handle_device_lost(directx_devices.clone().into());
+ 
+         unsafe {
+             devices
+@@ -321,7 +735,7 @@ impl DirectXRenderer {
+         self.devices = Some(devices);
+         self.resources = Some(resources);
+         self.globals = globals;
+-        self.pipelines = pipelines;
++        self.pipelines = Some(pipelines);
+         self.direct_composition = direct_composition;
+         self.skip_draws = true;
+         Ok(())
+@@ -335,8 +749,13 @@ impl DirectXRenderer {
          if self.skip_draws {
              // skip drawing this frame, we just recovered from a device lost event
              // and so likely do not have the textures anymore that are required for drawing
@@ -11711,10 +12089,11 @@ index 4cce3e0..b8b90cd 100644
          self.render(scene, background_appearance)?;
          self.present()
      }
-@@ -351,11 +738,19 @@ impl DirectXRenderer {
+@@ -351,11 +770,20 @@ impl DirectXRenderer {
          scene: &Scene,
          background_appearance: WindowBackgroundAppearance,
      ) -> Result<()> {
++        self.create_pending()?;
 +        self.ensure_swap_chain()?;
          self.pre_draw(&match background_appearance {
              WindowBackgroundAppearance::Opaque => [1.0f32; 4],
@@ -11731,7 +12110,7 @@ index 4cce3e0..b8b90cd 100644
  
          let annotation = self
              .devices
-@@ -368,6 +763,9 @@ impl DirectXRenderer {
+@@ -368,6 +796,9 @@ impl DirectXRenderer {
                  .map(|annotation| Annotation::new(annotation, HSTRING::from(batch.label())));
              match batch {
                  PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
@@ -11741,7 +12120,7 @@ index 4cce3e0..b8b90cd 100644
                  PrimitiveBatch::Quads(range) => self.draw_quads(range.start, range.len()),
                  PrimitiveBatch::Paths(range) => {
                      let paths = &scene.paths[range];
-@@ -389,9 +787,10 @@ impl DirectXRenderer {
+@@ -389,9 +820,10 @@ impl DirectXRenderer {
              .with_context(|| {
                  format!(
                      "scene too large:\
@@ -11753,11 +12132,11 @@ index 4cce3e0..b8b90cd 100644
                      scene.quads.len(),
                      scene.underlines.len(),
                      scene.monochrome_sprites.len(),
-@@ -490,31 +889,66 @@ impl DirectXRenderer {
+@@ -490,31 +922,66 @@ impl DirectXRenderer {
          }
          self.width = width;
          self.height = height;
-+        if self.swap_chain_detached {
++        if self.swap_chain_detached || self.pending_devices.is_some() {
 +            return Ok(());
 +        }
  
@@ -11832,7 +12211,73 @@ index 4cce3e0..b8b90cd 100644
          resources.recreate_resources(devices, width, height)?;
  
          unsafe {
-@@ -596,6 +1030,224 @@ impl DirectXRenderer {
+@@ -529,8 +996,9 @@ impl DirectXRenderer {
+     fn upload_scene_buffers(&mut self, scene: &Scene) -> Result<()> {
+         let devices = self.devices.as_ref().context("devices missing")?;
+ 
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
+         if !scene.shadows.is_empty() {
+-            self.pipelines.shadow_pipeline.update_buffer(
++            pipelines.shadow_pipeline.update_buffer(
+                 &devices.device,
+                 &devices.device_context,
+                 &scene.shadows,
+@@ -538,7 +1006,7 @@ impl DirectXRenderer {
+         }
+ 
+         if !scene.quads.is_empty() {
+-            self.pipelines.quad_pipeline.update_buffer(
++            pipelines.quad_pipeline.update_buffer(
+                 &devices.device,
+                 &devices.device_context,
+                 &scene.quads,
+@@ -546,7 +1014,7 @@ impl DirectXRenderer {
+         }
+ 
+         if !scene.underlines.is_empty() {
+-            self.pipelines.underline_pipeline.update_buffer(
++            pipelines.underline_pipeline.update_buffer(
+                 &devices.device,
+                 &devices.device_context,
+                 &scene.underlines,
+@@ -554,7 +1022,7 @@ impl DirectXRenderer {
+         }
+ 
+         if !scene.monochrome_sprites.is_empty() {
+-            self.pipelines.mono_sprites.update_buffer(
++            pipelines.mono_sprites.update_buffer(
+                 &devices.device,
+                 &devices.device_context,
+                 &scene.monochrome_sprites,
+@@ -562,7 +1030,7 @@ impl DirectXRenderer {
+         }
+ 
+         if !scene.subpixel_sprites.is_empty() {
+-            self.pipelines.subpixel_sprites.update_buffer(
++            pipelines.subpixel_sprites.update_buffer(
+                 &devices.device,
+                 &devices.device_context,
+                 &scene.subpixel_sprites,
+@@ -570,7 +1038,7 @@ impl DirectXRenderer {
+         }
+ 
+         if !scene.polychrome_sprites.is_empty() {
+-            self.pipelines.poly_sprites.update_buffer(
++            pipelines.poly_sprites.update_buffer(
+                 &devices.device,
+                 &devices.device_context,
+                 &scene.polychrome_sprites,
+@@ -585,7 +1053,8 @@ impl DirectXRenderer {
+             return Ok(());
+         }
+         let devices = self.devices.as_ref().context("devices missing")?;
+-        self.pipelines.shadow_pipeline.draw_range(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.shadow_pipeline.draw_range(
+             &devices.device_context,
+             self.globals
+                 .batch_params_buffer
+@@ -596,12 +1065,232 @@ impl DirectXRenderer {
          )
      }
  
@@ -11965,7 +12410,8 @@ index 4cce3e0..b8b90cd 100644
 +            .as_ref()
 +            .context("missing path intermediate")?;
 +
-+        self.pipelines.backdrop_blur_pipeline.update_buffer(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.backdrop_blur_pipeline.update_buffer(
 +            &devices.device,
 +            &devices.device_context,
 +            &instances,
@@ -12008,7 +12454,7 @@ index 4cce3e0..b8b90cd 100644
 +                    .device_context
 +                    .PSSetShaderResources(0, Some(slice::from_ref(path_intermediate_srv)));
 +            }
-+            self.pipelines.backdrop_blur_pipeline.draw_range(
++            pipelines.backdrop_blur_pipeline.draw_range(
 +                &devices.device_context,
 +                batch_params_buffer,
 +                (i * 2) as u32,
@@ -12029,7 +12475,7 @@ index 4cce3e0..b8b90cd 100644
 +                    .device_context
 +                    .PSSetShaderResources(2, Some(slice::from_ref(path_intermediate_srv)));
 +            }
-+            self.pipelines.backdrop_blur_pipeline.draw_range(
++            pipelines.backdrop_blur_pipeline.draw_range(
 +                &devices.device_context,
 +                batch_params_buffer,
 +                (i * 2 + 1) as u32,
@@ -12057,7 +12503,15 @@ index 4cce3e0..b8b90cd 100644
      fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
          if len == 0 {
              return Ok(());
-@@ -618,18 +1270,26 @@ impl DirectXRenderer {
+         }
+         let devices = self.devices.as_ref().context("devices missing")?;
+-        self.pipelines.quad_pipeline.draw_range(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.quad_pipeline.draw_range(
+             &devices.device_context,
+             self.globals
+                 .batch_params_buffer
+@@ -618,18 +1307,26 @@ impl DirectXRenderer {
          }
  
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -12093,7 +12547,24 @@ index 4cce3e0..b8b90cd 100644
          }
  
          // Collect all vertices and sprites for a single draw call
-@@ -660,9 +1320,9 @@ impl DirectXRenderer {
+@@ -644,13 +1341,14 @@ impl DirectXRenderer {
+             }));
+         }
+ 
+-        self.pipelines.path_rasterization_pipeline.update_buffer(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.path_rasterization_pipeline.update_buffer(
+             &devices.device,
+             &devices.device_context,
+             &vertices,
+         )?;
+ 
+-        self.pipelines.path_rasterization_pipeline.draw(
++        pipelines.path_rasterization_pipeline.draw(
+             &devices.device_context,
+             D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+             vertices.len() as u32,
+@@ -660,9 +1358,9 @@ impl DirectXRenderer {
          // Resolve MSAA to non-MSAA intermediate texture
          unsafe {
              devices.device_context.ResolveSubresource(
@@ -12105,27 +12576,72 @@ index 4cce3e0..b8b90cd 100644
                  0,
                  RENDER_TARGET_FORMAT,
              );
-@@ -704,6 +1364,10 @@ impl DirectXRenderer {
+@@ -704,16 +1402,21 @@ impl DirectXRenderer {
  
          let devices = self.devices.as_ref().context("devices missing")?;
          let resources = self.resources.as_ref().context("resources missing")?;
+-        self.pipelines.path_sprite_pipeline.update_buffer(
 +        let (_, path_intermediate_srv) = resources
 +            .path_intermediate
 +            .as_ref()
 +            .context("missing path intermediate")?;
-         self.pipelines.path_sprite_pipeline.update_buffer(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.path_sprite_pipeline.update_buffer(
              &devices.device,
              &devices.device_context,
-@@ -713,7 +1377,7 @@ impl DirectXRenderer {
+             &sprites,
+         )?;
+ 
          // Draw the sprites with the path texture
-         self.pipelines.path_sprite_pipeline.draw_with_texture(
+-        self.pipelines.path_sprite_pipeline.draw_with_texture(
++        pipelines.path_sprite_pipeline.draw_with_texture(
              &devices.device_context,
 -            slice::from_ref(&resources.path_intermediate_srv),
 +            slice::from_ref(path_intermediate_srv),
              slice::from_ref(&self.globals.sampler),
              sprites.len() as u32,
          )
-@@ -813,13 +1477,453 @@ impl DirectXRenderer {
+@@ -724,7 +1427,8 @@ impl DirectXRenderer {
+             return Ok(());
+         }
+         let devices = self.devices.as_ref().context("devices missing")?;
+-        self.pipelines.underline_pipeline.draw_range(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.underline_pipeline.draw_range(
+             &devices.device_context,
+             self.globals
+                 .batch_params_buffer
+@@ -748,7 +1452,8 @@ impl DirectXRenderer {
+         let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
+             return Ok(());
+         };
+-        self.pipelines.mono_sprites.draw_range_with_texture(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.mono_sprites.draw_range_with_texture(
+             &devices.device_context,
+             &texture_view,
+             self.globals
+@@ -774,7 +1479,8 @@ impl DirectXRenderer {
+         let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
+             return Ok(());
+         };
+-        self.pipelines.subpixel_sprites.draw_range_with_texture(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.subpixel_sprites.draw_range_with_texture(
+             &devices.device_context,
+             &texture_view,
+             self.globals
+@@ -800,7 +1506,8 @@ impl DirectXRenderer {
+         let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
+             return Ok(());
+         };
+-        self.pipelines.poly_sprites.draw_range_with_texture(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.poly_sprites.draw_range_with_texture(
+             &devices.device_context,
+             &texture_view,
+             self.globals
+@@ -813,13 +1520,455 @@ impl DirectXRenderer {
          )
      }
  
@@ -12463,7 +12979,8 @@ index 4cce3e0..b8b90cd 100644
 +        if instances.is_empty() {
 +            return Ok(());
 +        }
-+        self.pipelines.nv12_surfaces.update_buffer(
++        let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++        pipelines.nv12_surfaces.update_buffer(
 +            &devices.device,
 +            &devices.device_context,
 +            &instances,
@@ -12503,7 +13020,8 @@ index 4cce3e0..b8b90cd 100644
 +                    .device_context
 +                    .PSSetShaderResources(2, Some(&[item.chroma]));
 +            }
-+            self.pipelines.nv12_surfaces.draw_range_with_texture(
++            let pipelines = self.pipelines.as_mut().context("pipelines missing")?;
++            pipelines.nv12_surfaces.draw_range_with_texture(
 +                &devices.device_context,
 +                &[item.luma],
 +                &batch_params,
@@ -12579,7 +13097,7 @@ index 4cce3e0..b8b90cd 100644
      pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
          let devices = self.devices.as_ref().context("devices missing")?;
          let desc = unsafe { devices.adapter.GetDesc1() }?;
-@@ -857,8 +1961,14 @@ impl DirectXRenderer {
+@@ -857,8 +2006,14 @@ impl DirectXRenderer {
              let render_params: IDWriteRenderingParams1 =
                  factory.CreateRenderingParams().unwrap().cast().unwrap();
              FontInfo {
@@ -12596,7 +13114,7 @@ index 4cce3e0..b8b90cd 100644
                  subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
                  is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
              }
-@@ -866,7 +1976,10 @@ impl DirectXRenderer {
+@@ -866,7 +2021,10 @@ impl DirectXRenderer {
      }
  
      pub(crate) fn mark_drawable(&mut self) {
@@ -12608,7 +13126,7 @@ index 4cce3e0..b8b90cd 100644
      }
  }
  
-@@ -889,29 +2002,53 @@ impl DirectXResources {
+@@ -889,29 +2047,53 @@ impl DirectXResources {
              )?
          };
  
@@ -12675,7 +13193,7 @@ index 4cce3e0..b8b90cd 100644
      #[inline]
      fn recreate_resources(
          &mut self,
-@@ -919,21 +2056,13 @@ impl DirectXResources {
+@@ -919,21 +2101,13 @@ impl DirectXResources {
          width: u32,
          height: u32,
      ) -> Result<()> {
@@ -12702,7 +13220,7 @@ index 4cce3e0..b8b90cd 100644
          self.viewport = viewport;
          Ok(())
      }
-@@ -948,6 +2077,13 @@ impl DirectXRenderPipelines {
+@@ -948,6 +2122,13 @@ impl DirectXRenderPipelines {
              4,
              create_blend_state(device)?,
          )?;
@@ -12716,7 +13234,7 @@ index 4cce3e0..b8b90cd 100644
          let quad_pipeline = PipelineState::new(
              device,
              "quad_pipeline",
-@@ -998,8 +2134,18 @@ impl DirectXRenderPipelines {
+@@ -998,8 +2179,18 @@ impl DirectXRenderPipelines {
              create_blend_state(device)?,
          )?;
  
@@ -12735,7 +13253,7 @@ index 4cce3e0..b8b90cd 100644
              quad_pipeline,
              path_rasterization_pipeline,
              path_sprite_pipeline,
-@@ -1032,6 +2178,14 @@ impl DirectComposition {
+@@ -1032,6 +2223,14 @@ impl DirectComposition {
          }
          Ok(())
      }
@@ -12750,7 +13268,7 @@ index 4cce3e0..b8b90cd 100644
  }
  
  impl DirectXGlobalElements {
-@@ -1057,10 +2211,29 @@ impl DirectXGlobalElements {
+@@ -1057,10 +2256,29 @@ impl DirectXGlobalElements {
              output
          };
  
@@ -12780,7 +13298,7 @@ index 4cce3e0..b8b90cd 100644
          })
      }
  }
-@@ -1281,6 +2454,23 @@ struct PathSprite {
+@@ -1281,6 +2499,23 @@ struct PathSprite {
      bounds: Bounds<ScaledPixels>,
  }
  
@@ -12804,7 +13322,7 @@ index 4cce3e0..b8b90cd 100644
  impl Drop for DirectXRenderer {
      fn drop(&mut self) {
          #[cfg(debug_assertions)]
-@@ -1359,20 +2549,12 @@ fn create_resources(
+@@ -1359,20 +2594,12 @@ fn create_resources(
      width: u32,
      height: u32,
  ) -> Result<(
@@ -12825,7 +13343,7 @@ index 4cce3e0..b8b90cd 100644
      let viewport = D3D11_VIEWPORT {
          TopLeftX: 0.0,
          TopLeftY: 0.0,
-@@ -1381,15 +2563,7 @@ fn create_resources(
+@@ -1381,15 +2608,7 @@ fn create_resources(
          MinDepth: 0.0,
          MaxDepth: 1.0,
      };
@@ -12842,7 +13360,7 @@ index 4cce3e0..b8b90cd 100644
  }
  
  #[inline]
-@@ -1403,6 +2577,16 @@ fn create_render_target_and_its_view(
+@@ -1403,6 +2622,16 @@ fn create_render_target_and_its_view(
      Ok((render_target, render_target_view))
  }
  
@@ -12859,7 +13377,7 @@ index 4cce3e0..b8b90cd 100644
  #[inline]
  fn create_path_intermediate_texture(
      device: &ID3D11Device,
-@@ -1436,6 +2620,20 @@ fn create_path_intermediate_texture(
+@@ -1436,6 +2665,20 @@ fn create_path_intermediate_texture(
      Ok((texture, Some(shader_resource_view.unwrap())))
  }
  
@@ -12880,7 +13398,7 @@ index 4cce3e0..b8b90cd 100644
  #[inline]
  fn create_path_intermediate_msaa_texture_and_view(
      device: &ID3D11Device,
-@@ -1490,6 +2688,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
+@@ -1490,6 +2733,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
      Ok(())
  }
  
@@ -12899,7 +13417,7 @@ index 4cce3e0..b8b90cd 100644
  // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
  #[inline]
  fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
-@@ -1692,7 +2902,7 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
+@@ -1692,7 +2947,7 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
      Ok(())
  }
  
@@ -12908,7 +13426,7 @@ index 4cce3e0..b8b90cd 100644
  
  pub(crate) mod shader_resources {
      use anyhow::Result;
-@@ -1710,12 +2920,14 @@ pub(crate) mod shader_resources {
+@@ -1710,12 +2965,14 @@ pub(crate) mod shader_resources {
      pub(crate) enum ShaderModule {
          Quad,
          Shadow,
@@ -12923,7 +13441,7 @@ index 4cce3e0..b8b90cd 100644
      }
  
      #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-@@ -1765,6 +2977,10 @@ pub(crate) mod shader_resources {
+@@ -1765,6 +3022,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => SHADOW_VERTEX_BYTES,
                      ShaderTarget::Fragment => SHADOW_FRAGMENT_BYTES,
                  },
@@ -12934,7 +13452,7 @@ index 4cce3e0..b8b90cd 100644
                  ShaderModule::Underline => match target {
                      ShaderTarget::Vertex => UNDERLINE_VERTEX_BYTES,
                      ShaderTarget::Fragment => UNDERLINE_FRAGMENT_BYTES,
-@@ -1789,6 +3005,10 @@ pub(crate) mod shader_resources {
+@@ -1789,6 +3050,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                      ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
                  },
@@ -12945,7 +13463,7 @@ index 4cce3e0..b8b90cd 100644
              };
              Self { inner: bytes }
          }
-@@ -1863,12 +3083,14 @@ pub(crate) mod shader_resources {
+@@ -1863,12 +3128,14 @@ pub(crate) mod shader_resources {
              match self {
                  ShaderModule::Quad => "quad",
                  ShaderModule::Shadow => "shadow",
@@ -12960,7 +13478,7 @@ index 4cce3e0..b8b90cd 100644
              }
          }
      }
-@@ -2056,3 +3278,295 @@ mod dxgi {
+@@ -2056,3 +3323,375 @@ mod dxgi {
          ))
      }
  }
@@ -12974,6 +13492,86 @@ index 4cce3e0..b8b90cd 100644
 +        },
 +        core::w,
 +    };
++
++    /// Held by a test for as long as the devices it started must stay unfinished.
++    static DEVICES_GATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
++
++    /// A window opened while its devices are still being created is there at once, keeps the size it was given
++    /// meanwhile, and draws like any other once they are ready, also when the devices are lost before it ever drew.
++    #[std::prelude::v1::test]
++    fn a_renderer_waits_for_its_devices_only_to_draw() {
++        let Ok(devices) = DirectXDevices::new() else {
++            return;
++        };
++        let mut scene = Scene::default();
++        scene.insert_primitive(Quad {
++            bounds: Bounds {
++                origin: point(ScaledPixels(20.0), ScaledPixels(0.0)),
++                size: size(ScaledPixels(50.0), ScaledPixels(60.0)),
++            },
++            content_mask: ContentMask {
++                bounds: Bounds {
++                    origin: point(ScaledPixels(0.0), ScaledPixels(0.0)),
++                    size: size(ScaledPixels(200.0), ScaledPixels(100.0)),
++                },
++            },
++            background: Hsla::from(rgb(0xff0000)).into(),
++            ..Default::default()
++        });
++        scene.finish();
++
++        let gate = DEVICES_GATE.lock();
++        let pending = SharedDirectXDevices::start("DirectXDevices", || {
++            let _gate = DEVICES_GATE.lock();
++            DirectXDevices::new()
++        });
++        let open = || {
++            let hwnd = unsafe {
++                CreateWindowExW(
++                    WINDOW_EX_STYLE(0),
++                    w!("STATIC"),
++                    w!(""),
++                    WINDOW_STYLE(0),
++                    0,
++                    0,
++                    200,
++                    100,
++                    Some(HWND_MESSAGE),
++                    None,
++                    None,
++                    None,
++                )
++            }
++            .expect("HWND_MESSAGE creation should succeed");
++            let mut renderer = DirectXRenderer::new(hwnd, &pending, true).unwrap();
++            renderer
++                .resize(size(DevicePixels(200), DevicePixels(100)))
++                .unwrap();
++            renderer
++        };
++        let mut waiting = open();
++        let mut lost = open();
++        assert!(!pending.is_ready());
++        assert!(waiting.devices.is_none() && !waiting.waiting_for_device());
++
++        lost.handle_device_lost(&devices).unwrap();
++        assert!(lost.waiting_for_device());
++        lost.mark_drawable();
++        assert!(!pending.is_ready());
++
++        drop(gate);
++        for mut renderer in [waiting, lost] {
++            let image = renderer
++                .render_to_image(&scene, WindowBackgroundAppearance::Opaque)
++                .unwrap();
++            assert_eq!(image.dimensions(), (200, 100));
++            assert_eq!(image.get_pixel(40, 30).0, [255, 0, 0, 255]);
++            assert_eq!(image.get_pixel(150, 80).0, [255, 255, 255, 255]);
++            let hwnd = renderer.hwnd;
++            drop(renderer);
++            unsafe { DestroyWindow(hwnd) }.unwrap();
++        }
++    }
 +
 +    #[std::prelude::v1::test]
 +    fn test_backdrop_blur_gaussian_and_edge_clamping() {
@@ -12998,8 +13596,8 @@ index 4cce3e0..b8b90cd 100644
 +        }
 +        .expect("HWND_MESSAGE creation should succeed");
 +
-+        let mut renderer =
-+            DirectXRenderer::new(hwnd, &devices, true).expect("DirectXRenderer should initialize");
++        let mut renderer = DirectXRenderer::new(hwnd, &devices.into(), true)
++            .expect("DirectXRenderer should initialize");
 +        renderer
 +            .resize(size(DevicePixels(200), DevicePixels(100)))
 +            .expect("resize should succeed");
@@ -13121,8 +13719,8 @@ index 4cce3e0..b8b90cd 100644
 +        }
 +        .expect("HWND_MESSAGE creation should succeed");
 +
-+        let mut renderer =
-+            DirectXRenderer::new(hwnd, &devices, true).expect("DirectXRenderer should initialize");
++        let mut renderer = DirectXRenderer::new(hwnd, &devices.into(), true)
++            .expect("DirectXRenderer should initialize");
 +        renderer
 +            .resize(size(DevicePixels(200), DevicePixels(160)))
 +            .expect("resize should succeed");
@@ -14471,7 +15069,7 @@ index 0000000..9f5b447
 +    }
 +}
 diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index 4cf4b6b..b991203 100644
+index 4cf4b6b..d13ecde 100644
 --- a/crates/gpui_windows/src/platform.rs
 +++ b/crates/gpui_windows/src/platform.rs
 @@ -14,7 +14,7 @@ use anyhow::{Context as _, Result, anyhow};
@@ -14600,7 +15198,16 @@ index 4cf4b6b..b991203 100644
      fn as_raw(&self) -> HWND {
          self.handle.as_raw()
      }
-@@ -71,6 +160,8 @@ pub struct WindowsPlatform {
+@@ -55,6 +144,8 @@ pub struct WindowsPlatform {
+     raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
+     initial_windowing: RefCell<Option<WindowingRequest>>,
++    /// The devices of the first windows, being created from the start of [`Self::new`] on.
++    starting_devices: RefCell<Option<SharedDirectXDevices>>,
+     /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
+     vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
+     // The below members will never change throughout the entire lifecycle of the app.
+@@ -71,6 +162,8 @@ pub struct WindowsPlatform {
      handle: HWND,
      suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,
      power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
@@ -14609,7 +15216,36 @@ index 4cf4b6b..b991203 100644
      disable_direct_composition: bool,
      has_package_identity: bool,
      app_identity: RefCell<Option<(String, String)>>,
-@@ -248,6 +339,9 @@ impl WindowsPlatform {
+@@ -97,7 +190,7 @@ pub(crate) struct WindowsPlatformState {
+     /// Shared with each window to coordinate draws across windows on the UI
+     /// thread; see [`DrawCoordinator`].
+     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
+-    directx_devices: RefCell<Option<DirectXDevices>>,
++    directx_devices: RefCell<Option<SharedDirectXDevices>>,
+     low_power_mode_enabled: Cell<bool>,
+ }
+ 
+@@ -117,7 +210,7 @@ struct PlatformCallbacks {
+ }
+ 
+ impl WindowsPlatformState {
+-    fn new(directx_devices: Option<DirectXDevices>) -> Self {
++    fn new(directx_devices: Option<SharedDirectXDevices>) -> Self {
+         let callbacks = PlatformCallbacks::default();
+         let jump_list = JumpList::new();
+         let current_cursor = load_cursor(CursorStyle::Arrow);
+@@ -182,6 +275,10 @@ impl Drop for PowerRequest {
+ 
+ impl WindowsPlatform {
+     pub fn new(headless: bool) -> Result<Self> {
++        // Loading the graphics driver takes longer than everything else before the first frame, so it runs beside it.
++        let starting_devices = (!headless
++            && check_can_show_windows(&GraphicalEnvironment::detect()).is_ok())
++        .then(SharedDirectXDevices::create_on_thread);
+         unsafe {
+             OleInitialize(None).context("unable to initialize Windows OLE")?;
+         }
+@@ -248,6 +345,9 @@ impl WindowsPlatform {
              .context("CreateWindowExW did not run correctly")?;
          let handle = result?;
  
@@ -14619,7 +15255,14 @@ index 4cf4b6b..b991203 100644
          let disable_direct_composition = std::env::var(DISABLE_DIRECT_COMPOSITION)
              .is_ok_and(|value| value == "true" || value == "1");
          let background_executor = BackgroundExecutor::new(dispatcher.clone());
-@@ -278,8 +372,9 @@ impl WindowsPlatform {
+@@ -272,14 +372,16 @@ impl WindowsPlatform {
+             handle,
+             raw_window_handles,
+             initial_windowing: RefCell::new(None),
++            starting_devices: RefCell::new(starting_devices),
+             vsync_stop: RefCell::new(None),
+             headless,
+             icon,
              background_executor,
              foreground_executor,
              text_system,
@@ -14630,7 +15273,47 @@ index 4cf4b6b..b991203 100644
              disable_direct_composition,
              has_package_identity: has_package_identity(),
              drop_target_helper,
-@@ -432,60 +527,175 @@ impl WindowsPlatform {
+@@ -389,9 +491,11 @@ impl WindowsPlatform {
+     ///
+     /// # Panics
+     ///
+-    /// Panics if DirectX can't be initialized, since the app can't start. Starts headless if this
++    /// Panics if DirectX can't be initialized, since the app can't start: here, or in the first
++    /// window that needs the devices when they are still being created. Starts headless if this
+     /// process can't show windows, for example when started over SSH.
+     fn connect_initially(&self) {
++        let starting_devices = self.starting_devices.take();
+         let request = self
+             .initial_windowing
+             .borrow_mut()
+@@ -404,16 +508,23 @@ impl WindowsPlatform {
+             log::info!("starting headless: {error:#}");
+             return;
+         }
+-        self.attach_gpu()
+-            .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
++        let devices = starting_devices.unwrap_or_else(SharedDirectXDevices::create_on_thread);
++        if devices.is_ready() {
++            devices.wait();
++        }
++        self.attach_devices(devices);
+     }
+ 
+     /// Creates the DirectX devices that windows draw with, and starts vsync.
+     fn attach_gpu(&self) -> Result<()> {
+         let devices = DirectXDevices::new().context("Creating DirectX devices")?;
++        self.attach_devices(devices.into());
++        Ok(())
++    }
++
++    fn attach_devices(&self, devices: SharedDirectXDevices) {
+         *self.inner.state.directx_devices.borrow_mut() = Some(devices);
+         self.begin_vsync_thread();
+-        Ok(())
+     }
+ 
+     /// Stops vsync and releases the DirectX devices. No window may be open.
+@@ -432,60 +543,179 @@ impl WindowsPlatform {
          };
          let stop = Arc::new(AtomicBool::new(false));
          *self.vsync_stop.borrow_mut() = Some(stop.clone());
@@ -14641,7 +15324,7 @@ index 4cf4b6b..b991203 100644
 -        let invalidate_devices = self.invalidate_devices.clone();
 +        Self::spawn_vsync_thread(VsyncThread {
 +            stop,
-+            directx_device: directx_devices,
++            directx_devices,
 +            platform_window: self.handle.into(),
 +            validation_number: self.inner.validation_number,
 +            all_windows: Arc::downgrade(&self.raw_window_handles),
@@ -14658,7 +15341,7 @@ index 4cf4b6b..b991203 100644
 +                let mut restart = RestartOnPanic(Some(thread.clone()));
 +                let VsyncThread {
 +                    stop,
-+                    mut directx_device,
++                    directx_devices,
 +                    platform_window,
 +                    validation_number,
 +                    all_windows,
@@ -14666,6 +15349,10 @@ index 4cf4b6b..b991203 100644
 +                } = thread;
 +                let mut recovery = DeviceRecovery::default();
                  let vsync_provider = VSyncProvider::new();
++                // Without devices no window ever draws: the first one to try reports it.
++                let Ok(mut directx_device) = directx_devices.get().cloned() else {
++                    return;
++                };
 +                let mut clock = ClockPeriod::new(vsync_provider.interval());
 +                let epoch = std::time::Instant::now();
 +                let mut last_tick: Option<u64> = None;
@@ -14799,7 +15486,7 @@ index 4cf4b6b..b991203 100644
 +#[derive(Clone)]
 +struct VsyncThread {
 +    stop: Arc<AtomicBool>,
-+    directx_device: DirectXDevices,
++    directx_devices: SharedDirectXDevices,
 +    platform_window: SafeHwnd,
 +    validation_number: usize,
 +    all_windows: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
@@ -14826,7 +15513,7 @@ index 4cf4b6b..b991203 100644
  fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
      // `Start-Process` accepts a single native command line, so quote each argument according to
      // the Windows argv parsing rules before passing the complete string through the environment.
-@@ -581,10 +791,7 @@ impl Platform for WindowsPlatform {
+@@ -581,10 +811,7 @@ impl Platform for WindowsPlatform {
          let mut msg = MSG::default();
          unsafe {
              while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -14838,7 +15525,7 @@ index 4cf4b6b..b991203 100644
              }
          }
  
-@@ -597,6 +804,12 @@ impl Platform for WindowsPlatform {
+@@ -597,6 +824,12 @@ impl Platform for WindowsPlatform {
      }
  
      fn quit(&self) {
@@ -14851,7 +15538,7 @@ index 4cf4b6b..b991203 100644
          self.foreground_executor()
              .spawn(async { unsafe { PostQuitMessage(0) } })
              .detach();
-@@ -752,7 +965,10 @@ impl Platform for WindowsPlatform {
+@@ -752,7 +985,10 @@ impl Platform for WindowsPlatform {
          self.raw_window_handles.write().push(TrackedWindow {
              handle: handle.into(),
              frame_signal: window.state.frame_signal.clone(),
@@ -14862,7 +15549,7 @@ index 4cf4b6b..b991203 100644
  
          Ok(Box::new(window))
      }
-@@ -1152,6 +1368,84 @@ impl Platform for WindowsPlatform {
+@@ -1152,6 +1388,84 @@ impl Platform for WindowsPlatform {
      }
  }
  
@@ -14947,7 +15634,7 @@ index 4cf4b6b..b991203 100644
  impl WindowsPlatformInner {
      fn new(context: &mut PlatformWindowCreateContext) -> Result<Rc<Self>> {
          let state = WindowsPlatformState::new(context.directx_devices.take());
-@@ -1180,13 +1474,26 @@ impl WindowsPlatformInner {
+@@ -1180,13 +1494,26 @@ impl WindowsPlatformInner {
              .and_then(|window| window_from_hwnd(window.as_raw()))
      }
  
@@ -14980,7 +15667,7 @@ index 4cf4b6b..b991203 100644
      }
  
      /// Calls `project` to project to the corresponding callback field, removes it from callbacks, calls `f` with the callback and then puts the callback back.
-@@ -1217,9 +1524,27 @@ impl WindowsPlatformInner {
+@@ -1217,9 +1544,27 @@ impl WindowsPlatformInner {
              | WM_GPUI_DISPLAYS_CHANGED
              | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
              WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
@@ -15010,7 +15697,7 @@ index 4cf4b6b..b991203 100644
              _ => None,
          };
          if let Some(result) = handled {
-@@ -1271,21 +1596,30 @@ impl WindowsPlatformInner {
+@@ -1271,21 +1616,30 @@ impl WindowsPlatformInner {
          Some(0)
      }
  
@@ -15055,7 +15742,7 @@ index 4cf4b6b..b991203 100644
          Some(0)
      }
  
-@@ -1317,12 +1651,7 @@ impl WindowsPlatformInner {
+@@ -1317,12 +1671,7 @@ impl WindowsPlatformInner {
                      // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
                      // if we don't we might not for example process window quit events
                      let mut msg = MSG::default();
@@ -15069,7 +15756,7 @@ index 4cf4b6b..b991203 100644
                      let peek_msg = |msg: &mut _, msg_kind| unsafe {
                          PeekMessageW(msg, None, 0, 0, PM_REMOVE | msg_kind).as_bool()
                      };
-@@ -1331,7 +1660,7 @@ impl WindowsPlatformInner {
+@@ -1331,7 +1680,7 @@ impl WindowsPlatformInner {
                      if peek_msg(&mut msg, PM_QS_PAINT) {
                          process_message(&msg);
                      }
@@ -15078,7 +15765,7 @@ index 4cf4b6b..b991203 100644
                          process_message(&msg);
                      }
                      // Allow the main loop to process other gpui events before going back into `run_foreground_task`
-@@ -1401,12 +1730,20 @@ impl WindowsPlatformInner {
+@@ -1401,12 +1750,20 @@ impl WindowsPlatformInner {
      fn handle_power_broadcast(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
          match wparam.0 as u32 {
              PBT_APMSUSPEND => {
@@ -15099,7 +15786,15 @@ index 4cf4b6b..b991203 100644
                  if let Some(enabled) = unsafe { power_saving_status(lparam) } {
                      if self.state.low_power_mode_enabled.replace(enabled) != enabled {
                          self.with_callback(
-@@ -1434,6 +1771,65 @@ impl WindowsPlatformInner {
+@@ -1427,13 +1784,72 @@ impl WindowsPlatformInner {
+         let mut current = self.state.directx_devices.borrow_mut();
+         // The platform may have switched to headless while the device was being recovered.
+         if current.is_some() {
+-            *current = Some(directx_devices.clone());
++            *current = Some(directx_devices.clone().into());
+         }
+ 
+         Some(0)
      }
  }
  
@@ -15165,7 +15860,7 @@ index 4cf4b6b..b991203 100644
  unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
      let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref()? };
      if setting.PowerSetting != GUID_POWER_SAVING_STATUS || setting.DataLength != 4 {
-@@ -1453,6 +1849,10 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
+@@ -1453,6 +1869,10 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
  
  impl Drop for WindowsPlatform {
      fn drop(&mut self) {
@@ -15176,7 +15871,7 @@ index 4cf4b6b..b991203 100644
          if let Some(stop) = self.vsync_stop.borrow_mut().take() {
              stop.store(true, Ordering::Release);
          }
-@@ -1464,6 +1864,11 @@ impl Drop for WindowsPlatform {
+@@ -1464,6 +1884,11 @@ impl Drop for WindowsPlatform {
              if let Some(notification) = self.power_saving_notification.borrow_mut().take() {
                  UnregisterPowerSettingNotification(notification).log_err();
              }
@@ -15188,7 +15883,25 @@ index 4cf4b6b..b991203 100644
              DestroyWindow(self.handle)
                  .context("Destroying platform window")
                  .log_err();
-@@ -1705,6 +2110,45 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
+@@ -1482,7 +1907,7 @@ pub(crate) struct WindowCreationInfo {
+     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
+     pub(crate) platform_window_handle: HWND,
+     pub(crate) disable_direct_composition: bool,
+-    pub(crate) directx_devices: DirectXDevices,
++    pub(crate) directx_devices: SharedDirectXDevices,
+     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
+     /// as resizing them has failed, causing us to have lost at least the render target.
+     pub(crate) invalidate_devices: Arc<AtomicBool>,
+@@ -1496,7 +1921,7 @@ struct PlatformWindowCreateContext {
+     validation_number: usize,
+     main_sender: Option<PriorityQueueSender<RunnableVariant>>,
+     main_receiver: Option<PriorityQueueReceiver<RunnableVariant>>,
+-    directx_devices: Option<DirectXDevices>,
++    directx_devices: Option<SharedDirectXDevices>,
+     dispatcher: Option<Arc<WindowsDispatcher>>,
+ }
+ 
+@@ -1705,6 +2130,45 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
      Ok(ui_settings.AutoHideScrollBars()?)
  }
  
@@ -15234,7 +15947,7 @@ index 4cf4b6b..b991203 100644
  fn check_device_lost(device: &ID3D11Device) -> bool {
      let device_state = unsafe { device.GetDeviceRemovedReason() };
      match device_state {
-@@ -1784,22 +2228,31 @@ fn handle_gpu_device_lost(
+@@ -1784,22 +2248,31 @@ fn handle_gpu_device_lost(
          );
      }
  
@@ -15272,7 +15985,7 @@ index 4cf4b6b..b991203 100644
                      WM_GPUI_FORCE_UPDATE_WINDOW,
                      Some(WPARAM(validation_number)),
                      None,
-@@ -1807,6 +2260,10 @@ fn handle_gpu_device_lost(
+@@ -1807,6 +2280,10 @@ fn handle_gpu_device_lost(
              }
          }
      }
@@ -15283,7 +15996,7 @@ index 4cf4b6b..b991203 100644
      Ok(())
  }
  
-@@ -1921,6 +2378,138 @@ mod tests {
+@@ -1921,6 +2398,138 @@ mod tests {
  
      use crate::{read_from_clipboard, write_to_clipboard};
      use gpui::ClipboardItem;
@@ -15422,7 +16135,7 @@ index 4cf4b6b..b991203 100644
      use windows::Win32::Security::Credentials::{
          CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
          CredWriteW,
-@@ -2023,4 +2612,244 @@ mod tests {
+@@ -2023,4 +2632,244 @@ mod tests {
              )),
          );
      }
@@ -16911,7 +17624,7 @@ index 5121c41..8eb2964 100644
      }
  }
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 5d8415a..ce2ec4f 100644
+index 5d8415a..448a5a4 100644
 --- a/crates/gpui_windows/src/window.rs
 +++ b/crates/gpui_windows/src/window.rs
 @@ -55,6 +55,8 @@ pub struct WindowsWindowState {
@@ -16941,6 +17654,15 @@ index 5d8415a..ce2ec4f 100644
  
      pub display: Cell<WindowsDisplay>,
      /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
+@@ -114,7 +121,7 @@ pub(crate) struct WindowsWindowInner {
+ impl WindowsWindowState {
+     fn new(
+         hwnd: HWND,
+-        directx_devices: &DirectXDevices,
++        directx_devices: &SharedDirectXDevices,
+         window_params: &CREATESTRUCTW,
+         current_cursor: Option<HCURSOR>,
+         cursor_visible: Arc<AtomicBool>,
 @@ -171,6 +178,11 @@ impl WindowsWindowState {
              min_size,
              callbacks,
@@ -17043,6 +17765,15 @@ index 5d8415a..ce2ec4f 100644
      pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
  }
  
+@@ -430,7 +498,7 @@ struct WindowCreateContext {
+     platform_window_handle: HWND,
+     appearance: WindowAppearance,
+     disable_direct_composition: bool,
+-    directx_devices: DirectXDevices,
++    directx_devices: SharedDirectXDevices,
+     invalidate_devices: Arc<AtomicBool>,
+     draw_coordinator: Rc<DrawCoordinator>,
+     parent_hwnd: Option<HWND>,
 @@ -613,7 +681,11 @@ impl rwh::HasDisplayHandle for WindowsWindow {
  impl Drop for WindowsWindow {
      fn drop(&mut self) {
@@ -17123,9 +17854,18 @@ index 5d8415a..ce2ec4f 100644
      fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
          self.0
              .state
-@@ -1036,13 +1143,57 @@ impl PlatformWindow for WindowsWindow {
+@@ -1035,14 +1142,66 @@ impl PlatformWindow for WindowsWindow {
+             .set(Some(callback));
      }
  
++    fn finish_opening(&self) -> Result<()> {
++        self.state
++            .renderer
++            .borrow_mut()
++            .create_pending()
++            .context("Creating DirectX renderer")
++    }
++
      fn draw(&self, scene: &Scene) {
 +        self.state.frame_demand.drew();
 +        crate::health::draw_started();
