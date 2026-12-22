@@ -9738,6 +9738,18 @@ impl Root {
         if self.autocomplete_key(keys, window, cx) {
             return true;
         }
+        // Ctrl+V in the form of a new forum post: pictures and files join the post.
+        if keys.key == "v"
+            && keys.modifiers.control
+            && !keys.modifiers.alt
+            && !keys.modifiers.shift
+            && !is_held
+            && let Some(field) = self.focused_post_field(window, cx)
+            && let Some(item) = cx.read_from_clipboard()
+            && self.paste_into_post(&field, &item, cx)
+        {
+            return true;
+        }
         if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
             return false;
         }
@@ -23279,9 +23291,12 @@ impl Render for Root {
                 MouseButton::Navigate(gpui::NavigationDirection::Forward),
                 cx.listener(|this, _, _, cx| this.go_forward(cx)),
             )
+            .on_drag_move(upload_area::wake_pointer_for_files)
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                    this.drop_files(paths, window.modifiers().shift, cx);
+                    if !this.drop_files_on_post(paths, window, cx) {
+                        this.drop_files(paths, window.modifiers().shift, cx);
+                    }
                 }),
             )
             // Capture runs before the text under the pointer starts its own selection.
@@ -24247,6 +24262,7 @@ impl Render for Root {
                 })
             })
             .children(self.forum_layer(cx))
+            .children(self.post_media_popout(cx))
             // A message menu opened in the popped-out call window is drawn there (``call_popout.rs``).
             .children(
                 call_popout::menu_drawn_here(self.message_menu_in_popout(), false)

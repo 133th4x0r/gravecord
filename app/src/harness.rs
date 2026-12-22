@@ -1123,7 +1123,7 @@ pub async fn run(
                     };
                     let item =
                         gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes));
-                    root.update(cx, |root, cx| root.paste_clipboard_item(&item, cx));
+                    root.update(cx, |root, cx| root.script_paste(&item, cx));
                 }
             }
             // Pastes files, as copying them in the file manager does.
@@ -1132,7 +1132,7 @@ pub async fn run(
                 let item = gpui::ClipboardItem {
                     entries: vec![gpui::ClipboardEntry::ExternalPaths(paths)],
                 };
-                root.update(cx, |root, cx| root.paste_clipboard_item(&item, cx));
+                root.update(cx, |root, cx| root.script_paste(&item, cx));
             }
             ["compose", ..] => {
                 let text = step.trim_start_matches("compose").trim_start();

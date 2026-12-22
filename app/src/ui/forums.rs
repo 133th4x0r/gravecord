@@ -1,5 +1,7 @@
 //! Forum browsing: modules 473503 (preview batches), 7909 (archive/search), 207777 (active sorting),
 //! 422844 (local filters), and the list geometry in channel/pt-forum-bugs-darker-cozy.
+mod new_post;
+
 use super::{Root, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
@@ -103,6 +105,11 @@ struct NewPost {
     tags: BTreeSet<Id>,
     sending: bool,
     error: Option<String>,
+    /// The post's files (`UploadStore.getUploads(id, FirstThreadMessage)`).
+    files: Vec<super::uploads::Pending>,
+    media: new_post::MediaState,
+    /// The "Enter a tag..." field of the open tag list.
+    tag_search: Option<(Entity<Editor>, Subscription)>,
     _events: Vec<Subscription>,
 }
 
@@ -446,13 +453,18 @@ fn snapped_chip_widths(start: f32, widths: &[f32], limit: f32) -> Vec<f32> {
 /// How many chips of the tag list fit on its first row (`.tagList` is 32px high and clips the wrapped rows; chips are
 /// 8px apart) and where the last of them ends. The "All" button follows that end by 8px.
 fn first_tag_row(widths: &[f32], limit: f32) -> (usize, f32) {
+    first_chip_row(widths, 8., limit)
+}
+
+/// [`first_tag_row`] of chips `gap` apart.
+fn first_chip_row(widths: &[f32], gap: f32, limit: f32) -> (usize, f32) {
     let (mut shown, mut end) = (0, 0.);
     for width in widths {
         let next = if shown == 0 {
             // A first chip wider than the list is clipped to it (`Low Prio…` in `pt-forum-post-open`).
             width.min(limit.max(0.))
         } else {
-            end + 8. + *width
+            end + gap + *width
         };
         if shown > 0 && next > limit {
             break;
@@ -896,16 +908,19 @@ impl Root {
     }
 
     fn open_forum_post(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.forum_channel(id).is_some_and(|c| {
-            !self.screening_pending()
-                && self.can_in_channel(c, dc_state::permissions::SEND_MESSAGES)
-        }) {
+        if !self
+            .forum_channel(id)
+            .is_some_and(|channel| self.can_write_post(channel))
+        {
             return;
         }
+        // Module 745431 opens the guidelines with the form until the account has posted here once.
+        let guidelines = !new_post::guidelines_seen(id);
         let title = cx.new(|cx| {
             let mut style = editor_style();
+            // `title_owUmX8`: `heading-lg/semibold`.
             style.size = 20.;
-            style.line_height = 32.;
+            style.line_height = 24.;
             style.font.weight = FontWeight(600.);
             let mut editor = Editor::new(style, cx);
             editor.set_placeholder("Title".into());
@@ -916,6 +931,7 @@ impl Root {
         let body = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_placeholder("Enter a message...".into());
+            editor.set_max_height(px(360.));
             editor.set_enter_inserts_newline(true);
             editor.set_reports_all_edits(true);
             editor
@@ -924,10 +940,8 @@ impl Root {
             .into_iter()
             .map(|editor| {
                 cx.subscribe(editor, move |this, _, event: &EditorEvent, cx| {
-                    if matches!(event, EditorEvent::Cancel)
-                        && let Some(v) = this.forums.get_mut(&id)
-                    {
-                        v.new_post = None;
+                    if matches!(event, EditorEvent::Cancel) {
+                        this.close_post_form(id);
                     }
                     cx.notify();
                 })
@@ -935,12 +949,16 @@ impl Root {
             .collect();
         window.focus(&gpui::Focusable::focus_handle(title.read(cx), cx), cx);
         if let Some(view) = self.forums.get_mut(&id) {
+            view.guidelines |= guidelines;
             view.new_post = Some(NewPost {
                 title,
                 body,
                 tags: BTreeSet::new(),
                 sending: false,
                 error: None,
+                files: Vec::new(),
+                media: Default::default(),
+                tag_search: None,
                 _events: events,
             });
         }
@@ -951,198 +969,52 @@ impl Root {
         let Some(channel) = self.forum_channel(id).cloned() else {
             return;
         };
-        if !self.can_in_channel(&channel, dc_state::permissions::SEND_MESSAGES) {
+        if !self.can_write_post(&channel) || self.post_slowed(&channel) {
             return;
         }
         let Some(form) = self.forums.get_mut(&id).and_then(|v| v.new_post.as_mut()) else {
             return;
         };
         let name = form.title.read(cx).text().trim().to_owned();
-        let content = form.body.read(cx).text().to_owned();
+        let content = form.body.read(cx).text().trim().to_owned();
         if form.sending
-            || name.is_empty()
-            || content.trim().is_empty()
-            || (channel.flags & 16 != 0 && form.tags.is_empty())
+            || !new_post::ready(
+                &name,
+                &content,
+                form.files.len(),
+                new_post::tag_missing(&channel, &form.tags),
+            )
         {
             return;
         }
         form.sending = true;
         form.error = None;
-        let _ = self.requests.send(Request::Rest {
-            key: Some(format!("forum-create:{id}")),
-            method: reqwest::Method::POST,
-            route: format!("/channels/{id}/threads?use_nested_fields=true"),
-            body: Some(post_body(
-                &name,
-                &content,
-                channel.default_auto_archive_duration,
-                &form.tags,
-            )),
+        form.media.open = false;
+        let key = format!("forum-create:{id}");
+        let body = post_body(
+            &name,
+            &content,
+            channel.default_auto_archive_duration,
+            &form.tags,
+        );
+        let (files, thumbnail) = new_post::uploads_of(&form.files);
+        let _ = self.requests.send(if files.is_empty() {
+            Request::Rest {
+                key: Some(key),
+                method: reqwest::Method::POST,
+                route: format!("/channels/{id}/threads?use_nested_fields=true"),
+                body: Some(body),
+            }
+        } else {
+            Request::CreatePost {
+                key,
+                channel: id,
+                body,
+                files,
+                thumbnail,
+            }
         });
         cx.notify();
-    }
-
-    fn forum_form(&self, channel: &Channel, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = channel.id;
-        let form = self.forums.get(&id)?.new_post.as_ref()?;
-        let enabled = !form.sending
-            && !form.title.read(cx).text().trim().is_empty()
-            && !form.body.read(cx).text().trim().is_empty()
-            && (channel.flags & 16 == 0 || !form.tags.is_empty());
-        Some(
-            div()
-                .parity("forum-new-post")
-                .border_1()
-                .border_color(color("--border-subtle"))
-                .rounded(px(12.))
-                .bg(color("--input-background-default"))
-                .pt(px(8.))
-                .child(
-                    div()
-                        .px(px(12.))
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .id("forum-close-post")
-                                .size(px(26.))
-                                .mt(px(3.))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("close", 16., "--text-muted"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(v) = this.forums.get_mut(&id) {
-                                        v.new_post = None;
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(div().min_h(px(32.)).child(form.title.clone()))
-                                .child(div().min_h(px(80.)).child(form.body.clone())),
-                        ),
-                )
-                .when(!channel.available_tags.is_empty(), |row| {
-                    row.child(
-                        div()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(8.))
-                            .children(
-                                channel
-                                    .available_tags
-                                    .iter()
-                                    .filter(|tag| {
-                                        !tag.moderated
-                                            || self.can_in_channel(
-                                                channel,
-                                                dc_state::permissions::MANAGE_THREADS,
-                                            )
-                                    })
-                                    .map(|tag| {
-                                        let tag_id = tag.id;
-                                        div()
-                                        .id(SharedString::from(format!(
-                                            "forum-create-tag-{tag_id}"
-                                        )))
-                                        .aria_label(dc_intl::format(
-                                            "iyRTLm",
-                                            &[("tagName", tag.name.as_str().into())],
-                                        ))
-                                        .px(px(12.))
-                                        .h(px(32.))
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .bg(color(if form.tags.contains(&tag_id) {
-                                            "--brand-500"
-                                        } else {
-                                            "--background-mod-subtle"
-                                        }))
-                                        .text_color(color("--text-default"))
-                                        .text_size(px(14.))
-                                        .line_height(px(32.))
-                                        .children(tag.emoji_name.clone().filter(|e| !e.is_empty()))
-                                        .child(tag.name.clone())
-                                        .on_mouse_up(
-                                            gpui::MouseButton::Right,
-                                            cx.listener(
-                                                move |this, event: &gpui::MouseUpEvent, _, cx| {
-                                                    let _ = this.open_forum_tag_menu(
-                                                        tag_id,
-                                                        event.position,
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(form) = this
-                                                .forums
-                                                .get_mut(&id)
-                                                .and_then(|v| v.new_post.as_mut())
-                                            {
-                                                if form.tags.contains(&tag_id) {
-                                                    form.tags.remove(&tag_id);
-                                                } else if form.tags.len() < 5 {
-                                                    form.tags.insert(tag_id);
-                                                }
-                                            }
-                                            cx.notify();
-                                        }))
-                                    }),
-                            ),
-                    )
-                })
-                .children(form.error.clone().map(|error| {
-                    div()
-                        .px(px(12.))
-                        .text_color(color("--text-feedback-critical"))
-                        .child(error)
-                }))
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(color("--border-subtle"))
-                        .h(px(61.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .child(
-                            div()
-                                .id("forum-submit-post")
-                                .h(px(32.))
-                                .px(px(12.))
-                                .rounded(px(8.))
-                                .bg(color("--brand-500"))
-                                .when(!enabled, |row| row.opacity(0.5))
-                                .when(enabled, |row| row.cursor_pointer())
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(px(14.))
-                                .text_color(color("--white"))
-                                .child(icon("forum_new_post", 16., "--white"))
-                                .child("Post")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if enabled {
-                                        this.submit_forum_post(id, cx);
-                                    }
-                                })),
-                        ),
-                )
-                .into_any_element(),
-        )
     }
 
     fn ensure_forum(&mut self, channel: &Channel, cx: &mut Context<Self>) {
@@ -1427,19 +1299,19 @@ impl Root {
                         guild.threads.retain(|t| t.id != post);
                         guild.threads.push(thread);
                     }
+                    self.close_post_form(id);
                     if let Some(view) = self.forums.get_mut(&id) {
-                        view.new_post = None;
                         view.rows_key = None;
+                        view.guidelines = false;
                     }
+                    new_post::mark_guidelines_seen(id);
+                    // `SLOWMODE_RESET_COOLDOWN` for `CreateThread` (module 971389).
+                    self.set_slowmode(id, dc_state::slowmode::Kind::CreateThread, None, cx);
                     if self.channel == Some(id) {
                         self.select(guild_id, Some(post));
                     }
-                } else if let Some(form) =
-                    self.forums.get_mut(&id).and_then(|v| v.new_post.as_mut())
-                {
-                    // A 2xx whose thread cannot be built is the same failure as an error status.
-                    form.sending = false;
-                    form.error = Some(create_failure_text(report));
+                } else {
+                    self.post_failed(id, report, cx);
                 }
             }
             cx.notify();
@@ -3652,8 +3524,7 @@ impl Root {
         };
         let composing = view.new_post.is_some();
         // `canCreatePost`: `canChatInGuild` (false while membership screening is pending) and the permission.
-        let can_post = !self.screening_pending()
-            && self.can_in_channel(channel, dc_state::permissions::SEND_MESSAGES);
+        let can_post = self.can_write_post(channel);
         let can_manage_channel =
             self.can_in_channel(channel, dc_state::permissions::MANAGE_CHANNELS);
         let guidelines = view.guidelines;
@@ -3718,24 +3589,7 @@ impl Root {
                     .when(composing, |row| row.hidden())
                     .child(icon("forum_search", 26., "--text-muted"))
                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(field))
-                    .child(
-                        div()
-                            .id("forum-guidelines")
-                            .cursor_pointer()
-                            .size(px(32.))
-                            .rounded(px(8.))
-                            .bg(color("--background-mod-subtle"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon("forum_guidelines_btn", 16., "--text-default"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(v) = this.forums.get_mut(&id) {
-                                    v.guidelines = !v.guidelines;
-                                }
-                                cx.notify();
-                            })),
-                    )
+                    .children(self.post_guidelines_button("forum-guidelines", channel, cx))
                     .child(
                         div()
                             .id("forum-new-post-button")
@@ -3759,7 +3613,7 @@ impl Root {
                             })),
                     ),
             )
-            .children(self.forum_form(channel, cx))
+            .children(self.forum_form(channel, row_width, window, cx))
             .when(!query.is_empty() && !composing, |list| {
                 list.child(
                     div()
@@ -4285,6 +4139,9 @@ impl Root {
         let id = channel.id;
         let view = self.forums.get(&id)?;
         let menu = view.menu?;
+        if menu == new_post::TAG_MENU {
+            return self.post_tag_list(channel, cx);
+        }
         let sort = view.sort;
         let gallery = view.gallery;
         let default_sort = channel.default_sort_order.unwrap_or(0);

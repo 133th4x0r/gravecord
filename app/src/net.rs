@@ -274,6 +274,17 @@ pub enum Request {
         /// ISO 8601 UTC with milliseconds, as `toISOString()` writes it.
         timestamp: String,
     },
+    /// A new post of a forum or media channel whose first message carries files (module 971389): they are uploaded
+    /// first, then `POST /channels/{id}/threads` names them in `message.attachments`. The outcome comes back under
+    /// `key` shaped like `Rest`'s; `"upload": true` marks a failure of the upload.
+    CreatePost {
+        key: String,
+        channel: u64,
+        body: Value,
+        files: Vec<Upload>,
+        /// The first file is the post's thumbnail (a media channel's `isThumbnail`).
+        thumbnail: bool,
+    },
     /// MessagePeek owns the per-account budget, deadline and rate-limit backoff.
     MessagePreview {
         key: String,
@@ -1723,6 +1734,7 @@ impl Request {
             Request::RestForm { .. } => "RestForm",
             Request::UploadLogs { .. } => "UploadLogs",
             Request::Schedule { .. } => "Schedule",
+            Request::CreatePost { .. } => "CreatePost",
             Request::MessagePreview { .. } => "MessagePreview",
             Request::Fetch { .. } => "Fetch",
             Request::FetchCdn { .. } => "FetchCdn",
@@ -1876,6 +1888,7 @@ impl Request {
             | Request::RestForm { .. }
             | Request::UploadLogs { .. }
             | Request::Schedule { .. }
+            | Request::CreatePost { .. }
             | Request::Typing { .. }
             | Request::React { .. }
             | Request::Send { .. }
@@ -1973,7 +1986,7 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
         Request::Rest { key, .. }
         | Request::RestWithCaptcha { key, .. }
         | Request::RestWithContext { key, .. } => key.clone(),
-        Request::RestForm { key, .. } => Some(key.clone()),
+        Request::RestForm { key, .. } | Request::CreatePost { key, .. } => Some(key.clone()),
         _ => None,
     };
     if let Some(key) = key {
@@ -2955,6 +2968,60 @@ async fn schedule_message(
             json!({"ok": false, "status": 0, "body": null})
         }
     }
+}
+
+/// The request of `Request::CreatePost`: the uploads, then the thread create, which goes the way of every
+/// `Request::Rest` and is answered there. A failed upload is answered here, with the server's code.
+async fn create_post(
+    client: &Arc<Client>,
+    commands: &mpsc::UnboundedSender<Command>,
+    updates: &mpsc::UnboundedSender<Update>,
+    (key, channel): (String, u64),
+    mut body: Value,
+    (files, thumbnail): (Vec<Upload>, bool),
+) {
+    let route = format!("/channels/{channel}/threads?use_nested_fields=true");
+    if !refuses_account_write(&reqwest::Method::POST, &route, Some(&body)) {
+        let uploaded = crate::upload_flow::upload_files(
+            client,
+            channel,
+            &files,
+            Arc::new(|_, _, _| {}),
+            Arc::default(),
+        )
+        .await;
+        match uploaded {
+            Ok(mut attachments) => {
+                if thumbnail && let Some(first) = attachments.first_mut() {
+                    first["is_thumbnail"] = json!(true);
+                }
+                body["message"]["attachments"] = Value::Array(attachments);
+            }
+            Err(ended) => {
+                warn!("the upload of a post ended: {ended:?}");
+                let (status, code) = match ended {
+                    crate::upload_flow::End::Failed(failure) => (failure.status, failure.code),
+                    crate::upload_flow::End::Cancelled => (None, None),
+                };
+                let body = json!({"ok": false, "status": status.unwrap_or(0), "upload": true,
+                    "body": {"code": code}});
+                let _ = updates.send(Update::Fetched { key, body });
+                return;
+            }
+        }
+    }
+    dispatch_rest_request(
+        client,
+        commands,
+        updates,
+        None,
+        Some(key),
+        reqwest::Method::POST,
+        route,
+        Some(body),
+        None,
+        None,
+    );
 }
 
 /// The name a voice message's file goes by. The desktop client's native recorder names its file; the name is not in
@@ -4564,6 +4631,19 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         key: "scheduled-create".to_owned(),
                         body: report,
                     });
+                });
+            }
+            Request::CreatePost {
+                key,
+                channel,
+                body,
+                files,
+                thumbnail,
+            } => {
+                let commands = commands.clone();
+                tokio::spawn(async move {
+                    let files = (files, thumbnail);
+                    create_post(&client, &commands, &updates, (key, channel), body, files).await;
                 });
             }
             Request::Rest {
@@ -9145,6 +9225,84 @@ mod preview_tests {
                 .get("description")
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod create_post_tests {
+    use super::{Update, Upload, create_post};
+    use crate::upload_flow::test_server::{Put, Seen, client, fixture, serve};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// Creates a post of channel 77 with one file through a local server that answers the upload with
+    /// `grant_status`; returns the report and what the server saw.
+    async fn create(grant_status: u16, thumbnail: bool) -> (Value, Vec<Seen>) {
+        let (origin, seen, server) = serve(grant_status, Put::Ok).await;
+        let (commands, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (updates, mut reports) = tokio::sync::mpsc::unbounded_channel();
+        let file = Upload {
+            path: fixture("post.txt", b"a file"),
+            name: "SPOILER_post.txt".to_owned(),
+            description: Some("the alt text".to_owned()),
+            ..Upload::default()
+        };
+        create_post(
+            &Arc::new(client(&origin)),
+            &commands,
+            &updates,
+            ("forum-create:77".to_owned(), 77),
+            json!({"name": "Title", "message": {"content": "", "sticker_ids": []}}),
+            (vec![file], thumbnail),
+        )
+        .await;
+        let report = loop {
+            if let Update::Fetched { key, body } = reports.recv().await.expect("a report") {
+                assert_eq!(key, "forum-create:77");
+                break body;
+            }
+        };
+        server.abort();
+        let seen = seen.lock().unwrap().clone();
+        (report, seen)
+    }
+
+    #[tokio::test]
+    async fn a_post_with_a_file_names_the_uploaded_file_in_its_first_message() {
+        for thumbnail in [false, true] {
+            let (report, seen) = create(200, thumbnail).await;
+            assert_eq!(report["ok"], true);
+            let order: Vec<_> = seen
+                .iter()
+                .map(|request| (request.method.as_str(), request.path.as_str()))
+                .collect();
+            assert_eq!(
+                order,
+                [
+                    ("POST", "/channels/77/attachments"),
+                    ("PUT", "/put"),
+                    ("POST", "/channels/77/threads?use_nested_fields=true"),
+                ]
+            );
+            let body: Value = serde_json::from_slice(&seen[2].body).unwrap();
+            assert_eq!(body["name"], "Title");
+            assert_eq!(body["message"]["content"], "");
+            let mut entry = json!({"id": "0", "filename": "SPOILER_post.txt",
+                "uploaded_filename": "up/abc/notes.txt", "description": "the alt text"});
+            if thumbnail {
+                entry["is_thumbnail"] = json!(true);
+            }
+            assert_eq!(body["message"]["attachments"], json!([entry]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_upload_makes_no_post_and_reports_the_code() {
+        let (report, seen) = create(403, false).await;
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["upload"], true);
+        assert_eq!(report["body"]["code"], 50013);
+        assert!(seen.iter().all(|request| !request.path.contains("/threads")));
     }
 }
 

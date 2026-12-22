@@ -41,7 +41,7 @@ mod preview;
 mod privacy;
 mod render;
 mod scroll_spring;
-mod search;
+pub(super) mod search;
 mod search_terms;
 mod server_boost_page;
 mod soundboard;
