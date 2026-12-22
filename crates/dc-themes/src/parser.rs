@@ -1123,9 +1123,14 @@ fn push_panel_decls(
             for &(panel, specificity) in panels {
                 let panel = match panel {
                     Panel::HeaderBarWeak if important => Panel::HeaderBar,
-                    Panel::TimestampWeak if important => Panel::Timestamp,
-                    Panel::TimestampAltWeak if important => Panel::TimestampAlt,
-                    Panel::HeaderBarWeak | Panel::TimestampWeak | Panel::TimestampAltWeak => continue,
+                    // Official's timestamp rules set no `display`, so any rule that does wins.
+                    Panel::TimestampWeak if important || name == "display" => Panel::Timestamp,
+                    Panel::TimestampAltWeak if important || name == "display" => Panel::TimestampAlt,
+                    Panel::TimestampCompactWeak if important || name == "display" => Panel::TimestampCompact,
+                    Panel::HeaderBarWeak
+                    | Panel::TimestampWeak
+                    | Panel::TimestampAltWeak
+                    | Panel::TimestampCompactWeak => continue,
                     panel => panel,
                 };
                 state.order_seq += 1;
@@ -1997,8 +2002,9 @@ fn match_panel_selectors(selector_list: &str, base_theme: Theme) -> Vec<(Panel, 
 /// A rule for a message's timestamp. Official colours the header's with two classes (`.cozy_2i8Bfm
 /// .timestamp_2i8Bfm`) and the time a grouped message shows on hover with three (`.cozy_2i8Bfm
 /// .timestamp_2i8Bfm.alt_2i8Bfm`, 738015); a theme's rule comes later, so it reaches each when it is at least as
-/// specific, else only with `!important` (the weak panels). The panels and the rule's specificity, or `None` when the
-/// selector is not a timestamp in a message.
+/// specific, else only with `!important` (the weak panels). A compact message's time takes the same rules
+/// (`.compact_2i8Bfm .timestamp_2i8Bfm`). `time` is the element inside the timestamp, so its rule needs no more than to
+/// match. The panels and the rule's specificity, or `None` when the selector is not a timestamp in a message.
 fn timestamp_panels(segments: &[&str], base_theme: Theme) -> Option<Vec<(Panel, u16)>> {
     const MESSAGE: &[&str] = &[
         ".cozy_2i8Bfm",
@@ -2010,12 +2016,26 @@ fn timestamp_panels(segments: &[&str], base_theme: Theme) -> Option<Vec<(Panel, 
         ".message_SY_P2T",
         ".messageListItem_SY_P2T",
     ];
+    const COMPACT: &[&str] = &[
+        ".compact_2i8Bfm",
+        ".wrapper_2i8Bfm.compact_2i8Bfm",
+        ".compact_2i8Bfm.wrapper_2i8Bfm",
+    ];
     let (&last, ancestors) = segments.split_last()?;
+    let element = last == "time";
     let alt_only = match last {
-        ".timestamp_2i8Bfm" => false,
+        "time" | ".timestamp_2i8Bfm" => false,
         ".timestamp_2i8Bfm.alt_2i8Bfm" | ".alt_2i8Bfm.timestamp_2i8Bfm" => true,
+        _ if timestamp_attribute(last) => false,
         _ => return None,
     };
+    let compact_only = ancestors.iter().any(|seg| COMPACT.contains(seg));
+    let cozy_only = ancestors.iter().any(|seg| seg.contains(".cozy_2i8Bfm"));
+    let ancestors: Vec<&str> = ancestors
+        .iter()
+        .copied()
+        .filter(|seg| !COMPACT.contains(seg))
+        .collect();
     if ancestors
         .iter()
         .any(|seg| !MESSAGE.contains(seg) && match_single_selector(seg, base_theme).is_none())
@@ -2038,13 +2058,32 @@ fn timestamp_panels(segments: &[&str], base_theme: Theme) -> Option<Vec<(Panel, 
         }
     }
     let specificity = ids.saturating_mul(100).saturating_add(classes.saturating_mul(10));
-    let strong = |official: u16| ids > 0 || classes >= official;
+    let strong = |official: u16| element || ids > 0 || classes >= official;
     let mut out = Vec::new();
-    if !alt_only {
+    if !alt_only && !compact_only {
         out.push((if strong(2) { Panel::Timestamp } else { Panel::TimestampWeak }, specificity));
     }
-    out.push((if strong(3) { Panel::TimestampAlt } else { Panel::TimestampAltWeak }, specificity));
-    Some(out)
+    if !compact_only {
+        out.push((if strong(3) { Panel::TimestampAlt } else { Panel::TimestampAltWeak }, specificity));
+    }
+    if !alt_only && !cozy_only {
+        let panel = if strong(2) { Panel::TimestampCompact } else { Panel::TimestampCompactWeak };
+        out.push((panel, specificity));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// `[class^="timestamp_"]`, `[class*="timestamp"]` or `[class*="timestamp_"]`, in any quotes, on a `span` or not.
+fn timestamp_attribute(seg: &str) -> bool {
+    let seg = seg.strip_prefix("span").unwrap_or(seg);
+    let Some(inner) = seg.strip_prefix("[class").and_then(|rest| rest.strip_suffix(']')) else {
+        return false;
+    };
+    let Some(value) = inner.strip_prefix("^=").or_else(|| inner.strip_prefix("*=")) else {
+        return false;
+    };
+    let value = value.trim_matches(['"', '\'']);
+    matches!(value, "timestamp" | "timestamp_" | "timestamp_2i8Bfm")
 }
 
 /// `<box> svg`, `<box> path` or `<box> svg path`, the box one of [`icon_box_of_class`] or the account panel's
@@ -4685,13 +4724,45 @@ body {
         let important = surfaces(".timestamp_2i8Bfm { color: #cccccc !important; }");
         assert_eq!(important.timestamp_color, Some(0xcccc_ccff));
         assert_eq!(important.timestamp_alt_color, Some(0xcccc_ccff));
-        // Compact messages, search results and a light theme's rule leave them alone.
+        // A compact rule reaches compact messages only; search results and a light theme's rule leave them alone.
+        let compact = surfaces(".compact_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }");
+        assert_eq!((compact.timestamp_color, compact.timestamp_alt_color), (None, None));
+        assert_eq!(compact.timestamp_compact_color, Some(0xff00_00ff));
+        assert_eq!(dark_plus.timestamp_compact_color, None);
+        assert_eq!(important.timestamp_compact_color, Some(0xcccc_ccff));
         let none = surfaces(
-            ".compact_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }
-            .searchResult_N3Anbl .cozy_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }
+            ".searchResult_N3Anbl .cozy_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }
             .theme-light .cozy_2i8Bfm .timestamp_2i8Bfm { color: #ff0000; }",
         );
         assert_eq!((none.timestamp_color, none.timestamp_alt_color), (None, None));
+    }
+
+    #[test]
+    fn message_timestamps_can_be_hidden() {
+        for css in [
+            "time { display: none }",
+            "[class^=\"timestamp_\"] { display: none }",
+            "[class*='timestamp'] { display: none !important; }",
+            "span[class*=\"timestamp_\"] { display: none; }",
+            ".timestamp_2i8Bfm { display: none !important; }",
+            ".timestamp_2i8Bfm { color: transparent !important; }",
+        ] {
+            let found = compile_stylesheets(&[css], Theme::Darker).surfaces;
+            assert_eq!(
+                (found.timestamp_color, found.timestamp_alt_color, found.timestamp_compact_color),
+                (Some(0), Some(0), Some(0)),
+                "{css}"
+            );
+        }
+        for css in [
+            "[class^=\"timestampInline\"] { display: none }",
+            "[data-class=\"timestamp_\"] { display: none }",
+            ".searchResult_N3Anbl time { display: none }",
+            ".timestamp_2i8Bfm { display: inline; }",
+        ] {
+            let found = compile_stylesheets(&[css], Theme::Darker).surfaces;
+            assert_eq!(found.timestamp_color, None, "{css}");
+        }
     }
 
     #[test]
@@ -5249,7 +5320,7 @@ body {
         compile_stylesheets(&[&css], Theme::Darker);
         let classes = ":root".repeat(66_000);
         let found = super::timestamp_panels(&[classes.as_str(), ".timestamp_2i8Bfm"], Theme::Darker);
-        assert!(found.is_some_and(|panels| panels.len() == 2 && panels.iter().all(|(_, s)| *s == u16::MAX)));
+        assert!(found.is_some_and(|panels| panels.len() == 3 && panels.iter().all(|(_, s)| *s == u16::MAX)));
     }
 
     #[test]

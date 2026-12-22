@@ -55,6 +55,10 @@ pub(crate) enum Panel {
     TimestampAlt,
     /// A timestamp rule less specific than official's hover one: it reaches the hover time only with `!important`.
     TimestampAltWeak,
+    /// `.compact_2i8Bfm .timestamp_2i8Bfm`: the time of a compact message.
+    TimestampCompact,
+    /// A timestamp rule less specific than official's compact one: it reaches the time only with `!important`.
+    TimestampCompactWeak,
     /// `.messagesWrapper_8AE1Qq`: the message list when the input is a separate panel.
     Messages,
     /// `.container_86es0b`: the member list.
@@ -575,6 +579,8 @@ pub struct ThemeSurfaces {
     /// The colour of a message's header timestamp and of the time a grouped message shows on hover (738015).
     pub timestamp_color: Option<u32>,
     pub timestamp_alt_color: Option<u32>,
+    /// The colour of a compact message's time. A timestamp a theme hides (`display: none`) is transparent in all three.
+    pub timestamp_compact_color: Option<u32>,
 }
 
 fn border_is_none(props: &HashMap<(Panel, String), String>, panel: Panel, side_prop: Option<&str>) -> bool {
@@ -649,6 +655,10 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
     let rail_divider_color = (!rail_divider_hidden)
         .then(|| fill(Panel::RailDivider).filter(|c| c & 0xff != 0))
         .flatten();
+    let timestamp = |panel: Panel| {
+        let hidden = get(panel, "display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+        if hidden { Some(0) } else { color(panel, "color") }
+    };
     ThemeSurfaces {
         settings_sidebar_bg: color(Panel::SettingsSidebar, "background-color"),
         settings_search_bg: color(Panel::SettingsSearch, "background-color"),
@@ -675,8 +685,9 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         search_bar_radius: first_length(Panel::SearchBar, "border-radius").map(|r| r.clamp(0., 32.)),
         rail_divider_color,
         rail_divider_hidden,
-        timestamp_color: color(Panel::Timestamp, "color"),
-        timestamp_alt_color: color(Panel::TimestampAlt, "color"),
+        timestamp_color: timestamp(Panel::Timestamp),
+        timestamp_alt_color: timestamp(Panel::TimestampAlt),
+        timestamp_compact_color: timestamp(Panel::TimestampCompact),
     }
 }
 

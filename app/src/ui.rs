@@ -651,11 +651,19 @@ fn theme_chat_header_border_none() -> bool {
     theme_page_surfaces().is_some_and(|s| s.chat_header_border_none)
 }
 
+/// Whether a CSS theme may shape the parts of the window that a colour theme only tints: the chat card, the floating
+/// user controls and the rail divider. A colour theme changes colour variables, so the CSS theme's rules still hold.
+fn theme_shapes_apply() -> bool {
+    !THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        && crate::themes::active_layout(theme()).is_none()
+}
+
 /// Explicit colour and visibility of the server rail separator (`.guildSeparator_*` or Home `::after`).
 fn theme_rail_divider() -> (Option<gpui::Rgba>, bool) {
-    let Some(surfaces) = theme_page_surfaces() else {
+    if !theme_shapes_apply() {
         return (None, false);
-    };
+    }
+    let surfaces = crate::themes::active_surfaces(theme());
     (
         surfaces.rail_divider_color.map(rgba),
         surfaces.rail_divider_hidden,
@@ -679,27 +687,19 @@ fn theme_search_bar_radius() -> Option<f32> {
 }
 
 /// An inset rounded chat panel painted behind messages (`chatContent_*::before`), when not in
-/// floating-panel (`theme_layout`) or colour-theme mode.
+/// floating-panel mode (`theme_layout`).
 pub(crate) fn theme_chat_card() -> Option<dc_themes::ChatCard> {
-    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
-        || settings::client_theme::active().is_some()
-        || crate::themes::active_layout(theme()).is_some()
-    {
-        return None;
-    }
-    crate::themes::active_chat_card(theme())
+    theme_shapes_apply()
+        .then(|| crate::themes::active_chat_card(theme()))
+        .flatten()
 }
 
 /// Floating user-controls dock (`panels_*` transparent/borderless with pill `.buttons_*`), when not
-/// in floating-panel (`theme_layout`) or colour-theme mode.
+/// in floating-panel mode (`theme_layout`).
 pub(crate) fn theme_user_dock() -> Option<dc_themes::UserDock> {
-    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
-        || settings::client_theme::active().is_some()
-        || crate::themes::active_layout(theme()).is_some()
-    {
-        return None;
-    }
-    crate::themes::active_user_dock(theme())
+    theme_shapes_apply()
+        .then(|| crate::themes::active_user_dock(theme()))
+        .flatten()
 }
 
 /// Whether the active theme moves the user account button into the horizontal server rail.
@@ -745,6 +745,14 @@ fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
         || settings::client_theme::active().is_some()
     {
+        return dc_themes::ThemeSurfaces::default();
+    }
+    crate::themes::active_surfaces(theme())
+}
+
+/// The colours the active CSS theme gives message timestamps, with a colour theme on as well.
+fn theme_timestamps() -> dc_themes::ThemeSurfaces {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
         return dc_themes::ThemeSurfaces::default();
     }
     crate::themes::active_surfaces(theme())
@@ -9355,13 +9363,20 @@ impl Root {
             .find(|known| known.id == channel)
     }
 
-    fn selectable_timestamp(&self, id: Id, label: String, size: f32, line: f32) -> Inline {
+    fn selectable_timestamp(
+        &self,
+        id: Id,
+        label: String,
+        size: f32,
+        line: f32,
+        color: gpui::Rgba,
+    ) -> Inline {
         let span = Span {
             text: label,
             kind: Default::default(),
             style: Default::default(),
         };
-        let piece = self.piece(&span, hsla("--channels-default"), size, 500., size);
+        let piece = self.piece(&span, color.into(), size, 500., size);
         inline(vec![piece], px(line)).selectable(
             (
                 id,
@@ -18286,12 +18301,21 @@ impl Root {
                         .children(self.unit_converter_accessory(message, cx))
                         .into_any_element(),
                 };
+                let header_time_color = theme_timestamps()
+                    .timestamp_color
+                    .map(rgba)
+                    .or_else(|| theme_declared("--chat-text-muted"))
+                    .unwrap_or_else(|| color("--channels-default"));
+                let compact_time_color = theme_timestamps()
+                    .timestamp_compact_color
+                    .map(rgba)
+                    .unwrap_or_else(|| color("--text-muted"));
                 let row = div().pr(px(16.));
                 if !*head && !compact {
                     // `.timestamp.alt` with `timestampVisibleOnHover` (stylesheet 738015): the short time in the
                     // 56px gutter, right-aligned, 11px `--text-muted` or a theme's colour for it, shown while the
                     // pointer is on the message.
-                    let alt_color = theme_text_surfaces()
+                    let alt_color = theme_timestamps()
                         .timestamp_alt_color
                         .map(rgba)
                         .unwrap_or_else(|| color("--text-muted"));
@@ -18324,6 +18348,7 @@ impl Root {
                                     settings::prefs::clock(&message.local_time()),
                                     11.,
                                     22.,
+                                    alt_color,
                                 )),
                             cx,
                         )
@@ -18513,7 +18538,7 @@ impl Root {
                                                         .line_height(px(22.))
                                                         // `.timestamp_2i8Bfm`: `--font-weight-medium`.
                                                         .font_weight(FontWeight(500.))
-                                                        .text_color(color("--text-muted"))
+                                                        .text_color(compact_time_color)
                                                         .child(
                                                             self.selectable_timestamp(
                                                                 id,
@@ -18529,6 +18554,7 @@ impl Root {
                                                                 }),
                                                                 11.,
                                                                 22.,
+                                                                compact_time_color,
                                                             ),
                                                         ),
                                                 )
@@ -18740,13 +18766,7 @@ impl Root {
                                                 .text_size(px(12.))
                                                 .line_height(px(22.))
                                                 .font_weight(FontWeight(500.))
-                                                .text_color(
-                                                    theme_text_surfaces()
-                                                        .timestamp_color
-                                                        .map(rgba)
-                                                        .or_else(|| theme_declared("--chat-text-muted"))
-                                                        .unwrap_or_else(|| color("--channels-default")),
-                                                )
+                                                .text_color(header_time_color)
                                                 .child(
                                                     self.selectable_timestamp(
                                                         id,
@@ -18763,6 +18783,7 @@ impl Root {
                                                         }),
                                                         12.,
                                                         22.,
+                                                        header_time_color,
                                                     ),
                                                 ),
                                             cx,
