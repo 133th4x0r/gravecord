@@ -1092,6 +1092,34 @@ fn the_emoji_button_of_the_main_view_grows_without_the_regions() {
 }
 
 #[test]
+fn an_icon_of_the_main_view_plays_without_the_regions() {
+    use super::super::lottie_icon::{Anim, hover, icon};
+    reset_for_tests();
+    let root = gpui::EntityId::from(44u64);
+    set_main_view(root);
+    begin_frame(false);
+    begin_view(root);
+    let draw = || {
+        drop(icon(
+            "test-gift",
+            Anim::Gift,
+            None,
+            20.,
+            gpui::rgba(0xffffffff),
+        ))
+    };
+    draw();
+    with(|motion| assert!(!motion.local_views.contains(&root), "it rests"));
+    hover("test-gift", true);
+    draw();
+    with(|motion| {
+        assert!(motion.local_views.contains(&root), "it plays");
+        assert!(!motion.active_views.contains(&root) && !motion.active);
+    });
+    leave_view();
+}
+
+#[test]
 fn a_popout_and_a_dialog_of_the_main_view_leave_the_regions_alone() {
     for open in [
         || popout_pose("layer", PopKind::Fade, PopSide::Right).opacity,
