@@ -1152,7 +1152,7 @@ pub(super) fn status_text(prompt: &str, muted: Rgba) -> impl IntoElement {
         gpui::ImageFormat::Svg,
         svg.into_bytes(),
     ));
-    let mut italic = gpui::font(super::SANS);
+    let mut italic = gpui::font(super::ui_font());
     italic.style = gpui::FontStyle::Italic;
     italic.features = super::kerning();
     let piece =

@@ -65,7 +65,7 @@ pub(super) fn measure_text(window: &Window, text: &str, size: f32, weight: f32) 
     if text.is_empty() {
         return 0.;
     }
-    let mut font = gpui::font(super::SANS);
+    let mut font = gpui::font(super::ui_font());
     font.weight = FontWeight(weight);
     font.features = super::kerning();
     let run = gpui::TextRun {

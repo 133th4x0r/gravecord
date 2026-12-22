@@ -92,7 +92,7 @@ pub(super) fn record(message: Id, header: f32) -> bool {
 impl super::Root {
     /// What the compact header of `message` holds (as `row` draws it).
     pub(super) fn compact_lead_of(&self, message: &dc_state::Message) -> Lead {
-        let mut font = gpui::font(super::SANS);
+        let mut font = gpui::font(super::ui_font());
         font.features = super::kerning();
         let size = self.chat_font_size();
         Lead {

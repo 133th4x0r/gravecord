@@ -7722,10 +7722,18 @@ async fn load_google_font(client: &dc_http::Client, family: &str) -> Value {
     let fallback = font_loader::css2_fallback_url(family);
     let mut urls = Vec::new();
     for css_url in [primary, fallback] {
-        if let Ok(bytes) = client.fetch_public(&css_url).await
-            && let Ok(css) = std::str::from_utf8(&bytes)
+        // To a browser Google gives a file for each script, all under one family and weight, and the system then picks
+        // one of them for the whole text. Without a browser's name the answer is one whole file for each weight.
+        let answer = dc_http::plain::client()
+            .get(dc_proto::replay::rewrite(&css_url).as_ref())
+            .header(reqwest::header::USER_AGENT, "Mozilla/5.0")
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        if let Ok(answer) = answer
+            && let Ok(css) = answer.text().await
         {
-            urls = font_loader::extract_font_urls(css);
+            urls = font_loader::extract_font_urls(&css);
             if !urls.is_empty() {
                 break;
             }
