@@ -11,4 +11,6 @@ pub mod replay;
 pub mod scratch;
 pub mod secrets;
 pub mod settings;
+#[cfg(windows)]
+mod small;
 pub mod voice_op;

@@ -1,16 +1,19 @@
 //! Memory for large trees that live for a moment: a parsed READY, a page of a member list. Built on the process heap,
 //! hundreds of thousands of short-lived small blocks lie between the blocks the stores copy out of them, and the pages
-//! they leave half empty stay with the process for good. [`Alloc`] is the system allocator with one addition: what a
+//! they leave half empty stay with the process for good. [`Alloc`] is the system allocator with two additions. What a
 //! thread allocates inside [`scope`] comes from segments of address space of its own, handed out from front to back,
-//! and a segment goes back to the system as a whole once everything in it was freed, by any thread. Outside a scope, and on
-//! platforms other than Windows, it is the system allocator.
+//! and a segment goes back to the system as a whole once everything in it was freed, by any thread. Outside a scope small
+//! blocks come packed from `small`, and larger ones from the system allocator, which is all there is on platforms
+//! other than Windows.
 
+#[cfg(windows)]
+use crate::small;
 use std::alloc::{GlobalAlloc, Layout, System};
 
 /// A payload of at least this many bytes is parsed inside a [`scope`]; a smaller one is not worth a segment.
 pub const LARGE_PAYLOAD: usize = 64 * 1024;
 
-/// The global allocator: `System`, and the segments of [`scope`].
+/// The global allocator: the segments of [`scope`] inside one, spans of small blocks (`small`), and `System`.
 pub struct Alloc;
 
 /// Runs `make` with this thread's allocations in segments. What it returns may live on and be freed anywhere; a block
@@ -38,6 +41,36 @@ pub fn segments_in_use() -> usize {
     0
 }
 
+/// The memory of the small blocks, for a report.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SmallBlocks {
+    /// The address their memory starts at, 0 when they have none.
+    pub base: usize,
+    pub committed: usize,
+    /// Bytes in blocks handed out.
+    pub allocated: usize,
+}
+
+pub fn small_blocks() -> SmallBlocks {
+    #[cfg(windows)]
+    {
+        let (committed, allocated) = small::usage();
+        SmallBlocks {
+            base: small::base(),
+            committed,
+            allocated,
+        }
+    }
+    #[cfg(not(windows))]
+    SmallBlocks::default()
+}
+
+/// Gives the memory of small blocks that holds none now back to the system.
+pub fn release_empty() {
+    #[cfg(windows)]
+    small::release_empty();
+}
+
 #[cfg(not(windows))]
 unsafe impl GlobalAlloc for Alloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -57,13 +90,14 @@ unsafe impl GlobalAlloc for Alloc {
     }
 }
 
-// SAFETY: a block comes either from `System` or from a segment, and the address alone says which, so it is freed and
-// resized where it was made. A segment's block is inside committed memory that no other block overlaps
-// (`segments::alloc`) and that stays committed until every block of the segment was freed.
+// SAFETY: a block comes from `System`, a segment or a span of small blocks, and the address alone says which, so it is
+// freed and resized where it was made. A segment's block is inside committed memory that no other block overlaps
+// (`segments::alloc`) and that stays committed until every block of the segment was freed; the same holds for a span's
+// (`small::alloc`).
 #[cfg(windows)]
 unsafe impl GlobalAlloc for Alloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if let Some(pointer) = segments::alloc(layout) {
+        if let Some(pointer) = segments::alloc(layout).or_else(|| small::alloc(layout)) {
             return pointer;
         }
         unsafe { System.alloc(layout) }
@@ -74,10 +108,17 @@ unsafe impl GlobalAlloc for Alloc {
         if let Some(pointer) = segments::alloc(layout) {
             return pointer;
         }
+        if let Some(pointer) = small::alloc(layout) {
+            unsafe { pointer.write_bytes(0, layout.size()) };
+            return pointer;
+        }
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        if small::free(pointer) {
+            return;
+        }
         match segments::of(pointer) {
             Some(segment) => segments::free(segment, 1),
             None => unsafe { System.dealloc(pointer, layout) },
@@ -85,17 +126,25 @@ unsafe impl GlobalAlloc for Alloc {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let Some(segment) = segments::of(pointer) else {
-            return unsafe { System.realloc(pointer, layout, new_size) };
-        };
-        if new_size <= layout.size() || segments::grow(pointer, layout.size(), new_size) {
-            return pointer;
-        }
         // SAFETY: the caller promises that `new_size` is a valid size for this alignment.
-        let moved = unsafe { self.alloc(Layout::from_size_align_unchecked(new_size, layout.align())) };
+        let new = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        if let Some(fits) = small::fits(pointer, new) {
+            if fits {
+                return pointer;
+            }
+        } else if segments::of(pointer).is_some() {
+            if new_size <= layout.size() || segments::grow(pointer, layout.size(), new_size) {
+                return pointer;
+            }
+        } else if new_size > small::LARGEST {
+            return unsafe { System.realloc(pointer, layout, new_size) };
+        }
+        let moved = unsafe { self.alloc(new) };
         if !moved.is_null() {
-            unsafe { moved.copy_from_nonoverlapping(pointer, layout.size()) };
-            segments::free(segment, 1);
+            unsafe {
+                moved.copy_from_nonoverlapping(pointer, layout.size().min(new_size));
+                self.dealloc(pointer, layout);
+            }
         }
         moved
     }
@@ -401,7 +450,7 @@ mod tests {
             last.extend_from_slice(&[3; 16]);
             last.reserve_exact(1_000);
             assert_eq!(last.as_ptr(), start);
-            let next = vec![4u8; 64];
+            let next = Box::new([4u8; 64]);
             last.reserve_exact(10_000);
             assert_ne!(last.as_ptr(), start);
             last.resize(10_000, 5);
