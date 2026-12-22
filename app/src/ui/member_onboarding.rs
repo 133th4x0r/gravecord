@@ -1314,15 +1314,7 @@ impl Root {
                         .flex_1()
                         .min_w(px(0.))
                         .pl(px(8.))
-                        .child(crate::inline::inline(
-                            super::first_spans(text)
-                                .iter()
-                                .map(|span| {
-                                    self.piece(span, super::hsla("--text-default"), 14., 400., 14.)
-                                })
-                                .collect(),
-                            px(18.),
-                        )),
+                        .child(self.rule_text(guild.id, at, text, (14., 400., 14.), px(18.), cx)),
                 )
                 // The `IntersectionObserver` on the last row (threshold 0, the box as its root): any part of it in the
                 // scroller's view counts as read.

@@ -293,6 +293,18 @@ pub const TIMESTAMP_BLOCK: u32 = u32::MAX;
 pub const AUTHOR_BLOCK: u32 = u32::MAX - 1;
 pub const COMPACT_TIMESTAMP_BLOCK: u32 = u32::MAX - 2;
 
+// Blocks that only name spoilers in `Root::revealed`; none of them is a block of a selection.
+/// The blocks of a channel's topic in its dialog: `(channel id, TOPIC_BLOCK + block)`.
+pub const TOPIC_BLOCK: u32 = 0x7000_0000;
+/// The rules of a server: `(server id, RULE_BLOCK + rule)`.
+pub const RULE_BLOCK: u32 = 0x7100_0000;
+/// A message's translation: `(message id, TRANSLATION_BLOCK)`.
+pub const TRANSLATION_BLOCK: u32 = 0x7200_0000;
+/// The parts of a message's logged versions: `(message id, LOGGED_BLOCK + 24 bits that name the part)`.
+pub const LOGGED_BLOCK: u32 = 0x7300_0000;
+/// The blocks of a game's announcement: `(hash of the text, ANNOUNCEMENT_BLOCK + block)`.
+pub const ANNOUNCEMENT_BLOCK: u32 = 0x7400_0000;
+
 #[derive(Clone, Copy)]
 enum ChatDrag {
     Press(Point<Pixels>, Option<Position>),
