@@ -954,6 +954,11 @@ impl Session {
     }
 }
 
+/// A dispatch's data, moved out of its payload and not copied: a large account's READY is tens of megabytes of values.
+fn take_data(payload: &mut Value) -> Value {
+    payload.get_mut("d").map_or(Value::Null, Value::take)
+}
+
 async fn close(socket: &mut Socket, code: u16) -> Result<(), tungstenite::Error> {
     socket
         .close(Some(CloseFrame {
@@ -1004,6 +1009,19 @@ mod tests {
         let mut session = Session::new(config, events, commands);
         session.session_id = Some("s".into());
         session
+    }
+
+    #[test]
+    fn a_dispatch_hands_on_its_data_without_copying_it() {
+        let mut payload = json!({"op": 0, "t": "READY", "s": 1, "d": {"session_id": "abc"}});
+        let read = payload["d"]["session_id"].as_str().map(str::as_ptr);
+        let data = take_data(&mut payload);
+        assert_eq!(data["session_id"].as_str().map(str::as_ptr), read);
+        assert_eq!(data, json!({"session_id": "abc"}));
+        assert_eq!(
+            take_data(&mut json!({"op": 0, "t": "RESUMED"})),
+            Value::Null
+        );
     }
 
     const INACTIVE: Qos = Qos {
