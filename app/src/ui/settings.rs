@@ -3264,7 +3264,7 @@ impl Root {
         let (sidebar_view, content_view) = self.settings_views.ensure(&root, window, cx);
         // User Settings is a modal (`layer-modal`, module 521489), not a layer of the layer stack: the scrim and the
         // dialog enter on the modal spring (module 150591, `scale(.9)` to 1).
-        let pose = motion::modal_pose("settings");
+        let pose = motion::modal_pose_around_views("settings");
         let mut scrim = color("--background-scrim");
         scrim.a *= pose.scrim;
         // At 1080 CSS pixels and under the modal fills the window (`modal__F9ieB`): no margin, border, radius or

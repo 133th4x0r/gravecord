@@ -21834,6 +21834,7 @@ impl Render for Root {
         self.mute_channel_mentions_sync();
         self.streamer_apply(window);
         self.sync_window_title(window);
+        motion::set_main_view(cx.entity_id());
         motion::begin_view(cx.entity_id());
         motion::side_panel::sync_context((self.guild, self.channel));
         smooth_scroll::begin_frame();

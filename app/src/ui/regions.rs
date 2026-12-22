@@ -192,6 +192,22 @@ pub(crate) fn kinds_of(readers: u32) -> Vec<Kind> {
         .collect()
 }
 
+/// Whether `view` is a cached region that the last frame placed in the window.
+pub(crate) fn in_window(view: EntityId) -> bool {
+    MOUNTED.with(|mounted| mounted.borrow().contains(&view))
+}
+
+/// Takes `views` as the cached regions the last frame placed in the window.
+#[cfg(test)]
+pub(crate) fn place_for_tests(views: &[EntityId]) {
+    MOUNTED.with(|mounted| *mounted.borrow_mut() = views.iter().copied().collect());
+}
+
+/// Whether the window with this id shows the main view's regions.
+pub(crate) fn is_main_window(window_id: u64) -> bool {
+    MAIN_WINDOW.get() == Some(window_id)
+}
+
 fn id_of(kind: Kind) -> Option<EntityId> {
     IDS.with(|ids| ids.borrow().1.get(kind as usize).copied())
 }

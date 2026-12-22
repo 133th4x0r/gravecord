@@ -1,6 +1,6 @@
 //! Tooltips. Box from `tooltip_ZDdyhE`, caret from module 160733, trigger from 402883, spring from 280336, guild body from 396655.
 
-use super::motion::{Drive, Presence, presets};
+use super::motion::{Drive, Presence, over_regions, presets};
 use super::{Root, badge_paths as paths, color, icon, kerning};
 use dc_state::{Badge, Guild, Id};
 use gpui::{
@@ -1593,24 +1593,24 @@ impl Root {
             let wanted = self.tip.as_ref();
             for (key, presence) in tips.iter_mut() {
                 if wanted.is_none_or(|active| active.key != *key) {
-                    presence.set(None);
+                    over_regions(|| presence.set(None));
                 }
             }
             if let Some(active) = wanted {
                 match tips.iter_mut().find(|(key, _)| *key == active.key) {
-                    Some((_, presence)) => presence.set(Some(active.clone())),
+                    Some((_, presence)) => over_regions(|| presence.set(Some(active.clone()))),
                     None => {
                         let mut presence = Presence::new(
                             &("tooltip", active.key.clone()),
                             Drive::Spring(presets::TOOLTIP),
                         );
-                        presence.set(Some(active.clone()));
+                        over_regions(|| presence.set(Some(active.clone())));
                         tips.push((active.key.clone(), presence));
                     }
                 }
             }
             let mut frames = Vec::new();
-            tips.retain_mut(|(_, presence)| match presence.frame() {
+            tips.retain_mut(|(_, presence)| match over_regions(|| presence.frame()) {
                 Some(frame) => {
                     frames.push(frame);
                     true
