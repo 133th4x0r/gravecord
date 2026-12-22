@@ -357,7 +357,8 @@ impl Root {
 
     /// The voice connection of the call starts over, in the same channel: the service named another voice server
     /// (a region change, a failover), or the gateway session is a new one and the voice state has to be sent again
-    /// (`tell`). Active Go Live streams remain running, and the camera is off until it is turned on again.
+    /// (`tell`). Active Go Live streams remain running, and a camera that is on stays on: `CONNECTION_OPEN` and a new
+    /// voice server leave the video state of module 754712 alone, and the new connection opens the camera again.
     fn restart_call(&mut self, tell: bool, cx: &mut Context<Self>) {
         let Some(call) = self.call.take() else {
             return;
@@ -370,6 +371,7 @@ impl Root {
         let ever_connected = call.ever_connected;
         let ever_multi = call.ever_multi;
         let used_background = call.used_background;
+        let camera = call.camera;
         let controls = call.controls.rejoin();
         call.controls.disconnect();
         self.speaking.clear();
@@ -384,12 +386,12 @@ impl Root {
             restarted.ever_connected = ever_connected;
             restarted.ever_multi = ever_multi;
             restarted.used_background = used_background;
+            restarted.camera = camera;
         }
         if !tell {
             self.stores.voice_server = server;
         }
-        // The new connection sends no camera: the service hears it, whoever asked for the restart.
-        if tell || call.camera {
+        if tell {
             self.send_voice_state(call.guild, Some(call.channel));
         }
         self.video_call_started(cx);
@@ -1222,9 +1224,18 @@ impl Root {
             if parse(&data["guild_id"]) == Some(guild)
                 && let Some(to) = to.filter(|_| super::voice_sounds::was_moved(channel, to))
             {
+                // Module 754712 turns video off when this session's voice state names another channel.
+                let mut had_camera = false;
                 if let Some(call) = self.call.as_mut() {
                     call.channel = to;
                     call.tracker = Default::default();
+                    if call.controls.camera_wanted() {
+                        call.controls.set_camera(None);
+                    }
+                    had_camera = std::mem::take(&mut call.camera);
+                }
+                if had_camera {
+                    self.send_voice_state(guild, Some(to));
                 }
                 self.video.clear_watched_owners();
                 crate::sounds::play_event("user_moved");
@@ -3081,7 +3092,7 @@ mod member_rows_tests {
 /// A server with a crowded voice channel: its channel list and its call.
 #[cfg(all(test, feature = "capture"))]
 mod crowded_voice_tests {
-    use crate::net::request_channel;
+    use crate::net::{Request, RequestQueue, request_channel};
     use crate::ui::Root;
     use dc_state::{Id, permissions};
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -3110,7 +3121,14 @@ mod crowded_voice_tests {
     }
 
     fn crowded(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
-        let (requests, _queue) = request_channel();
+        let (root, _, cx) = crowded_with_requests(cx);
+        (root, cx)
+    }
+
+    fn crowded_with_requests(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+        let (requests, queue) = request_channel();
         let (updates, _) = tokio::sync::mpsc::unbounded_channel();
         let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
         let everyone = (permissions::VIEW_CHANNEL | permissions::CONNECT).to_string();
@@ -3147,7 +3165,91 @@ mod crowded_voice_tests {
             cx.notify();
         });
         cx.run_until_parked();
-        (root, cx)
+        (root, queue, cx)
+    }
+
+    /// In the call with the camera on.
+    fn on_camera(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        root.update(cx, |root, _| {
+            root.open_call(GUILD, VOICE);
+            if let Some(call) = root.call.as_mut() {
+                call.controls.set_camera(Some("camera".to_owned()));
+                call.camera = true;
+            }
+        });
+    }
+
+    /// Channel and `self_video` of every voice state sent since the last look.
+    fn voice_states(queue: &mut RequestQueue) -> Vec<(Option<Id>, bool)> {
+        std::iter::from_fn(|| queue.try_recv())
+            .filter_map(|request| match request {
+                Request::VoiceState {
+                    channel,
+                    self_video,
+                    ..
+                } => Some((channel, self_video)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// (shown on, wanted from the connection)
+    fn camera(root: &Entity<Root>, cx: &mut VisualTestContext) -> (bool, bool) {
+        root.read_with(cx, |root, _| {
+            let call = root.call.as_ref().unwrap();
+            (call.camera, call.controls.camera_wanted())
+        })
+    }
+
+    /// A lost voice connection, another voice server and a new gateway session leave the camera on.
+    #[test]
+    fn the_camera_stays_on_when_the_voice_connection_starts_over() {
+        window_test(|cx| {
+            let (root, mut queue, cx) = crowded_with_requests(cx);
+            on_camera(&root, cx);
+            voice_states(&mut queue);
+            root.update(cx, |root, cx| root.restart_call(false, cx));
+            assert_eq!(camera(&root, cx), (true, true));
+            assert_eq!(voice_states(&mut queue), []);
+            root.update(cx, |root, cx| root.restart_call(true, cx));
+            assert_eq!(camera(&root, cx), (true, true));
+            assert_eq!(voice_states(&mut queue), [(Some(VOICE), true)]);
+        });
+    }
+
+    /// Moved to another channel by the server, the camera goes off.
+    #[test]
+    fn being_moved_turns_the_camera_off() {
+        window_test(|cx| {
+            let (root, mut queue, cx) = crowded_with_requests(cx);
+            on_camera(&root, cx);
+            voice_states(&mut queue);
+            root.update(cx, |root, _| {
+                root.after_voice_state(
+                    None,
+                    None,
+                    &json!({
+                        "guild_id": GUILD.to_string(), "channel_id": "21", "user_id": ME.to_string(),
+                    }),
+                );
+            });
+            assert_eq!(camera(&root, cx), (false, false));
+            assert_eq!(voice_states(&mut queue), [(Some(21), false)]);
+        });
+    }
+
+    /// The camera button works while the voice connection is away: no connection answers it then.
+    #[test]
+    fn the_camera_turns_off_between_connections() {
+        window_test(|cx| {
+            let (root, mut queue, cx) = crowded_with_requests(cx);
+            on_camera(&root, cx);
+            root.update(cx, |root, cx| root.restart_call(false, cx));
+            voice_states(&mut queue);
+            root.update(cx, |root, cx| root.voice_camera_toggle(cx));
+            assert_eq!(camera(&root, cx), (false, false));
+            assert_eq!(voice_states(&mut queue), [(Some(VOICE), false)]);
+        });
     }
 
     /// The voice user rows the last frame built.

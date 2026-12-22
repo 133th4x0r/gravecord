@@ -1996,6 +1996,10 @@ impl Root {
         let controls = &call.controls;
         if controls.camera_wanted() {
             controls.set_camera(None);
+            // Between connections nothing answers with `Event::VideoState`.
+            if call.camera && !call.connected {
+                self.on_video_event(&dc_voice::Event::VideoState { camera: false });
+            }
         } else {
             let devices = dc_voice::camera_devices();
             let device = super::settings::voice_camera::chosen(&devices).unwrap_or_default();

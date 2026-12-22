@@ -1198,8 +1198,14 @@ pub(crate) async fn run(
     let mut camera_limit = CAMERA_MAX_BITRATE;
     let mut remote_wants = RemoteWantsTracker::default();
     let mut offscreen = crate::video::camera_wants::Offscreen::new(credentials.stage);
-    let mut video_request_seen = 0u32;
-    let mut camera_wish: Option<String> = None;
+    // A camera that is on stays on over a new connection: module 754712 applies its video state again at
+    // `RTC_CONNECTED`, and module 31595 calls `setVideoBroadcast(shouldConnectionBroadcastVideo)` on `Connected`.
+    let mut video_request_seen = controls.borrow().video_request;
+    let mut camera_wish: Option<String> = shared
+        .camera
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut camera: Option<Camera> = None;
     let mut camera_task: Option<tokio::task::JoinHandle<Result<Camera, String>>> = None;
     let (camera_send, mut camera_frames) = mpsc::channel::<EncodedFrame>(4);
@@ -1255,6 +1261,10 @@ pub(crate) async fn run(
                         task.abort();
                     }
                     log_ws_close("call", &diag_host, diag_port, connect_started.elapsed().as_millis() as u64, 1000, 0);
+                    // The connection that replaces this one opens the camera again: it is free before the close is
+                    // waited for.
+                    drop(camera_task.take());
+                    drop(camera.take());
                     if let Some(sock) = ws.as_mut() {
                         let _ = timeout(Duration::from_secs(1), sock.close(None)).await;
                     }
@@ -1769,7 +1779,9 @@ pub(crate) async fn run(
                         camera_wish = None;
                     }
                 }
-                if camera_wish.is_none() && (camera.is_some() || video_announced) {
+                if camera_wish.is_none() && (camera.is_some() || camera_task.is_some() || video_announced) {
+                    // A camera still opening closes as soon as it has opened.
+                    camera_task = None;
                     camera = None;
                     video_sender = None;
                     camera_sent_keyframe = false;
@@ -2834,6 +2846,15 @@ pub(crate) async fn run(
                                 resume_attempts = 0;
                                 last_healthy_at = Instant::now();
                                 wants_video_at = Instant::now();
+                                info!(
+                                    media_silent_ms = last_inbound_at.elapsed().as_millis() as u64,
+                                    seq_ack,
+                                    epoch = dave.session.epoch().map(|epoch| epoch.as_u64()),
+                                    group_ready = dave.ready,
+                                    decryptors = dave.decryptor_count(),
+                                    announced = dave.announced_peers(),
+                                    "voice session resumed in place"
+                                );
                                 if dave.settled() || dave.waiting {
                                     deadline = None;
                                 }
