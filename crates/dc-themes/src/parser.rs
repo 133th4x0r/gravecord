@@ -1569,6 +1569,7 @@ fn interaction_selector(parts: &[&str]) -> Option<(Panel, usize)> {
         ] => (Panel::PluginThumbOn, 3),
         [.., ".svg_hqZPsU", "mask"] => (Panel::GuildIconMask, 2),
         [.., ".wrapper_XpIUHy", "svg", "foreignObject"] => (Panel::Avatar, 3),
+        [.., ".svg_SZ8p4i", "foreignObject"] => (Panel::MaskedArt, 2),
         [.., ".content_oDjP9R", ".spinner_oDjP9R"] => (Panel::LoaderSpinner, 2),
         [.., ".content_oDjP9R", ".text_oDjP9R"] => (Panel::LoaderText, 2),
         [.., ".svg_XpIUHy", "foreignObject"] => (Panel::Avatar, 2),
@@ -5223,7 +5224,8 @@ body {
     .svg_hqZPsU > mask { display: none; }
 }
 @container body style(--round-pfp: off) and style(--unrounding: on) {
-    .wrapper_XpIUHy > svg > foreignObject { mask: none !important; }
+    .wrapper_XpIUHy > svg > foreignObject,
+    .svg_SZ8p4i > foreignObject { mask: none !important; }
     .avatar_2i8Bfm { border-radius: 0 !important; }
     .svg_XpIUHy > rect { display: none; }
 }
@@ -5237,6 +5239,7 @@ body {
         assert_eq!(square.radii.avatar, Some(0.));
         assert_eq!(square.radii.rail_icon, Some(0.));
         assert!(square.radii.square_status);
+        assert!(square.radii.uncut_party_avatars);
         // The important rule reaches the corners no `--radius-*` token sizes too.
         assert_eq!(square.radii.universal, Some(0.));
         assert_eq!(
@@ -5257,6 +5260,7 @@ body {
         assert_eq!(round_pfp.radii.rail_icon, Some(0.));
         assert_eq!(round_pfp.radii.avatar, None);
         assert!(!round_pfp.radii.square_status);
+        assert!(!round_pfp.radii.uncut_party_avatars);
     }
 
     #[test]

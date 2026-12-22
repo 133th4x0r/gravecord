@@ -272,14 +272,15 @@ impl Root {
             .cloned()
     }
 
-    /// A round avatar of `size`, or an empty disc while the picture loads.
+    /// An avatar of `size`, round unless the theme gives avatars a corner, or an empty disc while the picture loads.
     pub(in crate::ui) fn event_avatar(&self, user: Option<&User>, size: f32) -> AnyElement {
         let image = user.and_then(|user| self.images.get(&avatar_source(user).0).cloned());
+        let corner = px(crate::ui::theme_radii().avatar_or(9999.));
         match image {
-            Some(image) => img(image).size(px(size)).rounded_full().into_any_element(),
+            Some(image) => img(image).size(px(size)).rounded(corner).into_any_element(),
             None => div()
                 .size(px(size))
-                .rounded_full()
+                .rounded(corner)
                 .bg(color("--background-brand"))
                 .into_any_element(),
         }

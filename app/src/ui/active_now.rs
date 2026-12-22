@@ -241,6 +241,12 @@ impl gpui::Asset for MaskedArt {
         }
     }
 }
+/// The corner of a party's avatar under a theme that leaves the avatars uncut (`.svg_SZ8p4i > foreignObject
+/// { mask: none }`), else `None`: the next avatar's edge is cut out of it.
+fn uncut_party_corner(radii: dc_themes::ThemeRadii) -> Option<f32> {
+    radii.uncut_party_avatars.then(|| radii.avatar_or(9999.))
+}
+
 fn masked_art(image: Arc<Image>, voice: bool, size: f32) -> AnyElement {
     let source = MaskedSource(image, voice);
     img(move |window: &mut gpui::Window, cx: &mut gpui::App| {
@@ -1016,7 +1022,13 @@ impl Root {
                         self.profile_trigger_side(
                             format!("active-party-avatar-{id}"),
                             *id,
-                            masked_art(image.clone(), false, 24.),
+                            match uncut_party_corner(super::theme_radii()) {
+                                Some(corner) => img(image.clone())
+                                    .size(px(24.))
+                                    .rounded(px(corner))
+                                    .into_any_element(),
+                                None => masked_art(image.clone(), false, 24.),
+                            },
                             true,
                             cx,
                         )
@@ -1558,6 +1570,27 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn party_avatars_take_the_themes_corner_only_where_it_leaves_them_uncut() {
+        assert_eq!(uncut_party_corner(dc_themes::ThemeRadii::default()), None);
+        let square = dc_themes::ThemeRadii {
+            avatar: Some(0.),
+            ..Default::default()
+        };
+        assert_eq!(uncut_party_corner(square), None);
+        let uncut = dc_themes::ThemeRadii {
+            uncut_party_avatars: true,
+            ..square
+        };
+        assert_eq!(uncut_party_corner(uncut), Some(0.));
+        // Uncut with no corner of the theme's own: the whole circle.
+        let round = dc_themes::ThemeRadii {
+            avatar: None,
+            ..uncut
+        };
+        assert_eq!(uncut_party_corner(round), Some(9999.));
+    }
+
     #[test]
     fn canonical_game_icons_follow_hash_and_proxy_asset_routes() {
         assert_eq!(

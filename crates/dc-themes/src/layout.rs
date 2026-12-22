@@ -161,6 +161,8 @@ pub(crate) enum Panel {
     MentionFill,
     MentionFillHover,
     MentionMark,
+    /// `.svg_SZ8p4i > foreignObject` (867873): the box module 573435 cuts a mask into: a party's overlapping avatars.
+    MaskedArt,
     /// `.content_oDjP9R`: the loading screen's content (module 805955).
     LoaderContent,
     /// `.content_oDjP9R::before`.
@@ -454,6 +456,8 @@ pub struct ThemeRadii {
     pub square_status: bool,
     /// The corner an `!important` rule on `*` gives every box but the ones it excludes.
     pub universal: Option<f32>,
+    /// Whether a party's overlapping avatars are drawn whole (`.svg_SZ8p4i > foreignObject { mask: none }`).
+    pub uncut_party_avatars: bool,
 }
 
 impl ThemeRadii {
@@ -469,6 +473,7 @@ impl ThemeRadii {
             || self.rail_icon.is_some()
             || self.square_status
             || self.universal.is_some()
+            || self.uncut_party_avatars
     }
 
     /// The corner of a box whose official radius is `stock`: an important universal rule's, else the theme's value of
@@ -1626,6 +1631,9 @@ pub(crate) fn derive_radii(
 
     let status_hidden = prop_val(Panel::AvatarStatusHide, "display")
         .is_some_and(|v| v.eq_ignore_ascii_case("none"));
+    let uncut_party_avatars = prop_val(Panel::MaskedArt, "mask")
+        .or_else(|| prop_val(Panel::MaskedArt, "-webkit-mask"))
+        .is_some_and(|v| v.eq_ignore_ascii_case("none"));
     let square_status = status_hidden || avatar.is_some_and(|r| r <= 0.5);
 
     ThemeRadii {
@@ -1640,6 +1648,7 @@ pub(crate) fn derive_radii(
         rail_icon,
         square_status,
         universal: univ_important.then_some(univ_val).flatten(),
+        uncut_party_avatars,
     }
 }
 
