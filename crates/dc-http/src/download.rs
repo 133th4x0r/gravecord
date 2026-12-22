@@ -191,23 +191,33 @@ async fn send_chromium(
     primary_compact: bool,
 ) -> Result<wreq::Response, Failure> {
     const COMPACT_HEDGE_AFTER: Duration = Duration::from_millis(1000);
+    /// Where the default handshake works, a slow answer is asked again only for a connection that died.
+    const HEDGE_AFTER: Duration = Duration::from_secs(4);
     if !target.starts_with("https://") || primary_compact {
         return wreq_request(&client, target, range)
             .send()
             .await
             .map_err(transport);
     }
+    let hedge_after = if crate::chromium::default_tls_answered() {
+        HEDGE_AFTER
+    } else {
+        COMPACT_HEDGE_AFTER
+    };
     let first = wreq_request(&client, target, range).send();
     tokio::pin!(first);
     let first_err = tokio::select! {
         res = &mut first => match res {
-            Ok(response) => return Ok(response),
+            Ok(response) => {
+                crate::chromium::note_default_tls_answered();
+                return Ok(response);
+            }
             Err(err) if !(err.is_connect() || err.is_timeout()) => {
                 return Err(transport(err));
             }
             Err(err) => Some(err),
         },
-        () = tokio::time::sleep(COMPACT_HEDGE_AFTER) => None,
+        () = tokio::time::sleep(hedge_after) => None,
     };
     let Http::Chromium(compact_client) = client_for(url, fetch, true)? else {
         unreachable!("discord url uses chromium client");

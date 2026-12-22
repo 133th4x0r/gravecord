@@ -320,8 +320,12 @@ const CDN_POOL: PoolProfile = PoolProfile {
 const COMPACT_PROBE_HEDGE_AFTER: Duration = Duration::from_millis(1000);
 const COLD_API_HEDGE_AFTER: Duration = Duration::from_millis(1800);
 const DEFAULT_CDN_HEDGE: Duration = Duration::from_secs(2);
-const COLD_POOL_WAIT: Duration = Duration::from_secs(3);
+/// How long the other requests to a cold host wait for the first one's answer. Its handshake is over long before that,
+/// or stalled and answered by the compact probe; past it only the answer itself is slow, and they go out beside it.
+const COLD_POOL_WAIT: Duration = Duration::from_millis(1500);
 const LIVE_POOL_PROTECT: Duration = Duration::from_secs(5);
+/// The longest a request waits on a connection that keeps answering others before it is asked again on another.
+const SLOW_ANSWER_LIMIT: Duration = Duration::from_secs(10);
 /// A body has stalled when nothing of it came for `SILENT_HOST` and nothing else came from its host either, or when
 /// nothing of it came for `SILENT_BODY` while the host's other answers arrive.
 const SILENT_HOST: Duration = Duration::from_secs(8);
@@ -335,6 +339,10 @@ struct PoolSlot {
     warm: bool,
     warming: bool,
     warm_notify: Arc<tokio::sync::Notify>,
+    /// This client's handshake was answered before, so a slow answer is not a handshake that stalls.
+    answered: bool,
+    /// This host needed the compact handshake while the default one works elsewhere.
+    compact_here: bool,
     /// When the last headers or body bytes came.
     last_ok: Option<std::time::Instant>,
     last_reset: Option<std::time::Instant>,
@@ -355,6 +363,8 @@ impl PoolSlot {
             warm: false,
             warming: false,
             warm_notify: Arc::new(tokio::sync::Notify::new()),
+            answered: false,
+            compact_here: false,
             last_ok: None,
             last_reset: None,
             hedge: None,
@@ -370,6 +380,8 @@ impl PoolSlot {
         self.generation = self.generation.saturating_add(1);
         self.warm = warm_now;
         self.warming = false;
+        self.answered = warm_now;
+        self.compact_here = warm_now && compact_tls && !chromium::compact_tls_active();
         self.last_ok = warm_now.then(std::time::Instant::now);
         self.hedge = None;
         self.warm_notify.notify_waiters();
@@ -380,7 +392,7 @@ impl PoolSlot {
         identity: &Identity,
         profile: PoolProfile,
     ) -> (wreq::Client, u64, bool, bool) {
-        let want_compact = chromium::compact_tls_active();
+        let want_compact = chromium::compact_tls_active() || self.compact_here;
         let want_doh = chromium::doh_fallback_active();
         if (want_compact != self.compact_tls || want_doh != self.doh)
             && let Ok(fresh) = build_pool_with_dns(identity, profile, want_compact, want_doh)
@@ -391,7 +403,7 @@ impl PoolSlot {
             self.client.clone(),
             self.generation,
             self.compact_tls,
-            self.warm,
+            self.answered,
         )
     }
 
@@ -408,6 +420,7 @@ impl PoolSlot {
         if self.generation == expected_gen {
             self.warm = true;
             self.warming = false;
+            self.answered = true;
             self.last_ok = Some(std::time::Instant::now());
             self.warm_notify.notify_waiters();
         }
@@ -1044,6 +1057,29 @@ impl Client {
             .mark_ok(expected_gen);
     }
 
+    /// Waits until a request sent now has gone unanswered for `after` while its connection brought nothing else for as
+    /// long either. A connection that keeps answering other requests works, and it is the server that takes its time:
+    /// asking again would only make it do the work twice. `SLOW_ANSWER_LIMIT` ends that patience.
+    async fn unanswered(slot: &std::sync::Mutex<PoolSlot>, generation: u64, after: Duration) {
+        let asked = std::time::Instant::now();
+        let limit = asked + after.max(SLOW_ANSWER_LIMIT);
+        let mut due = asked + after;
+        loop {
+            tokio::time::sleep_until(due.into()).await;
+            let heard = {
+                let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .last_ok
+                    .filter(|_| guard.generation == generation)
+                    .map(|heard| (heard + after).min(limit))
+            };
+            match heard {
+                Some(next) if next > std::time::Instant::now() => due = next,
+                _ => return,
+            }
+        }
+    }
+
     fn promote_slot(
         &self,
         slot: &std::sync::Mutex<PoolSlot>,
@@ -1157,11 +1193,20 @@ impl Client {
         F: Fn(wreq::Client) -> Fut,
         Fut: std::future::Future<Output = Result<T, E>>,
     {
-        let (first_http, generation, primary_compact, _) = self.snapshot_slot(slot, profile);
-        let effective_after = if should_hedge_compact_https(is_https, primary_compact) {
+        let (first_http, generation, primary_compact, answered) =
+            self.snapshot_slot(slot, profile);
+        // Only a handshake nobody answered yet can be the one that stalls.
+        let want_compact = should_hedge_compact_https(is_https, primary_compact) && !answered;
+        let effective_after = if want_compact {
             hedge_after.min(COMPACT_PROBE_HEDGE_AFTER)
         } else {
             hedge_after
+        };
+        let mark_answered = || {
+            if is_https && !primary_compact {
+                chromium::note_default_tls_answered();
+            }
+            self.mark_slot_ok(slot, generation);
         };
         let rate_limited = Arc::new(AtomicBool::new(false));
         let first = RATE_LIMITED.scope(rate_limited.clone(), make(first_http));
@@ -1169,18 +1214,18 @@ impl Client {
         let first_err = tokio::select! {
             result = &mut first => match result {
                 Ok(value) => {
-                    self.mark_slot_ok(slot, generation);
+                    mark_answered();
                     return Ok(value);
                 }
                 Err(error) if !is_retryable(&error) => {
                     if is_http_reply_err(&error) {
-                        self.mark_slot_ok(slot, generation);
+                        mark_answered();
                     }
                     return Err(error);
                 }
                 Err(error) => Some(error),
             },
-            () = tokio::time::sleep(effective_after) => {
+            () = Self::unanswered(slot, generation, effective_after) => {
                 debug!(
                     "{label}: no headers after {} ms, asking again on a new connection",
                     effective_after.as_millis()
@@ -1188,7 +1233,6 @@ impl Client {
                 None
             }
         };
-        let want_compact = should_hedge_compact_https(is_https, primary_compact);
         // A first request waiting out a 429 was answered on a connection that works, and a second request would be
         // limited too: the first one waits on alone.
         let hedge = if first_err.is_none() && rate_limited.load(Ordering::Relaxed) {
@@ -1205,12 +1249,12 @@ impl Client {
                 }
                 None => match first.await {
                     Ok(value) => {
-                        self.mark_slot_ok(slot, generation);
+                        mark_answered();
                         Ok(value)
                     }
                     Err(error) => {
                         if is_http_reply_err(&error) {
-                            self.mark_slot_ok(slot, generation);
+                            mark_answered();
                         } else {
                             self.reset_slot_if_gen(slot, profile, generation);
                         }
@@ -1237,7 +1281,7 @@ impl Client {
                     Ok(value) => Ok(HedgeOutcome::Primary(value)),
                     Err(err) if !is_retryable(&err) => {
                         if is_http_reply_err(&err) {
-                            self.mark_slot_ok(slot, generation);
+                            mark_answered();
                         }
                         return Err(err);
                     }
@@ -1262,7 +1306,7 @@ impl Client {
         };
         match outcome {
             Ok(HedgeOutcome::Primary(value)) => {
-                self.mark_slot_ok(slot, generation);
+                mark_answered();
                 Ok(value)
             }
             Ok(HedgeOutcome::Hedged {
@@ -1275,7 +1319,7 @@ impl Client {
             }
             Err(error) => {
                 if is_http_reply_err(&error) {
-                    self.mark_slot_ok(slot, generation);
+                    mark_answered();
                 } else {
                     self.reset_slot_if_gen(slot, profile, generation);
                 }
@@ -1435,6 +1479,7 @@ impl Client {
 
     /// Replaces every pool after disconnects or gateway reconnects, debounced to at most once every 5s per slot.
     pub fn reset_pool(&self) -> bool {
+        chromium::forget_default_tls_answer();
         let mut rotated = self.reset_slot_debounced(&self.api_pool, API_POOL);
         let slots: Vec<Arc<std::sync::Mutex<PoolSlot>>> = self
             .cdn_pools
@@ -3876,6 +3921,14 @@ mod tests {
         let client = Client::new(Token::new("fixture"), Identity::new()).unwrap();
         assert!(client.reset_pool());
         assert!(!client.reset_pool());
+
+        // Where the default handshake was answered, a compact one that wins a race switches nothing; a changed
+        // network asks anew.
+        chromium::note_default_tls_answered();
+        assert!(!chromium::enable_compact_tls_fallback());
+        assert!(!chromium::compact_tls_active());
+        client.reset_pool();
+        assert!(!chromium::default_tls_answered());
     }
 
     #[tokio::test]
@@ -4277,6 +4330,56 @@ mod tests {
             build_pool(&identity(), CDN_POOL, false).unwrap(),
             false,
         )))
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_does_not_hold_the_host_back() {
+        let pool = cdn_test_slot();
+        let _leader = acquire_cold_gate(&pool, true).await.unwrap();
+        let started = std::time::Instant::now();
+        assert!(acquire_cold_gate(&pool, true).await.is_none());
+        let waited = started.elapsed();
+        assert!(waited >= COMPACT_PROBE_HEDGE_AFTER, "{waited:?}");
+        assert!(waited < Duration::from_millis(2500), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_on_while_its_connection_answers_others() {
+        const AFTER: Duration = Duration::from_millis(200);
+        let pool = cdn_test_slot();
+        pool.lock().unwrap().mark_ok(0);
+        let started = std::time::Instant::now();
+        let busy = Arc::clone(&pool);
+        let others = tokio::spawn(async move {
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                busy.lock().unwrap().note_bytes(0);
+            }
+        });
+        Client::unanswered(&pool, 0, AFTER).await;
+        assert!(started.elapsed() >= Duration::from_millis(700), "{:?}", started.elapsed());
+        others.await.unwrap();
+
+        // The connection went quiet, or was replaced: asked again after the usual wait.
+        for generation in [0, 1] {
+            tokio::time::sleep(AFTER).await;
+            let started = std::time::Instant::now();
+            Client::unanswered(&pool, generation, AFTER).await;
+            assert!(started.elapsed() < Duration::from_millis(600), "{:?}", started.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_host_that_needs_the_compact_handshake_keeps_it_to_itself() {
+        let client = Client::new(Token::new("fixture"), identity()).unwrap();
+        let slot = client
+            .cdn_slot("https://media.discordapp.net/attachments/1/2/a.png")
+            .unwrap();
+        let hedge = build_pool(&identity(), CDN_POOL, true).unwrap();
+        let mut guard = slot.lock().unwrap();
+        assert!(guard.adopt_if_gen(0, hedge, true));
+        let (_, generation, compact, answered) = guard.snapshot_state(&identity(), CDN_POOL);
+        assert_eq!((generation, compact, answered), (1, true, true));
     }
 
     #[test]
