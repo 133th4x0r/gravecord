@@ -9990,7 +9990,8 @@ mod tests {
                 let first = unsafe { vpe.step_nonblocking(&context, &gpu) }.expect("prime preview");
                 assert!(first.is_none(), "initial prime must not block");
                 let mut preview = None;
-                for _ in 0..40 {
+                // Seconds, not one frame: another program may be keeping the GPU busy.
+                for _ in 0..1000 {
                     if let Some(pic) =
                         unsafe { vpe.step_nonblocking(&context, &gpu) }.expect("poll preview")
                     {
