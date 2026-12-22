@@ -674,8 +674,8 @@ Developer and Log Out:
 - Taskbar badges and flashing, and Windows notifications.
 - One instance at a time, and spellcheck.
 - The login token is kept in Windows Credential Manager, never in a file.
-- Branding: Gravecord artwork by default, with an Original option under Settings > Appearance. The executable and
-  installer keep the Gravecord icon.
+- Branding: Gravecord artwork by default, with an Original option and your own picture for the Home button under
+  Settings > Appearance. The executable and installer keep the Gravecord icon.
 
 ## Install
 

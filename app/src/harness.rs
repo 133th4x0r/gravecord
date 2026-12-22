@@ -2739,6 +2739,15 @@ pub async fn run(
             ["notification", action] => {
                 root.update(cx, |root, cx| root.script_notification(action, cx));
             }
+            // The picture is kept as the file dialog's choice would be.
+            ["icons", "custom", path] => {
+                if crate::branding::keep_custom(std::path::Path::new(path)) {
+                    crate::branding::custom_kept();
+                } else {
+                    let _ = writeln!(output, "icons: {path} is not a picture");
+                }
+                root.update(cx, |_, cx| cx.notify());
+            }
             ["icons", choice] => {
                 crate::branding::select(crate::branding::IconSet::from_name(Some(choice)));
                 root.update(cx, |_, cx| cx.notify());

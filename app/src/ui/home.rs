@@ -365,7 +365,14 @@ impl Root {
                 ),
             };
         let rail_icon_radius = super::theme_radii().rail_icon_or(12.);
-        let glyph: AnyElement = match self.rail_app_icon() {
+        // Not in the pinned client: the picture chosen under Icon Set (`branding.rs`).
+        let custom = crate::branding::home_picture();
+        let glyph: AnyElement = match custom.clone().or_else(|| self.rail_app_icon()) {
+            Some(picture) if custom.is_some() => img(picture)
+                .size(px(40.))
+                .rounded(px(rail_icon_radius))
+                .flex_none()
+                .into_any_element(),
             Some(picture) => {
                 let source = RailIconSource(picture);
                 img(move |window: &mut gpui::Window, cx: &mut gpui::App| {
