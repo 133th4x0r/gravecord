@@ -323,6 +323,8 @@ const DEFAULT_CDN_HEDGE: Duration = Duration::from_secs(2);
 /// How long the other requests to a cold host wait for the first one's answer. Its handshake is over long before that,
 /// or stalled and answered by the compact probe; past it only the answer itself is slow, and they go out beside it.
 const COLD_POOL_WAIT: Duration = Duration::from_millis(1500);
+/// The same wait on a host that answered before and whose idle connection was closed: only the handshake.
+const RECONNECT_WAIT: Duration = Duration::from_millis(300);
 const LIVE_POOL_PROTECT: Duration = Duration::from_secs(5);
 /// The longest a request waits on a connection that keeps answering others before it is asked again on another.
 const SLOW_ANSWER_LIMIT: Duration = Duration::from_secs(10);
@@ -336,6 +338,7 @@ struct PoolSlot {
     generation: u64,
     compact_tls: bool,
     doh: bool,
+    /// There is a connection to ride: an answer came, and the idle timeout has not closed it since.
     warm: bool,
     warming: bool,
     warm_notify: Arc<tokio::sync::Notify>,
@@ -343,6 +346,7 @@ struct PoolSlot {
     answered: bool,
     /// This host needed the compact handshake while the default one works elsewhere.
     compact_here: bool,
+    last_sent: Option<std::time::Instant>,
     /// When the last headers or body bytes came.
     last_ok: Option<std::time::Instant>,
     last_reset: Option<std::time::Instant>,
@@ -365,6 +369,7 @@ impl PoolSlot {
             warm_notify: Arc::new(tokio::sync::Notify::new()),
             answered: false,
             compact_here: false,
+            last_sent: None,
             last_ok: None,
             last_reset: None,
             hedge: None,
@@ -392,6 +397,7 @@ impl PoolSlot {
         identity: &Identity,
         profile: PoolProfile,
     ) -> (wreq::Client, u64, bool, bool) {
+        self.last_sent = Some(std::time::Instant::now());
         let want_compact = chromium::compact_tls_active() || self.compact_here;
         let want_doh = chromium::doh_fallback_active();
         if (want_compact != self.compact_tls || want_doh != self.doh)
@@ -430,6 +436,16 @@ impl PoolSlot {
     fn note_bytes(&mut self, expected_gen: u64) {
         if self.generation == expected_gen {
             self.last_ok = Some(std::time::Instant::now());
+        }
+    }
+
+    /// The pool drops a connection `idle_timeout` after its last request, so the next request opens a new one.
+    fn note_idle_close(&mut self, idle_timeout: Duration) {
+        if self
+            .last_sent
+            .is_some_and(|sent| sent.elapsed() >= idle_timeout)
+        {
+            self.warm = false;
         }
     }
 
@@ -535,6 +551,7 @@ async fn acquire_cold_gate(
     if !is_https {
         return None;
     }
+    let mut wait = COLD_POOL_WAIT;
     for attempt in 0..2 {
         let notified = {
             let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -551,9 +568,12 @@ async fn acquire_cold_gate(
             if attempt == 1 {
                 return None;
             }
+            if guard.answered {
+                wait = RECONNECT_WAIT;
+            }
             Arc::clone(&guard.warm_notify).notified_owned()
         };
-        let _ = tokio::time::timeout(COLD_POOL_WAIT, notified).await;
+        let _ = tokio::time::timeout(wait, notified).await;
     }
     None
 }
@@ -2485,6 +2505,9 @@ impl Client {
         asked: std::time::Instant,
     ) -> Result<PublicFetch, Error> {
         let is_https = target.starts_with("https://");
+        slot.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_idle_close(CDN_POOL.idle_timeout);
         let leader = acquire_cold_gate(slot, is_https).await;
         let label = format!("CDN GET {}", log_path(target));
         let retryable = |err: &wreq::Error| !(err.is_builder() || err.is_redirect());
@@ -4341,6 +4364,28 @@ mod tests {
         let waited = started.elapsed();
         assert!(waited >= COMPACT_PROBE_HEDGE_AFTER, "{waited:?}");
         assert!(waited < Duration::from_millis(2500), "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn one_request_reopens_a_connection_closed_for_idling() {
+        let pool = cdn_test_slot();
+        pool.lock().unwrap().snapshot_state(&identity(), CDN_POOL);
+        pool.lock().unwrap().mark_ok(0);
+        pool.lock().unwrap().note_idle_close(CDN_POOL.idle_timeout);
+        assert!(acquire_cold_gate(&pool, true).await.is_none());
+
+        pool.lock().unwrap().last_sent = Some(std::time::Instant::now() - CDN_POOL.idle_timeout);
+        pool.lock().unwrap().note_idle_close(CDN_POOL.idle_timeout);
+        let _leader = acquire_cold_gate(&pool, true)
+            .await
+            .expect("the first request opens the connection alone");
+        // The handshake is known to work, so it is not probed again.
+        assert!(pool.lock().unwrap().snapshot_state(&identity(), CDN_POOL).3);
+        let started = std::time::Instant::now();
+        assert!(acquire_cold_gate(&pool, true).await.is_none());
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(250), "{waited:?}");
+        assert!(waited < Duration::from_millis(1200), "{waited:?}");
     }
 
     #[tokio::test]
