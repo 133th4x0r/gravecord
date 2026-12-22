@@ -6,8 +6,8 @@
 //! bytes they need; the store never holds more than the file (at most [`crate::video_vod::MAX_VIDEO_BYTES`]) and the
 //! end piece (at most [`MAX_TAIL`]).
 //!
-//! A request that breaks is sent again for what is still missing ([`Attempts`]). Pieces go together only when their
-//! answers name the same length and `ETag`.
+//! A request that breaks is sent again for what is still missing ([`Attempts`]), and a signed address that expired is
+//! replaced. Pieces go together only when their answers name the same length and `ETag`.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -1078,32 +1078,77 @@ fn fetch_options(max: usize) -> dc_http::download::Fetch {
     }
 }
 
+/// Asks for a new address for an expired one: `None` when there is none.
+type SignAgain = fn(String) -> NewAddress;
+type NewAddress = std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>;
+
+/// The file's address, shared by the requests for it, and whether a new one was asked for in its place.
+struct Address {
+    now: tokio::sync::Mutex<(String, bool)>,
+    sign_again: SignAgain,
+}
+
+impl Address {
+    /// The address to use after `refused` was: the one another request got meanwhile, or a new one. Asked for once
+    /// for each address.
+    async fn after(&self, refused: &str) -> Option<String> {
+        let mut now = self.now.lock().await;
+        if now.0 == refused {
+            if std::mem::replace(&mut now.1, true) {
+                return None;
+            }
+            let new = (self.sign_again)(refused.to_owned()).await?;
+            if new == refused || !allowed(&new) {
+                return None;
+            }
+            *now = (new, false);
+        }
+        Some(now.0.clone())
+    }
+}
+
 /// What a request for a piece of the file may still try when it fails.
 struct Attempts {
+    address: Arc<Address>,
     source: Arc<Source>,
     url: String,
     /// How often the request broke since bytes last arrived.
     broken: u32,
+    /// The address was replaced since bytes last arrived.
+    signed: bool,
 }
 
 impl Attempts {
-    fn new(source: &Arc<Source>, url: &str) -> Self {
+    fn new(address: &Arc<Address>, source: &Arc<Source>, url: &str) -> Self {
         Self {
+            address: Arc::clone(address),
             source: Arc::clone(source),
             url: url.to_owned(),
             broken: 0,
+            signed: false,
         }
     }
 
     fn bytes_arrived(&mut self) {
         self.broken = 0;
+        self.signed = false;
     }
 
-    /// Whether to ask again after `failure`: after a growing wait when the connection or the server broke. A seek ends
-    /// the wait.
+    /// Whether to ask again after `failure`, at `url`: after a growing wait when the connection or the server broke,
+    /// at a new address when the server refused this one. A seek ends the wait.
     async fn again(&mut self, failure: &dc_http::download::Failure) -> bool {
         use dc_http::download::Failure;
         match failure {
+            Failure::Status(403 | 404) if !self.signed => {
+                self.signed = true;
+                match self.address.after(&self.url).await {
+                    Some(url) => {
+                        self.url = url;
+                        true
+                    }
+                    None => false,
+                }
+            }
             Failure::Transport(_) | Failure::Status(408 | 429 | 500..=599)
                 if self.broken < TRIES =>
             {
@@ -1128,6 +1173,15 @@ fn allowed(url: &str) -> bool {
 /// Starts fetching `url` into `source` on the video fetch runtime: the front at once, the end piece when the head
 /// shows it is needed. `max` caps the file's size.
 pub(crate) fn fetch(url: &str, source: &Arc<Source>, max: usize) -> Result<(), String> {
+    fetch_signed(url, source, max, |url| Box::pin(crate::net::sign_again(url)))
+}
+
+fn fetch_signed(
+    url: &str,
+    source: &Arc<Source>,
+    max: usize,
+    sign_again: SignAgain,
+) -> Result<(), String> {
     if url.is_empty() {
         return Err("empty video URL".to_owned());
     }
@@ -1135,7 +1189,11 @@ pub(crate) fn fetch(url: &str, source: &Arc<Source>, max: usize) -> Result<(), S
         return Err("refusing non-HTTPS video URL".to_owned());
     }
     let runtime = runtime().ok_or("no HTTP runtime")?;
-    let mut attempts = Attempts::new(source, url);
+    let address = Arc::new(Address {
+        now: tokio::sync::Mutex::new((url.to_owned(), false)),
+        sign_again,
+    });
+    let mut attempts = Attempts::new(&address, source, url);
     let source = Arc::clone(source);
     runtime.spawn(async move {
         let mut tails = Vec::new();
@@ -1157,6 +1215,7 @@ async fn front(
 ) -> Result<(), String> {
     loop {
         let url = attempts.url.clone();
+        let address = Arc::clone(&attempts.address);
         let initial = dc_http::download::stream(
             &url,
             fetch_options(max),
@@ -1166,7 +1225,7 @@ async fn front(
             |piece| {
                 let (more, tail) = source.front_piece(piece);
                 if let Some((from, to)) = tail {
-                    let attempts = Attempts::new(source, &url);
+                    let attempts = Attempts::new(&address, source, &url);
                     tails.push(tokio::spawn(end_piece(attempts, from, to)));
                 }
                 more
@@ -1872,9 +1931,15 @@ mod tests {
         (address, asked)
     }
 
+    /// `/old` signed again is `/new`; no other address has a new one.
+    fn new_address(url: String) -> NewAddress {
+        let new = url.strip_suffix("/old").map(|server| format!("{server}/new"));
+        Box::pin(std::future::ready(new))
+    }
+
     fn fetched(url: &str) -> (Arc<Source>, Result<Arc<Vec<u8>>, ReadError>) {
         let source = Source::pending();
-        fetch(url, &source, 1 << 30).unwrap();
+        fetch_signed(url, &source, 1 << 30, new_address).unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(20);
         let whole = source.whole_when_in(&|| std::time::Instant::now() > until);
         (source, whole)
@@ -1911,7 +1976,11 @@ mod tests {
         let source = Source::pending();
         source.front_head(&ranged_head(bytes.len()), usize::MAX);
         let (from, to) = source.front_piece(&bytes[..64]).1.unwrap();
-        let attempts = Attempts::new(&source, &url);
+        let address = Arc::new(Address {
+            now: tokio::sync::Mutex::new((url.clone(), false)),
+            sign_again: new_address,
+        });
+        let attempts = Attempts::new(&address, &source, &url);
         runtime().unwrap().block_on(end_piece(attempts, from, to));
         assert!(matches!(source.index(&|| true), Ok(Index::Moov { .. })));
     }
@@ -1932,5 +2001,29 @@ mod tests {
         let (_, whole) = fetched(&url);
         assert!(matches!(whole, Err(ReadError::Failed(_))), "{whole:?}");
         assert_eq!(asked.lock().unwrap().len(), 1 + TRIES as usize);
+    }
+
+    #[test]
+    fn an_expired_address_is_replaced_once() {
+        let file = numbered(100_000);
+        let paths = |asked: &Asked| -> Vec<String> {
+            asked.lock().unwrap().iter().map(|(path, _)| path.clone()).collect()
+        };
+        // Expired from the start, and by the time the connection breaks in the middle.
+        for (expired_from, expected) in [(0, &["/old", "/new"][..]), (1, &["/old", "/old", "/new"])] {
+            let (server, asked) = serve(file.clone(), move |number, path| match path {
+                "/old" if number >= expired_from => (403, "", 0),
+                "/old" => (206, "a", 40_000),
+                _ => (206, "a", usize::MAX),
+            });
+            assert_eq!(*fetched(&format!("{server}/old")).1.unwrap(), file);
+            assert_eq!(paths(&asked), expected);
+        }
+
+        // The new address is refused as well.
+        let (server, asked) = serve(file, |_, _| (404, "", 0));
+        let whole = fetched(&format!("{server}/old")).1;
+        assert_eq!(whole, Err(ReadError::Failed("HTTP 404".to_owned())));
+        assert_eq!(paths(&asked), ["/old", "/new"]);
     }
 }

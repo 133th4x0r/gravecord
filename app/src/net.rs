@@ -4010,6 +4010,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             return;
         }
     };
+    if let Ok(mut signed_in) = SIGNED_IN.lock() {
+        *signed_in = Arc::downgrade(&client);
+    }
     let installation_id = installation_id(&identity).await;
     let (commands, mut events) = spawn(Config {
         token,
@@ -6236,6 +6239,19 @@ pub(crate) fn apply_refreshed_attachment_url(original: &str, refreshed: &str) ->
         }
     }
     out
+}
+
+/// The signed-in client, for the video downloads: they run on a runtime of their own.
+static SIGNED_IN: std::sync::Mutex<std::sync::Weak<Client>> =
+    std::sync::Mutex::new(std::sync::Weak::new());
+
+/// A new address for a signed attachment link that expired.
+pub(crate) async fn sign_again(url: String) -> Option<String> {
+    let client = SIGNED_IN.lock().ok()?.upgrade()?;
+    if !is_refreshable_discord_attachment_url(&url) {
+        return None;
+    }
+    refresh_discord_attachment_url(&client, &url).await
 }
 
 async fn refresh_discord_attachment_url(client: &dc_http::Client, url: &str) -> Option<String> {
