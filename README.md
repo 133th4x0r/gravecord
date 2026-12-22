@@ -208,6 +208,22 @@ analytics service, so there is nothing of yours that I receive, keep or could se
   `0.1.0 (1a2b3c4) (x64)`, and every `panic.log` entry names it. `cargo xtask package` refuses to make a release from
   a working tree with changes or from a commit that is on neither `integration` nor `main`, and prints the commit,
   which the release notes give. The stamp says which source a release claims; it does not prove it.
+- **Builds made on GitHub:** the [build workflow](.github/workflows/build.yml) builds the Windows and Linux packages on
+  GitHub's servers from a commit on `main`. Its runs, with their logs and files, are under
+  [Actions](https://github.com/LoreanXavier/gravecord/actions/workflows/build.yml). You need a GitHub account to
+  download the files, and GitHub deletes them after 90 days. GitHub signs a record of which commit and workflow each
+  file came from. The [GitHub CLI](https://cli.github.com) checks that record. This command fails unless the workflow
+  made the file from the commit you name (its full hash, shown on the run's page):
+
+  ```bash
+  gh attestation verify gravecord-setup.exe --repo LoreanXavier/gravecord \
+    --signer-workflow LoreanXavier/gravecord/.github/workflows/build.yml --source-digest <commit>
+  ```
+
+  These files are for checking and testing. They are not signed with the release key, so no installed copy takes one
+  as an update. If you install one, it still looks for updates in the official releases and takes the next newer one.
+  The check says nothing about the files on the Releases page: those come from the maintainer's PC, and a build of the
+  same commit on GitHub does not have the same bytes.
 - **How to be sure:** [build it from source](#building-from-source) yourself, from the commit a release names.
 
 ## Built-in plugins
@@ -844,9 +860,10 @@ account token in a gitignored `secrets.toml`. Building, running, `cargo test` an
 `%USERPROFILE%\gravecord-release-keys`, or in the folder named by `GRAVECORD_RELEASE_KEYS`. It then writes the matching
 public key into `app/src/release_key.rs` and stops: a package is made only from a clean tree, so commit that change on
 your own branch (not in a pull request) and run it again. `--check` runs the clean-tree and branch checks alone, and
-`--allow-dirty` makes a local test package from any tree, stamped dirty. If you publish your own builds,
-build with `GRAVECORD_UPDATE_REPOSITORY=https://github.com/<you>/<repo>` so your copies look for updates in your
-releases.
+`--allow-dirty` makes a local test package from any tree, stamped dirty. `--unsigned` packages without a key and
+leaves `app/src/release_key.rs` as committed; installed copies do not take such a package as an update. If you publish
+your own builds, build with `GRAVECORD_UPDATE_REPOSITORY=https://github.com/<you>/<repo>` so your copies look for
+updates in your releases.
 
 **Before sending a change:**
 
