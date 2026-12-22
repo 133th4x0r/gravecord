@@ -3969,6 +3969,7 @@ dependencies = [
  "icu_segmenter",
  "image",
  "ksni",
+ "libc",
  "log",
  "md-5",
  "openh264",
