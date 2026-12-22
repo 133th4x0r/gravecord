@@ -11,6 +11,8 @@ pub mod elide;
 pub mod icon_gen;
 #[cfg(windows)]
 pub mod install;
+#[cfg(windows)]
+mod mark;
 pub mod paths;
 pub mod payload;
 #[cfg(windows)]

@@ -12,6 +12,7 @@
 use anyhow::{Result, ensure};
 
 pub mod authenticode;
+pub mod update_mark;
 pub mod version_info;
 
 pub const MAGIC: &[u8; 8] = b"GRVCSIG1";
