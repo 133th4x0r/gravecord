@@ -1075,6 +1075,23 @@ fn a_layer_over_the_regions_moves_the_main_view_alone() {
 }
 
 #[test]
+fn the_emoji_button_of_the_main_view_grows_without_the_regions() {
+    reset_for_tests();
+    let root = gpui::EntityId::from(43u64);
+    set_main_view(root);
+    begin_frame(false);
+    begin_view(root);
+    composer::emoji_button(false);
+    set_hover(composer::hover_key(), true);
+    composer::emoji_button(false);
+    with(|motion| {
+        assert!(motion.local_views.contains(&root), "it moves");
+        assert!(!motion.active_views.contains(&root) && !motion.active);
+    });
+    leave_view();
+}
+
+#[test]
 fn a_popout_and_a_dialog_of_the_main_view_leave_the_regions_alone() {
     for open in [
         || popout_pose("layer", PopKind::Fade, PopSide::Right).opacity,
