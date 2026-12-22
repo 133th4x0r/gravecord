@@ -847,12 +847,6 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
         "it uwuifies every text node of the interface (a patch of React's element creation); the app's text is drawn          by each view itself and has no single place to pass it through yet",
     ),
     (
-        "ImageZoom",
-        "nearestNeighbour",
-        "the renderer samples pictures smoothly and has no pixelated mode yet, so the lens cannot switch to nearest \
-         neighbour",
-    ),
-    (
         "BetterCommands",
         "autoFillArguments",
         "the app's command flow already asks every option in turn, optional ones too, so there is nothing more to fill",
