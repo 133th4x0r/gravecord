@@ -166,6 +166,11 @@ pub(super) fn game_icon_url(game: &Value) -> Option<String> {
 }
 
 pub(super) fn preview_art() -> Arc<Image> {
+    preview_art_on(super::theme() == dc_tokens::Theme::Light)
+}
+
+/// [`preview_art`] on a light or a dark ground, for a card with a theme of its own.
+pub(super) fn preview_art_on(light: bool) -> Arc<Image> {
     static DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Svg,
@@ -178,7 +183,7 @@ pub(super) fn preview_art() -> Arc<Image> {
             include_bytes!("../../assets/icons/active_now_stream_empty_light.svg").to_vec(),
         ))
     });
-    if super::theme() == dc_tokens::Theme::Light {
+    if light {
         LIGHT.clone()
     } else {
         DARK.clone()
