@@ -1629,6 +1629,7 @@ fn the_appimage_is_replaced_whole_and_started_again_but_never_from_a_capture_run
             sha256: digest(b"new image"),
             prerelease: false,
             appimage: None,
+            body: None,
         },
         path: staged.clone(),
     };
