@@ -255,8 +255,12 @@ impl ObservedPlayer {
     }
 }
 
-/// Compensates a Spotify snapshot's `progress_ms` using its `timestamp` when sane (`-500..=5000ms`),
-/// rejecting bogus or stale Connect timestamps and falling back to `half_rtt_ms` when polled.
+/// A `timestamp` older than this is not the moment the frame describes.
+const MAX_FRAME_AGE_MS: i64 = 1_500;
+
+/// Compensates a dealer frame's `progress_ms` for the time it took to arrive, using its `timestamp` when that is
+/// recent. `timestamp` is when the playback last changed, not when the answer was made, so a polled snapshot, whose
+/// `progress_ms` already runs on, is only moved by `half_rtt_ms`.
 pub(crate) fn adjust_snapshot_position(
     progress_ms: i64,
     state_timestamp_ms: Option<i64>,
@@ -272,7 +276,7 @@ pub(crate) fn adjust_snapshot_position(
     let adjusted = match state_timestamp_ms.filter(|&ts| ts > 0) {
         Some(ts) => {
             let age_ms = captured_spotify_ms.saturating_sub(ts);
-            if (0..=5_000).contains(&age_ms) {
+            if (0..=MAX_FRAME_AGE_MS).contains(&age_ms) {
                 base.saturating_add(age_ms)
             } else if (-500..0).contains(&age_ms) {
                 base
@@ -307,7 +311,7 @@ fn capture_observation(
     let duration_ms = state["item"]["duration_ms"].as_i64();
     let adjusted_progress = adjust_snapshot_position(
         raw_progress,
-        state["timestamp"].as_i64(),
+        state["timestamp"].as_i64().filter(|_| !polled),
         captured_spotify_ms,
         half_rtt_ms,
         is_playing && !is_ad,
@@ -363,14 +367,15 @@ impl DeviceLatency {
         self.seek_lead_ms.round() as i64
     }
 
-    /// Updates `play_lead_ms` from a confirming frame where `drift_ms = listener_pos - host_pos`.
+    /// Updates `play_lead_ms` from a settled reading where `drift_ms = listener_pos - host_pos`. It includes the time
+    /// the track took to load.
     /// Negative drift (listener behind host) increases lead (`used_lead - drift`).
     pub(crate) fn update_play(&mut self, used_lead_ms: i64, drift_ms: i64) {
         if drift_ms.abs() > 4_000 {
             return;
         }
-        let sample = used_lead_ms.saturating_sub(drift_ms).clamp(50, 2500) as f64;
-        self.play_lead_ms = (0.7 * self.play_lead_ms + 0.3 * sample).clamp(50.0, 2500.0);
+        let sample = used_lead_ms.saturating_sub(drift_ms).clamp(50, 4000) as f64;
+        self.play_lead_ms = (0.5 * self.play_lead_ms + 0.5 * sample).clamp(50.0, 4000.0);
     }
 
     /// Updates `seek_lead_ms` from a confirming frame where `drift_ms = listener_pos - host_pos`.
@@ -379,7 +384,7 @@ impl DeviceLatency {
             return;
         }
         let sample = used_lead_ms.saturating_sub(drift_ms).clamp(30, 1500) as f64;
-        self.seek_lead_ms = (0.7 * self.seek_lead_ms + 0.3 * sample).clamp(30.0, 1500.0);
+        self.seek_lead_ms = (0.5 * self.seek_lead_ms + 0.5 * sample).clamp(30.0, 1500.0);
     }
 }
 
@@ -435,7 +440,11 @@ struct SyncTiming {
     poll_interval: Duration,
     poll_attempts: usize,
     desktop_wait: Duration,
-    settle_delay: Duration,
+    /// How long after a play or seek the player's position is taken as what is heard: until then Spotify reports the
+    /// asked position as running while the track still loads.
+    settled_after: Duration,
+    /// How long a track change is left to the listener's own player when it is about to go on by itself.
+    advance_wait: Duration,
     transfer_settle: Duration,
     rate_limit_inline_max: Duration,
 }
@@ -447,7 +456,8 @@ impl SyncTiming {
         poll_interval: Duration::from_millis(1200),
         poll_attempts: 2,
         desktop_wait: Duration::from_millis(3600),
-        settle_delay: Duration::from_millis(700),
+        settled_after: Duration::from_millis(2200),
+        advance_wait: Duration::from_millis(1500),
         transfer_settle: Duration::from_millis(250),
         rate_limit_inline_max: Duration::from_secs(5),
     };
@@ -920,18 +930,100 @@ async fn confirm_playing(
         {
             return Some(obs);
         }
-        let captured_mono = Instant::now();
-        if let Ok(state) = api.player().await {
-            let (obs, normalized) = capture_observation(api, &state, true, captured_mono);
-            let _ = obs_tx.send(Some(obs.clone()));
-            if let Ok(Some(event)) =
-                player_state_event_at(api, account, &normalized, obs.captured_server_ms, last).await
-            {
-                dispatch(updates, "SPOTIFY_PLAYER_STATE", event);
-            }
-            if observation_matches(&obs, target, min_mono) {
-                return Some(obs);
-            }
+        if let Some(obs) = poll_player(api, updates, account, last, obs_tx).await
+            && observation_matches(&obs, target, min_mono)
+        {
+            return Some(obs);
+        }
+    }
+    None
+}
+
+/// One `GET /me/player`, published and dispatched like a dealer frame.
+async fn poll_player(
+    api: &Spotify,
+    updates: &mpsc::UnboundedSender<Update>,
+    account: &str,
+    last: &LastContext,
+    obs_tx: &watch::Sender<Option<ObservedPlayer>>,
+) -> Option<ObservedPlayer> {
+    let captured_mono = Instant::now();
+    let state = api.player().await.ok()?;
+    let (obs, normalized) = capture_observation(api, &state, true, captured_mono);
+    let _ = obs_tx.send(Some(obs.clone()));
+    if let Ok(Some(event)) =
+        player_state_event_at(api, account, &normalized, obs.captured_server_ms, last).await
+    {
+        dispatch(updates, "SPOTIFY_PLAYER_STATE", event);
+    }
+    Some(obs)
+}
+
+/// The wall time the track would have started at for `obs` to be where it is.
+fn implied_start_ms(obs: &ObservedPlayer) -> i64 {
+    obs.captured_server_ms.saturating_sub(obs.position_ms)
+}
+
+/// Where the listener is after a play or seek at `sent_mono` has really started. `first` is the frame that confirmed
+/// it, which already counts from the asked position while the track loads. The player reports again once it plays,
+/// with a moved position; without such a frame it is asked after `settled_after`.
+#[allow(clippy::too_many_arguments)]
+async fn settled_reading(
+    api: &Spotify,
+    updates: &mpsc::UnboundedSender<Update>,
+    account: &str,
+    last: &LastContext,
+    obs_tx: &watch::Sender<Option<ObservedPlayer>>,
+    watch_rx: &mut watch::Receiver<Option<ObservedPlayer>>,
+    target: &str,
+    first: ObservedPlayer,
+    sent_mono: Instant,
+    timing: SyncTiming,
+) -> ObservedPlayer {
+    let deadline = sent_mono + timing.settled_after;
+    watch_rx.mark_unchanged();
+    while let Ok(Ok(())) = tokio::time::timeout_at(deadline, watch_rx.changed()).await {
+        let Some(obs) = watch_rx.borrow_and_update().clone() else {
+            continue;
+        };
+        if observation_matches(&obs, target, first.captured_mono)
+            && implied_start_ms(&obs) - implied_start_ms(&first) > MOVED_START_MS
+        {
+            return obs;
+        }
+    }
+    tokio::time::sleep_until(deadline).await;
+    poll_player(api, updates, account, last, obs_tx)
+        .await
+        .filter(|obs| observation_matches(obs, target, sent_mono))
+        .unwrap_or(first)
+}
+
+/// A frame whose start is later than the first one's by more than this comes from a track that finished loading.
+const MOVED_START_MS: i64 = 200;
+
+/// Whether the listener's own player goes on to `target` within `wait`: it is in the host's album or playlist and
+/// at the end of the track before. A player that stopped, or that went on with something else, is not waited for.
+async fn advanced_by_itself(
+    watch_rx: &mut watch::Receiver<Option<ObservedPlayer>>,
+    target: &str,
+    wait: Duration,
+) -> Option<ObservedPlayer> {
+    let deadline = Instant::now() + wait;
+    let before = watch_rx.borrow_and_update().clone()?;
+    if before.is_playing && !before.is_ad && before.matches_track(target) {
+        return Some(before);
+    }
+    if !before.is_playing {
+        return None;
+    }
+    while let Ok(Ok(())) = tokio::time::timeout_at(deadline, watch_rx.changed()).await {
+        let obs = watch_rx.borrow_and_update().clone()?;
+        if obs.is_playing && !obs.is_ad && obs.matches_track(target) {
+            return Some(obs);
+        }
+        if !obs.is_playing || obs.track_id != before.track_id {
+            return None;
         }
     }
     None
@@ -964,7 +1056,10 @@ fn compute_drift_ms(host_start_ms: i64, host_ahead_bias_ms: i64, obs: &ObservedP
 /// 6. Connect `transfer()` + recomputed `play()` fallback.
 /// 7. Background `spotify:{track|episode}:{id}` launch (`SW_SHOWNOACTIVATE` on Windows) + live `seek()`.
 /// 8. Returns `Err(FailureReason::DeviceIgnored)` if still unconfirmed (never silently succeeds!).
-/// 9. Dispatches `SpotifySyncConfirmed`, updates `DeviceLatency` EWMA, and performs 1 settling micro-seek if `|drift| > 400ms`.
+/// 9. Reads the position again once the track has loaded (`settled_reading`), updates `DeviceLatency` from it, seeks to
+///    the host (`settle_to_host`) and dispatches `SpotifySyncConfirmed`.
+///
+/// Nothing is sent when the listener's player goes on to the track by itself (`advanced_by_itself`).
 #[allow(clippy::too_many_arguments)]
 async fn sync_play_verified_with<F>(
     api: &Spotify,
@@ -982,6 +1077,31 @@ where
     F: Fn(&str),
 {
     let started = Instant::now();
+    if plan.expect_advance
+        && let Some(host_start) = plan.host_start_ms
+        && let Some(first) =
+            advanced_by_itself(watch_rx, &plan.track_id, timing.advance_wait).await
+    {
+        let target = SettleTarget {
+            device_id: &plan.device_id,
+            track_id: &plan.track_id,
+            host_start_ms: host_start,
+            host_end_ms: plan.host_end_ms,
+            host_ahead_bias_ms: plan.host_ahead_bias_ms,
+        };
+        let position = first.position_ms;
+        let drift = settled_drift(
+            api, updates, account, last, obs_tx, watch_rx, &target, first, started, 0, timing,
+        )
+        .await;
+        tracing::info!("Spotify listen along: the player went on by itself, drift {drift} ms");
+        let drift = settle_to_host(
+            api, updates, account, last, obs_tx, watch_rx, latencies, &target, drift, timing,
+        )
+        .await;
+        sync_confirmed(updates, plan.generation, drift);
+        return Ok((drift, position));
+    }
     let mut device_id = plan.device_id.clone();
     let mut working = plan.clone();
     let mut retried_rate_limit = false;
@@ -1053,6 +1173,15 @@ where
                 }
                 continue;
             }
+            // An album or playlist this account cannot play: the track alone.
+            Err(err)
+                if working.host_start_ms.is_some()
+                    && working.context_uri.is_some()
+                    && matches!(err.status_code(), Some(400 | 403 | 404)) =>
+            {
+                working.context_uri = None;
+                continue;
+            }
             Err(err)
                 if !retried_episode
                     && working.allow_episode_fallback
@@ -1075,6 +1204,7 @@ where
     let mut direct_play = true;
     let mut confirmed_lead = used_lead_ms;
     let mut confirmed_pos = last_sent_pos;
+    let mut sent_mono = cmd_sent_mono;
     let mut confirmed = confirm_playing(
         api,
         updates,
@@ -1090,6 +1220,9 @@ where
 
     if confirmed.is_none() {
         tracing::info!("Spotify play request did not take; transferring playback");
+        if working.host_start_ms.is_some() {
+            working.context_uri = None;
+        }
         if api.transfer_with_play(&device_id, false).await.is_ok() {
             if !timing.transfer_settle.is_zero() {
                 tokio::time::sleep(timing.transfer_settle).await;
@@ -1104,6 +1237,7 @@ where
             confirmed_lead = lead;
             confirmed_pos = working.position_ms;
             let retry_mono = Instant::now();
+            sent_mono = retry_mono;
             if api.play(&device_id, &working.body(), None).await.is_ok() {
                 confirmed = confirm_playing(
                     api,
@@ -1172,6 +1306,7 @@ where
                 );
                 confirmed_pos = target;
                 let seek_mono = Instant::now();
+                sent_mono = seek_mono;
                 if target > 0 && api.seek(target, Some(&device_id)).await.is_ok() {
                     confirmed = wait_watch_for_track(
                         watch_rx,
@@ -1188,19 +1323,9 @@ where
         }
     }
 
-    let Some(obs) = confirmed else {
+    let Some(first) = confirmed else {
         return Err(FailureReason::DeviceIgnored);
     };
-
-    let mut drift_ms = working
-        .host_start_ms
-        .map(|host_start| compute_drift_ms(host_start, working.host_ahead_bias_ms, &obs));
-    if direct_play
-        && let Some(drift) = drift_ms
-        && drift.abs() <= 2_000
-    {
-        record_play_latency(latencies, &device_id, api.rtt_ms(), confirmed_lead, drift);
-    }
 
     dispatch(
         updates,
@@ -1208,9 +1333,8 @@ where
         json!({"id": working.track_id, "position": confirmed_pos}),
     );
 
-    // Closed-loop startup correction: if Spotify ignored `position_ms` or started off the host, seek to the
-    // host's live position and verify each seek until the listener is within tolerance.
-    if let (Some(host_start), Some(initial_drift)) = (working.host_start_ms, drift_ms) {
+    let mut drift_ms = None;
+    if let Some(host_start) = working.host_start_ms {
         let target = SettleTarget {
             device_id: &device_id,
             track_id: &working.track_id,
@@ -1218,21 +1342,32 @@ where
             host_end_ms: working.host_end_ms,
             host_ahead_bias_ms: working.host_ahead_bias_ms,
         };
-        drift_ms = Some(
-            settle_to_host(
-                api,
-                updates,
-                account,
-                last,
-                obs_tx,
-                watch_rx,
-                latencies,
-                &target,
-                initial_drift,
-                timing,
-            )
-            .await,
+        let drift = settled_drift(
+            api,
+            updates,
+            account,
+            last,
+            obs_tx,
+            watch_rx,
+            &target,
+            first,
+            sent_mono,
+            confirmed_lead,
+            timing,
+        )
+        .await;
+        tracing::info!(
+            "Spotify listen along: play sent after {} ms with a lead of {confirmed_lead} ms, drift {drift} ms",
+            sent_mono.duration_since(started).as_millis()
         );
+        if direct_play && drift.abs() <= 4_000 {
+            record_play_latency(latencies, &device_id, api.rtt_ms(), confirmed_lead, drift);
+        }
+        // Closed-loop startup correction: whatever is left is sought away, and every seek is verified.
+        drift_ms = settle_to_host(
+            api, updates, account, last, obs_tx, watch_rx, latencies, &target, drift, timing,
+        )
+        .await;
     }
     sync_confirmed(updates, working.generation, drift_ms);
 
@@ -1264,17 +1399,56 @@ impl SettleTarget<'_> {
 
 /// A verified Listen Along position within this of the host's needs no correction seek.
 const SETTLE_TOLERANCE_MS: i64 = 400;
-/// Startup drift up to this is corrected after `settle_delay` (Spotify's first reports right after a start can
-/// still move); anything larger was a dropped `position_ms` and is corrected at once.
+/// A first frame up to this far off says nothing yet about where the listener will be once the track has loaded;
+/// anything larger was a dropped `position_ms` and is corrected at once.
 const SETTLE_IMMEDIATE_MS: i64 = 2_000;
 /// Correction seeks are not issued with less than this left on the host's track.
 const SETTLE_MIN_REMAINING_MS: i64 = 8_000;
 /// Correction seeks per sync command, each verified before the next.
 const SETTLE_MAX_SEEKS: usize = 3;
 
+/// How far the listener is from the host after a play or seek at `sent_mono` that asked for `lead_ms` more than the
+/// host's position. `first` is the frame that confirmed it.
+#[allow(clippy::too_many_arguments)]
+async fn settled_drift(
+    api: &Spotify,
+    updates: &mpsc::UnboundedSender<Update>,
+    account: &str,
+    last: &LastContext,
+    obs_tx: &watch::Sender<Option<ObservedPlayer>>,
+    watch_rx: &mut watch::Receiver<Option<ObservedPlayer>>,
+    target: &SettleTarget<'_>,
+    first: ObservedPlayer,
+    sent_mono: Instant,
+    lead_ms: i64,
+    timing: SyncTiming,
+) -> i64 {
+    let drift = |obs: &ObservedPlayer| {
+        compute_drift_ms(target.host_start_ms, target.host_ahead_bias_ms, obs)
+    };
+    let early = drift(&first);
+    if !(-SETTLE_IMMEDIATE_MS..=SETTLE_IMMEDIATE_MS + lead_ms).contains(&early) {
+        return early;
+    }
+    let obs = settled_reading(
+        api,
+        updates,
+        account,
+        last,
+        obs_tx,
+        watch_rx,
+        target.track_id,
+        first,
+        sent_mono,
+        timing,
+    )
+    .await;
+    drift(&obs)
+}
+
 /// Seeks to the host's live position until a verified observation is within `SETTLE_TOLERANCE_MS`, at most
 /// `SETTLE_MAX_SEEKS` times. A seek Spotify drops (no dealer frame) is caught by a player poll and retried.
-/// Returns the last verified drift.
+/// Returns the last verified drift, or nothing when the player no longer answers for the track.
 #[allow(clippy::too_many_arguments)]
 async fn settle_to_host(
     api: &Spotify,
@@ -1287,9 +1461,9 @@ async fn settle_to_host(
     target: &SettleTarget<'_>,
     initial_drift: i64,
     timing: SyncTiming,
-) -> i64 {
+) -> Option<i64> {
     let mut drift = initial_drift;
-    for attempt in 0..SETTLE_MAX_SEEKS {
+    for _ in 0..SETTLE_MAX_SEEKS {
         if drift.abs() <= SETTLE_TOLERANCE_MS
             || target.host_end_ms.is_some_and(|end| {
                 end.saturating_sub(api.server_now_ms()) <= SETTLE_MIN_REMAINING_MS
@@ -1297,16 +1471,13 @@ async fn settle_to_host(
         {
             break;
         }
-        if attempt == 0 && drift.abs() <= SETTLE_IMMEDIATE_MS && !timing.settle_delay.is_zero() {
-            tokio::time::sleep(timing.settle_delay).await;
-        }
         let (_, seek_lead) = device_leads(latencies, target.device_id, api.rtt_ms());
         let position = target.live_position_ms(api.server_now_ms(), seek_lead);
         let seek_mono = Instant::now();
         if api.seek(position, Some(target.device_id)).await.is_err() {
-            break;
+            return None;
         }
-        let Some(after) = confirm_playing(
+        let first = confirm_playing(
             api,
             updates,
             account,
@@ -1321,18 +1492,20 @@ async fn settle_to_host(
                 ..timing
             },
         )
-        .await
-        else {
-            break;
-        };
-        drift = compute_drift_ms(target.host_start_ms, target.host_ahead_bias_ms, &after);
+        .await?;
+        drift = settled_drift(
+            api, updates, account, last, obs_tx, watch_rx, target, first, seek_mono, seek_lead,
+            timing,
+        )
+        .await;
+        tracing::info!("Spotify listen along: sought with a lead of {seek_lead} ms, drift {drift} ms");
         record_seek_latency(latencies, target.device_id, api.rtt_ms(), seek_lead, drift);
     }
-    drift
+    Some(drift)
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn sync_seek_verified(
+async fn sync_seek_verified<F>(
     api: &Spotify,
     updates: &mpsc::UnboundedSender<Update>,
     account: &str,
@@ -1342,7 +1515,11 @@ async fn sync_seek_verified(
     watch_rx: &mut watch::Receiver<Option<ObservedPlayer>>,
     latencies: &LatencyMap,
     timing: SyncTiming,
-) -> Result<Option<i64>, FailureReason> {
+    launch_uri: F,
+) -> Result<Option<i64>, FailureReason>
+where
+    F: Fn(&str),
+{
     let (_, seek_lead) = device_leads(latencies, &plan.device_id, api.rtt_ms());
     let mut retried_rate_limit = false;
     let sent_mono = loop {
@@ -1377,39 +1554,64 @@ async fn sync_seek_verified(
         },
     )
     .await;
-    let drift = match observed {
-        Some(obs) => {
-            let d = compute_drift_ms(plan.host_start_ms, plan.host_ahead_bias_ms, &obs);
-            record_seek_latency(latencies, &plan.device_id, api.rtt_ms(), seek_lead, d);
-            let target = SettleTarget {
-                device_id: &plan.device_id,
-                track_id: &plan.track_id,
-                host_start_ms: plan.host_start_ms,
-                host_end_ms: plan.host_end_ms,
-                host_ahead_bias_ms: plan.host_ahead_bias_ms,
-            };
-            let settle_timing = SyncTiming {
-                settle_delay: Duration::ZERO,
-                ..timing
-            };
-            Some(
-                settle_to_host(
-                    api,
-                    updates,
-                    account,
-                    last,
-                    obs_tx,
-                    watch_rx,
-                    latencies,
-                    &target,
-                    d,
-                    settle_timing,
-                )
-                .await,
-            )
-        }
-        None => None,
-    };
+    let mut drift = None;
+    if let Some(first) = observed {
+        let target = SettleTarget {
+            device_id: &plan.device_id,
+            track_id: &plan.track_id,
+            host_start_ms: plan.host_start_ms,
+            host_end_ms: plan.host_end_ms,
+            host_ahead_bias_ms: plan.host_ahead_bias_ms,
+        };
+        let after = settled_drift(
+            api, updates, account, last, obs_tx, watch_rx, &target, first, sent_mono, seek_lead,
+            timing,
+        )
+        .await;
+        tracing::info!("Spotify listen along: sought with a lead of {seek_lead} ms, drift {after} ms");
+        record_seek_latency(latencies, &plan.device_id, api.rtt_ms(), seek_lead, after);
+        drift = settle_to_host(
+            api, updates, account, last, obs_tx, watch_rx, latencies, &target, after, timing,
+        )
+        .await;
+    }
+    let enough_left = plan
+        .host_end_ms
+        .is_none_or(|end| end.saturating_sub(api.server_now_ms()) > SETTLE_MIN_REMAINING_MS);
+    if enough_left && drift.is_none_or(|drift| drift.abs() > SETTLE_IMMEDIATE_MS) {
+        // The player does not seek: start the track again at the host's position.
+        tracing::info!("Spotify listen along: seeking did not help; playing the track again");
+        let again = Play {
+            account_id: plan.account_id.clone(),
+            device_id: plan.device_id.clone(),
+            track_id: plan.track_id.clone(),
+            resource: Resource::Track,
+            position_ms: plan.position_ms,
+            context_uri: None,
+            repeat: None,
+            host_start_ms: Some(plan.host_start_ms),
+            host_end_ms: plan.host_end_ms,
+            host_ahead_bias_ms: plan.host_ahead_bias_ms,
+            generation: plan.generation,
+            allow_episode_fallback: true,
+            device_needs_activate: false,
+            expect_advance: false,
+        };
+        return sync_play_verified_with(
+            api,
+            updates,
+            account,
+            &again,
+            last,
+            obs_tx,
+            watch_rx,
+            latencies,
+            timing,
+            launch_uri,
+        )
+        .await
+        .map(|(drift, _)| drift);
+    }
     sync_confirmed(updates, plan.generation, drift);
     Ok(drift)
 }
@@ -1500,6 +1702,7 @@ async fn perform(
                                 &mut watch_rx,
                                 &latencies,
                                 SyncTiming::LIVE,
+                                launch_spotify_uri_background,
                             )
                             .await
                             {
@@ -2162,7 +2365,8 @@ mod tests {
             poll_interval: Duration::from_millis(20),
             poll_attempts: 1,
             desktop_wait: Duration::from_millis(40),
-            settle_delay: Duration::from_millis(10),
+            settled_after: Duration::from_millis(60),
+            advance_wait: Duration::from_millis(60),
             transfer_settle: Duration::ZERO,
             rate_limit_inline_max: Duration::from_millis(100),
         }
@@ -2183,6 +2387,7 @@ mod tests {
             generation: 1,
             allow_episode_fallback: false,
             device_needs_activate: false,
+            expect_advance: false,
         }
     }
 
@@ -2223,7 +2428,7 @@ mod tests {
 
     #[test]
     fn snapshot_position_compensates_sane_age_and_rejects_bogus_timestamps() {
-        // 300ms age inside [0, 5000] is added while playing.
+        // 300ms age inside [0, 1500] is added while playing.
         assert_eq!(
             adjust_snapshot_position(10_000, Some(99_700), 100_000, 50, true, Some(200_000)),
             10_300
@@ -2233,7 +2438,7 @@ mod tests {
             adjust_snapshot_position(10_000, Some(100_300), 100_000, 50, true, Some(200_000)),
             10_000
         );
-        // Bogus Connect timestamp (`1`, `0`, or stale > 5s) falls back to `half_rtt_ms`.
+        // Bogus Connect timestamp (`1`, `0`, or stale > 1.5s) falls back to `half_rtt_ms`.
         assert_eq!(
             adjust_snapshot_position(10_000, Some(1), 100_000, 80, true, Some(200_000)),
             10_080
@@ -2253,7 +2458,7 @@ mod tests {
         );
         // Clamped to track duration.
         assert_eq!(
-            adjust_snapshot_position(199_000, Some(97_000), 100_000, 0, true, Some(200_000)),
+            adjust_snapshot_position(199_500, Some(99_000), 100_000, 0, true, Some(200_000)),
             200_000
         );
     }
@@ -2953,7 +3158,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn large_initial_drift_seeks_immediately_without_settle_delay() {
+    async fn a_dropped_position_is_sought_before_the_track_has_settled() {
         let (discord_base, _broker) =
             http_stub(vec![(200, r#"{"access_token":"tok"}"#.into())]).await;
         let (api_base, api_task, mut requests) =
@@ -2968,7 +3173,8 @@ mod tests {
         plan.host_end_ms = Some(host_start_ms + 240_000);
 
         let pusher = obs_tx.clone();
-        tokio::spawn(async move {
+        let t0 = Instant::now();
+        let sought = tokio::spawn(async move {
             let _ = requests.wait_for(|n| *n >= 1).await;
             // Simulate Spotify Desktop ignoring position_ms and starting at 0:00.
             let _ = pusher.send(Some(ObservedPlayer {
@@ -2982,6 +3188,7 @@ mod tests {
                 position_ms: 0,
             }));
             let _ = requests.wait_for(|n| *n >= 2).await;
+            let sought = t0.elapsed();
             let _ = pusher.send(Some(ObservedPlayer {
                 captured_mono: Instant::now(),
                 captured_server_ms: now_ms + 40,
@@ -2992,9 +3199,9 @@ mod tests {
                 is_ad: false,
                 position_ms: 75_040,
             }));
+            sought
         });
 
-        let t0 = Instant::now();
         let res = sync_play_verified_with(
             &api,
             &updates,
@@ -3006,8 +3213,7 @@ mod tests {
             &LatencyMap::default(),
             SyncTiming {
                 watch_wait: Duration::from_secs(2),
-                // Huge settle_delay proves >2s drift bypasses it completely.
-                settle_delay: Duration::from_secs(5),
+                settled_after: Duration::from_millis(1_500),
                 ..fast_sync_timing()
             },
             |_| panic!("should not fall back to desktop URI"),
@@ -3015,8 +3221,8 @@ mod tests {
         .await;
         assert!(res.is_ok());
         assert!(
-            t0.elapsed() < Duration::from_secs(1),
-            "large drift should seek immediately without waiting settle_delay"
+            sought.await.unwrap() < Duration::from_secs(1),
+            "a dropped position waits for nothing"
         );
         let seen = api_task.await.unwrap();
         assert_eq!(seen.len(), 2);
