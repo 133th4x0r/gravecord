@@ -24,6 +24,7 @@
 //! colour, and a deleted message's spoiler warning its own.
 
 use super::super::Root;
+use super::super::dm_profile::Spoiler;
 use chrono::{DateTime, Utc};
 use dc_state::{Id, Message};
 use serde_json::Value;
@@ -541,6 +542,9 @@ fn merged_attachments(
     (out, gone)
 }
 
+/// The address and the text of the link a piece belongs to, if any.
+type PieceLink = Option<(String, String)>;
+
 /// The block that names the spoilers of one part of a logged version: a version is known by its text, its lines and
 /// their parts by their place.
 fn logged_block(version: &str, line: usize, part: usize) -> u32 {
@@ -951,7 +955,6 @@ impl Root {
 
     /// Spans of `text` read as markdown, with `\n` between blocks, each in `tint` (a diff part's colour, if any): the
     /// pieces, their links, and the spoilers that still cover them, named by `key`.
-    #[allow(clippy::type_complexity)]
     fn message_logger_pieces(
         &self,
         text: &str,
@@ -959,11 +962,7 @@ impl Root {
         tint: gpui::Hsla,
         size: f32,
         emoji: f32,
-    ) -> (
-        Vec<crate::inline::Piece>,
-        Vec<Option<(String, String)>>,
-        Vec<Option<(Id, u32, usize)>>,
-    ) {
+    ) -> (Vec<crate::inline::Piece>, Vec<PieceLink>, Vec<Option<Spoiler>>) {
         let mut spans: Vec<dc_markdown::Span> = Vec::new();
         for (index, block) in dc_markdown::parse(text).iter().enumerate() {
             if index > 0 {

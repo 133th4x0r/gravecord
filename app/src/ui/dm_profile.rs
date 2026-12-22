@@ -25,6 +25,9 @@ thread_local! {
     static SHOWN_SIDEBAR: std::cell::Cell<Option<Id>> = const { std::cell::Cell::new(None) };
 }
 
+/// The entry of `Root::revealed` that opens a spoiler: its block and its first span.
+pub(super) type Spoiler = (Id, u32, usize);
+
 /// The size, weight and emoji side of bio and forum guideline text.
 const BIO_METRICS: (f32, f32, f32) = (14., 400., 18.);
 
@@ -37,7 +40,7 @@ fn bio_block_key(select: Option<(Id, u32)>, field: u32) -> (u64, u32) {
 /// The links a right click may open: none under a spoiler that still covers it.
 fn uncovered_links(
     links: &[Option<(String, String)>],
-    covered: &[Option<(Id, u32, usize)>],
+    covered: &[Option<Spoiler>],
 ) -> Vec<Option<(String, String)>> {
     links
         .iter()
@@ -699,7 +702,7 @@ impl Root {
         key: (u64, u32),
         text: Hsla,
         metrics: (f32, f32, f32),
-    ) -> (Vec<crate::inline::Piece>, Vec<Option<(Id, u32, usize)>>) {
+    ) -> (Vec<crate::inline::Piece>, Vec<Option<Spoiler>>) {
         spans
             .iter()
             .zip(Self::spoiler_run_starts(spans))
@@ -712,14 +715,14 @@ impl Root {
     }
 
     /// A click opened `spoiler`.
-    pub(super) fn reveal_spoiler(&mut self, spoiler: (Id, u32, usize), cx: &mut Context<Self>) {
+    pub(super) fn reveal_spoiler(&mut self, spoiler: Spoiler, cx: &mut Context<Self>) {
         self.revealed.insert(spoiler);
         cx.notify();
     }
 
     /// A click on a piece of such text: a spoiler that still covers it opens, else its link is followed.
     pub(super) fn spoiler_piece_click(
-        covered: Vec<Option<(Id, u32, usize)>>,
+        covered: Vec<Option<Spoiler>>,
         links: Vec<Option<(String, String)>>,
         cx: &mut Context<Self>,
     ) -> impl Fn(usize, &mut Window, &mut gpui::App) + 'static {
