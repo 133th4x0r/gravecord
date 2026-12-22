@@ -338,6 +338,7 @@ impl Root {
                 generation: 0,
                 allow_episode_fallback: false,
                 device_needs_activate: !device.server_active,
+                expect_advance: false,
             }),
         }));
         self.wake_spotify_cards(cx);
