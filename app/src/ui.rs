@@ -7795,7 +7795,8 @@ impl Root {
                 }
             }
             let checkpoint_cards = self.checkpoint_cards_enabled();
-            for message in messages.iter().chain(&starters) {
+            // The download slots serve in order: what the view shows first.
+            for message in media_image::shown_first(messages, self.view_starts_at()).chain(&starters) {
                 media.extend(media_image::wanted(
                     message,
                     self.pref_on("animate_gifs", true) && !motion::reduced(),

@@ -1157,6 +1157,15 @@ impl Root {
             .position(|row| matches!(row, Row::Message { .. }))
     }
 
+    /// The message the open channel's view starts at when that is not the bottom: the one a jump or the NEW line goes
+    /// to, or the topmost one shown.
+    pub(super) fn view_starts_at(&self) -> Option<Id> {
+        match &self.jump.pending {
+            Some(pending) if Some(pending.channel) == self.channel => Some(pending.message),
+            _ => self.scroll_anchor().map(|(message, _)| message),
+        }
+    }
+
     /// Whether the open channel list is following the bottom rather than detached or scrolled up.
     /// A pending jump or unread landing is never at the bottom (official module 730276 publishes no
     /// dimensions while jumping).

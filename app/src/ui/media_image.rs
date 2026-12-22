@@ -41,6 +41,20 @@ pub(super) fn attachment_preview_url(attachment: &Attachment) -> Option<String> 
     }
 }
 
+/// A channel's messages, oldest first, in the order their pictures come into view: from the message the view starts at
+/// down, then the ones above it upwards. A view at the bottom (no message) starts at the newest.
+pub(super) fn shown_first(
+    messages: &[Message],
+    start: Option<dc_state::Id>,
+) -> impl Iterator<Item = &Message> {
+    let split = start.map_or(messages.len(), |start| {
+        messages.partition_point(|message| message.id < start)
+    });
+    messages[split..]
+        .iter()
+        .chain(messages[..split].iter().rev())
+}
+
 pub(super) fn wanted(
     message: &Message,
     animate_gifs: bool,

@@ -283,3 +283,108 @@ mod tests {
         assert_eq!(circle_opacity(2800.), 1.);
     }
 }
+
+#[cfg(all(test, feature = "capture"))]
+mod chat_tests {
+    use super::super::{Root, image_retry::Failure};
+    use super::LOADING;
+    use crate::net::{Request, Update, request_channel};
+    use gpui::{px, size};
+    use serde_json::{Value, json};
+
+    const HASHES: [&str; 2] = ["n0gKFIKAlGtheYVyiJeUfyn6iA==", "pZUCLI4xhpaEeIdwjHhwdQdYhw=="];
+
+    fn message(n: u64) -> Value {
+        json!({
+            "id": (1000 + n).to_string(), "channel_id": "41", "type": 0, "content": "",
+            "author": {"id": "4", "username": "a"},
+            "timestamp": format!("2026-01-01T10:{n:02}:00Z"),
+            "attachments": [{
+                "id": (70 + n).to_string(), "filename": "a.png", "size": 900,
+                "content_type": "image/png", "width": 400, "height": 225,
+                // Every other one has a version the client does not draw.
+                "placeholder": HASHES[(n % 2) as usize], "placeholder_version": 1 + n % 2,
+                "url": "https://cdn.discordapp.com/attachments/41/7/a.png",
+                "proxy_url": "https://media.discordapp.net/attachments/41/7/a.png",
+            }],
+        })
+    }
+
+    /// Opens a DM of twelve pictures read up to message `1000 + read`: the pictures asked for, in order.
+    fn open_dm(read: u64) -> Vec<u64> {
+        let open = move || {
+            let mut app = gpui::TestAppContext::single();
+            let (requests, mut queue) = request_channel();
+            let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+            let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+            cx.simulate_resize(size(px(1280.), px(720.)));
+            let page: Vec<Value> = (0..12).rev().map(message).collect();
+            root.update(cx, |root, cx| {
+                root.stores.dispatch(
+                    "READY",
+                    &json!({
+                        "user": {"id": "1", "username": "me"},
+                        "guilds": [],
+                        "read_state": {"entries": [
+                            {"id": "41", "last_message_id": (1000 + read).to_string(), "mention_count": 0}
+                        ]},
+                        "private_channels": [{
+                            "id": "41", "type": 1, "last_message_id": "1011",
+                            "recipients": [{"id": "4", "username": "a"}]
+                        }]
+                    }),
+                );
+                root.ready = true;
+                root.select_home(Some(41));
+                root.update(Update::Messages { channel: 41, page: json!(page), started_ms: 0 }, cx);
+            });
+            let asked = std::iter::from_fn(|| queue.try_recv())
+                .filter_map(|request| match request {
+                    Request::Image { key, .. } => key.strip_prefix("attachment:")?.parse().ok(),
+                    _ => None,
+                })
+                .collect();
+
+            for _ in 0..3 {
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            LOADING.with_borrow(|all| {
+                assert!(!all.is_empty());
+                for (key, loading) in all {
+                    // The pictures of even messages have the version the client draws.
+                    let even = key.ends_with(['0', '2', '4', '6', '8']);
+                    assert_eq!(loading.placeholder.is_some(), even, "{key}");
+                }
+            });
+            // A picture that failed for good shows its error instead.
+            LOADING.with_borrow_mut(|all| all.clear());
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let drawn = LOADING.with_borrow(|all| all.keys().next().cloned().unwrap());
+            root.update(cx, |root, cx| {
+                let (key, failure) = (drawn.clone(), Failure::Permanent);
+                root.update(Update::ImageFailed { key, failure }, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(!LOADING.with_borrow(|all| all.contains_key(&drawn)));
+            asked
+        };
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(open)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_channel_asks_for_the_pictures_it_shows_first() {
+        // Read: the view opens at the bottom.
+        assert_eq!(open_dm(11), (70..82).rev().collect::<Vec<u64>>());
+        // Unread after the fourth message: at the NEW line.
+        let from_the_new_line = (74..82).chain((70..74).rev());
+        assert_eq!(open_dm(3), from_the_new_line.collect::<Vec<u64>>());
+    }
+}
