@@ -7409,6 +7409,23 @@ index 9835786..530144d 100644
 
          log::trace!(
              "read clipboard as format {:?}",
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index f6ee76a..2a89262 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -1782,6 +1782,12 @@ impl PlatformWindow for X11Window {
+         }
+     }
+ 
++    fn trim_gpu_memory(&self) {
++        if let Some(renderer) = &mut self.0.state.borrow_mut().renderer {
++            renderer.trim_gpu_memory();
++        }
++    }
++
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+         self.0
+             .state
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
 index b24300b..a8ff6de 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
@@ -7453,7 +7470,7 @@ index cbc962b..ba36bd6 100644
      }
  }
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 6647a8e..8c02d12 100644
+index 6647a8e..e1340fc 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -1886,6 +1886,16 @@ impl PlatformWindow for WaylandWindow {
@@ -7473,6 +7490,19 @@ index 6647a8e..8c02d12 100644
      fn request_attention(&self) {}
  
      fn is_active(&self) -> bool {
+@@ -2069,6 +2079,12 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn trim_gpu_memory(&self) {
++        if let Some(renderer) = &mut self.borrow_mut().renderer {
++            renderer.trim_gpu_memory();
++        }
++    }
++
+     fn schedule_frame(&self) {
+         self.0.schedule_frame();
+     }
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
 index 32a6a54..b0addd5 100644
 --- a/crates/gpui_macos/src/window.rs
@@ -7895,7 +7925,7 @@ index 5563a76..6eb7ec0 100644
      #[test]
      fn device_errors_are_observed_independently() {
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index 46f9ffd..f62535d 100644
+index 46f9ffd..f7fea2c 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
 @@ -298,47 +298,35 @@ impl WgpuRenderer {
@@ -7967,7 +7997,41 @@ index 46f9ffd..f62535d 100644
          };
  
          let atlas = Arc::new(WgpuAtlas::from_context(context));
-@@ -1559,6 +1547,7 @@ impl WgpuRendererCore {
+@@ -1144,6 +1132,14 @@ impl WgpuRenderer {
+         self.max_texture_size
+     }
+ 
++    /// Drops the window-sized path textures, which the next frame with a path makes again, and
++    /// lets the device free what finished frames no longer use.
++    pub fn trim_gpu_memory(&mut self) {
++        if let Some(core) = self.core_mut() {
++            core.trim_gpu_memory();
++        }
++    }
++
+     pub fn draw(&mut self, scene: &Scene) -> bool {
+         #[cfg(target_family = "wasm")]
+         if self.device_lost() {
+@@ -1404,6 +1400,7 @@ impl WgpuRendererCore {
+ 
+     /// Path rendering goes through an intermediate texture that must match the frame
+     /// target's dimensions, so the textures are keyed by size and rebuilt on mismatch.
++    /// Called only for a frame with paths, since the textures are as large as the window.
+     fn ensure_intermediate_textures(&mut self, size: Size<DevicePixels>) {
+         let width = size.width.0 as u32;
+         let height = size.height.0 as u32;
+@@ -1458,7 +1455,9 @@ impl WgpuRendererCore {
+         );
+ 
+         self.atlas.before_frame();
+-        self.ensure_intermediate_textures(size);
++        if !scene.paths.is_empty() {
++            self.ensure_intermediate_textures(size);
++        }
+ 
+         let gamma_params = GammaParams {
+             gamma_ratios: self.rendering_params.gamma_ratios,
+@@ -1559,6 +1558,7 @@ impl WgpuRendererCore {
                          instance_range(range),
                          &mut pass,
                      ),
@@ -7975,7 +8039,7 @@ index 46f9ffd..f62535d 100644
                      PrimitiveBatch::Paths(range) => {
                          let paths = &scene.paths[range];
                          if paths.is_empty() {
-@@ -2270,13 +2259,12 @@ impl WgpuRenderer {
+@@ -2270,13 +2270,12 @@ impl WgpuRenderer {
              // may need more time to come back (e.g. after suspend/resume).
              std::thread::sleep(std::time::Duration::from_millis(350));
  
@@ -7993,7 +8057,7 @@ index 46f9ffd..f62535d 100644
              )?;
              *gpu_context.borrow_mut() = Some(new_context);
              surface
-@@ -2591,7 +2579,7 @@ fn create_surface(
+@@ -2591,7 +2590,7 @@ fn create_surface(
                  raw_display_handle: None,
                  raw_window_handle,
              })
@@ -8002,6 +8066,52 @@ index 46f9ffd..f62535d 100644
      }
  }
  
+@@ -2771,6 +2770,45 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn path_textures_exist_only_from_a_path_until_a_trim() -> anyhow::Result<()> {
++        let mut renderer = WgpuHeadlessRenderer::new()?;
++        let has_textures = |renderer: &WgpuHeadlessRenderer| {
++            let resources = &renderer.core.resources;
++            resources.path_intermediate_texture.is_some() || resources.path_msaa_texture.is_some()
++        };
++        let size = device_size(64, 64);
++
++        let mut quads = Scene::default();
++        quads.insert_primitive(solid_quad(0.0, 0.0, 64.0, 64.0, gpui::blue()));
++        quads.finish();
++        renderer.render_scene(&quads, size)?;
++        assert!(!has_textures(&renderer));
++
++        let mut path = gpui::Path::new(gpui::point(gpui::px(0.0), gpui::px(0.0)));
++        path.line_to(gpui::point(gpui::px(64.0), gpui::px(0.0)));
++        path.line_to(gpui::point(gpui::px(0.0), gpui::px(64.0)));
++        path.content_mask = ContentMask {
++            bounds: path.bounds,
++        };
++        path.color = gpui::red().into();
++        let mut paths = Scene::default();
++        paths.insert_primitive(path.scale(1.0));
++        paths.finish();
++
++        for _ in 0..2 {
++            let image = renderer.render_scene_to_image(&paths, size)?;
++            assert_pixel(&image, 8, 8, RED);
++            assert_pixel(&image, 60, 60, BLACK);
++            assert!(has_textures(&renderer));
++
++            renderer.core.trim_gpu_memory();
++            assert!(!has_textures(&renderer));
++        }
++        Ok(())
++    }
++
+     #[cfg(target_os = "linux")]
+     #[test]
+     fn headless_renderer_rejects_invalid_sizes() -> anyhow::Result<()> {
 diff --git a/crates/gpui_windows/Cargo.toml b/crates/gpui_windows/Cargo.toml
 index 37e4a2f..156f7ac 100644
 --- a/crates/gpui_windows/Cargo.toml
