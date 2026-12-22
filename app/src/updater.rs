@@ -1195,19 +1195,29 @@ fn spawn_detached_launch(
     args: &[OsString],
     window: SetupWindow,
 ) -> std::io::Result<()> {
+    detached_launch(path, args, window).spawn().map(drop)
+}
+
+#[cfg(windows)]
+fn detached_launch(path: &Path, args: &[OsString], window: SetupWindow) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let flag = |on: bool| if on { "1" } else { "0" };
-    std::process::Command::new(path)
+    let mut command = std::process::Command::new(path);
+    command
         .args(args)
         .env("GRAVECORD_SETUP_SPLASH", flag(!window.hidden))
         .env("GRAVECORD_SETUP_INACTIVE", flag(window.inactive))
         .env("GRAVECORD_SETUP_APP_IN_USE", flag(window.app_in_use))
-        .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW)
-        .spawn()
-        .map(drop)
+        .creation_flags(
+            CREATE_NEW_PROCESS_GROUP
+                | DETACHED_PROCESS
+                | CREATE_NO_WINDOW
+                | crate::power::START_PRIORITY,
+        );
+    command
 }
 
 #[cfg(not(windows))]

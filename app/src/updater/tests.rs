@@ -5,6 +5,15 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
+#[cfg(windows)]
+#[test]
+fn a_setup_started_from_the_background_runs_at_normal_priority() {
+    let args = ["-n", "30", "127.0.0.1"].map(OsString::from);
+    let command = detached_launch(Path::new("ping"), &args, SetupWindow::default());
+    let class = crate::power::class_started_from_idle(command);
+    assert_eq!(class, crate::power::START_PRIORITY);
+}
+
 #[test]
 fn manual_checks_wake_once_and_do_not_queue_behind_an_active_check() {
     use std::future::Future;

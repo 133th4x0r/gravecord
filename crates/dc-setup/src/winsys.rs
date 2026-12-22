@@ -22,7 +22,8 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::SystemServices::MAXIMUM_WAIT_OBJECTS;
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW,
@@ -704,8 +705,10 @@ pub fn delete_self_later(exe: &Path, dir: &Path) {
 
 pub fn launch(exe: &Path, dir: &Path) -> Option<std::process::Child> {
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    // Without a class Windows would hand down the low one of a setup that was itself started from the background.
     let child = std::process::Command::new(exe)
         .current_dir(dir)
+        .creation_flags(NORMAL_PRIORITY_CLASS.0)
         .spawn()
         .ok()?;
     // Setup is in front; without this the new window may open behind the others.
@@ -1174,6 +1177,27 @@ mod tests {
         }
         std::fs::remove_file(link).unwrap();
         std::fs::remove_dir(scratch).unwrap();
+    }
+
+    #[test]
+    fn the_app_starts_at_normal_priority_from_a_low_priority_setup() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
+            SetPriorityClass,
+        };
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let me = unsafe { GetCurrentProcess() };
+        let before = PROCESS_CREATION_FLAGS(unsafe { GetPriorityClass(me) });
+        unsafe { SetPriorityClass(me, IDLE_PRIORITY_CLASS) }.unwrap();
+        let child = launch(&system.join("whoami.exe"), &system);
+        unsafe { SetPriorityClass(me, before) }.unwrap();
+        let mut child = child.unwrap();
+        let class = unsafe { GetPriorityClass(HANDLE(child.as_raw_handle())) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(class, NORMAL_PRIORITY_CLASS.0);
     }
 
     #[test]
