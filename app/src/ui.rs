@@ -4470,6 +4470,7 @@ impl Root {
                 if name == "READY" {
                     self.invalidate_all_command_indexes();
                     self.voice_after_dispatch(&name, cx);
+                    self.rejoin_call_after_update(cx);
                     self.voice_rejoin_on_ready(cx);
                     self.inventory_connection_open();
                     self.detect_ready();
