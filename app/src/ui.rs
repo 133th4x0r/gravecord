@@ -11362,7 +11362,7 @@ impl Root {
             .track_scroll(&self.rail_scroll)
             .on_scroll(cx.listener(|this, _, _, cx| {
                 this.rail_scroll_spring.borrow_mut().abort();
-                if !regions::wake_kinds(cx, &[regions::Kind::Rail]) {
+                if !regions::move_kinds(cx, &[regions::Kind::Rail]) {
                     cx.notify();
                 }
             }));

@@ -115,6 +115,33 @@ thread_local! {
     static SWEPT_RENDERED: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
     /// The main view's pulse, once placed in its tree (`Regions::place_pulse`).
     static PULSE: std::cell::Cell<Option<EntityId>> = const { std::cell::Cell::new(None) };
+    /// The regions (`reader_bit`) redrawn for a change since they were last built: the main view was notified, or
+    /// `wake_kinds` named them.
+    static CHANGED: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+    /// See `only_moves`.
+    static ONLY_MOVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the region being built now is redrawn only because something in it moves or scrolls, and for no change of
+/// state: what it reads is what its last frame read.
+pub(crate) fn only_moves() -> bool {
+    ONLY_MOVES.get()
+}
+
+/// Runs `f` as a build of a region that only moves.
+#[cfg(all(test, feature = "capture"))]
+pub(crate) fn as_only_moving<T>(f: impl FnOnce() -> T) -> T {
+    let before = ONLY_MOVES.replace(true);
+    let out = f();
+    ONLY_MOVES.set(before);
+    out
+}
+
+/// Whether `kind` was redrawn for a change since this was last asked.
+fn take_changed(kind: Kind) -> bool {
+    let changed = CHANGED.get();
+    CHANGED.set(changed & !reader_bit(kind));
+    changed & reader_bit(kind) != 0
 }
 
 /// Starts a render of the main view: computes which cached regions mounted in the previous frame reused their
@@ -216,6 +243,14 @@ fn id_of(kind: Kind) -> Option<EntityId> {
 /// should fall back to notifying the main view.
 #[track_caller]
 pub(crate) fn wake_kinds(cx: &mut App, kinds: &[Kind]) -> bool {
+    let bits = kinds.iter().fold(0, |bits, kind| bits | reader_bit(*kind));
+    CHANGED.set(CHANGED.get() | bits);
+    move_kinds(cx, kinds)
+}
+
+/// [`wake_kinds`] for areas whose content only moves (a scroll, a row that slides): no state they read changed.
+#[track_caller]
+pub(crate) fn move_kinds(cx: &mut App, kinds: &[Kind]) -> bool {
     if kinds.is_empty() {
         return false;
     }
@@ -309,6 +344,7 @@ pub(crate) fn wake_shop(cx: &mut App) {
 pub(crate) fn notify_all(cx: &mut App) {
     #[cfg(feature = "capture")]
     crate::perf::tally_at("wake_all", std::panic::Location::caller());
+    CHANGED.set(u32::MAX);
     let ids = IDS.with(|ids| ids.borrow().1.clone());
     for id in ids {
         cx.notify(id);
@@ -380,7 +416,10 @@ impl Region {
             root: root.downgrade(),
             kind,
             // Whatever the main view notifies, every region redraws.
-            _observing: cx.observe(root, |_, _, cx| cx.notify()),
+            _observing: cx.observe(root, move |_, _, cx| {
+                CHANGED.set(CHANGED.get() | reader_bit(kind));
+                cx.notify();
+            }),
         }
     }
 }
@@ -404,6 +443,7 @@ impl Render for Region {
         let kind = self.kind;
         // A presence this area asks for is one it shows: an update of it redraws the area (`presence_readers`).
         let _reading = dc_state::presence::reading(reader_bit(kind));
+        ONLY_MOVES.set(!take_changed(kind) && cached);
         let content = match self.root.upgrade() {
             Some(root) => root.update(cx, |root, cx| {
                 let content = root.render_region(kind, window, cx);
@@ -412,6 +452,7 @@ impl Render for Region {
             }),
             None => div().into_any_element(),
         };
+        ONLY_MOVES.set(false);
         motion::leave_view();
         if !cached {
             return content;
