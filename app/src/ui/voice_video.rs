@@ -4517,4 +4517,50 @@ mod window_tests {
             .join()
             .unwrap();
     }
+
+    /// The tile of a stream that ended or failed stays until it is closed. Its preview is not asked for: each answer
+    /// draws the call again, and with the stream gone that draw would ask once more.
+    #[test]
+    fn an_ended_stream_asks_for_no_preview() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, mut queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                enter_call(&root, false, cx);
+                let key = StreamKey::Guild {
+                    guild: 10,
+                    channel: 20,
+                    owner: PEER,
+                };
+                let mut previews = || {
+                    let sent = std::iter::from_fn(|| queue.try_recv());
+                    sent.filter(|request| {
+                        matches!(request, crate::net::Request::Fetch { route, .. } if route.contains("/preview?"))
+                    })
+                    .count()
+                };
+                previews();
+                for failed in [false, true] {
+                    for _ in 0..3 {
+                        root.update(cx, |root, cx| {
+                            root.vv.focus.tile = Some((PEER, crate::ui::video_tiles::TileKind::Stream));
+                            root.video.ended_focus = Some(key);
+                            root.video.ended_failed = failed;
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                    }
+                    root.read_with(cx, |root, _| {
+                        assert_eq!(root.video.ended_focus, Some(key), "the tile stays");
+                    });
+                    assert_eq!(previews(), 0, "failed: {failed}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

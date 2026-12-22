@@ -2168,7 +2168,9 @@ impl Root {
         for person in &everyone {
             let key = super::stream_previews::key_of(guild, channel, person.tile.user);
             match person.tile.kind {
-                TileKind::Stream if !person.tile.connected => self.stream_preview_want(key),
+                TileKind::Stream if !person.tile.connected && !person.ended => {
+                    self.stream_preview_want(key);
+                }
                 TileKind::User if !person.tile.going_live => {
                     self.stream_previews.forget(&key.to_string());
                 }
