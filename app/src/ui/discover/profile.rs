@@ -273,6 +273,7 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> f32 {
     let mut run_font = gpui::font(crate::ui::ui_font());
     run_font.weight = FontWeight(weight);
     run_font.features = crate::ui::kerning();
+    run_font.letter_spacing = crate::ui::ui_letter_spacing();
     let run = gpui::TextRun {
         len: text.len(),
         font: run_font,

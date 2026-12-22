@@ -132,6 +132,8 @@ pub struct ResolvedTheme {
     pub ui_font: Option<String>,
     /// Optional base UI font weight (`body { font-weight }`, e.g. `300`).
     pub ui_font_weight: Option<u16>,
+    /// The space the theme adds after each character (`body { letter-spacing }`).
+    pub ui_letter_spacing: Option<LetterSpacing>,
     /// Optional monospace font family (`--font-code` / `--code-font`).
     pub code_font: Option<String>,
     /// Parsed `@font-face` declarations discovered in the stylesheet(s).
@@ -173,6 +175,31 @@ pub struct ResolvedTheme {
     pub home_fill: Option<HomeFill>,
     /// Diagnostic counts & warnings for the user.
     pub diagnostics: ThemeDiagnostics,
+}
+
+/// A `letter-spacing`: a length, or a share of the advance of the `0` of the font it is declared in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LetterSpacing {
+    Px(f32),
+    Ch(f32),
+}
+
+/// `body { letter-spacing }`. `em` and `rem` are the body's 16px: no official rule gives the body a size.
+fn parse_letter_spacing(raw: &str) -> Option<LetterSpacing> {
+    let value = raw.trim().to_ascii_lowercase();
+    let number = |unit: &str| {
+        value
+            .strip_suffix(unit)
+            .and_then(|number| number.trim().parse::<f32>().ok())
+            .filter(|number| number.is_finite())
+    };
+    let spacing = if let Some(ch) = number("ch") {
+        LetterSpacing::Ch(ch.clamp(-1., 4.))
+    } else {
+        let px = number("rem").or_else(|| number("em")).map(|em| em * 16.).or_else(|| eval_length(&value))?;
+        LetterSpacing::Px(px.clamp(-16., 64.))
+    };
+    (!matches!(spacing, LetterSpacing::Px(0.) | LetterSpacing::Ch(0.))).then_some(spacing)
 }
 
 /// A property declared on the body or the app overrides an inherited
@@ -379,6 +406,16 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         );
         parse_font_weight(&expanded)
     });
+    let ui_letter_spacing = font_props.get("letter-spacing").and_then(|v| {
+        let expanded = expand_var_expr(
+            v,
+            &resolved_vars,
+            &mut HashMap::new(),
+            &mut HashSet::new(),
+            base_theme,
+        );
+        parse_letter_spacing(&expanded)
+    });
     let code_font = extract_code_font(&resolved_vars);
 
     // Resolve background image / gradient / blur / shading.
@@ -464,6 +501,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         vars: resolved_vars,
         ui_font,
         ui_font_weight,
+        ui_letter_spacing,
         code_font,
         font_faces,
         background,
@@ -681,7 +719,7 @@ fn parse_rule_list(
                                     }
                                 }
                             } else if scope.allow_font
-                                && matches!(name.as_str(), "font-family" | "font-weight")
+                                && matches!(name.as_str(), "font-family" | "font-weight" | "letter-spacing")
                             {
                                 let d = RawDecl {
                                     scope: VariableScope::Root,

@@ -68,6 +68,7 @@ pub(super) fn measure_text(window: &Window, text: &str, size: f32, weight: f32) 
     let mut font = gpui::font(super::ui_font());
     font.weight = FontWeight(weight);
     font.features = super::kerning();
+    font.letter_spacing = super::ui_letter_spacing();
     let run = gpui::TextRun {
         len: text.len(),
         font,

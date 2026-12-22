@@ -3359,6 +3359,7 @@ fn button(
         .items_center()
         .justify_center()
         .gap(px(4.))
+        .letter_spacing(px(0.))
         .text_size(px(if medium { 16. } else { 14. }))
         .line_height(px(if medium { 20. } else { 18. }))
         .font_weight(FontWeight(500.))

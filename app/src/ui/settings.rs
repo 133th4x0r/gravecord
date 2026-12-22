@@ -724,6 +724,7 @@ fn button(
                 .bg(color(hover_background))
                 .border_color(color(hover_border))
         })
+        .letter_spacing(px(0.))
         .text_size(px(16.))
         .line_height(px(20.))
         .font_weight(FontWeight(500.))

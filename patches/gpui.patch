@@ -3892,7 +3892,7 @@ index a4116aa..bc4e065 100644
 +    }
 +}
 diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
-index 323c79e..874abf6 100644
+index 323c79e..9a1e262 100644
 --- a/crates/gpui/src/style.rs
 +++ b/crates/gpui/src/style.rs
 @@ -291,6 +291,9 @@ pub struct Style {
@@ -3905,7 +3905,41 @@ index 323c79e..874abf6 100644
      /// The text style of this element
      #[refineable]
      pub text: TextStyleRefinement,
-@@ -710,6 +713,13 @@ impl Style {
+@@ -460,6 +463,9 @@ pub struct TextStyle {
+     /// The font style, e.g. italic
+     pub font_style: FontStyle,
+ 
++    /// Space added after every character of the text, negative to draw it tighter
++    pub letter_spacing: Pixels,
++
+     /// The background color of the text
+     pub background_color: Option<Hsla>,
+ 
+@@ -494,6 +500,7 @@ impl Default for TextStyle {
+             line_height: phi(),
+             font_weight: FontWeight::default(),
+             font_style: FontStyle::default(),
++            letter_spacing: px(0.),
+             background_color: None,
+             underline: None,
+             strikethrough: None,
+@@ -547,6 +554,7 @@ impl TextStyle {
+             fallbacks: self.font_fallbacks.clone(),
+             weight: self.font_weight,
+             style: self.font_style,
++            letter_spacing: self.letter_spacing,
+         }
+     }
+ 
+@@ -565,6 +573,7 @@ impl TextStyle {
+                 fallbacks: self.font_fallbacks.clone(),
+                 weight: self.font_weight,
+                 style: self.font_style,
++                letter_spacing: self.letter_spacing,
+             },
+             color: self.color,
+             background_color: self.background_color,
+@@ -710,6 +719,13 @@ impl Style {
  
          window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
  
@@ -3919,7 +3953,7 @@ index 323c79e..874abf6 100644
          let background_color = self.background.as_ref().and_then(Fill::color);
          if background_color.is_some_and(|color| !color.is_transparent()) {
              let mut border_color = match background_color {
-@@ -806,6 +816,7 @@ impl Default for Style {
+@@ -806,6 +822,7 @@ impl Default for Style {
              border_style: BorderStyle::default(),
              corner_radii: Corners::default(),
              box_shadow: Default::default(),
@@ -3928,10 +3962,39 @@ index 323c79e..874abf6 100644
              mouse_cursor: None,
              opacity: None,
 diff --git a/crates/gpui/src/styled.rs b/crates/gpui/src/styled.rs
-index aa77a20..e19089e 100644
+index aa77a20..8ef928c 100644
 --- a/crates/gpui/src/styled.rs
 +++ b/crates/gpui/src/styled.rs
-@@ -888,6 +888,12 @@ pub trait Styled: Sized {
+@@ -724,6 +724,7 @@ pub trait Styled: Sized {
+             fallbacks,
+             weight,
+             style,
++            letter_spacing,
+         } = font;
+ 
+         let text_style = self.text_style();
+@@ -732,10 +733,20 @@ pub trait Styled: Sized {
+         text_style.font_weight = Some(weight);
+         text_style.font_style = Some(style);
+         text_style.font_fallbacks = fallbacks;
++        // A font without a spacing of its own keeps the inherited one.
++        if letter_spacing != px(0.) {
++            text_style.letter_spacing = Some(letter_spacing);
++        }
+ 
+         self
+     }
+ 
++    /// Sets the space added after every character in this element and its children.
++    fn letter_spacing(mut self, letter_spacing: impl Into<crate::Pixels>) -> Self {
++        self.text_style().letter_spacing = Some(letter_spacing.into());
++        self
++    }
++
+     /// Sets the line height of this element and its children.
+     fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
+         self.text_style().line_height = Some(line_height.into());
+@@ -888,6 +899,12 @@ pub trait Styled: Sized {
          self
      }
  
@@ -4112,7 +4175,7 @@ index 7c12b5c..52c5152 100644
 +    }
 +}
 diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
-index 1eea420..3e4345c 100644
+index 1eea420..c67c991 100644
 --- a/crates/gpui/src/text_system.rs
 +++ b/crates/gpui/src/text_system.rs
 @@ -300,10 +300,25 @@ impl TextSystem {
@@ -4142,7 +4205,28 @@ index 1eea420..3e4345c 100644
      }
  
      /// Takes the receiver for missing-glyph reports.
-@@ -541,6 +556,16 @@ impl TextSystem {
+@@ -515,12 +530,19 @@ impl TextSystem {
+     pub fn line_wrapper(self: &Arc<Self>, font: Font, font_size: Pixels) -> LineWrapperHandle {
+         let lock = &mut self.wrapper_pool.lock();
+         let font_id = self.resolve_font(&font);
++        let letter_spacing = font.letter_spacing;
+         let char_widths = lock
+             .entry(FontIdWithSize { font_id, font_size })
+             .or_default()
+             .pop()
+             .unwrap_or_default();
+-        let wrapper = LineWrapper::new(font_id, font_size, self.clone(), char_widths);
++        let wrapper = LineWrapper::new(
++            font_id,
++            font_size,
++            letter_spacing,
++            self.clone(),
++            char_widths,
++        );
+ 
+         LineWrapperHandle {
+             wrapper: Some(wrapper),
+@@ -541,6 +563,16 @@ impl TextSystem {
          }
      }
  
@@ -4159,7 +4243,51 @@ index 1eea420..3e4345c 100644
      pub(crate) fn rasterize_glyph(
          &self,
          params: &RenderGlyphParams,
-@@ -845,6 +870,10 @@ impl WindowTextSystem {
+@@ -567,6 +599,17 @@ impl TextSystem {
+     }
+ 
+     fn resolve_font_uncached(&self, font: &Font) -> FontId {
++        // The spacing is no part of the face: a spaced font shares the id, and so the glyphs, of the plain one.
++        if font.letter_spacing != px(0.) {
++            let font_id = self.resolve_font(&Font {
++                letter_spacing: px(0.),
++                ..font.clone()
++            });
++            self.font_ids_by_font
++                .write()
++                .insert(font.clone(), CachedFont::Fallback(font_id));
++            return font_id;
++        }
+         let mut font_error = None;
+         let font_id = {
+             let mut font_ids = self.font_ids_by_font.upgradable_read();
+@@ -730,6 +773,7 @@ impl WindowTextSystem {
+ 
+         let mut process_line = |line_text: SharedString, line_start, line_end| {
+             font_runs.clear();
++            let mut letter_spacing = px(0.);
+ 
+             let mut decoration_runs = <Vec<DecorationRun>>::with_capacity(32);
+             let mut run_start = line_start;
+@@ -740,6 +784,9 @@ impl WindowTextSystem {
+                 };
+ 
+                 let run_len_within_line = cmp::min(line_end - run_start, run.len);
++                if letter_spacing == px(0.) {
++                    letter_spacing = run.font.letter_spacing;
++                }
+ 
+                 let decoration_changed = if let Some(last_run) = decoration_runs.last_mut()
+                     && last_run.color == run.color
+@@ -784,6 +831,7 @@ impl WindowTextSystem {
+             let layout = self.line_layout_cache.layout_wrapped_line(
+                 &line_text,
+                 font_size,
++                letter_spacing,
+                 &font_runs,
+                 wrap_width,
+                 max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
+@@ -845,6 +893,10 @@ impl WindowTextSystem {
          self.line_layout_cache.finish_frame()
      }
  
@@ -4170,6 +4298,53 @@ index 1eea420..3e4345c 100644
      /// Layout the given line of text, at the given font_size.
      /// Subsets of the line can be styled independently with the `runs` parameter.
      /// Generally, you should prefer to use [`Self::shape_line`] instead, which
+@@ -859,8 +911,12 @@ impl WindowTextSystem {
+         let mut last_run = None::<&TextRun>;
+         let mut font_runs = self.font_runs_buffer.take();
+         font_runs.clear();
++        let mut letter_spacing = px(0.);
+ 
+         for run in runs.iter() {
++            if letter_spacing == px(0.) {
++                letter_spacing = run.font.letter_spacing;
++            }
+             let decoration_changed = if let Some(last_run) = last_run
+                 && last_run.color == run.color
+                 && last_run.underline == run.underline
+@@ -891,6 +947,7 @@ impl WindowTextSystem {
+         let layout = self.line_layout_cache.layout_line(
+             &SharedString::new(text),
+             font_size,
++            letter_spacing,
+             &font_runs,
+             force_width,
+         );
+@@ -908,6 +965,7 @@ impl WindowTextSystem {
+             .layout_line(
+                 buffer,
+                 font_size,
++                px(0.),
+                 &[FontRun {
+                     len: buffer.len(),
+                     font_id,
+@@ -1148,6 +1206,9 @@ pub struct Font {
+ 
+     /// The font style.
+     pub style: FontStyle,
++
++    /// Space added after every character of the text. The faces are the same for every spacing.
++    pub letter_spacing: Pixels,
+ }
+ 
+ impl Default for Font {
+@@ -1164,6 +1225,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
+         weight: FontWeight::default(),
+         style: FontStyle::default(),
+         fallbacks: None,
++        letter_spacing: px(0.),
+     }
+ }
+ 
 diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
 index 5691782..1ba268f 100644
 --- a/crates/gpui/src/text_system/line.rs
@@ -4273,7 +4448,7 @@ index 5691782..1ba268f 100644
                  ],
                  len: 10,
 diff --git a/crates/gpui/src/text_system/line_layout.rs b/crates/gpui/src/text_system/line_layout.rs
-index bfccb8b..c448e1d 100644
+index bfccb8b..bff866b 100644
 --- a/crates/gpui/src/text_system/line_layout.rs
 +++ b/crates/gpui/src/text_system/line_layout.rs
 @@ -39,6 +39,8 @@ pub struct ShapedRun {
@@ -4624,7 +4799,7 @@ index bfccb8b..c448e1d 100644
  #[derive(Clone, Default)]
  pub(crate) struct LineLayoutIndex {
      font_generation: usize,
-@@ -594,6 +865,25 @@ impl LineLayoutCache {
+@@ -594,10 +865,30 @@ impl LineLayoutCache {
          current_frame.used_wrapped_lines.clear();
      }
  
@@ -4650,7 +4825,140 @@ index bfccb8b..c448e1d 100644
      pub fn layout_wrapped_line<Text>(
          &self,
          text: Text,
-@@ -878,6 +1168,7 @@ mod tests {
+         font_size: Pixels,
++        letter_spacing: Pixels,
+         runs: &[FontRun],
+         wrap_width: Option<Pixels>,
+         max_lines: Option<usize>,
+@@ -610,6 +901,7 @@ impl LineLayoutCache {
+         let key = &CacheKeyRef {
+             text: text.as_ref(),
+             font_size,
++            letter_spacing,
+             runs,
+             wrap_width,
+             force_width: None,
+@@ -633,7 +925,13 @@ impl LineLayoutCache {
+         } else {
+             drop(state);
+             let text = SharedString::from(text);
+-            let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
++            let unwrapped_layout = self.layout_line::<&SharedString>(
++                &text,
++                font_size,
++                letter_spacing,
++                runs,
++                None,
++            );
+             let wrap_boundaries = if let Some(wrap_width) = wrap_width {
+                 unwrapped_layout.compute_wrap_boundaries(
+                     text.as_ref(),
+@@ -652,6 +950,7 @@ impl LineLayoutCache {
+             let key = Arc::new(CacheKey {
+                 text,
+                 font_size,
++                letter_spacing,
+                 runs: SmallVec::from(runs),
+                 wrap_width,
+                 force_width: None,
+@@ -672,6 +971,7 @@ impl LineLayoutCache {
+         &self,
+         text: Text,
+         font_size: Pixels,
++        letter_spacing: Pixels,
+         runs: &[FontRun],
+         force_width: Option<Pixels>,
+     ) -> Arc<LineLayout>
+@@ -683,6 +983,7 @@ impl LineLayoutCache {
+         let key = &CacheKeyRef {
+             text: text.as_ref(),
+             font_size,
++            letter_spacing,
+             runs,
+             wrap_width: None,
+             force_width,
+@@ -711,11 +1012,14 @@ impl LineLayoutCache {
+ 
+             if let Some(force_width) = force_width {
+                 apply_force_width_to_layout(&mut layout, force_width);
++            } else if letter_spacing != px(0.) {
++                apply_letter_spacing_to_layout(&mut layout, letter_spacing);
+             }
+ 
+             let key = Arc::new(CacheKey {
+                 text,
+                 font_size,
++                letter_spacing,
+                 runs: SmallVec::from(runs),
+                 wrap_width: None,
+                 force_width,
+@@ -745,6 +1049,41 @@ impl LineLayoutCache {
+     }
+ }
+ 
++// Every cluster is moved by the spacing of the clusters drawn left of it, and the line ends after the spacing of its
++// last one. Glyphs of one cluster share a text index, so a mark stays on its base. The clusters are ordered by where
++// they are drawn, which is the text's order only in lines without right-to-left text.
++fn apply_letter_spacing_to_layout(layout: &mut LineLayout, letter_spacing: Pixels) {
++    let mut clusters = Vec::<(usize, Pixels)>::new();
++    for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
++        match clusters.last_mut() {
++            Some((index, x)) if *index == glyph.index => *x = (*x).min(glyph.position.x),
++            _ => clusters.push((glyph.index, glyph.position.x)),
++        }
++    }
++    clusters.sort_by_key(|(index, _)| *index);
++    clusters.dedup_by(|next, kept| {
++        let same = next.0 == kept.0;
++        if same {
++            kept.1 = kept.1.min(next.1);
++        }
++        same
++    });
++    clusters.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
++    layout.width += clusters.len() * letter_spacing;
++
++    let mut shifts = clusters
++        .into_iter()
++        .enumerate()
++        .map(|(rank, (index, _))| (index, rank * letter_spacing))
++        .collect::<Vec<_>>();
++    shifts.sort_by_key(|(index, _)| *index);
++    for glyph in layout.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
++        if let Ok(found) = shifts.binary_search_by_key(&glyph.index, |(index, _)| *index) {
++            glyph.position.x += shifts[found].1;
++        }
++    }
++}
++
+ // Combining marks (e.g. Thai vowel signs, Arabic diacritics) are shaped by
+ // HarfBuzz at the same x position as their base character. The force-width
+ // loop must not advance the cell counter for these zero-advance glyphs,
+@@ -791,6 +1130,7 @@ trait AsCacheKeyRef {
+ struct CacheKey {
+     text: SharedString,
+     font_size: Pixels,
++    letter_spacing: Pixels,
+     runs: SmallVec<[FontRun; 1]>,
+     wrap_width: Option<Pixels>,
+     force_width: Option<Pixels>,
+@@ -800,6 +1140,7 @@ struct CacheKey {
+ struct CacheKeyRef<'a> {
+     text: &'a str,
+     font_size: Pixels,
++    letter_spacing: Pixels,
+     runs: &'a [FontRun],
+     wrap_width: Option<Pixels>,
+     force_width: Option<Pixels>,
+@@ -824,6 +1165,7 @@ impl AsCacheKeyRef for CacheKey {
+         CacheKeyRef {
+             text: &self.text,
+             font_size: self.font_size,
++            letter_spacing: self.letter_spacing,
+             runs: self.runs.as_slice(),
+             wrap_width: self.wrap_width,
+             force_width: self.force_width,
+@@ -878,6 +1220,7 @@ mod tests {
              runs: vec![ShapedRun {
                  font_id: FontId(0),
                  glyphs,
@@ -4658,7 +4966,34 @@ index bfccb8b..c448e1d 100644
              }],
              len: 0,
          }
-@@ -921,6 +1212,46 @@ mod tests {
+@@ -891,6 +1234,26 @@ mod tests {
+             .collect()
+     }
+ 
++    #[test]
++    fn letter_spacing_moves_clusters_by_where_they_are_drawn() {
++        // A base with its mark (index 1), then two letters of a right-to-left word drawn in the text's reverse order.
++        let mut layout = make_layout(vec![
++            glyph_at(0., 0),
++            glyph_at(10., 1),
++            glyph_at(12., 1),
++            glyph_at(30., 4),
++            glyph_at(20., 5),
++        ]);
++        apply_letter_spacing_to_layout(&mut layout, px(-1.));
++        let drawn = layout.runs[0]
++            .glyphs
++            .iter()
++            .map(|glyph| glyph.position.x)
++            .collect::<Vec<_>>();
++        assert_eq!(drawn, [px(0.), px(9.), px(11.), px(27.), px(18.)]);
++        assert_eq!(layout.width, px(96.));
++    }
++
+     #[test]
+     fn test_wrap_preserves_shaped_clusters() {
+         let mut layout = make_layout(vec![
+@@ -921,6 +1284,46 @@ mod tests {
          );
      }
  
@@ -4705,7 +5040,7 @@ index bfccb8b..c448e1d 100644
      #[test]
      fn test_wrap_right_to_left_text() {
          for (text, indices, expected_boundaries) in [
-@@ -1054,4 +1385,108 @@ mod tests {
+@@ -1054,4 +1457,108 @@ mod tests {
          let positions = glyph_x_positions(&layout);
          assert_eq!(positions, vec![0.5, 0.5]);
      }
@@ -4724,7 +5059,7 @@ index bfccb8b..c448e1d 100644
 +                len: text.len(),
 +                font_id: FontId(0),
 +            }];
-+            cache.layout_wrapped_line(text, px(14.), &r, Some(px(100.)), None);
++            cache.layout_wrapped_line(text, px(14.), px(0.), &r, Some(px(100.)), None);
 +        }
 +        cache.finish_frame();
 +        // Inflate the swapped-in `current_frame` too, then finish again with kept entries in each map.
@@ -4734,7 +5069,7 @@ index bfccb8b..c448e1d 100644
 +                len: text.len(),
 +                font_id: FontId(0),
 +            }];
-+            cache.layout_wrapped_line(text, px(14.), &r, Some(px(100.)), None);
++            cache.layout_wrapped_line(text, px(14.), px(0.), &r, Some(px(100.)), None);
 +        }
 +        cache.finish_frame();
 +
@@ -4743,14 +5078,14 @@ index bfccb8b..c448e1d 100644
 +            font_id: FontId(0),
 +        }];
 +        let kept_prev_wrapped =
-+            cache.layout_wrapped_line("line-0400", px(14.), &prev_run, Some(px(100.)), None);
-+        let kept_prev_line = cache.layout_line("line-0401", px(14.), &prev_run, None);
++            cache.layout_wrapped_line("line-0400", px(14.), px(0.), &prev_run, Some(px(100.)), None);
++        let kept_prev_line = cache.layout_line("line-0401", px(14.), px(0.), &prev_run, None);
 +        cache.finish_frame();
 +        let curr_run = [FontRun {
 +            len: 4,
 +            font_id: FontId(0),
 +        }];
-+        let kept_curr = cache.layout_line("curr", px(14.), &curr_run, None);
++        let kept_curr = cache.layout_line("curr", px(14.), px(0.), &curr_run, None);
 +
 +        // Inflate wrap scratch as well.
 +        {
@@ -4806,19 +5141,63 @@ index bfccb8b..c448e1d 100644
 +
 +        // Every live entry in `previous_frame` and `current_frame` is reused by pointer identity.
 +        let reused_prev_wrapped =
-+            cache.layout_wrapped_line("line-0400", px(14.), &prev_run, Some(px(100.)), None);
-+        let reused_prev_line = cache.layout_line("line-0401", px(14.), &prev_run, None);
-+        let reused_curr = cache.layout_line("curr", px(14.), &curr_run, None);
++            cache.layout_wrapped_line("line-0400", px(14.), px(0.), &prev_run, Some(px(100.)), None);
++        let reused_prev_line = cache.layout_line("line-0401", px(14.), px(0.), &prev_run, None);
++        let reused_curr = cache.layout_line("curr", px(14.), px(0.), &curr_run, None);
 +        assert!(Arc::ptr_eq(&kept_prev_wrapped, &reused_prev_wrapped));
 +        assert!(Arc::ptr_eq(&kept_prev_line, &reused_prev_line));
 +        assert!(Arc::ptr_eq(&kept_curr, &reused_curr));
 +    }
  }
 diff --git a/crates/gpui/src/text_system/line_wrapper.rs b/crates/gpui/src/text_system/line_wrapper.rs
-index fea2c79..8b8f15c 100644
+index fea2c79..b7e33f6 100644
 --- a/crates/gpui/src/text_system/line_wrapper.rs
 +++ b/crates/gpui/src/text_system/line_wrapper.rs
-@@ -165,7 +165,15 @@ impl LineWrapper {
+@@ -31,6 +31,7 @@ pub struct LineWrapper {
+     text_system: Arc<TextSystem>,
+     pub(crate) font_id: FontId,
+     pub(crate) font_size: Pixels,
++    letter_spacing: Pixels,
+     char_widths: CharWidthCache,
+     text_buffer: String,
+ }
+@@ -57,6 +58,7 @@ impl LineWrapper {
+     pub(crate) fn new(
+         font_id: FontId,
+         font_size: Pixels,
++        letter_spacing: Pixels,
+         text_system: Arc<TextSystem>,
+         char_widths: CharWidthCache,
+     ) -> Self {
+@@ -64,6 +66,7 @@ impl LineWrapper {
+             text_system,
+             font_id,
+             font_size,
++            letter_spacing,
+             char_widths,
+             text_buffer: String::new(),
+         }
+@@ -93,6 +96,7 @@ impl LineWrapper {
+             text_system,
+             font_id,
+             font_size,
++            letter_spacing,
+         } = self;
+         text.clear();
+         for fragment in fragments {
+@@ -112,7 +116,10 @@ impl LineWrapper {
+             .map(|(index, _)| index)
+             .peekable();
+         let mut width_for_char = move |character| {
+-            width_for_char(char_widths, character, text_system, *font_id, *font_size)
++            spaced(
++                width_for_char(char_widths, character, text_system, *font_id, *font_size),
++                *letter_spacing,
++            )
+         };
+         let mut grapheme_index = 0;
+         let mut width_before_grapheme = px(0.);
+@@ -165,7 +172,15 @@ impl LineWrapper {
                  };
  
                  width += item_width;
@@ -4835,7 +5214,7 @@ index fea2c79..8b8f15c 100644
                      let wrap_at_candidate = last_candidate_ix > last_wrap_ix
                          && width - last_candidate_width <= wrap_width;
  
-@@ -492,7 +500,8 @@ impl LineWrapper {
+@@ -492,7 +507,8 @@ impl LineWrapper {
  
              if line < max_lines - 1 {
                  // Before the last line: replicate wrap_line's boundary logic.
@@ -4845,7 +5224,50 @@ index fea2c79..8b8f15c 100644
                      if let (None, Some(first_nw)) = (indent, first_non_whitespace_ix) {
                          indent = Some(Self::MAX_INDENT.min((first_nw - last_wrap_ix) as u32));
                      }
-@@ -1109,6 +1118,29 @@ mod tests {
+@@ -549,13 +565,24 @@ impl LineWrapper {
+ 
+     #[inline(always)]
+     fn width_for_char(&mut self, c: char) -> Pixels {
+-        width_for_char(
++        let width = width_for_char(
+             &mut self.char_widths,
+             c,
+             &self.text_system,
+             self.font_id,
+             self.font_size,
+-        )
++        );
++        spaced(width, self.letter_spacing)
++    }
++}
++
++/// A character's width with the spacing after it. A mark without a width of its own takes none.
++#[inline(always)]
++fn spaced(width: Pixels, letter_spacing: Pixels) -> Pixels {
++    if width > px(0.) {
++        width + letter_spacing
++    } else {
++        width
+     }
+ }
+ 
+@@ -769,6 +796,7 @@ mod tests {
+         LineWrapper::new(
+             id,
+             px(16.),
++            px(0.),
+             cx.text_system().clone(),
+             CharWidthCache::default(),
+         )
+@@ -932,6 +960,7 @@ mod tests {
+                     fallbacks: None,
+                     weight: FontWeight::default(),
+                     style: FontStyle::Normal,
++                    letter_spacing: px(0.),
+                 },
+                 ..Default::default()
+             })
+@@ -1109,6 +1138,29 @@ mod tests {
          );
      }
  
@@ -8898,7 +9320,7 @@ index 4ad4cc7..1546543 100644
          // A new gesture interrupted inertia, so end the old sequence.
          if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
 diff --git a/crates/gpui_windows/src/direct_write.rs b/crates/gpui_windows/src/direct_write.rs
-index 82ff963..30f76b0 100644
+index 82ff963..b9580b1 100644
 --- a/crates/gpui_windows/src/direct_write.rs
 +++ b/crates/gpui_windows/src/direct_write.rs
 @@ -126,6 +126,10 @@ impl PlatformTextSystem for DirectWriteTextSystem {
@@ -8998,7 +9420,15 @@ index 82ff963..30f76b0 100644
      fn generate_font_fallbacks(
          fallbacks: &FontFallbacks,
          factory: &IDWriteFactory5,
-@@ -496,6 +563,7 @@ impl DirectWriteState {
+@@ -357,6 +424,7 @@ impl DirectWriteState {
+             ref fallbacks,
+             weight,
+             style,
++            letter_spacing: _,
+         }: &Font,
+         collection: &IDWriteFontCollection1,
+         factory: &IDWriteFactory5,
+@@ -496,6 +564,7 @@ impl DirectWriteState {
  
              let mut utf8_offset = 0usize;
              let mut utf16_offset = 0u32;
@@ -9006,7 +9436,7 @@ index 82ff963..30f76b0 100644
              let text_layout = {
                  let first_run = &font_runs[0];
                  let font_info = &self.fonts[first_run.font_id.0];
-@@ -515,11 +583,18 @@ impl DirectWriteState {
+@@ -515,11 +584,18 @@ impl DirectWriteState {
                  if let Some(ref fallbacks) = font_info.fallbacks {
                      format.SetFontFallback(fallbacks)?;
                  }
@@ -9026,7 +9456,7 @@ index 82ff963..30f76b0 100644
                      f32::INFINITY,
                  )?;
                  let current_text = &text[utf8_offset..(utf8_offset + first_run.len)];
-@@ -530,6 +605,11 @@ impl DirectWriteState {
+@@ -530,6 +606,11 @@ impl DirectWriteState {
                      length: current_text_utf16_length,
                  };
                  layout.SetTypography(&font_info.features, text_range)?;
@@ -9038,7 +9468,7 @@ index 82ff963..30f76b0 100644
                  utf16_offset += current_text_utf16_length;
  
                  layout
-@@ -556,6 +636,11 @@ impl DirectWriteState {
+@@ -556,6 +637,11 @@ impl DirectWriteState {
                      startPosition: utf16_offset,
                      length: current_text_utf16_length,
                  };
@@ -9050,7 +9480,7 @@ index 82ff963..30f76b0 100644
                  utf16_offset += current_text_utf16_length;
                  text_layout.SetFontCollection(collection, text_range)?;
                  text_layout.SetFontFamilyName(&font_info.font_family_h, text_range)?;
-@@ -572,14 +657,14 @@ impl DirectWriteState {
+@@ -572,14 +658,14 @@ impl DirectWriteState {
                  break_ligatures = !break_ligatures;
              }
  
@@ -9068,7 +9498,7 @@ index 82ff963..30f76b0 100644
              };
              text_layout.Draw(
                  Some((&raw mut renderer_context).cast::<c_void>().cast_const()),
-@@ -587,7 +672,27 @@ impl DirectWriteState {
+@@ -587,7 +673,27 @@ impl DirectWriteState {
                  0.0,
                  0.0,
              )?;
@@ -9097,7 +9527,7 @@ index 82ff963..30f76b0 100644
  
              Ok(LineLayout {
                  font_size,
-@@ -684,19 +789,27 @@ impl DirectWriteState {
+@@ -684,19 +790,27 @@ impl DirectWriteState {
          Ok((rendering_mode, grid_fit_mode))
      }
  
@@ -9132,7 +9562,7 @@ index 82ff963..30f76b0 100644
                  glyph_run,
                  None,
                  rendering_mode,
-@@ -706,7 +819,8 @@ impl DirectWriteState {
+@@ -706,7 +820,8 @@ impl DirectWriteState {
                  origin.X,
                  origin.Y,
              )?)
@@ -9142,7 +9572,7 @@ index 82ff963..30f76b0 100644
      }
  
      fn color_layers(
-@@ -780,19 +894,20 @@ impl DirectWriteState {
+@@ -780,19 +895,20 @@ impl DirectWriteState {
          } else {
              Vec::new()
          };
@@ -9176,7 +9606,7 @@ index 82ff963..30f76b0 100644
  
          let mut union: Option<Bounds<DevicePixels>> = None;
          for analysis in analyses {
-@@ -854,19 +969,34 @@ impl DirectWriteState {
+@@ -854,19 +970,34 @@ impl DirectWriteState {
          params: &RenderGlyphParams,
          glyph_bounds: Bounds<DevicePixels>,
      ) -> Result<Vec<u8>> {
@@ -9220,7 +9650,7 @@ index 82ff963..30f76b0 100644
                      &mut bitmap_data,
                  )?;
              }
-@@ -874,21 +1004,12 @@ impl DirectWriteState {
+@@ -874,21 +1005,12 @@ impl DirectWriteState {
              return Ok(bitmap_data);
          }
  
@@ -9243,7 +9673,7 @@ index 82ff963..30f76b0 100644
                  &mut bitmap_data[..pixel_count * 3],
              )?;
          }
-@@ -1146,6 +1267,19 @@ fn to_unorm8(value: f32) -> u8 {
+@@ -1146,6 +1268,19 @@ fn to_unorm8(value: f32) -> u8 {
  
  // These mirror the functions of the same names in `alpha_correction.hlsl`.
  
@@ -9263,7 +9693,7 @@ index 82ff963..30f76b0 100644
  fn color_brightness([red, green, blue]: [f32; 3]) -> f32 {
      red * 0.30 + green * 0.59 + blue * 0.11
  }
-@@ -1185,13 +1319,34 @@ impl TextRenderer {
+@@ -1185,13 +1320,34 @@ impl TextRenderer {
      }
  }
  
@@ -9300,7 +9730,7 @@ index 82ff963..30f76b0 100644
  }
  
  #[derive(Debug)]
-@@ -1250,6 +1405,17 @@ impl Iterator for ClusterAnalyzer<'_> {
+@@ -1250,6 +1406,17 @@ impl Iterator for ClusterAnalyzer<'_> {
      }
  }
  
@@ -9318,7 +9748,7 @@ index 82ff963..30f76b0 100644
  #[allow(non_snake_case)]
  impl IDWritePixelSnapping_Impl for TextRenderer_Impl {
      fn IsPixelSnappingDisabled(
-@@ -1290,7 +1456,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+@@ -1290,7 +1457,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
      fn DrawGlyphRun(
          &self,
          clientdrawingcontext: *const ::core::ffi::c_void,
@@ -9327,7 +9757,7 @@ index 82ff963..30f76b0 100644
          _baselineoriginy: f32,
          _measuringmode: DWRITE_MEASURING_MODE,
          glyphrun: *const DWRITE_GLYPH_RUN,
-@@ -1323,23 +1489,43 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+@@ -1323,23 +1490,43 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
              ));
          };
  
@@ -9381,7 +9811,7 @@ index 82ff963..30f76b0 100644
                              .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
                      };
                      context
-@@ -1354,7 +1540,6 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+@@ -1354,7 +1541,6 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
          if let Some(text) = text {
              // Tabs have layout advances but no glyph advances. Keep invisible
              // glyphs so LineLayout can map their byte indices to caret positions.
@@ -9389,7 +9819,7 @@ index 82ff963..30f76b0 100644
              for (offset, &character) in text.iter().enumerate() {
                  if character != u16::from(b'\t') {
                      continue;
-@@ -1377,16 +1562,20 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+@@ -1377,16 +1563,20 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                  context
                      .index_converter
                      .advance_to_utf16_ix(position as usize);
@@ -9419,7 +9849,7 @@ index 82ff963..30f76b0 100644
              }
          } else {
              let color_font = unsafe { font_face.IsColorFont().as_bool() };
-@@ -1423,6 +1612,55 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+@@ -1423,6 +1613,55 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
              let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
              let mut utf16_idx = desc.textPosition as usize;
              let mut glyph_idx = 0;
@@ -9475,7 +9905,7 @@ index 82ff963..30f76b0 100644
              let mut glyphs = Vec::with_capacity(glyph_count);
              for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
                  context.index_converter.advance_to_utf16_ix(utf16_idx);
-@@ -1439,17 +1677,25 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
+@@ -1439,17 +1678,25 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                      glyphs.push(ShapedGlyph {
                          id,
                          position: point(
@@ -9504,7 +9934,7 @@ index 82ff963..30f76b0 100644
          }
          Ok(())
      }
-@@ -1550,6 +1796,11 @@ impl<'a> StringIndexConverter<'a> {
+@@ -1550,6 +1797,11 @@ impl<'a> StringIndexConverter<'a> {
      }
  
      fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
@@ -9516,7 +9946,15 @@ index 82ff963..30f76b0 100644
          for (ix, c) in self.text[self.utf8_ix..].char_indices() {
              if self.utf16_ix >= utf16_target {
                  self.utf8_ix += ix;
-@@ -1631,23 +1882,28 @@ fn apply_font_features(
+@@ -1621,6 +1873,7 @@ fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<F
+         weight: font_weight_from_dwrite(weight),
+         style: font_style_from_dwrite(style),
+         fallbacks: None,
++        letter_spacing: px(0.),
+     })
+ }
+ 
+@@ -1631,23 +1884,28 @@ fn apply_font_features(
  ) -> Result<()> {
      let tag_values = features.tag_value_list();
  
@@ -9552,7 +9990,7 @@ index 82ff963..30f76b0 100644
              continue;
          }
  
-@@ -1659,6 +1915,7 @@ fn apply_font_features(
+@@ -1659,6 +1917,7 @@ fn apply_font_features(
          direct_write_features.AddFontFeature(feature_liga)?;
          direct_write_features.AddFontFeature(feature_clig)?;
          direct_write_features.AddFontFeature(feature_calt)?;
@@ -9560,7 +9998,7 @@ index 82ff963..30f76b0 100644
      }
  
      Ok(())
-@@ -1875,6 +2132,23 @@ mod tests {
+@@ -1875,6 +2134,23 @@ mod tests {
                              }]
                          };
                          let shaped = text_system.shape_line(text.into(), font_size, &runs, None);
@@ -9584,10 +10022,55 @@ index 82ff963..30f76b0 100644
                          let mut cursor = shaped.cursor();
                          let mut expected_x = px(0.0);
                          for (index, character) in text.char_indices() {
-@@ -2037,6 +2311,261 @@ mod tests {
+@@ -2037,6 +2313,306 @@ mod tests {
          Ok(())
      }
  
++    #[test]
++    fn letter_spacing_widens_lines_and_shares_the_face() -> Result<()> {
++        let text_system = Arc::new(TextSystem::new(Arc::new(DirectWriteTextSystem::new()?)));
++        let plain = gpui::font("Segoe UI");
++        let spaced = Font {
++            letter_spacing: px(2.),
++            ..plain.clone()
++        };
++        assert_eq!(
++            text_system.resolve_font(&spaced),
++            text_system.resolve_font(&plain)
++        );
++
++        let window_text_system = WindowTextSystem::new(text_system.clone());
++        let shape = |font: &Font| {
++            let run = TextRun {
++                len: 5,
++                font: font.clone(),
++                ..Default::default()
++            };
++            window_text_system.shape_line("spell".into(), px(16.), &[run], None)
++        };
++        // The same line in the same frame: the spacing is part of what a cached layout is found by.
++        let (tight, wide) = (shape(&plain), shape(&spaced));
++        assert!((f32::from(wide.width) - f32::from(tight.width) - 10.).abs() < 0.01);
++        assert!(
++            (f32::from(wide.x_for_index(4)) - f32::from(tight.x_for_index(4)) - 8.).abs() < 0.01
++        );
++
++        // Wrapping and truncating measure characters one by one; they keep the spacing too.
++        let wraps = |font: &Font| {
++            text_system
++                .line_wrapper(font.clone(), px(16.))
++                .wrap_line(
++                    &[gpui::LineFragment::text("aa aa aa aa aa aa")],
++                    px(70.),
++                    gpui::IndentAdjustment::NoIndent,
++                )
++                .count()
++        };
++        let (tight, wide) = (wraps(&plain), wraps(&spaced));
++        assert!(wide > tight, "{wide} breaks spaced, {tight} plain");
++        Ok(())
++    }
++
 +    #[test]
 +    fn arabic_shaping_connects_letters_and_orders_mixed_runs() -> Result<()> {
 +        use windows::Win32::Graphics::DirectWrite::{
@@ -9846,7 +10329,7 @@ index 82ff963..30f76b0 100644
      #[test]
      fn test_cluster_map() {
          let cluster_map = [0];
-@@ -2073,4 +2602,190 @@ mod tests {
+@@ -2073,4 +2649,190 @@ mod tests {
          let next = analyzer.next();
          assert_eq!(next, None);
      }

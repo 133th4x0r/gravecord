@@ -26,6 +26,6 @@ pub use layout::{
 };
 pub use meta::{ThemeMeta, parse_meta};
 pub use parser::{
-    FontFaceSpec, GradientSpec, ResolvedTheme, ThemeBackground, ThemeDiagnostics, UnderColourTheme,
+    FontFaceSpec, GradientSpec, LetterSpacing, ResolvedTheme, ThemeBackground, ThemeDiagnostics, UnderColourTheme,
     compile_stylesheets, extract_css_url, extract_imports, parse_linear_gradient,
 };

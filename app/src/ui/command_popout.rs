@@ -668,6 +668,7 @@ impl Root {
         for part in parts {
             let mut run_font: Font = font(ui_font());
             run_font.features = kerning();
+            run_font.letter_spacing = super::ui_letter_spacing();
             run_font.fallbacks = Some(crate::intl::font_fallbacks());
             let (piece_color, boxed, hover, user_click) = match part.style {
                 PartStyle::Default => (hsla("--text-default"), None, None, None),

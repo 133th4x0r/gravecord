@@ -928,6 +928,7 @@ impl Root {
         let needles: Vec<&str> = words.iter().map(String::as_str).collect();
         let mut base = gpui::font(super::ui_font());
         base.weight = FontWeight(weight);
+        base.letter_spacing = super::ui_letter_spacing();
         let run = |len: usize, marked: bool| TextRun {
             len,
             font: base.clone(),

@@ -295,6 +295,7 @@ fn footer_button_shape(
         .cursor_pointer()
         // `.button_9OQtot:disabled, [aria-disabled=true]{cursor:not-allowed;opacity:.5}` (193433).
         .when(disabled && !loading, |this| this.cursor_not_allowed())
+        .letter_spacing(px(0.))
         .text_size(px(if small { 14. } else { 16. }))
         .line_height(px(if small { 18. } else { 20. }))
         .font_weight(FontWeight(500.))

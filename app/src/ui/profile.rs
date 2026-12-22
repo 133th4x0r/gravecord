@@ -1155,6 +1155,7 @@ pub(super) fn status_text(prompt: &str, muted: Rgba) -> impl IntoElement {
     let mut italic = gpui::font(super::ui_font());
     italic.style = gpui::FontStyle::Italic;
     italic.features = super::kerning();
+    italic.letter_spacing = super::ui_letter_spacing();
     let piece =
         |text: &str, image: Option<(std::sync::Arc<gpui::Image>, Pixels)>| crate::inline::Piece {
             text: text.to_owned(),

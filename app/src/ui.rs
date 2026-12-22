@@ -583,6 +583,37 @@ pub(crate) fn ui_font_weight() -> Option<FontWeight> {
     crate::themes::active_ui_font_weight(theme()).map(|w| FontWeight(f32::from(w)))
 }
 
+/// The CSS theme's `body { letter-spacing }` in pixels, as [`note_ui_letter_spacing`] left it.
+static UI_LETTER_SPACING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The space after every character of the page's text, 0 without a theme that sets one. Text inherits it from the
+/// window's root; only runs that name their font need it. Buttons and plain text fields go without: the browser's own
+/// `button, input, textarea, select { letter-spacing: normal }` stops it there.
+pub(crate) fn ui_letter_spacing() -> Pixels {
+    px(f32::from_bits(UI_LETTER_SPACING.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// Works the theme's letter spacing out for the frame about to be drawn: `ch` is the advance of the page font's "0" at
+/// the body's 16px.
+fn note_ui_letter_spacing(window: &Window) {
+    let spacing = if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        None
+    } else {
+        crate::themes::active_ui_letter_spacing(theme())
+    };
+    let spacing = spacing.map_or(0., |spacing| match spacing {
+        dc_themes::LetterSpacing::Px(length) => length,
+        dc_themes::LetterSpacing::Ch(share) => {
+            let mut page = font(ui_font());
+            page.weight = ui_font_weight().unwrap_or_default();
+            let text = window.text_system();
+            let zero = text.ch_advance(text.resolve_font(&page), px(16.));
+            zero.map_or(0., |zero| f32::from(zero) * share)
+        }
+    });
+    UI_LETTER_SPACING.store(spacing.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn theme_radii() -> dc_themes::ThemeRadii {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
         return dc_themes::ThemeRadii::default();
@@ -15967,6 +15998,7 @@ impl Root {
             ui_font()
         });
         run_font.features = kerning();
+        run_font.letter_spacing = ui_letter_spacing();
         run_font.fallbacks = Some(crate::intl::font_fallbacks());
         run_font.weight = match (style.bold, mention, url_hl.is_some_and(|(_, bold)| bold)) {
             (true, _, _) | (_, _, true) => FontWeight(700.),
@@ -21517,6 +21549,7 @@ impl Root {
             plugin_hooks::font_loader::active_code_font().unwrap_or_else(|| MONO.to_owned());
         let mut code_font: Font = font(code_family);
         code_font.features = kerning();
+        code_font.letter_spacing = ui_letter_spacing();
         let shiki = plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
         let highlighted = highlight(language, text);
         let mut pieces: Vec<Piece> = Vec::new();
@@ -21829,6 +21862,7 @@ impl Render for Root {
         // Not in the pinned client: VoiceStats follows its own switch (`plugin_hooks/voice_stats.rs`).
         self.voice_stats_observe(cx);
         self.font_loader_ensure_registered(window);
+        note_ui_letter_spacing(window);
         self.themes_sync_runtime(window, cx);
         let frame_background = self.frame_background(window);
         #[cfg(target_os = "windows")]
@@ -23300,6 +23334,7 @@ impl Render for Root {
             .flex_col()
             .font_family(ui_font())
             .when_some(ui_font_weight(), |root, weight| root.font_weight(weight))
+            .letter_spacing(ui_letter_spacing())
             // The locale's `--font-primary` after gg sans (`crate::intl`).
             .map(|mut root| {
                 root.text_style().font_fallbacks = Some(crate::intl::font_fallbacks());

@@ -1274,6 +1274,15 @@ pub fn active_ui_font_weight(base_theme: Theme) -> Option<u16> {
     resolved.ui_font_weight
 }
 
+/// The letter spacing the active CSS themes give the page (`body { letter-spacing }`).
+pub fn active_ui_letter_spacing(base_theme: Theme) -> Option<dc_themes::LetterSpacing> {
+    if !is_active() {
+        return None;
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).ui_letter_spacing
+}
+
 /// Active code/monospace font override from CSS themes (`--font-code`, `--code-font`).
 pub fn active_code_font(base_theme: Theme) -> Option<String> {
     if !is_active() {

@@ -94,6 +94,7 @@ impl super::Root {
     pub(super) fn compact_lead_of(&self, message: &dc_state::Message) -> Lead {
         let mut font = gpui::font(super::ui_font());
         font.features = super::kerning();
+        font.letter_spacing = super::ui_letter_spacing();
         let size = self.chat_font_size();
         Lead {
             message: message.id,
