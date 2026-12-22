@@ -2034,9 +2034,10 @@ fn chevron(open: bool) -> AnyElement {
 mod cover_tests {
     use super::super::super::Root;
     use super::super::super::image_crop::{Purpose, UploadType};
+    use super::super::{event_cover_key, event_cover_size, event_cover_url};
     use crate::net::{RequestQueue, request_channel};
     use gpui::{Entity, Modifiers, TestAppContext, VisualContext, VisualTestContext, px, size};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     const GUILD: u64 = 100;
 
