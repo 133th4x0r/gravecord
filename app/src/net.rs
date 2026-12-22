@@ -730,6 +730,18 @@ pub(crate) const MESSAGE_PAGE: u32 = dc_state::message_window::INITIAL_PAGE;
 /// at once and the connections, the memory and the CPU are shared out among them. Those a view has left a place for
 /// may take as many again: they do not wait for the others to end.
 static IMAGE_FETCHES: picture_queue::Queue = picture_queue::Queue::new(24, 48);
+/// Pictures of other sites: Discord's proxy fetches them first, and one whose site hangs keeps its slot until the
+/// timeout. They have slots of their own, so that attachments and avatars do not wait on them.
+static IMAGE_FETCHES_EXTERNAL: picture_queue::Queue = picture_queue::Queue::new(24, 48);
+
+/// The download slots of a picture's address.
+fn image_slots(url: &str) -> &'static picture_queue::Queue {
+    if url.starts_with("https://images-ext-") || !dc_http::plain::is_discord_url(url) {
+        &IMAGE_FETCHES_EXTERNAL
+    } else {
+        &IMAGE_FETCHES
+    }
+}
 
 /// The lane a picture is downloaded in.
 fn image_lane(key: &str) -> picture_queue::Lane {
@@ -5932,7 +5944,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         loop {
                             match join_download(&url) {
                                 Ok((tx, _guard)) => {
-                                    let _slot = IMAGE_FETCHES.slot(lane, &key, &url).await;
+                                    let _slot = image_slots(&url).slot(lane, &key, &url).await;
                                     #[cfg(feature = "capture")]
                                     let checked = download_image(&client, &key, &url, asked).await;
                                     #[cfg(not(feature = "capture"))]
@@ -5947,7 +5959,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                     break checked;
                                 }
                                 Err(mut rx) => {
-                                    IMAGE_FETCHES.also(&key, &url);
+                                    image_slots(&url).also(&key, &url);
                                     if let Ok(shared) = rx.recv().await {
                                         break shared.map(|bytes| (*bytes).clone());
                                     }
@@ -8707,6 +8719,12 @@ Connection: close
             "userpfp:1",
             "data:image/png;base64,AAAA"
         ));
+
+        let external = super::image_slots("https://images-ext-1.discordapp.net/external/a/b.png");
+        let own = super::image_slots("https://media.discordapp.net/attachments/1/2/a.png");
+        assert!(!std::ptr::eq(external, own));
+        assert!(std::ptr::eq(own, super::image_slots("https://cdn.discordapp.com/avatars/1/a.webp")));
+        assert!(std::ptr::eq(external, super::image_slots("https://i.scdn.co/image/ab67616d")));
 
         assert!(super::is_high_priority_image("attachment:123"));
         assert!(super::is_high_priority_image("embed:123"));
