@@ -24744,12 +24744,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             }
             this.schedule_inventory(cx);
             if active {
-                // Clear occlusion and restore priority class / EcoQoS synchronously before flushing
-                // held updates so the focus-restore frame never runs throttled on efficiency cores.
-                let was_occluded = memory_release::on_window_focused(window);
-                this.update_power_mode(cx);
-                this.sync_gravecord_memory_timer(motion::window_visible(), cx);
-                this.flush_held_updates(cx);
+                let was_occluded = this.client_in_use(window, cx);
                 if was_occluded || this.checkpoint_2026.is_some() {
                     // Checkpoint's loops are released while hidden; asking again replays them from the disk cache.
                     this.request_checkpoint_assets(cx);
@@ -24764,18 +24759,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.dismiss_transient_on_blur(cx);
                 // Once focus has settled: it may only have moved to another window of the client.
                 cx.defer_in(window, move |this, window, cx| {
-                    if memory_release::client_unfocused(cx) {
-                        let became_unoccluded =
-                            memory_release::on_window_unfocused(this.weak.clone(), window, cx);
-                        this.update_power_mode(cx);
-                        this.sync_gravecord_memory_timer(motion::window_visible(), cx);
-                        if became_unoccluded {
-                            cx.notify();
-                        }
-                        this.release_memory(memory_release::Reason::Unfocused, cx);
-                    } else {
-                        this.update_power_mode(cx);
-                    }
+                    this.main_window_blurred(window, cx);
                 });
             }
         })

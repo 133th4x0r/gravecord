@@ -793,12 +793,12 @@ pub(in crate::ui) fn is_fake_unfocused() -> bool {
     }
 }
 
-/// Whether no window of the client has the focus.
+/// Whether no window of the client has the focus, and no web page of its own is what the user clicked in.
 pub(super) fn client_unfocused(cx: &gpui::App) -> bool {
     if is_fake_unfocused() {
         return true;
     }
-    cx.active_window().is_none()
+    cx.active_window().is_none() && !super::memory_release::page_in_front()
 }
 
 /// Pure geometry check: whether `cover` hides at least 95% of `target`'s area.

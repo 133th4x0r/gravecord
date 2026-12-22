@@ -727,6 +727,12 @@ impl Root {
         self.web_frames_settled(active, cx);
     }
 
+    /// Whether the user can click in a web page of the app: a view in the chat, or an activity.
+    pub(super) fn web_page_up(&self) -> bool {
+        self.activities.running.is_some()
+            || self.web_frames.frames.values().any(|frame| frame.visible)
+    }
+
     /// A view's own window is in front: the views stay until another app's window is.
     fn watch_web_frames_front(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.web_frames.watching_front, true) {

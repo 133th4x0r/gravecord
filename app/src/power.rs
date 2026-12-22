@@ -718,8 +718,16 @@ fn start_rescan_timer(cx: &gpui::App) {
     });
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The mode last given to [`apply`], which leaves a test's process alone.
+    pub(crate) static ASKED: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
+}
+
 /// Applies `mode` to the process unless it already is (or latched off). Called on the UI thread.
 pub(crate) fn apply(mode: Mode, cx: &gpui::App) {
+    #[cfg(test)]
+    ASKED.set(Some(mode));
     if skipped() || EXTERNALLY_OVERRIDDEN.load(Ordering::Acquire) {
         return;
     }
