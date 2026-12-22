@@ -1451,7 +1451,7 @@ impl Root {
         tile_key: String,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if message.webhook_id.is_some() {
+        if message.webhook_id.is_some() || super::theme_hides_decorations(true) {
             return None;
         }
         let decor = super::plugin_hooks::decor_decoration(message.author.id);
@@ -1642,12 +1642,14 @@ impl Root {
                 }
             }
         };
-        let decor = if opts.decoration_override.is_some() {
+        let hidden = super::theme_hides_decorations(false);
+        let decor = if hidden || opts.decoration_override.is_some() {
             None
         } else {
             super::plugin_hooks::decor_decoration(user.id)
         };
         let equipped = match opts.decoration_override {
+            _ if hidden => None,
             Some(override_deco) => override_deco,
             None if decor.is_none() => self.equipped_decoration_in(user, guild),
             None => None,
@@ -3248,6 +3250,16 @@ mod chat_decoration_tests {
                 assert!(root.chat_avatar_decoration(&msg_a, false, "chat-deco-5001".into(), cx).is_some());
                 assert!(root.message_equipped_decoration(&hook_a).is_none());
                 assert!(root.chat_avatar_decoration(&hook_a, false, "chat-deco-5009".into(), cx).is_none());
+
+                // A CSS theme that hides decorations: `.avatarDecoration_2i8Bfm { display: none }`.
+                {
+                    let _theme = crate::themes::TestQuickCssGuard::install(
+                        ".avatarDecoration_2i8Bfm { display: none !important; }",
+                    );
+                    assert!(super::super::theme_hides_decorations(true));
+                    assert!(!super::super::theme_hides_decorations(false));
+                    assert!(root.chat_avatar_decoration(&msg_a, false, "chat-deco-5001".into(), cx).is_none());
+                }
 
                 root.guild = Some(guild_b);
                 root.channel = Some(ch_b);

@@ -832,6 +832,16 @@ fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
     held_surfaces()
 }
 
+/// Whether the active CSS theme hides the decorations round avatars, or with `message` those round messages' avatars.
+fn theme_hides_decorations(message: bool) -> bool {
+    let surfaces = theme_text_surfaces();
+    if message {
+        surfaces.message_decorations_hidden
+    } else {
+        surfaces.avatar_decorations_hidden
+    }
+}
+
 /// The colours the active CSS theme gives message timestamps, with a colour theme on as well.
 fn theme_timestamps() -> dc_themes::ThemeSurfaces {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {

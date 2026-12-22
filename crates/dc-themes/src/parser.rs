@@ -5973,6 +5973,28 @@ body {
     }
 
     #[test]
+    fn a_theme_hides_avatar_decorations_where_its_switch_is_on() {
+        let css = r#"
+            @property --remove-pfp-decor { syntax: 'off | on'; inherits: false; initial-value: off; }
+            @container body style(--remove-pfp-decor: on) {
+                .avatarDecoration_2i8Bfm,
+                .avatarDecoration_XpIUHy { display: none !important; }
+            }
+        "#;
+        let hidden = |css: &[&str]| {
+            let theme = compile_stylesheets(css, Theme::Darker);
+            assert_eq!(
+                theme.colour_theme.surfaces.avatar_decorations_hidden,
+                theme.surfaces.avatar_decorations_hidden
+            );
+            (theme.surfaces.avatar_decorations_hidden, theme.surfaces.message_decorations_hidden)
+        };
+        assert_eq!(hidden(&[css]), (false, false));
+        assert_eq!(hidden(&[css, "body { --remove-pfp-decor: on; }"]), (true, true));
+        assert_eq!(hidden(&[".avatarDecoration_2i8Bfm { display: none; }"]), (false, true));
+    }
+
+    #[test]
     fn a_colour_theme_wins_over_fills_without_important() {
         let css = r#"
             .chat_z_gUBg { background: #101010; border-radius: 4px; }

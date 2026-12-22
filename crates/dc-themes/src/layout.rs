@@ -150,6 +150,10 @@ pub(crate) enum Panel {
     ComposerGift,
     /// `.app-launcher-entrypoint`: the composer's apps button.
     ComposerApps,
+    /// `.avatarDecoration_XpIUHy`: the decoration round an avatar (479464).
+    AvatarDecorationHide,
+    /// `.avatarDecoration_2i8Bfm`: the decoration round a message's avatar.
+    MessageDecorationHide,
     /// `.name_yOdhm_`: a category's name in the channel list.
     CategoryLabel,
     /// `.membersGroup_86es0b`: a group's heading in the member list.
@@ -346,6 +350,8 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "membersGroup_86es0b" => Panel::MemberGroupLabel,
         "container_ejC3ZL" => Panel::ComposerGift,
         "app-launcher-entrypoint" => Panel::ComposerApps,
+        "avatarDecoration_XpIUHy" => Panel::AvatarDecorationHide,
+        "avatarDecoration_2i8Bfm" => Panel::MessageDecorationHide,
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" | "membersWrap_86es0b" => Panel::Members,
         "channelTextArea_z_gUBg"
@@ -703,6 +709,9 @@ pub struct ThemeSurfaces {
     /// Whether the composer's gift and apps buttons are hidden (`display: none`).
     pub composer_gift_hidden: bool,
     pub composer_apps_hidden: bool,
+    /// Whether the decorations round avatars, and round the avatars of messages, are hidden (`display: none`).
+    pub avatar_decorations_hidden: bool,
+    pub message_decorations_hidden: bool,
     /// The lettering of a category's name and of a member group's heading.
     pub category_label: LabelStyle,
     pub member_group_label: LabelStyle,
@@ -904,6 +913,8 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         composer_bubbles,
         composer_gift_hidden: hidden(Panel::ComposerGift),
         composer_apps_hidden: hidden(Panel::ComposerApps),
+        avatar_decorations_hidden: hidden(Panel::AvatarDecorationHide),
+        message_decorations_hidden: hidden(Panel::MessageDecorationHide),
         category_label: label(Panel::CategoryLabel),
         member_group_label: label(Panel::MemberGroupLabel),
         members_title: label(Panel::MembersTitle),
