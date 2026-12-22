@@ -15,6 +15,8 @@ mod editor_atoms;
 mod emoji_font;
 mod fonts;
 mod games;
+#[cfg(windows)]
+mod graphics_warm;
 #[cfg(feature = "capture")]
 mod harness;
 mod heap_trim;
@@ -692,6 +694,9 @@ fn run() -> Result<()> {
     let restore_requests = instance
         .as_mut()
         .and_then(instance::Instance::take_requests);
+    // Not before the claim: a launch that only forwards its arguments never draws.
+    #[cfg(windows)]
+    let graphics = graphics_warm::start();
     // Start checking cached core font paths immediately so filesystem stat overlaps with startup and GPUI init.
     let font_read_task = std::thread::Builder::new()
         .name("fonts-read".to_owned())
@@ -824,9 +829,14 @@ fn run() -> Result<()> {
         storage::flush();
         latency::flush();
     });
+    start_trace::mark("platform_begin");
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
+            start_trace::mark("platform_ready");
+            // gpui has its own device by now.
+            #[cfg(windows)]
+            drop(graphics);
             // Chromium draws this UI with grayscale antialiasing.
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             // gpui's hide on typing is process-wide: it calls `SetCursor(NULL)` and every window of the process answers
