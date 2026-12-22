@@ -3983,6 +3983,7 @@ dependencies = [
  "regex",
  "reqwest",
  "resvg",
+ "scrypt",
  "serde",
  "serde_json",
  "sha2",

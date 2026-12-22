@@ -2344,6 +2344,8 @@ pub struct Root {
     powerup_coachmark: Option<boost_page::PowerupCoachmarkState>,
     safety_flows_modal: Option<safety_flows::SafetyFlowsModalState>,
     conjure_workspace: Option<conjure_workspace::ConjureWorkspaceState>,
+    /// PasscodeLock's open PIN entry (`plugin_hooks/passcode_lock.rs`).
+    passcode: plugin_hooks::passcode_lock::State,
     /// Server-driven Nitro Announcement Modal Variant 1 (module 962263).
     premium_announcement_modal: Option<premium_announcement_modal::PremiumAnnouncementModalState>,
     /// Checkpoint 2026 full-screen interactive overlay (module 925433 / 323692).
@@ -3270,6 +3272,7 @@ impl Root {
             powerup_coachmark: None,
             safety_flows_modal: None,
             conjure_workspace: None,
+            passcode: Default::default(),
             premium_announcement_modal: None,
             checkpoint_2026: None,
             checkpoint_fetching: false,
@@ -3958,6 +3961,9 @@ impl Root {
     }
 
     fn apply_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        let Some(update) = self.passcode_hold(update) else {
+            return;
+        };
         match update {
             Update::System(event) => self.system_event(event, cx),
             Update::GatewayReset => self.voice_gateway_reset(cx),
@@ -11058,6 +11064,8 @@ impl Root {
             // Not in the pinned client: MessageLoggerEnhanced's Open Logs
             // (`plugin_hooks/message_logger_enhanced.rs`).
             .children(self.message_logger_enhanced_button(cx))
+            // Not in the pinned client: PasscodeLock's lock (`plugin_hooks/passcode_lock.rs`).
+            .children(self.passcode_lock_button(cx))
             .child({
                 let inbox_open = self.inbox.is_some();
                 let overdue = self.has_overdue_reminder();
@@ -21714,6 +21722,9 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if plugin_hooks::passcode_lock::locked() {
+            return self.passcode_lock_screen(window, cx);
+        }
         // Marked again by this frame's draw of the panel (`mod_view_panel`).
         if let Some(open) = &self.mod_view {
             open.drawn.set(false);
@@ -21842,6 +21853,7 @@ impl Render for Root {
             top.item_ix + usize::from(top.offset_in_item > px(0.)),
         );
         self.sync_focus(window, cx);
+        self.passcode_frame(window, cx);
         self.composer_focus
             .set(self.composer.read(cx).focus_handle(cx).is_focused(window));
         if self.composer_focus.get() {
@@ -22323,7 +22335,8 @@ impl Render for Root {
                     return;
                 }
                 if keys.key == "escape"
-                    && (this.draft_navigator_escape(cx)
+                    && (this.passcode_escape(window, cx)
+                        || this.draft_navigator_escape(cx)
                         || this.scheduled_messages_escape(cx)
                         || plugin_hooks::gif_collections::close_modal()
                         || plugin_hooks::decode_base64::close()
@@ -24567,6 +24580,7 @@ impl Render for Root {
             .children(self.party_mode_overlay())
             .children(self.equicord_toolbox_popout(cx))
             .children(self.better_sessions_modal(cx))
+            .children(self.passcode_dialog(cx))
             .children(self.custom_folder_icon_modal(cx))
             .children(self.new_plugins_modal(cx))
             .children(self.profile_sets_modal(cx))
@@ -24663,7 +24677,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         this.watch_server_shortcuts(window, cx);
         let initial_active = window.is_window_active();
         motion::set_window_visible(memory_release::window_effectively_visible(window));
-        this.notification_focused = initial_active;
+        this.notification_focused = initial_active && !plugin_hooks::passcode_lock::locked();
         this.window_blurred = !initial_active;
         this.qos_window_active(initial_active);
         this.start_inventory_idle_timer(cx);

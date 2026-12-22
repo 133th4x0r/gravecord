@@ -922,7 +922,10 @@ impl Root {
 
     /// The keybind went down (`[H.hCu.SAVE_CLIP]`): ignored unless `T()` is true, then the manual signal and the save.
     pub(in crate::ui) fn clips_save_key(&mut self, cx: &mut Context<Self>) {
-        if self.clips.recording || !self.clips_enabled() {
+        if self.clips.recording
+            || !self.clips_enabled()
+            || crate::plugins::passcode_lock::locked()
+        {
             return;
         }
         self.clips_save(cx);

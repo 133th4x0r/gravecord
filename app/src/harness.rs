@@ -328,6 +328,11 @@ pub async fn run(
                     cx.update(|cx| root.update(cx, |root, cx| root.script_shop_checkout(rest, cx)));
                 let _ = writeln!(output, "{note}");
             }
+            ["passcode", rest @ ..] => {
+                let note =
+                    cx.update(|cx| root.update(cx, |root, cx| root.script_passcode(rest, cx)));
+                let _ = writeln!(output, "{note}");
+            }
             ["tray", "preview"] => {
                 let note = cx.update(|cx| root.update(cx, |root, _| root.script_tray()));
                 let _ = writeln!(output, "{note}");

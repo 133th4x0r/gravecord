@@ -587,6 +587,7 @@ impl Root {
     pub(super) fn idle_beat(&mut self, system_idle_ms: u64, cx: &mut Context<Self>) {
         self.better_sessions_poll_tick();
         self.idle_auto_restart_check(system_idle_ms, cx);
+        self.passcode_idle_check(system_idle_ms, cx);
         let now = now_ms();
         let afk_seconds = self
             .stores
