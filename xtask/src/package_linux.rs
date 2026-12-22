@@ -53,6 +53,16 @@ command -v update-desktop-database >/dev/null && update-desktop-database "$apps"
 echo "installed $apps/gravecord.desktop"
 "#;
 
+/// The binary is position independent and holds about half a million addresses the loader adjusts at start. The
+/// linker's packed form keeps that list at a few hundred kilobytes, where the plain one is 12 MB that every start
+/// reads into memory. glibc 2.36 and later load it, and the build already needs a newer one.
+fn build_args() -> Vec<&'static str> {
+    let mut args = vec!["rustc", "--release", "-j", "4", "--target-dir", TARGET_DIR];
+    args.extend(["-p", "gravecord", "--bin", "gravecord"]);
+    args.extend(["--", "-C", "link-arg=-Wl,-z,pack-relative-relocs"]);
+    args
+}
+
 fn build(repo: &Path, nightly: Option<&str>, commit: &str, dirty: bool) -> Result<()> {
     let mut command = Command::new("cargo");
     match nightly {
@@ -68,8 +78,7 @@ fn build(repo: &Path, nightly: Option<&str>, commit: &str, dirty: bool) -> Resul
         .env("GRAVECORD_BUILD_COMMIT", commit)
         .env("GRAVECORD_BUILD_DIRTY", if dirty { "1" } else { "0" })
         .env("CARGO_BUILD_JOBS", "4")
-        .args(["build", "--release", "-j", "4", "--target-dir", TARGET_DIR])
-        .args(["-p", "gravecord"])
+        .args(build_args())
         .status()
         .context("could not run cargo")?;
     if !status.success() {
@@ -469,6 +478,19 @@ mod tests {
         // The install script rewrites exactly these two lines.
         assert!(INSTALL_SCRIPT.contains("s|^Exec=gravecord|"));
         assert!(INSTALL_SCRIPT.contains("s|^Icon=gravecord|"));
+    }
+
+    #[test]
+    fn the_build_packs_the_relocations_of_the_binary_only() {
+        let args = build_args();
+        let split = args.iter().position(|arg| *arg == "--").unwrap();
+        // `cargo rustc` hands what follows `--` to the named target alone, so no dependency is built again.
+        assert_eq!(args[0], "rustc");
+        assert!(args[..split].ends_with(&["-p", "gravecord", "--bin", "gravecord"]));
+        assert_eq!(
+            args[split + 1..],
+            ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
+        );
     }
 
     #[test]
