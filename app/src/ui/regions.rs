@@ -447,6 +447,9 @@ impl Render for Region {
         let content = match self.root.upgrade() {
             Some(root) => root.update(cx, |root, cx| {
                 let content = root.render_region(kind, window, cx);
+                if kind == Kind::Sidebar {
+                    root.voice_hover_rows_done(cx);
+                }
                 root.flush_image_demands(cx);
                 content
             }),

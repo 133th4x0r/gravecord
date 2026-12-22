@@ -23717,6 +23717,7 @@ impl Render for Root {
                             regions::style_of_sidebar(sidebar_width),
                         )
                     } else if self.discover_active() {
+                        self.voice_hover_rows_done(cx);
                         self.discover_sidebar(cx).into_any_element()
                     } else {
                         self.regions.place(

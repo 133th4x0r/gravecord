@@ -2308,6 +2308,9 @@ impl Root {
             .into_iter()
             .map(|state| {
                 let member = state.user_id;
+                if !popout {
+                    self.voice_hover_row_built(guild, channel, member);
+                }
                 let member_info = scope.and_then(|id| self.stores.members.get(id, member));
                 let user = self.voice_user_identity(scope, member);
                 let (key, url) = self.guild_avatar_source_in(&user, scope);
@@ -3298,6 +3301,80 @@ mod crowded_voice_tests {
                 "the list's height follows its bookkeeping"
             );
         });
+    }
+
+    /// The person whose hover card is open after the pointer came to the row of `FIRST` and the card's delay ended,
+    /// with `between` run before the delay ended and `after` once it had.
+    fn card_after(
+        between: fn(&mut Root, &mut gpui::Context<Root>),
+        after: fn(&mut Root, &mut gpui::Context<Root>),
+        cx: &mut TestAppContext,
+    ) -> Option<Id> {
+        let (root, cx) = crowded(cx);
+        for _ in 0..3 {
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        let target = crate::ui::voice_user_popout::VoiceUserTarget {
+            guild: GUILD,
+            channel: VOICE,
+            user: FIRST,
+        };
+        root.update(cx, |root, cx| root.voice_row_hover(target, true, cx));
+        let step = |change: fn(&mut Root, &mut gpui::Context<Root>), cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                root.update(cx, |root, cx| {
+                    change(root, cx);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+        };
+        step(between, cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1000));
+        cx.run_until_parked();
+        step(after, cx);
+        root.read_with(cx, |root, _| root.voice_popout_user())
+    }
+
+    fn scroll_far(root: &mut Root, _: &mut gpui::Context<Root>) {
+        root.sidebar_scroll
+            .handle
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-7000.)));
+    }
+
+    /// The hover card of a voice user goes with their row: scrolled far away, the person gone to another channel,
+    /// another server opened. A row that is still there keeps it.
+    #[test]
+    fn a_voice_users_hover_card_closes_with_their_row() {
+        window_test(|cx| assert_eq!(card_after(|_, _| {}, |_, _| {}, cx), Some(FIRST)));
+        window_test(|cx| assert_eq!(card_after(|_, _| {}, scroll_far, cx), None));
+        window_test(|cx| {
+            let leave = |root: &mut Root, _: &mut gpui::Context<Root>| {
+                root.stores.dispatch(
+                    "VOICE_STATE_UPDATE",
+                    &json!({
+                        "guild_id": GUILD.to_string(), "channel_id": null, "user_id": FIRST.to_string(),
+                        "session_id": "s0",
+                    }),
+                );
+            };
+            assert_eq!(card_after(|_, _| {}, leave, cx), None);
+        });
+        window_test(|cx| {
+            let home = |root: &mut Root, _: &mut gpui::Context<Root>| {
+                root.guild = None;
+                root.channel = None;
+            };
+            assert_eq!(card_after(|_, _| {}, home, cx), None);
+        });
+    }
+
+    /// A row that goes before its card opened never opens it.
+    #[test]
+    fn a_voice_user_row_that_is_gone_opens_no_hover_card() {
+        window_test(|cx| assert_eq!(card_after(scroll_far, |_, _| {}, cx), None));
     }
 
     /// Leaving voice puts out the speaking rings of the people left in the channel: nothing tells us who speaks
