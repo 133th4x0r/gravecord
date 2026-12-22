@@ -135,6 +135,7 @@ pub async fn run(
     cx: &mut AsyncApp,
 ) {
     let mut output = String::new();
+    let mut opening: Option<String> = None;
     for step in script
         .split(';')
         .map(str::trim)
@@ -142,6 +143,9 @@ pub async fn run(
     {
         let words: Vec<&str> = step.split_whitespace().collect();
         let step_started = std::time::Instant::now();
+        if let Some(name) = opening.take() {
+            crate::latency::opening_begin(&name);
+        }
         match words.as_slice() {
             ["crawl", rest @ ..] => {
                 let report = crawl::run(rest, window, &root, cx).await;
@@ -3152,6 +3156,13 @@ pub async fn run(
                 }
             }
             ["latency", "reset"] => crate::latency::reset(),
+            // `latency open <name>`: the next step opens something, timed under `name` to its first frame and to its
+            // last late content (`latency shut` ends it). The next step follows without the gap between steps.
+            ["latency", "open", name] => {
+                opening = Some((*name).to_owned());
+                continue;
+            }
+            ["latency", "shut"] => crate::latency::opening_end(),
             ["perf", "watch", "begin"] => crate::perf::watch_begin(),
             ["perf", "watch", "end", label @ ..] => {
                 let _ = writeln!(

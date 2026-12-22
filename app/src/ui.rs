@@ -3929,7 +3929,11 @@ impl Root {
                 | Update::EmojiSheetStale
         );
         if crate::latency::enabled() {
-            crate::latency::update_applied(stage == Some("msgs_applied"), is_image);
+            let answer = matches!(
+                &update,
+                Update::Fetched { .. } | Update::MessagesLoaded { .. } | Update::SendResult { .. }
+            );
+            crate::latency::update_applied(stage == Some("msgs_applied"), is_image, answer);
         }
         // Someone's presence or typing changes no unread count: the badge and the tray stay as they are.
         let counts_kept = matches!(
