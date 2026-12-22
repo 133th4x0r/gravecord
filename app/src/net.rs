@@ -844,6 +844,7 @@ impl Drop for InFlightFetchGuard {
 
 pub(crate) fn is_high_priority_image(key: &str) -> bool {
     key.starts_with("attachment:")
+        || key.starts_with("text:")
         || key.starts_with("embed:")
         || key.starts_with("gifv:")
         || key.starts_with("lightbox:")

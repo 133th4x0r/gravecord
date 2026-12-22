@@ -6362,6 +6362,7 @@ impl Root {
                 } else {
                     String::from_utf8_lossy(&bytes).into_owned()
                 };
+                self.image_arrived(&key);
                 self.texts.insert(key, text);
                 cx.notify();
             }
@@ -7364,6 +7365,10 @@ impl Root {
     }
 
     fn request_image(&mut self, key: String, url: String) {
+        // Text files are kept apart from the pictures (`texts`): one that is here is not asked for again.
+        if self.texts.contains_key(&key) {
+            return;
+        }
         // Custom emoji share one copy per emoji, asked for at the screen's pixel ratio wherever it is first shown.
         let url = if key.starts_with("custom:") {
             media_image::emoji_url_at_ratio(&url, media_image::pixel_ratio()).unwrap_or(url)
