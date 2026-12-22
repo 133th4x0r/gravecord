@@ -248,6 +248,9 @@ pub enum Error {
     },
     #[error("invalid header value")]
     Header,
+    /// The body of an answer stopped arriving ([`read_body`]).
+    #[error("the body stopped arriving for {} s", .0.as_secs())]
+    Stalled(Duration),
 }
 
 pub struct Client {
@@ -319,6 +322,10 @@ const COLD_API_HEDGE_AFTER: Duration = Duration::from_millis(1800);
 const DEFAULT_CDN_HEDGE: Duration = Duration::from_secs(2);
 const COLD_POOL_WAIT: Duration = Duration::from_secs(3);
 const LIVE_POOL_PROTECT: Duration = Duration::from_secs(5);
+/// A body has stalled when nothing of it came for `SILENT_HOST` and nothing else came from its host either, or when
+/// nothing of it came for `SILENT_BODY` while the host's other answers arrive.
+const SILENT_HOST: Duration = Duration::from_secs(8);
+const SILENT_BODY: Duration = Duration::from_secs(20);
 
 struct PoolSlot {
     client: wreq::Client,
@@ -328,10 +335,12 @@ struct PoolSlot {
     warm: bool,
     warming: bool,
     warm_notify: Arc<tokio::sync::Notify>,
+    /// When the last headers or body bytes came.
     last_ok: Option<std::time::Instant>,
     last_reset: Option<std::time::Instant>,
-    /// Coalesced hedge client for `generation`, preventing N stalled requests from spawning N competing pools.
-    hedge: Option<(u64, wreq::Client, bool)>,
+    /// Coalesced hedge client for `generation`, preventing N stalled requests from spawning N competing pools, and
+    /// when it was made: one kept from an earlier slow answer may hold a connection that died with the first one.
+    hedge: Option<(u64, wreq::Client, bool, std::time::Instant)>,
     #[cfg(test)]
     hedge_builds: usize,
 }
@@ -404,6 +413,13 @@ impl PoolSlot {
         }
     }
 
+    /// Bytes of a body came over this generation's connection.
+    fn note_bytes(&mut self, expected_gen: u64) {
+        if self.generation == expected_gen {
+            self.last_ok = Some(std::time::Instant::now());
+        }
+    }
+
     fn shared_hedge(
         &mut self,
         expected_gen: u64,
@@ -414,8 +430,9 @@ impl PoolSlot {
         if self.generation != expected_gen {
             return Ok((self.client.clone(), self.compact_tls));
         }
-        if let Some((hedge_gen, client, compact)) = &self.hedge
+        if let Some((hedge_gen, client, compact, made)) = &self.hedge
             && *hedge_gen == expected_gen
+            && made.elapsed() < LIVE_POOL_PROTECT
             && (*compact || !use_compact)
         {
             return Ok((client.clone(), *compact));
@@ -426,7 +443,12 @@ impl PoolSlot {
         {
             self.hedge_builds += 1;
         }
-        self.hedge = Some((expected_gen, client.clone(), compact));
+        self.hedge = Some((
+            expected_gen,
+            client.clone(),
+            compact,
+            std::time::Instant::now(),
+        ));
         Ok((client, compact))
     }
 
@@ -783,7 +805,7 @@ pub struct Form {
 
 /// Completes a public fetch response (`wreq::Response` or `reqwest::Response`), recording it for replay.
 macro_rules! finish_public_response {
-    ($url:expr, $target:expr, $asked:expr, $discord:expr, $response:expr) => {{
+    ($url:expr, $target:expr, $asked:expr, $discord:expr, $response:expr, $read:expr) => {{
         let response = $response;
         let headers_after = $asked.elapsed();
         let version = format!("{:?}", response.version());
@@ -805,7 +827,7 @@ macro_rules! finish_public_response {
                 return Err(error.into());
             }
         };
-        let bytes = response.bytes().await?.to_vec();
+        let bytes = $read(response).await?;
         dc_proto::replay::record_http(
             "GET",
             $url,
@@ -824,6 +846,41 @@ macro_rules! finish_public_response {
             framed,
         })
     }};
+}
+
+fn body_stalled(silent: Duration, host_silent: Duration) -> bool {
+    silent >= SILENT_BODY || silent.min(host_silent) >= SILENT_HOST
+}
+
+/// A whole body, or [`Error::Stalled`] when it stops arriving (`SILENT_HOST`, `SILENT_BODY`): without a limit a body
+/// cut off by a dead connection waits for the connection's pings. `arrived` is told of every piece, and `host_silent`
+/// says how long nothing came from the host.
+async fn read_body<E: Into<Error>>(
+    body: impl futures_util::Stream<Item = Result<bytes::Bytes, E>>,
+    arrived: impl Fn(),
+    host_silent: impl Fn() -> Duration,
+) -> Result<Vec<u8>, Error> {
+    use futures_util::StreamExt as _;
+    const LOOK_EVERY: Duration = Duration::from_secs(1);
+    let mut body = std::pin::pin!(body);
+    let mut bytes = Vec::new();
+    let mut last = tokio::time::Instant::now();
+    loop {
+        match tokio::time::timeout(LOOK_EVERY, body.next()).await {
+            Ok(Some(piece)) => {
+                bytes.extend_from_slice(&piece.map_err(Into::into)?);
+                last = tokio::time::Instant::now();
+                arrived();
+            }
+            Ok(None) => return Ok(bytes),
+            Err(_) => {
+                let silent = last.elapsed();
+                if body_stalled(silent, host_silent()) {
+                    return Err(Error::Stalled(silent));
+                }
+            }
+        }
+    }
 }
 
 enum HedgeOutcome<T> {
@@ -2202,10 +2259,24 @@ impl Client {
         url: &str,
         target: &str,
         asked: std::time::Instant,
-        discord: bool,
+        (slot, generation): (&std::sync::Mutex<PoolSlot>, u64),
         response: wreq::Response,
     ) -> Result<PublicFetch, Error> {
-        finish_public_response!(url, target, asked, discord, response)
+        let slot = || slot.lock().unwrap_or_else(|e| e.into_inner());
+        let read = |response: wreq::Response| {
+            read_body(
+                response.bytes_stream(),
+                || slot().note_bytes(generation),
+                || {
+                    let slot = slot();
+                    // A replaced connection brings nothing any more, whatever the new one does.
+                    slot.last_ok
+                        .filter(|_| slot.generation == generation)
+                        .map_or(Duration::MAX, |heard| heard.elapsed())
+                },
+            )
+        };
+        finish_public_response!(url, target, asked, true, response, read)
     }
 
     async fn send_cdn_with_recovery(
@@ -2263,7 +2334,15 @@ impl Client {
         let asked = std::time::Instant::now();
         let target = dc_proto::replay::rewrite(url).into_owned();
         let response = plain::client().get(&target).send().await?;
-        finish_public_response!(url, &target, asked, false, response)
+        // One answer says nothing about the rest of its host here: the longer limit alone holds.
+        let read = |response: reqwest::Response| {
+            let pieces = futures_util::stream::try_unfold(response, |mut response| async move {
+                let piece = response.chunk().await?;
+                Ok::<_, reqwest::Error>(piece.map(|piece| (piece, response)))
+            });
+            read_body(pieces, || (), || Duration::ZERO)
+        };
+        finish_public_response!(url, &target, asked, false, response, read)
     }
 
     /// [`Client::fetch_public`] with how the answer came: the client, the HTTP version, whether a redirect was
@@ -2315,33 +2394,75 @@ impl Client {
         hedge_after: Duration,
     ) -> Result<PublicFetch, Error> {
         let target = dc_proto::replay::rewrite(fetch_url).into_owned();
-        let is_https = target.starts_with("https://");
         let slot = self.cdn_slot(fetch_url)?;
-        let _leader = acquire_cold_gate(&slot, is_https).await;
         let asked = std::time::Instant::now();
-        let label = format!("CDN GET {}", log_path(fetch_url));
+        self.fetch_slot_until_whole(&slot, original_url, &target, hedge_after, asked)
+            .await
+            .inspect_err(|error| {
+                if is_retryable_transport(error) {
+                    let _ = self.reset_host_pool(fetch_url);
+                }
+            })
+    }
+
+    /// The request, and once more when its body stalls.
+    async fn fetch_slot_until_whole(
+        &self,
+        slot: &Arc<std::sync::Mutex<PoolSlot>>,
+        original_url: &str,
+        target: &str,
+        hedge_after: Duration,
+        asked: std::time::Instant,
+    ) -> Result<PublicFetch, Error> {
+        let fetched = self
+            .fetch_slot_hedged(slot, original_url, target, hedge_after, asked)
+            .await;
+        let Err(Error::Stalled(silent)) = fetched else {
+            return fetched;
+        };
+        debug!(
+            "CDN GET {}: nothing more of the body for {} s, asking again",
+            log_path(target),
+            silent.as_secs()
+        );
+        self.fetch_slot_hedged(slot, original_url, target, hedge_after, asked)
+            .await
+    }
+
+    /// One [`Client::fetch_public_hedged`] request and its body. After a stall the connection is replaced, unless the
+    /// host still answers on it.
+    async fn fetch_slot_hedged(
+        &self,
+        slot: &Arc<std::sync::Mutex<PoolSlot>>,
+        original_url: &str,
+        target: &str,
+        hedge_after: Duration,
+        asked: std::time::Instant,
+    ) -> Result<PublicFetch, Error> {
+        let is_https = target.starts_with("https://");
+        let leader = acquire_cold_gate(slot, is_https).await;
+        let label = format!("CDN GET {}", log_path(target));
         let retryable = |err: &wreq::Error| !(err.is_builder() || err.is_redirect());
         let never_http_reply = |_: &wreq::Error| false;
         let response = self
             .race_slot_hedged(
-                &slot,
+                slot,
                 CDN_POOL,
                 is_https,
                 hedge_after,
                 &label,
-                |http| {
-                    let target = target.clone();
-                    async move { http.get(&target).send().await }
-                },
+                |http| async move { http.get(target).send().await },
                 retryable,
                 never_http_reply,
             )
             .await?;
-        Self::finish_wreq_public_fetch(original_url, &target, asked, true, response)
+        drop(leader);
+        let generation = slot.lock().unwrap_or_else(|e| e.into_inner()).generation;
+        Self::finish_wreq_public_fetch(original_url, target, asked, (slot, generation), response)
             .await
-            .inspect_err(|err| {
-                if is_retryable_transport(err) {
-                    let _ = self.reset_host_pool(fetch_url);
+            .inspect_err(|error| {
+                if matches!(error, Error::Stalled(_)) {
+                    self.reset_slot_if_gen(slot, CDN_POOL, generation);
                 }
             })
     }
@@ -4068,6 +4189,22 @@ mod tests {
     }
 
     #[test]
+    fn a_hedge_pool_left_from_an_earlier_slow_answer_is_not_used_again() {
+        let client = Client::new(Token::new("fixture"), identity()).unwrap();
+        let slot = client
+            .cdn_slot("https://media.discordapp.net/attachments/1/2/a.png")
+            .unwrap();
+        client.cdn_hedge(&slot, 0, false).unwrap();
+        client.cdn_hedge(&slot, 0, false).unwrap();
+        assert_eq!(slot.lock().unwrap().hedge_builds, 1);
+        if let Some((.., made)) = &mut slot.lock().unwrap().hedge {
+            *made -= LIVE_POOL_PROTECT;
+        }
+        client.cdn_hedge(&slot, 0, false).unwrap();
+        assert_eq!(slot.lock().unwrap().hedge_builds, 2);
+    }
+
+    #[test]
     fn stale_generation_reset_does_not_nuke_newer_or_live_pool() {
         let id = identity();
         let initial = build_pool(&id, CDN_POOL, false).unwrap();
@@ -4133,6 +4270,60 @@ mod tests {
             .expect("warm waiter must wake immediately on mark_ok")
             .unwrap();
         assert!(waited_res.is_none());
+    }
+
+    fn cdn_test_slot() -> Arc<std::sync::Mutex<PoolSlot>> {
+        Arc::new(std::sync::Mutex::new(PoolSlot::new(
+            build_pool(&identity(), CDN_POOL, false).unwrap(),
+            false,
+        )))
+    }
+
+    #[test]
+    fn a_silent_body_stalls_sooner_when_its_host_is_silent_too() {
+        let secs = Duration::from_secs;
+        assert!(!body_stalled(secs(7), Duration::MAX));
+        assert!(body_stalled(secs(8), secs(8)));
+        assert!(!body_stalled(secs(12), secs(1)));
+        assert!(body_stalled(secs(20), secs(0)));
+    }
+
+    #[tokio::test]
+    async fn a_picture_whose_body_stalls_is_asked_for_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            for sent in ["abc", "abcdef"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    head.extend_from_slice(&buffer[..read]);
+                }
+                let answer = format!("HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\n{sent}");
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                held.push(stream);
+            }
+            held
+        });
+        let client = Client::new(Token::new("fixture"), identity()).unwrap();
+        let slot = cdn_test_slot();
+        let target = format!("http://{address}/a.png");
+        let ask = || {
+            let asked = std::time::Instant::now();
+            client.fetch_slot_until_whole(&slot, &target, &target, DEFAULT_CDN_HEDGE, asked)
+        };
+        let fetched = tokio::time::timeout(Duration::from_secs(15), ask())
+            .await
+            .expect("the stall is noticed long before the picture's own timeout")
+            .unwrap();
+        assert_eq!(fetched.bytes, b"abcdef");
+        // Nothing else came from the host, so the connection was replaced.
+        assert_eq!(slot.lock().unwrap().generation, 1);
+        server.await.unwrap();
     }
 
     #[test]

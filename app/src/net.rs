@@ -1186,7 +1186,7 @@ fn http_status(error: &dc_http::Error) -> u16 {
         dc_http::Error::Transport(error) => error.status().map_or(0, |status| status.as_u16()),
         dc_http::Error::Status { status, .. } => status.as_u16(),
         dc_http::Error::RateLimited { .. } => 429,
-        dc_http::Error::Header => 0,
+        dc_http::Error::Header | dc_http::Error::Stalled(_) => 0,
     }
 }
 
