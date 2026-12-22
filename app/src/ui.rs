@@ -7602,6 +7602,7 @@ impl Root {
         if let Some(thin_id) = self.images.peek_thin_id(&key) {
             image_cache::clear_awaiting_bytes(thin_id);
         }
+        let failure = image_retry::class_for(&key, failure, image_retry::wall_ms());
         let Some(retry) =
             self.images
                 .retries

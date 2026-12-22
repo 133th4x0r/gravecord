@@ -1155,6 +1155,8 @@ async fn download_image(
     // `POST /attachments/refresh-urls` once on 403/404 and retry.
     if let Ok(Err(ref error)) = answer
         && matches!(http_status(error), 403 | 404)
+        // The link of a file sent just now is new: the file is not ready yet, and the picture is asked for again.
+        && !crate::ui::image_retry::just_sent(key, crate::ui::image_retry::wall_ms())
         && is_refreshable_discord_attachment_url(url)
         && let Some(refreshed) = refresh_discord_attachment_url(client, url).await
     {

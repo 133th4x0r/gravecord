@@ -13,6 +13,7 @@
 //!   and a caller that asks every frame cannot turn it into a loop;
 //! - a definite answer (another 4xx, as a 404 or a 403) is not retried by itself, and a new demand sends it again
 //!   only after `REST_PERMANENT_MS`;
+//! - an attachment sent within the last minute may not have reached the proxy: any answer counts as transient;
 //! - when the network comes back (the gateway connected again, or a picture arrived after failures) every picture
 //!   resting after transient failures may go out at the next demand, and so may one refused (a 4xx but 404 and 410)
 //!   while the network was failing: the official loader retries any error alike, and a refusal in a bad spell may
@@ -69,6 +70,36 @@ impl Failure {
             400..=499 => Self::Refused,
             _ => Self::Transient,
         }
+    }
+}
+
+/// How long after it was sent an attachment may still be on its way to the proxy.
+const JUST_SENT_MS: u64 = 60_000;
+
+/// Unix milliseconds.
+pub(crate) fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_millis() as u64)
+}
+
+/// Whether `key` is the picture or text preview of an attachment (`attachment:<id>`, `text:<id>`) made at most
+/// `JUST_SENT_MS` ago. The id holds Discord's time, so the local clock may be off by as much either way.
+pub(crate) fn just_sent(key: &str, now_ms: u64) -> bool {
+    const DISCORD_EPOCH: u64 = 1_420_070_400_000;
+    key.strip_prefix("attachment:")
+        .or_else(|| key.strip_prefix("text:"))
+        .and_then(|id| id.parse::<u64>().ok())
+        .is_some_and(|id| ((id >> 22) + DISCORD_EPOCH).abs_diff(now_ms) <= JUST_SENT_MS)
+}
+
+/// The class of a failure for the picture `key`: any refusal of a file sent just now is transient, as every error is
+/// to the official loader (module 776231).
+pub(super) fn class_for(key: &str, failure: Failure, now_ms: u64) -> Failure {
+    if just_sent(key, now_ms) {
+        Failure::Transient
+    } else {
+        failure
     }
 }
 
@@ -1508,6 +1539,26 @@ mod tests {
         assert_eq!(Failure::of_status(429), Failure::Transient);
         assert_eq!(Failure::of_status(500), Failure::Transient);
         assert_eq!(Failure::of_status(503), Failure::Transient);
+    }
+
+    #[test]
+    fn a_picture_sent_just_now_is_asked_for_again_whatever_the_answer() {
+        // The id of the documentation's snowflake example, made at 1462015105796.
+        let (key, made) = ("attachment:175928847299117063", 1_462_015_105_796);
+        for status in [403, 404, 415] {
+            let failure = Failure::of_status(status);
+            assert_eq!(class_for(key, failure, made + 1_000), Failure::Transient);
+            assert_eq!(class_for(key, failure, made - 5_000), Failure::Transient);
+            assert_eq!(class_for(key, failure, made + 61_000), failure);
+            assert_eq!(class_for("avatar:175928847299117063", failure, made), failure);
+        }
+        let mut retries = Retries::default();
+        retries.sent(key, "u");
+        let failure = class_for(key, Failure::of_status(404), made + 1_000);
+        assert_eq!(
+            retries.failed(key, failure, 0, 0.),
+            Some(Retry { after_ms: 500 })
+        );
     }
 
     #[test]
