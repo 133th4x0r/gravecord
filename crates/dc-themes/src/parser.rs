@@ -108,6 +108,15 @@ fn home_fill(vars: &HashMap<String, String>) -> Option<HomeFill> {
     }
 }
 
+/// The surfaces, frame and icon colours of a theme that hold while a colour theme draws the window
+/// (`layout::holds_under_colour_theme`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UnderColourTheme {
+    pub surfaces: ThemeSurfaces,
+    pub frame: ThemeFrame,
+    pub icons: IconTints,
+}
+
 /// Fully compiled theme state ready for `ui::color`, font loader, and backdrop rendering.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResolvedTheme {
@@ -138,6 +147,8 @@ pub struct ResolvedTheme {
     pub surfaces: ThemeSurfaces,
     /// Fill, corner and border of the server list, channel list and account panel from their class rules.
     pub frame: ThemeFrame,
+    /// What is left of `surfaces`, `frame` and `icons` while a colour theme is on.
+    pub colour_theme: UnderColourTheme,
     /// The card a theme draws a message's text on, from its `.messageContent_2i8Bfm` rule.
     pub message_card: Option<MessageCard>,
     /// An inset rounded chat panel painted behind messages (`chatContent_*::before`).
@@ -388,6 +399,17 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
     let user_dock = derive_user_dock(&resolved_panel_props);
     let horizontal_guilds = guilds_rotated_horizontal(&resolved_panel_props);
     let icons = derive_icon_tints(&resolved_panel_props);
+    let held: Vec<PanelDecl> = extra_panel
+        .iter()
+        .filter(|d| crate::layout::holds_under_colour_theme(d.panel, &d.decl.name, d.decl.important))
+        .cloned()
+        .collect();
+    let held_props = panel_props(&held, &extra_panel_vars, &resolved_vars, base_theme);
+    let colour_theme = UnderColourTheme {
+        surfaces: derive_surfaces(&held_props),
+        frame: derive_frame(&held_props),
+        icons: derive_icon_tints(&held_props),
+    };
     // Only a theme's own value: `resolved_vars` also holds the defaults its `var()`s read. Official takes any length,
     // midnight and system24 give 12px; a negative one is dropped and the height kept below 96px. When a theme fixes
     // a rotated horizontal rail onto the top bar, `--custom-app-top-bar-height` reserves space for that rail inside
@@ -421,6 +443,7 @@ pub fn compile_stylesheets(sources: &[&str], base_theme: Theme) -> ResolvedTheme
         panel_labels,
         surfaces,
         frame,
+        colour_theme,
         message_card,
         chat_card,
         user_dock,
@@ -1152,6 +1175,8 @@ fn push_panel_decls(
                             | Panel::Composer
                             | Panel::ComposerBackdrop
                             | Panel::ComposerInner
+                            | Panel::ComposerButtonsPill
+                            | Panel::TitleBar
                             | Panel::RailDivider
                             | Panel::UserButtons
                             | Panel::AccountButton
@@ -1734,7 +1759,10 @@ fn is_structural_ancestor(panel: Panel, seg: &str) -> bool {
             panel,
             Panel::Composer
                 | Panel::ComposerBackdrop
+                | Panel::ComposerButtonsPill
                 | Panel::ComposerInner
+                | Panel::ComposerGift
+                | Panel::ComposerApps
                 | Panel::Icon(IconBox::ComposerButton, _)
         );
     }
@@ -1759,6 +1787,9 @@ fn is_structural_ancestor(panel: Panel, seg: &str) -> bool {
     matches!(
         (panel, attr.prefix),
         (Panel::Sidebar | Panel::Page, "base_" | "content_")
+            | (Panel::TitleBar, "base_")
+            | (Panel::CategoryLabel, "containerDefault_" | "mainContent_")
+            | (Panel::MemberGroupLabel, "membersWrap_")
             | (Panel::SidebarList | Panel::Panels, "base_" | "content_" | "sidebar_")
             | (Panel::UserButtons, "base_" | "content_" | "sidebar_" | "panels_")
             | (Panel::Chat, "base_" | "content_" | "page_")
@@ -1768,7 +1799,10 @@ fn is_structural_ancestor(panel: Panel, seg: &str) -> bool {
             )
             | (Panel::Members, "membersWrap_")
             | (
-                Panel::Composer | Panel::ComposerBackdrop | Panel::ComposerInner,
+                Panel::Composer
+                    | Panel::ComposerBackdrop
+                    | Panel::ComposerButtonsPill
+                    | Panel::ComposerInner,
                 "base_" | "content_" | "page_" | "chat_" | "chatContent_" | "form_" | "channelBottomBarArea_",
             )
             | (Panel::ComposerInner, "channelTextArea_")
@@ -1777,7 +1811,7 @@ fn is_structural_ancestor(panel: Panel, seg: &str) -> bool {
                 "base_" | "content_" | "page_" | "chat_" | "subtitleContainer_" | "toolbar_",
             )
             | (
-                Panel::Icon(IconBox::ComposerButton, _),
+                Panel::Icon(IconBox::ComposerButton, _) | Panel::ComposerGift | Panel::ComposerApps,
                 "base_" | "content_" | "page_" | "chat_" | "chatContent_" | "form_" | "channelTextArea_" | "buttons_" | "attachWrapper_",
             )
             | (
@@ -1874,6 +1908,32 @@ fn attr_panel_selector<'a>(segments: &'a [&'a str]) -> Option<(Panel, &'a [&'a s
             if seg.has_arg.is_none() && seg.not_arg.is_none() =>
         {
             Some((Panel::ComposerBackdrop, rest, 11))
+        }
+        // The composer without a reply bar or attachments, whose text and buttons get a backdrop each.
+        ("channelTextArea_", Some("::after" | ":after"))
+            if seg.has_arg.is_none()
+                && seg.not_arg.is_some_and(|not| {
+                    not.starts_with(":has(")
+                        && (not.contains("stackedBars_") || not.contains("channelAttachmentArea_"))
+                }) =>
+        {
+            Some((Panel::ComposerButtonsPill, rest, 11))
+        }
+        ("bar_", None) if seg.has_arg.is_none() && seg.not_arg.is_none() && !rest.is_empty() => {
+            Some((Panel::TitleBar, rest, 10))
+        }
+        ("name_", None)
+            if last.starts_with("h3[")
+                && seg.has_arg.is_none()
+                && seg.not_arg.is_none()
+                && rest.last().is_some_and(|s| {
+                    parse_attr_class_seg(s).is_some_and(|a| a.prefix == "mainContent_")
+                }) =>
+        {
+            Some((Panel::CategoryLabel, rest, 11))
+        }
+        ("membersGroup_", None) if seg.has_arg.is_none() && seg.not_arg.is_none() => {
+            Some((Panel::MemberGroupLabel, rest, 10))
         }
         ("scrollableContainer_", None) if seg.has_arg.is_none() && seg.not_arg.is_none() => {
             Some((Panel::ComposerInner, rest, 10))
@@ -5460,6 +5520,28 @@ body {
             form [class*="channelTextArea_"] :is([class*="buttons_"], [class*="attachWrapper_"]) :is(button, [role="button"]) {
                 color: rgb(var(--ink) / .88) !important;
             }
+            :is([class^="base_"], [class*=" base_"]) > :is([class^="bar_"], [class*=" bar_"]) {
+                background: rgb(var(--base)) !important;
+            }
+            main[class*="chatContent_"] > form [class*="channelTextArea_"]:not(:has(> .stackedBars_2x8-Qn, .channelAttachmentArea_iH8bsl)) [class*="attachWrapper_"]::before,
+            main[class*="chatContent_"] > form [class*="channelTextArea_"]:not(:has(> .stackedBars_2x8-Qn, .channelAttachmentArea_iH8bsl))::after {
+                content: "";
+                background-color: rgb(var(--bubble) / 0.94);
+                box-shadow: inset 0 0 0 1px var(--border);
+            }
+            main[class*="chatContent_"] > form [class*="channelTextArea_"]:not(:has(.buttons_2x8-Qn > *))::after { content: none !important; }
+            @container style(--gift: off) { form [class*="channelTextArea_"] [class*="buttons_"] > .container_ejC3ZL { display: none !important; } }
+            @container style(--apps: off) { form [class*="channelTextArea_"] [class*="buttons_"] > .app-launcher-entrypoint { display: none !important; } }
+            :is([class^="containerDefault_"], [class*=" containerDefault_"]) [class*="mainContent_"] h3[class*="name_"] {
+                font-size: 11px !important;
+                font-weight: 600 !important;
+                text-transform: uppercase;
+            }
+            :is([class^="membersWrap_"], [class*=" membersWrap_"]) h2[class*="membersGroup_"] {
+                font-size: 11px !important;
+                font-weight: 700 !important;
+                text-transform: uppercase;
+            }
         "#;
 
         let dark = compile_stylesheets(&[css], Theme::Darker);
@@ -5507,6 +5589,26 @@ body {
         assert!(!dark.surfaces.rail_divider_hidden);
         assert_eq!(dark.icons.header_bar_box, Some(0xffff_ffe0));
         assert_eq!(dark.icons.composer_button_box, Some(0xffff_ffe0));
+        assert_eq!(dark.surfaces.title_bar_bg, Some(0x1f1f_1fff));
+        assert_eq!(
+            dark.surfaces.composer_bubbles,
+            Some(crate::ComposerBubbles {
+                background: 0x4141_41f0,
+                border_color: Some(0xffff_ff12),
+            })
+        );
+        assert_eq!(
+            dark.surfaces.category_label,
+            crate::LabelStyle { uppercase: true, size: Some(11.), weight: Some(600) }
+        );
+        assert_eq!(dark.surfaces.member_group_label.weight, Some(700));
+        assert!(!dark.surfaces.composer_gift_hidden && !dark.surfaces.composer_apps_hidden);
+        let bare = compile_stylesheets(&[css, ":root { --gift: off; --apps: off; }"], Theme::Darker);
+        assert!(bare.surfaces.composer_gift_hidden && bare.surfaces.composer_apps_hidden);
+
+        // Every fill above is `!important` or on a pseudo-element, so a colour theme leaves them in place.
+        assert_eq!(dark.colour_theme.surfaces, dark.surfaces);
+        assert_eq!(dark.colour_theme.icons, dark.icons);
 
         // Toggling the divider off hides it cleanly.
         let hidden_div = compile_stylesheets(&[css, ":root { --divider-toggle: off; }"], Theme::Darker);
@@ -5531,5 +5633,22 @@ body {
             }
         "#;
         assert_eq!(compile_stylesheets(&[label_css], Theme::Darker).chat_card, None);
+    }
+
+    #[test]
+    fn a_colour_theme_wins_over_fills_without_important() {
+        let css = r#"
+            .chat_z_gUBg { background: #101010; border-radius: 4px; }
+            .container_86es0b { background: #202020 !important; }
+            .sidebarList_pog62O { background: #303030; border-radius: 6px; }
+            .guilds_pog62O { background: #404040 !important; }
+        "#;
+        let theme = compile_stylesheets(&[css], Theme::Darker);
+        assert_eq!(theme.surfaces.chat_bg, Some(0x1010_10ff));
+        assert_eq!(theme.colour_theme.surfaces.chat_bg, None);
+        assert_eq!(theme.colour_theme.surfaces.members_bg, Some(0x2020_20ff));
+        assert_eq!(theme.colour_theme.frame.sidebar_list.background, None);
+        assert_eq!(theme.colour_theme.frame.sidebar_list.radius, Some(6.));
+        assert_eq!(theme.colour_theme.frame.guilds.background, Some(0x4040_40ff));
     }
 }

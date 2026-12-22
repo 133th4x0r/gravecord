@@ -442,13 +442,13 @@ impl Root {
                         .items_center()
                         .gap(px(4.))
                         .cursor_pointer()
-                        .child(icon("shop", 16., "--white"))
+                        .child(icon("shop", 16., "--control-primary-text-default"))
                         .child(text(
                             dc_intl::tr("Explore the Shop"),
                             14.,
                             18.,
                             500.,
-                            "--white",
+                            "--control-primary-text-default",
                         ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.profile_editor = None;

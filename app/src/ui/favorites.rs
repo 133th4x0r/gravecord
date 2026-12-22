@@ -984,7 +984,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(dc_intl::t("R3BPH+"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let Some(snapshot) =
@@ -2091,7 +2091,7 @@ impl Root {
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--control-primary-text-default"))
-                            .child(icon("plus_small", 18., "--white"))
+                            .child(icon("plus_small", 18., "--control-primary-text-default"))
                             .child(dc_intl::t("6kk0gM"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_quick_switcher(window, cx);

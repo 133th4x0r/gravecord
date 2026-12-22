@@ -912,7 +912,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("community_info", 48., "--white")),
+                    .child(icon("community_info", 48., "--control-primary-text-default")),
             )
             .child(
                 div()
@@ -932,7 +932,7 @@ impl Root {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon("mod_info_verified", 12., "--white")),
+                                .child(icon("mod_info_verified", 12., "--control-primary-text-default")),
                             cx,
                         ),
                     )

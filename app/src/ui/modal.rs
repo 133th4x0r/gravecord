@@ -193,7 +193,7 @@ fn footer_button_shape(
         Tone::Primary | Tone::PrimaryDisabled | Tone::PrimaryLoading => (
             color("--control-primary-background-default"),
             color("--control-primary-border-default"),
-            color("--white"),
+            color("--control-primary-text-default"),
         ),
         Tone::Active => (
             color("--control-connected-background-default"),

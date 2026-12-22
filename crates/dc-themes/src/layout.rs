@@ -135,6 +135,19 @@ pub(crate) enum Panel {
     Inbox,
     Toolbar,
     Suggestions,
+    /// `.bar_*`, the row at the top of the window.
+    TitleBar,
+    /// `.channelTextArea_2x8-Qn::after` of a composer without a reply bar or attachments: the backdrop some themes
+    /// draw behind the buttons alone, next to one behind the text.
+    ComposerButtonsPill,
+    /// `.container_ejC3ZL`: the composer's gift button.
+    ComposerGift,
+    /// `.app-launcher-entrypoint`: the composer's apps button.
+    ComposerApps,
+    /// `.name_yOdhm_`: a category's name in the channel list.
+    CategoryLabel,
+    /// `.membersGroup_86es0b`: a group's heading in the member list.
+    MemberGroupLabel,
     /// The `svg` or the `path` of an icon inside one of the boxes of [`IconBox`].
     Icon(IconBox, IconPart),
 }
@@ -291,6 +304,10 @@ pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
         "searchBar_i16Ad0" => Panel::SearchBar,
         "accountPopoutButtonWrapper_g6VwXp" => Panel::AccountButton,
         "name_TNyK-N" => Panel::ChannelName,
+        "name_yOdhm_" => Panel::CategoryLabel,
+        "membersGroup_86es0b" => Panel::MemberGroupLabel,
+        "container_ejC3ZL" => Panel::ComposerGift,
+        "app-launcher-entrypoint" => Panel::ComposerApps,
         "messagesWrapper_8AE1Qq" => Panel::Messages,
         "container_86es0b" | "membersWrap_86es0b" => Panel::Members,
         "channelTextArea_z_gUBg"
@@ -363,6 +380,9 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "display",
     "mask",
     "-webkit-mask",
+    "font-size",
+    "font-weight",
+    "text-transform",
 ];
 
 /// Overridden corner radii from CSS `--radius-*` tokens, universal `border-radius`,
@@ -581,6 +601,43 @@ pub struct ThemeSurfaces {
     pub timestamp_alt_color: Option<u32>,
     /// The colour of a compact message's time. A timestamp a theme hides (`display: none`) is transparent in all three.
     pub timestamp_compact_color: Option<u32>,
+    /// The fill of the title bar, where a theme that lays the server list over it puts both.
+    pub title_bar_bg: Option<u32>,
+    /// The backdrops of a composer drawn as three shapes: the attach button, the text and the other buttons.
+    pub composer_bubbles: Option<ComposerBubbles>,
+    /// Whether the composer's gift and apps buttons are hidden (`display: none`).
+    pub composer_gift_hidden: bool,
+    pub composer_apps_hidden: bool,
+    /// The lettering of a category's name and of a member group's heading.
+    pub category_label: LabelStyle,
+    pub member_group_label: LabelStyle,
+}
+
+/// The fill and hairline of the round shapes behind a composer's buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ComposerBubbles {
+    pub background: u32,
+    pub border_color: Option<u32>,
+}
+
+/// What a theme changes about a small heading. `None` keeps the stock size and weight.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LabelStyle {
+    pub uppercase: bool,
+    pub size: Option<f32>,
+    pub weight: Option<u16>,
+}
+
+/// Whether a rule still holds while a colour theme is on. Official then paints the window's own surfaces with rules
+/// for `.custom-theme-background` (419070), stronger than a class: a theme's fill or colour needs `!important` to win.
+/// Pseudo-elements and everything that is not paint are left alone by those rules.
+pub(crate) fn holds_under_colour_theme(panel: Panel, prop: &str, important: bool) -> bool {
+    important
+        || !matches!(prop, "background-color" | "color" | "fill" | "border-color" | "border" | "border-top")
+        || matches!(
+            panel,
+            Panel::ChatCard | Panel::ComposerBackdrop | Panel::ComposerButtonsPill | Panel::RailDivider
+        )
 }
 
 fn border_is_none(props: &HashMap<(Panel, String), String>, panel: Panel, side_prop: Option<&str>) -> bool {
@@ -659,6 +716,28 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         let hidden = get(panel, "display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
         if hidden { Some(0) } else { color(panel, "color") }
     };
+    let hidden = |panel: Panel| {
+        get(panel, "display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
+    };
+    let label = |panel: Panel| LabelStyle {
+        uppercase: get(panel, "text-transform")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("uppercase")),
+        size: first_length(panel, "font-size")
+            .filter(|size| *size > 0.)
+            .map(|size| size.clamp(8., 18.)),
+        weight: get(panel, "font-weight").and_then(crate::parser::parse_font_weight),
+    };
+    let composer_bubbles = fill(Panel::ComposerButtonsPill)
+        .filter(|c| c & 0xff != 0 && backdrop_bg.is_some())
+        .filter(|_| {
+            get(Panel::ComposerButtonsPill, "content")
+                .is_some_and(|content| matches!(content.trim(), "\"\"" | "''"))
+        })
+        .map(|background| ComposerBubbles {
+            background,
+            border_color: get(Panel::ComposerButtonsPill, "box-shadow")
+                .and_then(parse_inset_border_shadow),
+        });
     ThemeSurfaces {
         settings_sidebar_bg: color(Panel::SettingsSidebar, "background-color"),
         settings_search_bg: color(Panel::SettingsSearch, "background-color"),
@@ -688,6 +767,12 @@ pub(crate) fn derive_surfaces(props: &HashMap<(Panel, String), String>) -> Theme
         timestamp_color: timestamp(Panel::Timestamp),
         timestamp_alt_color: timestamp(Panel::TimestampAlt),
         timestamp_compact_color: timestamp(Panel::TimestampCompact),
+        title_bar_bg: fill(Panel::TitleBar).filter(|c| c & 0xff != 0),
+        composer_bubbles,
+        composer_gift_hidden: hidden(Panel::ComposerGift),
+        composer_apps_hidden: hidden(Panel::ComposerApps),
+        category_label: label(Panel::CategoryLabel),
+        member_group_label: label(Panel::MemberGroupLabel),
     }
 }
 

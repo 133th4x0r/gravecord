@@ -1970,7 +1970,7 @@ impl Root {
                             .items_center()
                             .text_size(px(10.))
                             .font_weight(gpui::FontWeight(700.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("PHioKd")),
                     )
                 })

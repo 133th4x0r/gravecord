@@ -17,11 +17,11 @@ pub mod settings;
 pub(crate) const MAX_NESTING: usize = 64;
 
 pub use layout::{
-    ChatCard, FrameBox, IconBox, IconTints, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
+    ChatCard, ComposerBubbles, FrameBox, IconBox, IconTints, LabelStyle, MessageCard, PanelLabel, PanelLabelSlot, PanelLabels,
     ThemeFrame, ThemeLayout, ThemeRadii, ThemeSurfaces, UserDock,
 };
 pub use meta::{ThemeMeta, parse_meta};
 pub use parser::{
-    FontFaceSpec, GradientSpec, ResolvedTheme, ThemeBackground, ThemeDiagnostics,
+    FontFaceSpec, GradientSpec, ResolvedTheme, ThemeBackground, ThemeDiagnostics, UnderColourTheme,
     compile_stylesheets, extract_css_url, extract_imports, parse_linear_gradient,
 };

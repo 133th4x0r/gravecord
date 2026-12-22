@@ -1429,7 +1429,7 @@ impl super::Root {
                     .bg(super::color("--control-primary-background-default"))
                     .hover(|style| style.bg(super::color("--control-primary-background-hover")))
                     .text_size(gpui::px(14.))
-                    .text_color(super::color("--white"))
+                    .text_color(super::color("--control-primary-text-default"))
                     .child("Change FPS and duration options in Clips settings!")
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings_section("Clips", cx)))
                     .into_any_element(),
@@ -1614,7 +1614,7 @@ pub(super) mod plugin_modal {
             .justify_center()
             .text_size(px(13.))
             .font_weight(FontWeight(600.))
-            .text_color(super::super::color("--white"))
+            .text_color(super::super::color("--control-primary-text-default"))
             .child(label.into())
             .on_click(on_click)
             .into_any_element()

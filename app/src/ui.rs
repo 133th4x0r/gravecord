@@ -600,24 +600,46 @@ pub(crate) fn theme_surfaces() -> dc_themes::ThemeSurfaces {
 /// [`theme_layout`].
 pub(crate) fn theme_frame() -> dc_themes::ThemeFrame {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
-        || settings::client_theme::active().is_some()
         || crate::themes::active_layout(theme()).is_some()
     {
         return dc_themes::ThemeFrame::default();
     }
+    if settings::client_theme::active().is_some() {
+        return crate::themes::active_under_colour_theme(theme()).frame;
+    }
     crate::themes::active_frame(theme())
 }
 
-/// What the active CSS theme gives a page's own surfaces when it does not float the panels and no colour theme draws
-/// the window; a floating-panel theme styles them through [`theme_layout`].
+/// What the active CSS theme gives a page's own surfaces when it does not float the panels; a floating-panel theme
+/// styles them through [`theme_layout`]. Under a colour theme only the rules that win over it are left.
 fn theme_page_surfaces() -> Option<dc_themes::ThemeSurfaces> {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
-        || settings::client_theme::active().is_some()
         || crate::themes::active_layout(theme()).is_some()
     {
         return None;
     }
-    Some(crate::themes::active_surfaces(theme()))
+    Some(held_surfaces())
+}
+
+/// The active CSS theme's surfaces, or the ones that hold over the colour theme that is on.
+fn held_surfaces() -> dc_themes::ThemeSurfaces {
+    if settings::client_theme::active().is_some() {
+        crate::themes::active_under_colour_theme(theme()).surfaces
+    } else {
+        crate::themes::active_surfaces(theme())
+    }
+}
+
+/// The fill the active CSS theme gives the title bar over a colour theme, whose own layer it covers. Without one the
+/// bar has no fill of its own.
+fn theme_title_bar_bg() -> Option<gpui::Rgba> {
+    settings::client_theme::active()?;
+    theme_page_surfaces()?.title_bar_bg.map(rgba)
+}
+
+/// `label` as the theme's `text-transform` shows it.
+fn theme_label(label: String, style: dc_themes::LabelStyle) -> String {
+    if style.uppercase { label.to_uppercase() } else { label }
 }
 
 /// The fill the active CSS theme gives a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803): the chat's, the
@@ -739,15 +761,12 @@ fn theme_message_card() -> Option<dc_themes::MessageCard> {
     crate::themes::active_message_card(theme())
 }
 
-/// The colours the active CSS theme gives text it styles by class, such as a channel's name in the channel list,
-/// when no colour theme draws the window.
+/// What the active CSS theme gives text and buttons it styles by class, such as a channel's name in the channel list.
 fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
-    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
-        || settings::client_theme::active().is_some()
-    {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
         return dc_themes::ThemeSurfaces::default();
     }
-    crate::themes::active_surfaces(theme())
+    held_surfaces()
 }
 
 /// The colours the active CSS theme gives message timestamps, with a colour theme on as well.
@@ -762,23 +781,24 @@ fn theme_timestamps() -> dc_themes::ThemeSurfaces {
 /// `icon_box`, in every state of the box: the path's own colour wins over the hover and active colours the box
 /// passes down.
 pub(crate) fn theme_icon_tint(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba> {
-    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
-        || settings::client_theme::active().is_some()
-    {
-        return None;
-    }
-    crate::themes::active_icon_tints(theme()).get(icon_box).map(gpui::rgba)
+    theme_icon_tints()?.get(icon_box).map(gpui::rgba)
 }
 
 /// The colour the active CSS theme gives `icon_box` itself, which its icons take while the box is not hovered, pressed
 /// or selected (`dc_themes::IconTints::box_color`).
 pub(crate) fn theme_icon_box_color(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba> {
-    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
-        || settings::client_theme::active().is_some()
-    {
+    theme_icon_tints()?.box_color(icon_box).map(gpui::rgba)
+}
+
+fn theme_icon_tints() -> Option<dc_themes::IconTints> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    crate::themes::active_icon_tints(theme()).box_color(icon_box).map(gpui::rgba)
+    Some(if settings::client_theme::active().is_some() {
+        crate::themes::active_under_colour_theme(theme()).icons
+    } else {
+        crate::themes::active_icon_tints(theme())
+    })
 }
 
 /// `.sidebarList_pog62O` (795186): the list's start and, unless a notice sits above it, top border in `token`, with
@@ -8172,6 +8192,7 @@ impl Root {
                 }
                 MemberRow::Group { id, count } => {
                     let density = self.ui_density();
+                    let label_style = theme_text_surfaces().member_group_label;
                     div()
                     .flex_none()
                     .h(px(density.member_group_height()))
@@ -8183,9 +8204,9 @@ impl Root {
                     // overflow of its own, so a long role name stays on one line and the list clips it.
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .text_size(px(14.))
+                    .text_size(px(label_style.size.unwrap_or(14.)))
                     .line_height(px(18.))
-                    .font_weight(FontWeight(500.))
+                    .font_weight(FontWeight(label_style.weight.map_or(500., f32::from)))
                     .text_color(color("--channels-default"))
                     // 282006: the role's icon, 16px with 4px after it (`roleIcon_86es0b`), before the group name.
                     .children(
@@ -8200,7 +8221,7 @@ impl Root {
                     .relative()
                     .child(plugin_hooks::role_colored_label(
                         self.role_color_everywhere_role(id),
-                        format!("{} \u{2014} {count}", group_label(id, roles)),
+                        theme_label(format!("{} \u{2014} {count}", group_label(id, roles)), label_style),
                     ))
                     .children(
                         (row_index == 0)
@@ -8653,13 +8674,12 @@ impl Root {
             .w(px(self.member_list_width()))
             .h_full()
             // A colour theme's chat layer behind it is the member list's own (the official repaints one layer).
-            .when(
-                settings::client_theme::active().is_none() && theme_layout().is_none(),
-                |panel| {
-                    panel.bg(
-                        theme_members_bg().unwrap_or_else(|| color("--background-base-lower")),
-                    )
-                },
+            .when_some(
+                theme_members_bg().or_else(|| {
+                    (settings::client_theme::active().is_none() && theme_layout().is_none())
+                        .then(|| color("--background-base-lower"))
+                }),
+                |panel, fill| panel.bg(fill),
             )
             .relative()
             .flex()
@@ -10817,6 +10837,7 @@ impl Root {
             .flex_none()
             .h(px(top_bar_height()))
             .w_full()
+            .when_some(theme_title_bar_bg(), |bar, fill| bar.bg(fill))
             .flex()
             .justify_end()
             .items_center()
@@ -11277,6 +11298,7 @@ impl Root {
                     .flex_none()
                     .w_full()
                     .h(px(rail_w))
+                    .when_some(theme_title_bar_bg(), |bar, fill| bar.bg(fill))
                     .child(view.flex_1().min_w(px(0.)).child(list))
                     .child(self.rail_account_pill(dock, cx))
                     .into_any_element();
@@ -11502,6 +11524,7 @@ impl Root {
                     .collapsed
             });
             let (guild, category) = (self.guild, channel.id);
+            let label_style = theme_text_surfaces().category_label;
             return self
                 .group_stop_hollow(
                     div().id(SharedString::from(format!("category-{}", channel.id))),
@@ -11546,9 +11569,9 @@ impl Root {
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .text_size(px(14.))
+                        .text_size(px(label_style.size.unwrap_or(14.)))
                         .line_height(px(18.))
-                        .font_weight(FontWeight(500.))
+                        .font_weight(FontWeight(label_style.weight.map_or(500., f32::from)))
                         .text_color(color("--channels-default"))
                         // `.wrapper_yOdhm_:hover .icon_yOdhm_, .wrapper_yOdhm_:hover .name_yOdhm_` (ed1ab6525c3040).
                         .group_hover(
@@ -11560,9 +11583,10 @@ impl Root {
                             div()
                                 .min_w(px(0.))
                                 .truncate()
-                                .child(crate::emoji_font::text(
+                                .child(crate::emoji_font::text(theme_label(
                                     self.clean_channel_display_name(channel),
-                                )),
+                                    label_style,
+                                ))),
                         )
                         .child(
                             svg()
@@ -14278,7 +14302,11 @@ impl Root {
             })
             .flex()
             .flex_col()
-            .children(settings::client_theme::panels_cover())
+            .children(
+                (dock.is_none() && frame.background.is_none())
+                    .then(settings::client_theme::panels_cover)
+                    .flatten(),
+            )
             .child(measure)
             .children(quest_bar)
             .children(activity_panel)
@@ -15583,7 +15611,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("BddRzS"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.game_not_found_modal = false;
@@ -20521,10 +20549,33 @@ impl Root {
                 let composer_border = if detached.is_some() { 0. } else { 1. };
                 let (composer_fill, text_area_fill) = theme_composer_fills();
                 let (composer_radius, composer_border_override) = theme_composer_style();
+                let button_style = theme_text_surfaces();
+                let upload_area = self.upload_area(cx).filter(|_| !disabled);
+                let schedule_bar = self.schedule_bar(cx);
+                let voice_bar = self.voice_bar(cx);
+                // A theme that gives the attach button, the text and the other buttons a backdrop each; a reply bar or
+                // an attachment brings the one box back.
+                let bubbles = theme_page_surfaces()
+                    .and_then(|surfaces| surfaces.composer_bubbles)
+                    .filter(|_| {
+                        detached.is_none()
+                            && !disabled
+                            && reply_bar.is_none()
+                            && upload_area.is_none()
+                            && schedule_bar.is_none()
+                            && voice_bar.is_none()
+                    });
+                let bubble_border = bubbles
+                    .and_then(|look| look.border_color)
+                    .map_or_else(|| rgba(0), rgba);
                 let composer_box = div()
                     .parity_with_border("composer", composer_border)
                     .relative()
-                    .children(settings::client_theme::cover(8.))
+                    .children(
+                        (composer_fill.is_none() && bubbles.is_none())
+                            .then(|| settings::client_theme::cover(8.))
+                            .flatten(),
+                    )
                     .child(self.composer_box_probe(composer_border, anchor))
                     .children(self.autocomplete_popup(cx))
                     .children(self.slash_popup(cx))
@@ -20541,13 +20592,23 @@ impl Root {
                     .rounded(px(
                         composer_radius.unwrap_or_else(|| theme_radii().sm_or(8.)),
                     ))
-                    .when(settings::client_theme::active().is_none(), |composer| {
-                        composer.bg(composer_fill.unwrap_or_else(|| color("--chat-background-default")))
-                    })
+                    .when_some(
+                        composer_fill.or_else(|| {
+                            settings::client_theme::active()
+                                .is_none()
+                                .then(|| color("--chat-background-default"))
+                        }),
+                        |composer, fill| {
+                            composer.when(bubbles.is_none(), |composer| composer.bg(fill))
+                        },
+                    )
                     // `.channelTextArea_2x8-Qn`: `--border-muted`, `--border-subtle` while the text area has focus
                     // (`:focus-within`, measured in the channel DOM dumps); a disabled one never takes it.
                     .border_1()
-                    .border_color(composer_border_override.unwrap_or_else(|| {
+                    .border_color(composer_border_override.filter(|_| bubbles.is_none()).unwrap_or_else(|| {
+                        if bubbles.is_some() {
+                            return rgba(0);
+                        }
                         color(if self.composer_focus.get() && !disabled {
                             "--border-subtle"
                         } else {
@@ -20565,10 +20626,10 @@ impl Root {
                     .flex_col()
                     .children(self.file_upload_progress_bar(cx))
                     // `canAttachFiles` (module 102077): attachments need Send Messages and Attach Files.
-                    .children(self.upload_area(cx).filter(|_| !disabled))
+                    .children(upload_area)
                     .children(reply_bar)
-                    .children(self.schedule_bar(cx))
-                    .child(match self.voice_bar(cx) {
+                    .children(schedule_bar)
+                    .child(match voice_bar {
                         Some(bar) => bar,
                         None => div()
                             .parity("composer-text-area")
@@ -20577,7 +20638,7 @@ impl Root {
                             .flex()
                             .items_start()
                             .pl(px(11.))
-                            .pr(px(12.))
+                            .pr(px(if bubbles.is_some() { 0. } else { 12. }))
                             .cursor(text_cursor)
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -20594,6 +20655,21 @@ impl Root {
                                 div()
                                     .id("attach")
                                     .mt(px(button_margin))
+                                    .relative()
+                                    .when_some(bubbles, |this, look| {
+                                        this.child(
+                                            div()
+                                                .parity("composer-attach-bubble")
+                                                .absolute()
+                                                .top(px(-button_margin))
+                                                .left(px(-12.))
+                                                .size(px(inner_height))
+                                                .rounded_full()
+                                                .bg(rgba(look.background))
+                                                .border_1()
+                                                .border_color(bubble_border),
+                                        )
+                                    })
                                     .cursor_pointer()
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -20627,6 +20703,17 @@ impl Root {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .py(px((inner_height - crate::editor::LINE_HEIGHT) / 2.))
+                                    .when_some(bubbles, |text, look| {
+                                        text.py(px(
+                                            (inner_height - crate::editor::LINE_HEIGHT) / 2. - 1.,
+                                        ))
+                                        .pl(px(14.))
+                                        .mr(px(8.))
+                                        .rounded(px(composer_radius.unwrap_or(8.)))
+                                        .bg(composer_fill.unwrap_or_else(|| rgba(look.background)))
+                                        .border_1()
+                                        .border_color(composer_border_override.unwrap_or(bubble_border))
+                                    })
                                     .parity("composer-text")
                                     // `scrollableContainer_2x8-Qn`: at most `50vh`
                                     // (`--custom-channel-textarea-text-area-max-height`), then the text scrolls and
@@ -20707,6 +20794,21 @@ impl Root {
                                     .mt(px(button_margin))
                                     .flex()
                                     .gap(px(8.))
+                                    .when_some(
+                                        bubbles.filter(|_| show_chat_buttons),
+                                        |buttons, look| {
+                                            buttons
+                                                .parity("composer-buttons-bubble")
+                                                .mt_0()
+                                                .h(px(inner_height))
+                                                .items_center()
+                                                .px(px(11.))
+                                                .rounded(px(inner_height / 2.))
+                                                .bg(rgba(look.background))
+                                                .border_1()
+                                                .border_color(bubble_border)
+                                        },
+                                    )
                                     .cursor_default()
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -20731,6 +20833,7 @@ impl Root {
                                             .children(self.sekai_stickers_button(cx))
                                             .when(
                                                 !docked
+                                                    && !button_style.composer_gift_hidden
                                                     && !plugin_hooks::declutter::hides_gift_button(),
                                                 |this| this.child(gift_button),
                                             )
@@ -20738,7 +20841,9 @@ impl Root {
                                                 this.child(gif_button).child(sticker_button)
                                             })
                                             .child(emoji_button)
-                                            .child(apps_button)
+                                            .when(!button_style.composer_apps_hidden, |this| {
+                                                this.child(apps_button)
+                                            })
                                     })
                                     .children(self.message_fetch_timer_badge(cx))
                                     .children(hide_chat_button)

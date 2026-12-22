@@ -1317,6 +1317,15 @@ pub fn active_frame(base_theme: Theme) -> dc_themes::ThemeFrame {
     ensure_compiled_locked(&mut rt, base_theme).frame
 }
 
+/// The surfaces, frame and icon colours of the active theme that hold while a colour theme draws the window.
+pub fn active_under_colour_theme(base_theme: Theme) -> dc_themes::UnderColourTheme {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return dc_themes::UnderColourTheme::default();
+    }
+    let mut rt = lock_rt();
+    ensure_compiled_locked(&mut rt, base_theme).colour_theme
+}
+
 /// The card the active theme draws a message's text on (`.messageContent_2i8Bfm`, 738015).
 pub fn active_message_card(base_theme: Theme) -> Option<dc_themes::MessageCard> {
     if !ACTIVE.load(Ordering::Relaxed) {

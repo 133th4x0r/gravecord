@@ -2363,7 +2363,7 @@ impl Root {
                                                 .gap(px(5.))
                                                 .text_size(px(13.))
                                                 .font_weight(FontWeight(600.))
-                                                .text_color(color("--white"))
+                                                .text_color(color("--control-primary-text-default"))
                                                 .child(embed_orbs.unwrap_or_else(|| {
                                                     gpui::IntoElement::into_any_element(buy_label)
                                                 })),
@@ -2380,7 +2380,7 @@ impl Root {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .child(icon("shop_gift", 18., "--white")),
+                                                .child(icon("shop_gift", 18., "--control-primary-text-default")),
                                         )
                                     }),
                             ),

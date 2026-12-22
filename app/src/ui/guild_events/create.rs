@@ -396,7 +396,7 @@ fn small_primary(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::
         .text_size(px(14.))
         .line_height(px(18.))
         .font_weight(FontWeight(500.))
-        .text_color(color("--white"))
+        .text_color(color("--control-primary-text-default"))
         .child(label)
 }
 
