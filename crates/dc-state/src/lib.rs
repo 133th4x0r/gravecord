@@ -169,6 +169,13 @@ fn id(value: &Value) -> Option<Id> {
     value.as_str()?.parse().ok()
 }
 
+/// Collects without the spare room a growing list ends up with, for lists that are kept and seldom grow.
+pub(crate) fn exact<T>(items: impl Iterator<Item = T>) -> Vec<T> {
+    let mut list: Vec<T> = items.collect();
+    list.shrink_to_fit();
+    list
+}
+
 fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
@@ -496,7 +503,6 @@ pub struct Channel {
     pub user_limit: u64,
     pub bitrate: u64,
     pub video_quality_mode: u64,
-    pub rtc_region: Option<String>,
     pub topic: Option<String>,
     /// Slowmode in seconds (`rate_limit_per_user`).
     pub rate_limit_per_user: u64,
@@ -505,6 +511,16 @@ pub struct Channel {
     pub nsfw: bool,
     /// Minutes a new thread stays listed without activity (`default_auto_archive_duration`).
     pub default_auto_archive_duration: Option<u64>,
+    /// `application_id`: configured application on a `GUILD_APP` channel (type 21, module 98492).
+    pub application_id: Option<Id>,
+    /// What few channels have; read and written as fields of the channel (`Deref`).
+    pub extras: Extras,
+}
+
+/// The fields of a [`Channel`] that most channels leave at their defaults.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChannelExtras {
+    pub rtc_region: Option<String>,
     /// Forum and media channels: the tags a post can carry (`available_tags`).
     pub available_tags: Vec<ForumTag>,
     /// `default_sort_order`: 0 latest activity, 1 creation date.
@@ -515,10 +531,43 @@ pub struct Channel {
     pub default_reaction_emoji: Option<DefaultReactionEmoji>,
     /// `linked_lobby.application_id`: application linked to this channel (module 181094 `Ud5ryv`).
     pub linked_lobby_application_id: Option<Id>,
-    /// `application_id`: configured application on a `GUILD_APP` channel (type 21, module 98492).
-    pub application_id: Option<Id>,
     /// `member_list_id` (module 95701 `memberListId`): the member list the channel reads, when the server names it.
     pub member_list_id: Option<String>,
+}
+
+/// A channel's [`ChannelExtras`], which take an allocation only when one of them is set: an account in many servers
+/// holds thousands of channels, nearly all without any.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extras(Option<Box<ChannelExtras>>);
+
+static NO_EXTRAS: ChannelExtras = ChannelExtras {
+    rtc_region: None,
+    available_tags: Vec::new(),
+    default_sort_order: None,
+    default_forum_layout: 0,
+    default_reaction_emoji: None,
+    linked_lobby_application_id: None,
+    member_list_id: None,
+};
+
+impl From<ChannelExtras> for Extras {
+    fn from(extras: ChannelExtras) -> Self {
+        Self((extras != NO_EXTRAS).then(|| Box::new(extras)))
+    }
+}
+
+impl std::ops::Deref for Channel {
+    type Target = ChannelExtras;
+
+    fn deref(&self) -> &ChannelExtras {
+        self.extras.0.as_deref().unwrap_or(&NO_EXTRAS)
+    }
+}
+
+impl std::ops::DerefMut for Channel {
+    fn deref_mut(&mut self) -> &mut ChannelExtras {
+        self.extras.0.get_or_insert_default()
+    }
 }
 
 /// `ChannelFlags.IS_GUILD_RESOURCE_CHANNEL` (module 746080, `1 << 7`).
@@ -682,21 +731,24 @@ impl Channel {
             user_limit: value["user_limit"].as_u64().unwrap_or(0),
             bitrate: value["bitrate"].as_u64().unwrap_or(64_000),
             video_quality_mode: value["video_quality_mode"].as_u64().unwrap_or(1),
-            rtc_region: text(&value["rtc_region"]),
             topic: text(&value["topic"]),
             rate_limit_per_user: value["rate_limit_per_user"].as_u64().unwrap_or(0),
             flags: value["flags"].as_u64().unwrap_or(0),
             default_auto_archive_duration: value["default_auto_archive_duration"].as_u64(),
             nsfw: value["nsfw"].as_bool().unwrap_or(false),
-            available_tags: ForumTag::list(&value["available_tags"]),
-            default_sort_order: value["default_sort_order"].as_u64(),
-            default_forum_layout: value["default_forum_layout"].as_u64().unwrap_or(0),
-            default_reaction_emoji: DefaultReactionEmoji::from_value(
-                &value["default_reaction_emoji"],
-            ),
-            linked_lobby_application_id: id(&value["linked_lobby"]["application_id"]),
             application_id: id(&value["application_id"]),
-            member_list_id: text(&value["member_list_id"]),
+            extras: ChannelExtras {
+                rtc_region: text(&value["rtc_region"]),
+                available_tags: ForumTag::list(&value["available_tags"]),
+                default_sort_order: value["default_sort_order"].as_u64(),
+                default_forum_layout: value["default_forum_layout"].as_u64().unwrap_or(0),
+                default_reaction_emoji: DefaultReactionEmoji::from_value(
+                    &value["default_reaction_emoji"],
+                ),
+                linked_lobby_application_id: id(&value["linked_lobby"]["application_id"]),
+                member_list_id: text(&value["member_list_id"]),
+            }
+            .into(),
         })
     }
 }
@@ -939,19 +991,14 @@ pub struct GuildEmoji {
 
 impl GuildEmoji {
     fn list(value: &Value) -> Vec<Self> {
-        value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|emoji| {
-                Some(Self {
-                    id: id(&emoji["id"])?,
-                    name: text(&emoji["name"])?,
-                    animated: emoji["animated"].as_bool().unwrap_or(false),
-                    available: emoji["available"].as_bool().unwrap_or(true),
-                })
+        exact(value.as_array().into_iter().flatten().filter_map(|emoji| {
+            Some(Self {
+                id: id(&emoji["id"])?,
+                name: text(&emoji["name"])?,
+                animated: emoji["animated"].as_bool().unwrap_or(false),
+                available: emoji["available"].as_bool().unwrap_or(true),
             })
-            .collect()
+        }))
     }
 }
 
@@ -1157,7 +1204,7 @@ impl Guild {
                 .unwrap_or(0),
             nsfw_level: properties["nsfw_level"].as_u64().unwrap_or(0),
             joined_at: text(&value["joined_at"]).unwrap_or_default(),
-            channels: channels.iter().filter_map(Channel::from_value).collect(),
+            channels: exact(channels.iter().filter_map(Channel::from_value)),
             roles: value["roles"]
                 .as_array()
                 .into_iter()
@@ -6188,6 +6235,38 @@ impl Stores {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_plain_channel_is_small_and_only_the_channels_that_use_extras_pay_for_them() {
+        let guild = Guild::from_value(&json!({
+            "id": "1",
+            "properties": {"name": "g"},
+            "channels": [
+                {"id": "2", "type": 0, "name": "general"},
+                {"id": "3", "type": 15, "available_tags": [{"id": "9", "name": "bug"}], "default_forum_layout": 2},
+                {"id": "4", "type": 2, "rtc_region": "rotterdam"},
+                {"id": "5", "type": 0, "permission_overwrites": [{"id": "1", "type": 0, "allow": "0", "deny": "1024"}]},
+                {"id": "6", "type": 0},
+            ],
+        }))
+        .unwrap();
+        let [plain, forum, voice, private, _] = guild.channels.as_slice() else {
+            panic!("{} channels", guild.channels.len());
+        };
+        assert!(plain.extras.0.is_none() && private.extras.0.is_none());
+        assert!(plain.available_tags.is_empty() && plain.rtc_region.is_none());
+        assert_eq!(forum.available_tags[0].name, "bug");
+        assert_eq!(forum.default_forum_layout, 2);
+        assert_eq!(voice.rtc_region.as_deref(), Some("rotterdam"));
+        assert_eq!(guild.channels.capacity(), guild.channels.len());
+        assert_eq!(private.overwrites.capacity(), 1);
+        assert!(size_of::<Channel>() <= 224, "{}", size_of::<Channel>());
+
+        let mut edited = plain.clone();
+        edited.member_list_id = Some("42".to_owned());
+        assert_eq!(edited.member_list_id.as_deref(), Some("42"));
+        assert_ne!(edited, *plain);
+    }
+
     /// A forward of a voice message: the copy keeps the original's flag, so it draws as a player.
     #[test]
     fn a_forwarded_voice_message_keeps_its_flag() {

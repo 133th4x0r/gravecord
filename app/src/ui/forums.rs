@@ -5026,24 +5026,22 @@ mod tests {
                 user_limit: 0,
                 bitrate: 0,
                 video_quality_mode: 0,
-                rtc_region: None,
+                extras: dc_state::ChannelExtras {
+                    default_reaction_emoji: default_reaction.map(|emoji| {
+                        dc_state::DefaultReactionEmoji {
+                            emoji_id: None,
+                            emoji_name: Some(emoji.to_owned()),
+                        }
+                    }),
+                    ..Default::default()
+                }
+                .into(),
                 topic: None,
                 rate_limit_per_user: 0,
                 flags: 0,
                 nsfw: false,
                 default_auto_archive_duration: None,
-                available_tags: Vec::new(),
-                default_sort_order: None,
-                default_forum_layout: 0,
-                default_reaction_emoji: default_reaction.map(|emoji| {
-                    dc_state::DefaultReactionEmoji {
-                        emoji_id: None,
-                        emoji_name: Some(emoji.to_owned()),
-                    }
-                }),
-                linked_lobby_application_id: None,
                 application_id: None,
-                member_list_id: None,
             }
         }
 
