@@ -3229,6 +3229,7 @@ impl Root {
                 Resized::Allow => "automod-allow-resize",
                 Resized::Regex => "automod-regex-resize",
             })
+            .touch_drag()
             .absolute()
             .right(px(0.))
             .bottom(px(0.))

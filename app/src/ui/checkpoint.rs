@@ -8072,6 +8072,7 @@ impl Root {
 
         let cube = div()
             .id("cp26-emoji-cube")
+            .touch_drag()
             .cursor_grab()
             .on_mouse_down(
                 MouseButton::Left,

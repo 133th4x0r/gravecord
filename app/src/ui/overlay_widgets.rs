@@ -653,6 +653,7 @@ impl Root {
             .id(gpui::SharedString::from(format!(
                 "overlay-resize-{id}-{operation:?}"
             )))
+            .touch_drag()
             .occlude()
             .absolute()
             .when_some(handle.width, |this, width| this.w(px(width)))

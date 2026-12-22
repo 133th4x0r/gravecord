@@ -1085,6 +1085,7 @@ impl Root {
         // only seen while dragging (`transform: scale(0)` otherwise). Wrapped in a full-button-width zero-gap bridge.
         let pill = div()
             .id(("voice-slider", salt))
+            .touch_drag()
             .w(px(14.))
             .h(px(88.))
             .rounded(px(8.))

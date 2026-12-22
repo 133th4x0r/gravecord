@@ -2063,6 +2063,7 @@ impl Root {
         };
         let picture = div()
             .id("image-crop-picture")
+            .touch_drag()
             .flex_none()
             .relative()
             .left(px(editor.offset.x as f32))

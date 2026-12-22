@@ -2979,6 +2979,7 @@ impl Root {
                     this.stream_zoom_wheel(event.position.x, event.position.y, delta_y, cx);
                     cx.stop_propagation();
                 }))
+                .touch_drag()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {

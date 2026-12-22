@@ -986,10 +986,22 @@ index 12f3f08..90e35f9 100644
      SwitchAnchor,
  }
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
-index 9b34aa2..f7d28a0 100644
+index 9b34aa2..480be21 100644
 --- a/crates/gpui/src/elements/div.rs
 +++ b/crates/gpui/src/elements/div.rs
-@@ -89,6 +89,54 @@ impl<T: 'static> DragMoveEvent<T> {
+@@ -23,8 +23,9 @@ use crate::{
+     KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent,
+     ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent,
+     MouseMoveEvent, MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement,
+-    PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement,
+-    Styled, Task, TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
++    PinchEvent, Pixels, Point, Render, ScrollEvent, ScrollSource, SharedString, Size, Style,
++    StyleRefinement, Styled, Task, TooltipId, TouchPhase, TouchRegion, Visibility, Window,
++    WindowControlArea, point, px, size,
+ };
+ use collections::HashMap;
+ use gpui_util::ResultExt;
+@@ -89,6 +90,54 @@ impl<T: 'static> DragMoveEvent<T> {
      }
  }
  
@@ -1044,7 +1056,19 @@ index 9b34aa2..f7d28a0 100644
  impl Interactivity {
      /// Create an `Interactivity`, capturing the caller location in debug mode.
      #[cfg(any(feature = "inspector", debug_assertions))]
-@@ -799,6 +847,35 @@ pub trait InteractiveElement: Sized {
+@@ -768,6 +817,11 @@ impl Interactivity {
+         self.hitbox_behavior = HitboxBehavior::BlockMouse;
+     }
+ 
++    /// The imperative API equivalent to [`InteractiveElement::touch_drag`]
++    pub fn touch_drag(&mut self) {
++        self.touch_drag = true;
++    }
++
+     /// Set the bounds of this element as a window control area for the platform window.
+     /// The imperative API equivalent to [`InteractiveElement::window_control_area`]
+     pub fn window_control_area(&mut self, area: WindowControlArea) {
+@@ -799,6 +853,35 @@ pub trait InteractiveElement: Sized {
          self
      }
  
@@ -1080,7 +1104,22 @@ index 9b34aa2..f7d28a0 100644
      /// Assign this element an ID, so that it can be used with interactivity
      fn id(mut self, id: impl Into<ElementId>) -> Stateful<Self> {
          self.interactivity().element_id = Some(id.into());
-@@ -2204,6 +2281,14 @@ pub struct Interactivity {
+@@ -1299,6 +1382,14 @@ pub trait InteractiveElement: Sized {
+         self
+     }
+ 
++    /// Makes a finger on a touchscreen drag this element in every direction, as the mouse does, instead of scrolling
++    /// what is behind it. For controls operated by dragging, such as a slider or a scrollbar.
++    /// The fluent API equivalent to [`Interactivity::touch_drag`].
++    fn touch_drag(mut self) -> Self {
++        self.interactivity().touch_drag();
++        self
++    }
++
+     /// Set the bounds of this element as a window control area for the platform window.
+     /// The fluent API equivalent to [`Interactivity::window_control_area`].
+     fn window_control_area(mut self, area: WindowControlArea) -> Self {
+@@ -2204,6 +2295,14 @@ pub struct Interactivity {
      pub(crate) focus_style: Option<Box<StyleRefinement>>,
      pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
      pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
@@ -1095,7 +1134,23 @@ index 9b34aa2..f7d28a0 100644
      pub(crate) hover_style: Option<Box<StyleRefinement>>,
      pub(crate) group_hover_style: Option<GroupStyle>,
      pub(crate) active_style: Option<Box<StyleRefinement>>,
-@@ -2575,7 +2660,16 @@ impl Interactivity {
+@@ -2236,6 +2335,7 @@ pub struct Interactivity {
+     pub(crate) tooltip_builder: Option<TooltipBuilder>,
+     pub(crate) tooltip_show_delay: Option<Duration>,
+     pub(crate) window_control: Option<WindowControlArea>,
++    pub(crate) touch_drag: bool,
+     pub(crate) hitbox_behavior: HitboxBehavior,
+     pub(crate) tab_index: Option<isize>,
+     pub(crate) tab_group: bool,
+@@ -2460,6 +2560,7 @@ impl Interactivity {
+     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
+         self.hitbox_behavior != HitboxBehavior::Normal
+             || self.window_control.is_some()
++            || self.touch_drag
+             || style.mouse_cursor.is_some()
+             || self.group.is_some()
+             || self.scroll_offset.is_some()
+@@ -2575,7 +2676,16 @@ impl Interactivity {
                  let mut element_state =
                      element_state.map(|element_state| element_state.unwrap_or_default());
  
@@ -1113,7 +1168,7 @@ index 9b34aa2..f7d28a0 100644
  
                  #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                  if let Some(debug_selector) = &self.debug_selector {
-@@ -2595,6 +2689,20 @@ impl Interactivity {
+@@ -2595,6 +2705,20 @@ impl Interactivity {
                      tab_group = self.tab_index;
                  }
  
@@ -1134,7 +1189,7 @@ index 9b34aa2..f7d28a0 100644
                  window.with_element_opacity(style.opacity, |window| {
                      style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
                          window.with_text_style(style.text_style().cloned(), |window| {
-@@ -2638,6 +2746,11 @@ impl Interactivity {
+@@ -2638,6 +2762,18 @@ impl Interactivity {
                                                      area,
                                                      hitbox.clone(),
                                                  );
@@ -1143,10 +1198,17 @@ index 9b34aa2..f7d28a0 100644
 +                                                    target_os = "freebsd"
 +                                                ))]
 +                                                paint_client_window_control(area, hitbox, window);
++                                            }
++
++                                            if self.touch_drag {
++                                                window.insert_touch_region(
++                                                    TouchRegion::Drag,
++                                                    hitbox.clone(),
++                                                );
                                              }
  
                                              self.paint_mouse_listeners(
-@@ -2686,6 +2799,9 @@ impl Interactivity {
+@@ -2686,6 +2822,9 @@ impl Interactivity {
                          });
                      });
                  });
@@ -1156,7 +1218,7 @@ index 9b34aa2..f7d28a0 100644
  
                  ((), element_state)
              },
-@@ -2908,26 +3024,53 @@ impl Interactivity {
+@@ -2908,26 +3047,53 @@ impl Interactivity {
              || cx.active_drag.is_some() && !self.drag_over_styles.is_empty()
          {
              let hitbox = hitbox.clone();
@@ -1219,7 +1281,7 @@ index 9b34aa2..f7d28a0 100644
          }
  
          if let Some(group_hover) = self.group_hover_style.as_ref() {
-@@ -2936,20 +3079,43 @@ impl Interactivity {
+@@ -2936,20 +3102,43 @@ impl Interactivity {
                      .as_ref()
                      .and_then(|element| element.hover_state.as_ref())
                      .cloned();
@@ -1271,6 +1333,50 @@ index 9b34aa2..f7d28a0 100644
              }
          }
  
+@@ -3395,6 +3584,16 @@ impl Interactivity {
+             let allow_concurrent_scroll = style.allow_concurrent_scroll;
+             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
+             let line_height = window.line_height();
++            if overflow.x == Overflow::Scroll {
++                let padding = style
++                    .padding
++                    .to_pixels(hitbox.bounds.size.into(), window.rem_size());
++                let content = self.content_size.width + padding.left + padding.right;
++                // Content that fits leaves a sideways drag to the mouse listeners.
++                if content > hitbox.bounds.size.width + px(1.) {
++                    window.insert_touch_region(TouchRegion::ScrollSideways, hitbox.clone());
++                }
++            }
+             let hitbox = hitbox.clone();
+             let current_view = window.current_view();
+             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+@@ -3412,22 +3611,16 @@ impl Interactivity {
+                             .filter(&mut delta, event.touch_phase);
+                     }
+ 
++                    // A wheel turns one way only, so it also moves a box that scrolls the other way. A finger does not.
++                    let turns = !restrict_scroll_to_axis && event.source != ScrollSource::Touch;
+                     let mut delta_x = match overflow.x {
+                         Overflow::Scroll if !delta.x.is_zero() => delta.x,
+-                        Overflow::Scroll
+-                            if !restrict_scroll_to_axis && overflow.y != Overflow::Scroll =>
+-                        {
+-                            delta.y
+-                        }
++                        Overflow::Scroll if turns && overflow.y != Overflow::Scroll => delta.y,
+                         _ => Pixels::ZERO,
+                     };
+                     let mut delta_y = match overflow.y {
+                         Overflow::Scroll if !delta.y.is_zero() => delta.y,
+-                        Overflow::Scroll
+-                            if !restrict_scroll_to_axis && overflow.x != Overflow::Scroll =>
+-                        {
+-                            delta.x
+-                        }
++                        Overflow::Scroll if turns && overflow.x != Overflow::Scroll => delta.x,
+                         _ => Pixels::ZERO,
+                     };
+                     if !allow_concurrent_scroll && !delta_x.is_zero() && !delta_y.is_zero() {
 diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
 index a9878f4..c654e86 100644
 --- a/crates/gpui/src/elements/img.rs
@@ -2767,9 +2873,20 @@ index 0000000..788c6db
 +    }
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..6b84530 100644
+index b84bcc5..fcd2c00 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
+@@ -42,8 +42,8 @@ use crate::{
+     FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
+     LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
+     RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
+-    ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea,
+-    hash, point, px, size,
++    ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, TouchPan, Window,
++    WindowControlArea, hash, point, px, size,
+ };
+ #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+ use anyhow::bail;
 @@ -1290,6 +1290,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
          answers: &[PromptButton],
      ) -> Option<oneshot::Receiver<usize>>;
@@ -2783,7 +2900,14 @@ index b84bcc5..6b84530 100644
      /// Requests that the operating system draw attention to this window.
      fn request_attention(&self) {}
      fn is_active(&self) -> bool;
-@@ -1327,6 +1333,24 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1323,10 +1329,31 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
+     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
+     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
++    /// Registers the callback asked, when a finger goes down on a touchscreen, which ways it scrolls from that
++    /// position. `None` means the position belongs to the window's title bar.
++    fn on_touch_pan(&self, _callback: Box<dyn FnMut(Point<Pixels>) -> Option<TouchPan>>) {}
+     fn on_close(&self, callback: Box<dyn FnOnce()>);
      fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
      fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
      fn draw(&self, scene: &Scene);
@@ -2808,7 +2932,7 @@ index b84bcc5..6b84530 100644
      fn schedule_frame(&self) {}
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
      fn is_subpixel_rendering_supported(&self) -> bool;
-@@ -1547,6 +1571,17 @@ pub trait PlatformDispatcher: Send + Sync {
+@@ -1547,6 +1574,17 @@ pub trait PlatformDispatcher: Send + Sync {
  #[expect(missing_docs)]
  pub trait PlatformTextSystem: Send + Sync {
      fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
@@ -2826,7 +2950,7 @@ index b84bcc5..6b84530 100644
      /// Installs a nonblocking sink for unresolved grapheme clusters.
      fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
      /// Get all available font names.
-@@ -1688,6 +1723,7 @@ impl PlatformTextSystem for NoopTextSystem {
+@@ -1688,6 +1726,7 @@ impl PlatformTextSystem for NoopTextSystem {
              runs.push(ShapedRun {
                  font_id: FontId(0),
                  glyphs,
@@ -2834,7 +2958,7 @@ index b84bcc5..6b84530 100644
              });
          } else {
              position = px(0.);
-@@ -1803,6 +1839,22 @@ pub trait PlatformAtlas {
+@@ -1803,6 +1842,22 @@ pub trait PlatformAtlas {
      ) -> Result<Option<AtlasTile>>;
      fn remove(&self, key: &AtlasKey);
  
@@ -2857,7 +2981,7 @@ index b84bcc5..6b84530 100644
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, _key: &AtlasKey) -> bool {
          false
-@@ -1819,6 +1871,11 @@ pub trait AtlasBackend {
+@@ -1819,6 +1874,11 @@ pub trait AtlasBackend {
      ) -> Result<AtlasTile>;
  
      fn remove(&mut self, tile: AtlasTile);
@@ -2869,7 +2993,7 @@ index b84bcc5..6b84530 100644
  }
  
  #[doc(hidden)]
-@@ -1839,8 +1896,19 @@ impl<Backend> AtlasState<Backend> {
+@@ -1839,8 +1899,19 @@ impl<Backend> AtlasState<Backend> {
          self.tiles_by_key.contains_key(key)
      }
  
@@ -2889,7 +3013,7 @@ index b84bcc5..6b84530 100644
          reset_backend(&mut self.backend);
      }
  }
-@@ -1876,7 +1944,53 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+@@ -1876,7 +1947,53 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
      pub fn remove(&mut self, key: &AtlasKey) {
          if let Some(tile) = self.tiles_by_key.remove(key) {
              self.backend.remove(tile);
@@ -2943,7 +3067,7 @@ index b84bcc5..6b84530 100644
      }
  }
  
-@@ -2016,7 +2130,7 @@ pub enum AtlasTextureKind {
+@@ -2016,7 +2133,7 @@ pub enum AtlasTextureKind {
      Subpixel = 2,
  }
  
@@ -2952,7 +3076,7 @@ index b84bcc5..6b84530 100644
  #[repr(C)]
  #[expect(missing_docs)]
  pub struct TileId(pub u32);
-@@ -3095,6 +3209,42 @@ pub enum CursorStyle {
+@@ -3095,6 +3212,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -2995,7 +3119,7 @@ index b84bcc5..6b84530 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3360,24 +3510,65 @@ pub struct Image {
+@@ -3360,24 +3513,65 @@ pub struct Image {
      pub id: u64,
  }
  
@@ -3062,7 +3186,7 @@ index b84bcc5..6b84530 100644
  
      let mut data = image.into_rgba8();
      for pixel in data.chunks_exact_mut(4) {
-@@ -3421,13 +3612,20 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+@@ -3421,13 +3615,20 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
  }
  
  pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
@@ -3084,7 +3208,7 @@ index b84bcc5..6b84530 100644
      }
  }
  
-@@ -3493,23 +3691,51 @@ impl Image {
+@@ -3493,23 +3694,51 @@ impl Image {
  
      /// Convert the clipboard image to an `ImageData` object.
      pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
@@ -3147,7 +3271,7 @@ index b84bcc5..6b84530 100644
      }
  
      /// Get the format of the clipboard image
-@@ -3703,6 +3929,7 @@ mod atlas_tests {
+@@ -3703,6 +3932,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -3155,7 +3279,7 @@ index b84bcc5..6b84530 100644
          })
      }
  
-@@ -3772,6 +3999,102 @@ mod atlas_tests {
+@@ -3772,6 +4002,102 @@ mod atlas_tests {
          assert_eq!(state.backend.removed_tiles, vec![tile]);
          Ok(())
      }
@@ -4768,7 +4892,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..72b62a4 100644
+index 4e2e1a7..d75c0c1 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -4905,7 +5029,32 @@ index 4e2e1a7..72b62a4 100644
      #[cfg(feature = "profiler")]
      fn record_frame_dirty(inner: &mut WindowInvalidatorInner) -> Instant {
          let dirty_at = *inner.frame_dirty.dirty_at.get_or_insert_with(Instant::now);
-@@ -805,6 +887,12 @@ impl HitboxId {
+@@ -760,6 +842,24 @@ pub enum WindowControlArea {
+     Min,
+ }
+ 
++/// What a finger on a touchscreen does on an element besides scrolling up and down.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum TouchRegion {
++    /// The element's content scrolls sideways.
++    ScrollSideways,
++    /// The finger drags the element as the mouse does, and scrolls nothing.
++    Drag,
++}
++
++/// The ways a finger scrolls from the place where it went down.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct TouchPan {
++    /// Moving the finger up or down scrolls.
++    pub vertical: bool,
++    /// Moving the finger sideways scrolls.
++    pub horizontal: bool,
++}
++
+ /// An identifier for a [Hitbox] which also includes [HitboxBehavior].
+ #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+ pub struct HitboxId(u64);
+@@ -805,6 +905,12 @@ impl HitboxId {
          self.hit_test(window)
      }
  
@@ -4918,7 +5067,7 @@ index 4e2e1a7..72b62a4 100644
      fn hit_test(self, window: &Window) -> bool {
          let hit_test = &window.mouse_hit_test;
          for id in hit_test.ids.iter().take(hit_test.hover_hitbox_count) {
-@@ -1036,6 +1124,7 @@ pub(crate) struct DeferredDraw {
+@@ -1036,6 +1142,7 @@ pub(crate) struct DeferredDraw {
      /// The entities the deferred element accessed while it was last drawn, in
      /// any phase, restored when its prepaint is reused.
      accessed_entities: FxHashSet<EntityId>,
@@ -4926,9 +5075,11 @@ index 4e2e1a7..72b62a4 100644
  }
  
  pub(crate) struct Frame {
-@@ -1049,7 +1138,10 @@ pub(crate) struct Frame {
+@@ -1048,8 +1155,12 @@ pub(crate) struct Frame {
+     pub(crate) scene: Scene,
      pub(crate) hitboxes: Vec<Hitbox>,
      pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
++    pub(crate) touch_regions: Vec<(TouchRegion, Hitbox)>,
      pub(crate) deferred_draws: Vec<DeferredDraw>,
 +    /// The deferred layers whose root element has an id, with the paint operations they made.
 +    pub(crate) layer_records: Vec<LayerRecord>,
@@ -4937,17 +5088,20 @@ index 4e2e1a7..72b62a4 100644
      pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
      pub(crate) cursor_styles: Vec<CursorStyleRequest>,
      #[cfg(any(test, feature = "test-support"))]
-@@ -1081,6 +1173,7 @@ pub(crate) struct PaintIndex {
+@@ -1081,6 +1192,8 @@ pub(crate) struct PaintIndex {
      mouse_listeners_index: usize,
      input_handlers_index: usize,
      cursor_styles_index: usize,
 +    window_control_hitboxes_index: usize,
++    touch_regions_index: usize,
      accessed_element_states_index: usize,
      tab_handle_index: usize,
      line_layout_index: LineLayoutIndex,
-@@ -1105,7 +1198,9 @@ impl Frame {
+@@ -1104,8 +1217,11 @@ impl Frame {
+             scene: Scene::default(),
              hitboxes: Vec::new(),
              window_control_hitboxes: Vec::new(),
++            touch_regions: Vec::new(),
              deferred_draws: Vec::new(),
 +            layer_records: Vec::new(),
              input_handlers: Vec::new(),
@@ -4955,7 +5109,7 @@ index 4e2e1a7..72b62a4 100644
              tooltip_requests: Vec::new(),
              cursor_styles: Vec::new(),
  
-@@ -1130,11 +1225,13 @@ impl Frame {
+@@ -1130,11 +1246,14 @@ impl Frame {
          self.dispatch_tree.clear();
          self.scene.clear();
          self.input_handlers.clear();
@@ -4964,12 +5118,13 @@ index 4e2e1a7..72b62a4 100644
          self.cursor_styles.clear();
          self.hitboxes.clear();
          self.window_control_hitboxes.clear();
++        self.touch_regions.clear();
          self.deferred_draws.clear();
 +        self.layer_records.clear();
          self.tab_stops.clear();
          self.focus = None;
  
-@@ -1151,6 +1248,44 @@ impl Frame {
+@@ -1151,6 +1270,45 @@ impl Frame {
          }
      }
  
@@ -4995,6 +5150,7 @@ index 4e2e1a7..72b62a4 100644
 +        shrink_vec(&mut self.cursor_styles);
 +        shrink_vec(&mut self.hitboxes);
 +        shrink_vec(&mut self.window_control_hitboxes);
++        shrink_vec(&mut self.touch_regions);
 +        shrink_vec(&mut self.deferred_draws);
 +        shrink_vec(&mut self.layer_records);
 +
@@ -5014,7 +5170,7 @@ index 4e2e1a7..72b62a4 100644
      pub(crate) fn cursor_style(&self, window: &Window) -> Option<CursorStyle> {
          self.cursor_styles
              .iter()
-@@ -1216,17 +1351,113 @@ enum InputModality {
+@@ -1216,17 +1374,113 @@ enum InputModality {
      Touch,
  }
  
@@ -5128,7 +5284,7 @@ index 4e2e1a7..72b62a4 100644
      text_system: Rc<WindowTextSystem>,
      text_rendering_mode: Rc<Cell<TextRenderingMode>>,
      rem_size: Pixels,
-@@ -1242,6 +1473,9 @@ pub struct Window {
+@@ -1242,6 +1496,9 @@ pub struct Window {
      pub(crate) text_style_stack: Vec<TextStyleRefinement>,
      pub(crate) rendered_entity_stack: Vec<EntityId>,
      pub(crate) element_offset_stack: Vec<Point<Pixels>>,
@@ -5138,7 +5294,7 @@ index 4e2e1a7..72b62a4 100644
      pub(crate) element_opacity: f32,
      pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
      pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
-@@ -1253,6 +1487,7 @@ pub struct Window {
+@@ -1253,6 +1510,7 @@ pub struct Window {
      pub(crate) image_cache_stack: Vec<AnyImageCache>,
      pub(crate) rendered_frame: Frame,
      pub(crate) next_frame: Frame,
@@ -5146,7 +5302,7 @@ index 4e2e1a7..72b62a4 100644
      next_hitbox_id: HitboxId,
      pub(crate) next_tooltip_id: TooltipId,
      pub(crate) tooltip_bounds: Option<TooltipBounds>,
-@@ -1267,6 +1502,9 @@ pub struct Window {
+@@ -1267,6 +1525,9 @@ pub struct Window {
      modifiers: Modifiers,
      capslock: Capslock,
      scale_factor: f32,
@@ -5156,7 +5312,7 @@ index 4e2e1a7..72b62a4 100644
      pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
      appearance: WindowAppearance,
      pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
-@@ -1288,6 +1526,7 @@ pub struct Window {
+@@ -1288,6 +1549,7 @@ pub struct Window {
      long_press_timer: Option<Task<()>>,
      long_press_capture: Option<EntityId>,
      pub(crate) refreshing: bool,
@@ -5164,7 +5320,7 @@ index 4e2e1a7..72b62a4 100644
      pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
      pub(crate) focus: Option<FocusId>,
      focus_enabled: bool,
-@@ -1919,6 +2158,8 @@ impl Window {
+@@ -1919,6 +2181,8 @@ impl Window {
                  if draw_in_progress() {
                      log::debug!("deferring re-entrant window draw request");
                      deferred_force_render |= request_frame_options.force_render;
@@ -5173,7 +5329,7 @@ index 4e2e1a7..72b62a4 100644
                      #[cfg(feature = "profiler")]
                      profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
                      return;
-@@ -1926,6 +2167,7 @@ impl Window {
+@@ -1926,6 +2190,7 @@ impl Window {
                  // Take the deferred flag first: `||` short-circuits, and leaving
                  // the flag set when this request already forces a render would
                  // force a second, redundant render on the next frame.
@@ -5181,7 +5337,7 @@ index 4e2e1a7..72b62a4 100644
                  let force_render =
                      mem::take(&mut deferred_force_render) || request_frame_options.force_render;
  
-@@ -2007,6 +2249,7 @@ impl Window {
+@@ -2007,6 +2272,7 @@ impl Window {
  
                  let pending_next_frame_callbacks = next_frame_callbacks.take();
                  if !pending_next_frame_callbacks.is_empty() {
@@ -5189,7 +5345,7 @@ index 4e2e1a7..72b62a4 100644
                      handle
                          .update(&mut cx, |_, window, cx| {
                              for callback in pending_next_frame_callbacks {
-@@ -2039,9 +2282,16 @@ impl Window {
+@@ -2039,9 +2305,16 @@ impl Window {
                                      // atlas tile references after a GPU device recovery.
                                      window.refresh();
                                  }
@@ -5206,7 +5362,7 @@ index 4e2e1a7..72b62a4 100644
                              })
                              .with_context(|| {
                                  format!(
-@@ -2133,7 +2383,7 @@ impl Window {
+@@ -2133,7 +2406,7 @@ impl Window {
              let mut cx = cx.to_async();
              move || {
                  handle
@@ -5215,7 +5371,23 @@ index 4e2e1a7..72b62a4 100644
                      .with_context(|| format!("handling move for window {:?}", handle.window_id()))
                      .log_err();
              }
-@@ -2353,11 +2603,16 @@ impl Window {
+@@ -2272,6 +2545,15 @@ impl Window {
+                     .unwrap_or(None)
+             })
+         });
++        platform_window.on_touch_pan({
++            let mut cx = cx.to_async();
++            Box::new(move |position| {
++                handle
++                    .update(&mut cx, |_, window, _cx| window.touch_pan_at(position))
++                    .log_err()
++                    .flatten()
++            })
++        });
+         platform_window.on_move_tab_to_new_window({
+             let mut cx = cx.to_async();
+             Box::new(move || {
+@@ -2353,11 +2635,16 @@ impl Window {
              invalidator,
              removed: false,
              platform_window,
@@ -5232,7 +5404,7 @@ index 4e2e1a7..72b62a4 100644
              text_system,
              text_rendering_mode: cx.text_rendering_mode.clone(),
              rem_size: px(16.),
-@@ -2369,6 +2624,8 @@ impl Window {
+@@ -2369,6 +2656,8 @@ impl Window {
              text_style_stack: Vec::new(),
              rendered_entity_stack: Vec::new(),
              element_offset_stack: Vec::new(),
@@ -5241,7 +5413,7 @@ index 4e2e1a7..72b62a4 100644
              content_mask_stack: Vec::new(),
              element_opacity: 1.0,
              requested_autoscroll: None,
-@@ -2376,6 +2633,7 @@ impl Window {
+@@ -2376,6 +2665,7 @@ impl Window {
              focused_text_input: None,
              rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
              next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -5249,7 +5421,7 @@ index 4e2e1a7..72b62a4 100644
              next_frame_callbacks,
              next_hitbox_id: HitboxId(0),
              next_tooltip_id: TooltipId::default(),
-@@ -2390,6 +2648,7 @@ impl Window {
+@@ -2390,6 +2680,7 @@ impl Window {
              modifiers,
              capslock,
              scale_factor,
@@ -5257,7 +5429,7 @@ index 4e2e1a7..72b62a4 100644
              bounds_observers: SingleSubscriberSet::new(),
              appearance,
              appearance_observers: SingleSubscriberSet::new(),
-@@ -2412,6 +2671,7 @@ impl Window {
+@@ -2412,6 +2703,7 @@ impl Window {
              long_press_timer: None,
              long_press_capture: None,
              refreshing: false,
@@ -5265,7 +5437,7 @@ index 4e2e1a7..72b62a4 100644
              activation_observers: SingleSubscriberSet::new(),
              focus: None,
              focus_enabled: true,
-@@ -2475,6 +2735,120 @@ impl ContentMask<Pixels> {
+@@ -2475,6 +2767,120 @@ impl ContentMask<Pixels> {
      }
  }
  
@@ -5386,7 +5558,7 @@ index 4e2e1a7..72b62a4 100644
  impl Window {
      fn mark_view_dirty(&mut self, view_id: EntityId) {
          // Mark ancestor views as dirty. If already in the `dirty_views` set, then all its ancestors
-@@ -2588,18 +2962,165 @@ impl Window {
+@@ -2588,18 +2994,165 @@ impl Window {
      }
  
      /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
@@ -5397,9 +5569,9 @@ index 4e2e1a7..72b62a4 100644
 +            let previous = begin_notify(std::panic::Location::caller());
              self.invalidator.set_dirty(true);
 +            end_notify(previous);
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// The pointing-hand hitboxes of the last rendered frame that the pointer can reach at their centre: each is
 +    /// `(bounds, id)`. Used by the harness crawler.
 +    pub fn pointer_hitboxes(&self) -> Vec<(Bounds<Pixels>, u64)> {
@@ -5464,7 +5636,7 @@ index 4e2e1a7..72b62a4 100644
 +            if covered / area >= share && covered / quad_area >= 0.5 {
 +                found.push(fill.a);
 +            }
-         }
++        }
 +        found
 +    }
 +
@@ -5528,8 +5700,8 @@ index 4e2e1a7..72b62a4 100644
 +        feed!(&scene.subpixel_sprites);
 +        // Pictures (polychrome sprites, paths, surfaces) are left out: animated stickers and GIFs change by themselves.
 +        hasher.finish()
-     }
- 
++    }
++
      /// Close this window.
      pub fn remove_window(&mut self) {
 +        #[cfg(any(test, feature = "test-support"))]
@@ -5552,7 +5724,7 @@ index 4e2e1a7..72b62a4 100644
      /// Obtain the currently focused [`FocusHandle`]. If no elements are focused, returns `None`.
      pub fn focused(&self, cx: &App) -> Option<FocusHandle> {
          self.focus
-@@ -2919,8 +3440,19 @@ impl Window {
+@@ -2919,8 +3472,19 @@ impl Window {
      }
  
      /// Schedule the given closure to be run directly after the current frame is rendered.
@@ -5573,7 +5745,7 @@ index 4e2e1a7..72b62a4 100644
          self.platform_window.schedule_frame();
          // Next-frame callbacks create frame demand without dirtying the
          // window, so the platform's frame source must be woken explicitly.
-@@ -2939,6 +3471,7 @@ impl Window {
+@@ -2939,6 +3503,7 @@ impl Window {
      /// which automatically respects [`App::reduce_motion`]. When using this
      /// method directly for decorative motion, check [`App::reduce_motion`]
      /// and skip the frame request when it is set.
@@ -5581,7 +5753,7 @@ index 4e2e1a7..72b62a4 100644
      pub fn request_animation_frame(&self) {
          let entity = self.current_view();
          self.on_next_frame(move |_, cx| cx.notify(entity));
-@@ -2995,15 +3528,37 @@ impl Window {
+@@ -2995,15 +3560,37 @@ impl Window {
          })
      }
  
@@ -5622,7 +5794,7 @@ index 4e2e1a7..72b62a4 100644
  
          self.refresh();
  
-@@ -3119,6 +3674,12 @@ impl Window {
+@@ -3119,6 +3706,12 @@ impl Window {
          self.rendered_frame.scene.underlines.clone()
      }
  
@@ -5635,7 +5807,7 @@ index 4e2e1a7..72b62a4 100644
      /// Set the content size of the window.
      pub fn resize(&mut self, size: Size<Pixels>) {
          self.platform_window.resize(size);
-@@ -3205,6 +3760,13 @@ impl Window {
+@@ -3205,6 +3798,13 @@ impl Window {
          self.active.get()
      }
  
@@ -5649,7 +5821,7 @@ index 4e2e1a7..72b62a4 100644
      /// Returns whether this window is considered to be the window
      /// that currently owns the mouse cursor.
      /// On mac, this is equivalent to `is_window_active`.
-@@ -3222,6 +3784,9 @@ impl Window {
+@@ -3222,6 +3822,9 @@ impl Window {
  
      /// Toggle zoom on the window.
      pub fn zoom_window(&self) {
@@ -5659,7 +5831,7 @@ index 4e2e1a7..72b62a4 100644
          self.platform_window.zoom();
      }
  
-@@ -3321,6 +3886,70 @@ impl Window {
+@@ -3321,6 +3924,76 @@ impl Window {
          self.platform_window.show_character_palette();
      }
  
@@ -5708,6 +5880,12 @@ index 4e2e1a7..72b62a4 100644
 +            }
 +            PlatformInput::Scroll(mut e) => {
 +                e.position = map(e.position);
++                // The content stays under the finger at every zoom.
++                if e.source == crate::ScrollSource::Touch
++                    && let crate::ScrollDelta::Pixels(delta) = e.delta
++                {
++                    e.delta = crate::ScrollDelta::Pixels(map(delta));
++                }
 +                PlatformInput::Scroll(e)
 +            }
 +            PlatformInput::FileDrop(drop) => PlatformInput::FileDrop(match drop {
@@ -5730,7 +5908,7 @@ index 4e2e1a7..72b62a4 100644
      /// The scale factor of the display associated with the window. For example, it could
      /// return 2.0 for a "retina" display, indicating that each logical pixel should actually
      /// be rendered as two pixels on screen.
-@@ -3507,6 +4136,12 @@ impl Window {
+@@ -3507,6 +4180,12 @@ impl Window {
      }
  
      fn underline(&self, origin: Point<Pixels>, width: Pixels, style: &UnderlineStyle) -> Underline {
@@ -5743,7 +5921,7 @@ index 4e2e1a7..72b62a4 100644
          Underline {
              order: 0,
              pad: 0,
-@@ -3683,18 +4318,28 @@ impl Window {
+@@ -3683,18 +4362,28 @@ impl Window {
          // cached paint_range indices in reuse_paint find the handler at the
          // expected position.
          if let Some(input_handler) = self.platform_window.take_input_handler() {
@@ -5779,7 +5957,7 @@ index 4e2e1a7..72b62a4 100644
          if !cx.mode.skip_drawing() {
              self.draw_roots(cx);
              #[cfg(feature = "profiler")]
-@@ -3716,19 +4361,21 @@ impl Window {
+@@ -3716,19 +4405,21 @@ impl Window {
          // paint_range indices remain valid for reuse_paint on the next frame.
          // Search backwards to find the last Some entry, since reuse_paint may
          // have copied None slots from the previous frame. (Fixes #50456)
@@ -5809,7 +5987,7 @@ index 4e2e1a7..72b62a4 100644
          self.apply_text_input_configuration(cx);
          let previous = mem::replace(&mut self.focused_text_input, focused_text_input);
          if previous.is_some() != focused_text_input.is_some() {
-@@ -3795,10 +4442,11 @@ impl Window {
+@@ -3795,10 +4486,11 @@ impl Window {
          // panel). `Window::focus` suppresses `refresh` while a draw is in progress, so
          // schedule another frame here to render the new focus state and dispatch the
          // resulting focus events.
@@ -5822,7 +6000,7 @@ index 4e2e1a7..72b62a4 100644
  
          #[cfg(feature = "profiler")]
          {
-@@ -3815,6 +4463,92 @@ impl Window {
+@@ -3815,6 +4507,92 @@ impl Window {
          arena_scope.exit(&cx.element_arena)
      }
  
@@ -5915,7 +6093,7 @@ index 4e2e1a7..72b62a4 100644
      fn record_entities_accessed(&mut self, cx: &mut App) {
          let entities = cx.entities.take_accessed();
          let handle = self.handle;
-@@ -3910,6 +4644,16 @@ impl Window {
+@@ -3910,6 +4688,16 @@ impl Window {
              self.a11y.begin_frame();
          }
  
@@ -5932,7 +6110,7 @@ index 4e2e1a7..72b62a4 100644
          let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
          let root_size = {
              #[cfg(any(feature = "inspector", debug_assertions))]
-@@ -3928,14 +4672,8 @@ impl Window {
+@@ -3928,14 +4716,8 @@ impl Window {
              }
          };
  
@@ -5948,7 +6126,7 @@ index 4e2e1a7..72b62a4 100644
          #[cfg(feature = "profiler")]
          let prepaint_start = Instant::now();
          self.layout_engine
-@@ -3974,6 +4712,7 @@ impl Window {
+@@ -3974,6 +4756,7 @@ impl Window {
  
          self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
  
@@ -5956,7 +6134,7 @@ index 4e2e1a7..72b62a4 100644
          // Now actually paint the elements.
          #[cfg(feature = "profiler")]
          let paint_start = Instant::now();
-@@ -3996,6 +4735,13 @@ impl Window {
+@@ -3996,6 +4779,13 @@ impl Window {
          #[cfg(any(feature = "inspector", debug_assertions))]
          self.paint_inspector_hitbox(cx);
  
@@ -5970,7 +6148,7 @@ index 4e2e1a7..72b62a4 100644
          #[cfg(feature = "profiler")]
          self.window_profiler
              .record_draw_phases(profiler::DrawPhases {
-@@ -4202,6 +4948,10 @@ impl Window {
+@@ -4202,6 +4992,10 @@ impl Window {
  
              let paint_start = self.paint_index();
              let content_mask = deferred_draw.content_mask;
@@ -5981,7 +6159,7 @@ index 4e2e1a7..72b62a4 100644
              if let Some(element) = deferred_draw.element.as_mut() {
                  let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                      self.with_rendered_view(deferred_draw.current_view, |window| {
-@@ -4217,6 +4967,19 @@ impl Window {
+@@ -4217,6 +5011,19 @@ impl Window {
                  self.reuse_paint(deferred_draw.paint_range.clone());
              }
              let paint_end = self.paint_index();
@@ -6001,7 +6179,7 @@ index 4e2e1a7..72b62a4 100644
              deferred_draw.paint_range = paint_start..paint_end;
          }
          self.next_frame.deferred_draws = deferred_draws;
-@@ -4289,6 +5052,7 @@ impl Window {
+@@ -4289,6 +5096,7 @@ impl Window {
                      prepaint_range: deferred_draw.prepaint_range.clone(),
                      paint_range: deferred_draw.paint_range.clone(),
                      accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -6009,15 +6187,16 @@ index 4e2e1a7..72b62a4 100644
                  }),
          );
      }
-@@ -4301,6 +5065,7 @@ impl Window {
+@@ -4301,6 +5109,8 @@ impl Window {
              mouse_listeners_index: self.next_frame.mouse_listeners.len(),
              input_handlers_index: self.next_frame.input_handlers.len(),
              cursor_styles_index: self.next_frame.cursor_styles.len(),
 +            window_control_hitboxes_index: self.next_frame.window_control_hitboxes.len(),
++            touch_regions_index: self.next_frame.touch_regions.len(),
              accessed_element_states_index: self.next_frame.accessed_element_states.len(),
              tab_handle_index: self.next_frame.tab_stops.paint_index(),
              line_layout_index: self.text_system.layout_index(),
-@@ -4328,6 +5093,14 @@ impl Window {
+@@ -4328,6 +5138,20 @@ impl Window {
                  .iter_mut()
                  .map(|handler| handler.take()),
          );
@@ -6029,10 +6208,16 @@ index 4e2e1a7..72b62a4 100644
 +                .iter()
 +                .cloned(),
 +        );
++        self.next_frame.touch_regions.extend(
++            self.rendered_frame.touch_regions
++                [range.start.touch_regions_index..range.end.touch_regions_index]
++                .iter()
++                .cloned(),
++        );
          self.next_frame.mouse_listeners.extend(
              self.rendered_frame.mouse_listeners
                  [range.start.mouse_listeners_index..range.end.mouse_listeners_index]
-@@ -4416,6 +5189,9 @@ impl Window {
+@@ -4416,6 +5240,9 @@ impl Window {
      ) -> R {
          self.invalidator.debug_assert_paint_or_prepaint();
          if let Some(mask) = mask {
@@ -6042,7 +6227,7 @@ index 4e2e1a7..72b62a4 100644
              let mask = mask.intersect(&self.content_mask());
              self.content_mask_stack.push(mask);
              let result = f(self);
-@@ -4458,7 +5234,9 @@ impl Window {
+@@ -4458,7 +5285,9 @@ impl Window {
          result
      }
  
@@ -6053,80 +6238,18 @@ index 4e2e1a7..72b62a4 100644
          &mut self,
          opacity: Option<f32>,
          f: impl FnOnce(&mut Self) -> R,
-@@ -4742,48 +5520,256 @@ impl Window {
-         }
+@@ -4772,6 +5601,7 @@ impl Window {
+             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
+             paint_range: PaintIndex::default()..PaintIndex::default(),
+             accessed_entities: FxHashSet::default(),
++            layer_id: None,
+         });
      }
  
--    /// Defers the drawing of the given element, scheduling it to be painted on top of the currently-drawn tree
--    /// at a later time. The `priority` parameter determines the drawing order relative to other deferred elements,
--    /// with higher values being drawn on top.
--    ///
--    /// When `content_mask` is provided, the deferred element will be clipped to that region during
--    /// both prepaint and paint. When `None`, no additional clipping is applied.
--    ///
--    /// This method should only be called as part of the prepaint phase of element drawing.
--    pub fn defer_draw(
--        &mut self,
--        element: AnyElement,
--        absolute_offset: Point<Pixels>,
--        priority: usize,
--        content_mask: Option<ContentMask<Pixels>>,
--    ) {
--        self.invalidator.debug_assert_prepaint();
--        let parent_node = self.next_frame.dispatch_tree.active_node_id().unwrap();
--        self.next_frame.deferred_draws.push(DeferredDraw {
--            current_view: self.current_view(),
--            parent_node,
--            element_id_stack: self.element_id_stack.clone(),
--            text_style_stack: self.text_style_stack.clone(),
--            content_mask,
--            rem_size: self.rem_size(),
--            priority,
--            element: Some(element),
--            absolute_offset,
--            prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
--            paint_range: PaintIndex::default()..PaintIndex::default(),
--            accessed_entities: FxHashSet::default(),
--        });
-+    /// Defers the drawing of the given element, scheduling it to be painted on top of the currently-drawn tree
-+    /// at a later time. The `priority` parameter determines the drawing order relative to other deferred elements,
-+    /// with higher values being drawn on top.
-+    ///
-+    /// When `content_mask` is provided, the deferred element will be clipped to that region during
-+    /// both prepaint and paint. When `None`, no additional clipping is applied.
-+    ///
-+    /// This method should only be called as part of the prepaint phase of element drawing.
-+    pub fn defer_draw(
-+        &mut self,
-+        element: AnyElement,
-+        absolute_offset: Point<Pixels>,
-+        priority: usize,
-+        content_mask: Option<ContentMask<Pixels>>,
-+    ) {
-+        self.invalidator.debug_assert_prepaint();
-+        let parent_node = self.next_frame.dispatch_tree.active_node_id().unwrap();
-+        self.next_frame.deferred_draws.push(DeferredDraw {
-+            current_view: self.current_view(),
-+            parent_node,
-+            element_id_stack: self.element_id_stack.clone(),
-+            text_style_stack: self.text_style_stack.clone(),
-+            content_mask,
-+            rem_size: self.rem_size(),
-+            priority,
-+            element: Some(element),
-+            absolute_offset,
-+            prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
-+            paint_range: PaintIndex::default()..PaintIndex::default(),
-+            accessed_entities: FxHashSet::default(),
-+            layer_id: None,
-+        });
-+    }
-+
-+    /// Creates a new painting layer for the specified bounds. A "layer" is a batch
-+    /// of geometry that are non-overlapping and have the same draw order. This is typically used
-+    /// for performance reasons.
-+    ///
-+    /// This method should only be called as part of the paint phase of element drawing.
+@@ -4780,10 +5610,217 @@ impl Window {
+     /// for performance reasons.
+     ///
+     /// This method should only be called as part of the paint phase of element drawing.
 +    /// Paints everything `f` paints scaled by `scale` about `origin` (a point in the current paint space), the way
 +    /// a CSS `transform: scale()` does. Every paint call made inside honours it: quads, shadows, paths, underlines,
 +    /// strikethroughs, images, SVGs, glyphs (rasterized at the scaled size rounded to 1/64, so text stays sharp)
@@ -6316,13 +6439,8 @@ index 4e2e1a7..72b62a4 100644
 +            None => edges,
 +            Some(t) => edges.map(|c| *c * t.scale),
 +        }
-     }
- 
--    /// Creates a new painting layer for the specified bounds. A "layer" is a batch
--    /// of geometry that are non-overlapping and have the same draw order. This is typically used
--    /// for performance reasons.
--    ///
--    /// This method should only be called as part of the paint phase of element drawing.
++    }
++
 +    #[inline]
 +    fn paint_scale_shadow(&self, shadow: &BoxShadow) -> BoxShadow {
 +        match self.paint_scale_stack.last() {
@@ -6346,7 +6464,7 @@ index 4e2e1a7..72b62a4 100644
          let clipped_bounds = bounds.intersect(&content_mask.bounds);
          if !clipped_bounds.is_empty() {
              self.next_frame
-@@ -4816,9 +5802,12 @@ impl Window {
+@@ -4816,9 +5853,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -6359,7 +6477,7 @@ index 4e2e1a7..72b62a4 100644
              if shadow.inset {
                  continue;
              }
-@@ -4838,6 +5827,55 @@ impl Window {
+@@ -4838,6 +5878,55 @@ impl Window {
          }
      }
  
@@ -6415,7 +6533,7 @@ index 4e2e1a7..72b62a4 100644
      /// Paint the inset shadows from `shadows` into the scene at the current z-index. Should
      /// be called after the element's background so the shadow layers on top of the fill.
      /// Drop shadows are skipped; paint those with [`Self::paint_drop_shadows`] before the background.
-@@ -4852,9 +5890,12 @@ impl Window {
+@@ -4852,9 +5941,12 @@ impl Window {
          let scale_factor = self.scale_factor();
          let content_mask = self.snapped_content_mask();
          let opacity = self.element_opacity();
@@ -6428,7 +6546,7 @@ index 4e2e1a7..72b62a4 100644
              if !shadow.inset {
                  continue;
              }
-@@ -4935,6 +5976,12 @@ impl Window {
+@@ -4935,6 +6027,12 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let opacity = self.element_opacity();
@@ -6441,7 +6559,7 @@ index 4e2e1a7..72b62a4 100644
          let snapped_bounds = self.snap_bounds(quad.bounds);
          let snapped_border_widths = self.snap_border_widths(quad.border_widths);
          let quad = Quad {
-@@ -5009,6 +6056,11 @@ impl Window {
+@@ -5009,6 +6107,11 @@ impl Window {
          let content_mask = self.content_mask();
          let opacity = self.element_opacity();
          path.content_mask = content_mask;
@@ -6453,7 +6571,7 @@ index 4e2e1a7..72b62a4 100644
          let color: Background = color.into();
          path.color = color.opacity(opacity);
          self.next_frame
-@@ -5042,7 +6094,10 @@ impl Window {
+@@ -5042,7 +6145,10 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -6465,7 +6583,7 @@ index 4e2e1a7..72b62a4 100644
          let bounds = Bounds {
              origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
              size: size(self.snap_stroke(width), self.snap_stroke(height)),
-@@ -5054,7 +6109,7 @@ impl Window {
+@@ -5054,7 +6160,7 @@ impl Window {
              pad: 0,
              bounds,
              content_mask: self.snapped_content_mask(),
@@ -6474,7 +6592,7 @@ index 4e2e1a7..72b62a4 100644
              color: style.color.unwrap_or_default().opacity(opacity),
              wavy: false.into(),
          });
-@@ -5080,6 +6135,9 @@ impl Window {
+@@ -5080,6 +6186,9 @@ impl Window {
  
          let element_opacity = self.element_opacity();
          let scale_factor = self.scale_factor();
@@ -6484,7 +6602,7 @@ index 4e2e1a7..72b62a4 100644
          let glyph_origin = origin.scale(scale_factor);
  
          let quantized_origin = Point::new(
-@@ -5100,7 +6158,7 @@ impl Window {
+@@ -5100,7 +6209,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant,
@@ -6493,7 +6611,7 @@ index 4e2e1a7..72b62a4 100644
              is_emoji: false,
              subpixel_rendering,
              dilation,
-@@ -5183,6 +6241,8 @@ impl Window {
+@@ -5183,6 +6292,8 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let scale_factor = self.scale_factor();
@@ -6502,7 +6620,7 @@ index 4e2e1a7..72b62a4 100644
          let glyph_origin = origin.scale(scale_factor);
          let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
          let params = RenderGlyphParams {
-@@ -5190,7 +6250,7 @@ impl Window {
+@@ -5190,7 +6301,7 @@ impl Window {
              glyph_id,
              font_size,
              subpixel_variant: Default::default(),
@@ -6511,7 +6629,7 @@ index 4e2e1a7..72b62a4 100644
              is_emoji: true,
              subpixel_rendering: false,
              dilation: 0,
-@@ -5242,7 +6302,7 @@ impl Window {
+@@ -5242,7 +6353,7 @@ impl Window {
          self.invalidator.debug_assert_paint();
  
          let element_opacity = self.element_opacity();
@@ -6520,7 +6638,7 @@ index 4e2e1a7..72b62a4 100644
  
          let params = RenderSvgParams {
              path,
-@@ -5311,6 +6371,9 @@ impl Window {
+@@ -5311,6 +6422,9 @@ impl Window {
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
  
@@ -6530,7 +6648,7 @@ index 4e2e1a7..72b62a4 100644
          let visible_bounds = bounds.intersect(&image_bounds);
          if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
              return Ok(());
-@@ -5319,23 +6382,75 @@ impl Window {
+@@ -5319,23 +6433,75 @@ impl Window {
              return Ok(());
          }
  
@@ -6615,7 +6733,7 @@ index 4e2e1a7..72b62a4 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5411,7 +6526,7 @@ impl Window {
+@@ -5411,7 +6577,7 @@ impl Window {
  
          self.invalidator.debug_assert_paint();
  
@@ -6624,7 +6742,7 @@ index 4e2e1a7..72b62a4 100644
          let content_mask = self.snapped_content_mask();
          self.next_frame.scene.insert_primitive(PaintSurface {
              order: 0,
-@@ -5421,15 +6536,187 @@ impl Window {
+@@ -5421,15 +6587,187 @@ impl Window {
          });
      }
  
@@ -6812,7 +6930,7 @@ index 4e2e1a7..72b62a4 100644
          }
  
          Ok(())
-@@ -5444,6 +6731,7 @@ impl Window {
+@@ -5444,6 +6782,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -6820,7 +6938,7 @@ index 4e2e1a7..72b62a4 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6813,7 @@ impl Window {
+@@ -5525,6 +6864,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -6828,7 +6946,49 @@ index 4e2e1a7..72b62a4 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5665,6 +6954,11 @@ impl Window {
+@@ -5566,6 +6906,41 @@ impl Window {
+         self.next_frame.window_control_hitboxes.push((area, hitbox));
+     }
+ 
++    /// Says what a finger does on a hitbox, whose bounds may be narrowed to a part of it first.
++    ///
++    /// This method should only be called as part of the paint phase of element drawing.
++    pub fn insert_touch_region(&mut self, region: TouchRegion, hitbox: Hitbox) {
++        self.invalidator.debug_assert_paint();
++        self.next_frame.touch_regions.push((region, hitbox));
++    }
++
++    /// The ways a finger that goes down at `position` (in the platform's logical pixels) scrolls, or `None` on the
++    /// window's own title bar.
++    pub fn touch_pan_at(&self, position: Point<Pixels>) -> Option<TouchPan> {
++        let position = point(position.x / self.ui_zoom, position.y / self.ui_zoom);
++        let frame = &self.rendered_frame;
++        let hit_test = frame.hit_test(position);
++        if frame
++            .window_control_hitboxes
++            .iter()
++            .any(|(_, hitbox)| hit_test.ids.contains(&hitbox.id))
++        {
++            return None;
++        }
++        let touches = |wanted: TouchRegion| {
++            frame.touch_regions.iter().any(|(region, hitbox)| {
++                *region == wanted
++                    && hitbox.bounds.contains(&position)
++                    && hit_test.ids.contains(&hitbox.id)
++            })
++        };
++        let drags = touches(TouchRegion::Drag);
++        Some(TouchPan {
++            vertical: !drags,
++            horizontal: !drags && touches(TouchRegion::ScrollSideways),
++        })
++    }
++
+     /// Sets the key context for the current element. This context will be used to translate
+     /// keybindings into actions.
+     ///
+@@ -5665,6 +7040,11 @@ impl Window {
          }
      }
  
@@ -6840,7 +7000,7 @@ index 4e2e1a7..72b62a4 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +7158,7 @@ impl Window {
+@@ -5864,6 +7244,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -6848,17 +7008,19 @@ index 4e2e1a7..72b62a4 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -5874,6 +7169,9 @@ impl Window {
+@@ -5874,7 +7255,10 @@ impl Window {
          self.last_input_modality = match &event {
              PlatformInput::KeyDown(_) => InputModality::Keyboard,
              PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+-            PlatformInput::Touch(_) => InputModality::Touch,
 +            PlatformInput::Scroll(scroll) if scroll.source != crate::ScrollSource::Touch => {
 +                InputModality::Mouse
 +            }
-             PlatformInput::Touch(_) => InputModality::Touch,
++            PlatformInput::Scroll(_) | PlatformInput::Touch(_) => InputModality::Touch,
              _ => self.last_input_modality,
          };
-@@ -6918,6 +8216,13 @@ impl Window {
+         if self.last_input_modality != old_modality {
+@@ -6918,6 +8302,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -6872,7 +7034,7 @@ index 4e2e1a7..72b62a4 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8230,31 @@ impl Window {
+@@ -6925,14 +8316,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -6904,7 +7066,7 @@ index 4e2e1a7..72b62a4 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8479,21 @@ impl Window {
+@@ -7157,6 +8565,21 @@ impl Window {
          }
      }
  
@@ -6926,7 +7088,7 @@ index 4e2e1a7..72b62a4 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -8979,6 +10316,30 @@ mod tests {
+@@ -8979,6 +10402,30 @@ mod tests {
          );
      }
  
@@ -6957,10 +7119,174 @@ index 4e2e1a7..72b62a4 100644
      /// A frame request that arrives while next-frame callbacks are pending
      /// must never strand them: either the frame runs them, or (when the
      /// inactive-window frame-rate throttle defers the frame) the waker fires
-@@ -10517,6 +11878,69 @@ mod tests {
+@@ -10517,6 +11964,233 @@ mod tests {
      }
  }
  
++#[cfg(test)]
++mod touch_pan_tests {
++    use super::*;
++    use crate::{
++        ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, StyleRefinement, TestAppContext,
++        TouchPhase, WindowControlArea, div,
++    };
++
++    /// From the top, 20 px each: a title bar, a strip that scrolls sideways with a control over its right half, a
++    /// strip whose content fits, a control, and plain content. A hitbox over all of it is a control in its last 5 px.
++    struct Panel {
++        strip: ScrollHandle,
++    }
++
++    impl Render for Panel {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            let row = || div().w(px(100.)).h(px(20.)).flex_none();
++            div()
++                .id("panel")
++                .relative()
++                .size(px(100.))
++                .child(row().window_control_area(WindowControlArea::Drag))
++                .child(
++                    row()
++                        .relative()
++                        .child(
++                            div()
++                                .id("strip")
++                                .size_full()
++                                .flex()
++                                .overflow_x_scroll()
++                                .track_scroll(&self.strip)
++                                .child(div().w(px(300.)).h(px(20.)).flex_none()),
++                        )
++                        .child(
++                            div()
++                                .absolute()
++                                .top_0()
++                                .right_0()
++                                .w(px(50.))
++                                .h_full()
++                                .touch_drag(),
++                        ),
++                )
++                .child(
++                    row()
++                        .id("fits")
++                        .flex()
++                        .overflow_x_scroll()
++                        .child(div().w(px(50.)).h(px(20.)).flex_none()),
++                )
++                .child(row().touch_drag())
++                .child(row())
++                .child(
++                    crate::canvas(
++                        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
++                        |_, mut hitbox, window, _| {
++                            hitbox.bounds.origin.x = hitbox.bounds.right() - px(5.);
++                            hitbox.bounds.size.width = px(5.);
++                            window.insert_touch_region(TouchRegion::Drag, hitbox);
++                        },
++                    )
++                    .absolute()
++                    .top(px(20.))
++                    .left_0()
++                    .w_full()
++                    .h(px(80.)),
++                )
++        }
++    }
++
++    struct Root {
++        panel: Entity<Panel>,
++    }
++
++    impl Render for Root {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            self.panel
++                .clone()
++                .cached(StyleRefinement::default().size(px(100.)))
++        }
++    }
++
++    fn assert_pans(window: &Window, zoom: f32) {
++        let ways = |x: f32, y: f32| {
++            window
++                .touch_pan_at(point(px(x * zoom), px(y * zoom)))
++                .map(|pan| (pan.vertical, pan.horizontal))
++        };
++        assert_eq!(ways(10., 10.), None, "the title bar");
++        assert_eq!(ways(10., 30.), Some((true, true)), "the sideways strip");
++        assert_eq!(ways(90., 30.), Some((false, false)), "the control over it");
++        assert_eq!(ways(10., 50.), Some((true, false)), "the strip that fits");
++        assert_eq!(ways(10., 70.), Some((false, false)), "the control");
++        assert_eq!(ways(94., 90.), Some((true, false)), "plain content");
++        assert_eq!(ways(96., 90.), Some((false, false)), "a scrollbar over it");
++    }
++
++    #[gpui::test]
++    fn the_place_of_the_finger_decides_which_ways_it_scrolls(cx: &mut TestAppContext) {
++        let window = cx.add_window(|_, cx| Root {
++            panel: cx.new(|_| Panel {
++                strip: ScrollHandle::new(),
++            }),
++        });
++        let handle: AnyWindowHandle = window.into();
++        cx.update_window(handle, |_, window, cx| {
++            window.draw(cx).clear(cx);
++            assert_pans(window, 1.);
++        })
++        .expect("first frame");
++        // The cached panel reuses its paint.
++        window
++            .update(cx, |_, _, cx| cx.notify())
++            .expect("dirty the root");
++        cx.update_window(handle, |_, window, cx| {
++            window.draw(cx).clear(cx);
++            assert_pans(window, 1.);
++            window.set_ui_zoom(2., cx);
++            window.draw(cx).clear(cx);
++            assert_pans(window, 2.);
++        })
++        .expect("later frames");
++    }
++
++    #[gpui::test]
++    fn a_finger_scrolls_a_sideways_strip_only_sideways(cx: &mut TestAppContext) {
++        let strip = ScrollHandle::new();
++        let window = cx.add_window({
++            let strip = strip.clone();
++            |_, _| Panel { strip }
++        });
++        let scroll = |cx: &mut TestAppContext, zoom: f32, delta: (f32, f32), source| {
++            cx.update_window(window.into(), |_, window, cx| {
++                window.set_ui_zoom(zoom, cx);
++                window.draw(cx).clear(cx);
++                window.dispatch_event(
++                    PlatformInput::Scroll(ScrollEvent {
++                        position: point(px(10. * zoom), px(30. * zoom)),
++                        delta: ScrollDelta::Pixels(point(px(delta.0), px(delta.1))),
++                        touch_phase: TouchPhase::Moved,
++                        source,
++                        ..Default::default()
++                    }),
++                    cx,
++                );
++                assert_eq!(
++                    window.last_input_was_touch(),
++                    source == ScrollSource::Touch
++                );
++            })
++            .expect("the window is open");
++            f32::from(strip.offset().x)
++        };
++        assert_eq!(scroll(cx, 1., (0., -30.), ScrollSource::Touch), 0.);
++        assert_eq!(scroll(cx, 1., (-30., 0.), ScrollSource::Touch), -30.);
++        // 30 px of the screen are 15 px of a window zoomed to 200%.
++        assert_eq!(scroll(cx, 2., (-30., 0.), ScrollSource::Touch), -45.);
++        // A wheel or a touchpad scrolls as before.
++        assert_eq!(scroll(cx, 1., (0., -30.), ScrollSource::Pointer), -75.);
++        assert_eq!(scroll(cx, 2., (-30., 0.), ScrollSource::Pointer), -105.);
++    }
++}
++
 +#[cfg(test)]
 +mod window_control_reuse_tests {
 +    use super::*;
@@ -7027,7 +7353,7 @@ index 4e2e1a7..72b62a4 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +12101,121 @@ mod inspector_tests {
+@@ -10677,4 +12351,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -8198,7 +8524,7 @@ index 46f9ffd..8f8e315 100644
      #[test]
      fn headless_renderer_rejects_invalid_sizes() -> anyhow::Result<()> {
 diff --git a/crates/gpui_windows/Cargo.toml b/crates/gpui_windows/Cargo.toml
-index 37e4a2f..156f7ac 100644
+index 37e4a2f..864b4bf 100644
 --- a/crates/gpui_windows/Cargo.toml
 +++ b/crates/gpui_windows/Cargo.toml
 @@ -56,8 +56,10 @@ windows = { workspace = true, features = [
@@ -8212,6 +8538,14 @@ index 37e4a2f..156f7ac 100644
      "Win32_System_StationsAndDesktops",
      "Win32_System_SystemInformation",
      "Win32_System_SystemServices",
+@@ -65,6 +67,7 @@ windows = { workspace = true, features = [
+     "Win32_UI_HiDpi",
+     "Win32_UI_Input_Ime",
+     "Win32_UI_Input_Pointer",
++    "Win32_UI_Input_Touch",
+ ] }
+ windows-core.workspace = true
+ windows-numerics = "0.3"
 diff --git a/crates/gpui_windows/build.rs b/crates/gpui_windows/build.rs
 index a544f6c..6ee7ff6 100644
 --- a/crates/gpui_windows/build.rs
@@ -12421,10 +12755,28 @@ index 55f18b5..d07fc75 100644
 +    }
 +}
 diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index 4dd0c38..1da9294 100644
+index 4dd0c38..886b36a 100644
 --- a/crates/gpui_windows/src/events.rs
 +++ b/crates/gpui_windows/src/events.rs
-@@ -226,9 +226,12 @@ impl WindowsWindowInner {
+@@ -10,7 +10,7 @@ use windows::{
+         UI::{
+             Controls::*,
+             HiDpi::*,
+-            Input::{Ime::*, KeyboardAndMouse::*},
++            Input::{Ime::*, KeyboardAndMouse::*, Touch::*},
+             WindowsAndMessaging::*,
+         },
+     },
+@@ -156,6 +156,8 @@ impl WindowsWindowInner {
+             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
+             WM_SHOWWINDOW => self.handle_window_visibility_changed(handle, wparam),
+             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
++            WM_GESTURENOTIFY => self.handle_gesture_notify_msg(handle, lparam),
++            WM_GESTURE => self.handle_gesture_msg(lparam),
+             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
+             WM_GPUI_CURSOR_STYLE_CHANGED
+             | WM_GPUI_FORCE_UPDATE_WINDOW
+@@ -226,9 +228,12 @@ impl WindowsWindowInner {
          // Don't resize the renderer when the window is minimized, but record that it was minimized so
          // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
          if wparam.0 == SIZE_MINIMIZED as usize {
@@ -12440,7 +12792,7 @@ index 4dd0c38..1da9294 100644
              return Some(0);
          }
  
-@@ -237,18 +240,21 @@ impl WindowsWindowInner {
+@@ -237,18 +242,21 @@ impl WindowsWindowInner {
          let new_size = size(DevicePixels(width), DevicePixels(height));
  
          let scale_factor = self.state.scale_factor.get();
@@ -12468,7 +12820,7 @@ index 4dd0c38..1da9294 100644
      }
  
      fn handle_size_change(
-@@ -877,6 +883,7 @@ impl WindowsWindowInner {
+@@ -877,6 +885,7 @@ impl WindowsWindowInner {
          lparam: LPARAM,
      ) -> Option<isize> {
          let new_dpi = wparam.loword() as f32;
@@ -12476,7 +12828,7 @@ index 4dd0c38..1da9294 100644
  
          let is_maximized = self.state.is_maximized();
          let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32;
-@@ -956,6 +963,10 @@ impl WindowsWindowInner {
+@@ -956,6 +965,10 @@ impl WindowsWindowInner {
      }
  
      fn set_display(&self, display: WindowsDisplay) {
@@ -12487,7 +12839,7 @@ index 4dd0c38..1da9294 100644
          self.state.display.set(display);
          if let Some(mut callback) = self.state.callbacks.display_changed.take() {
              callback();
-@@ -1167,7 +1178,7 @@ impl WindowsWindowInner {
+@@ -1167,7 +1180,7 @@ impl WindowsWindowInner {
          None
      }
  
@@ -12496,7 +12848,7 @@ index 4dd0c38..1da9294 100644
          let had_cursor = self.state.current_cursor.get().is_some();
  
          self.state.current_cursor.set(if lparam.0 == 0 {
-@@ -1176,7 +1187,13 @@ impl WindowsWindowInner {
+@@ -1176,7 +1189,13 @@ impl WindowsWindowInner {
              Some(HCURSOR(lparam.0 as _))
          });
  
@@ -12511,7 +12863,7 @@ index 4dd0c38..1da9294 100644
              unsafe { SetCursor(self.state.current_cursor.get()) };
          }
  
-@@ -1315,7 +1332,7 @@ impl WindowsWindowInner {
+@@ -1315,7 +1334,7 @@ impl WindowsWindowInner {
              return None;
          }
          match message {
@@ -12520,7 +12872,7 @@ index 4dd0c38..1da9294 100644
              WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
              WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
              _ => unreachable!(),
-@@ -1328,14 +1345,19 @@ impl WindowsWindowInner {
+@@ -1328,14 +1347,19 @@ impl WindowsWindowInner {
          }
          let devices = lparam.0 as *const DirectXDevices;
          let devices = unsafe { &*devices };
@@ -12547,15 +12899,100 @@ index 4dd0c38..1da9294 100644
          // Make sure the first `draw_window` after recovery (whether it comes
          // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
          // between) is treated as a forced render so it both clears
-@@ -1346,11 +1368,21 @@ impl WindowsWindowInner {
+@@ -1346,11 +1370,106 @@ impl WindowsWindowInner {
  
      fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
          self.state.direct_manipulation.on_pointer_hit_test(wparam);
 +        // The gesture is read by the frames that follow.
 +        self.state.frame_demand.wake();
++        None
++    }
++
++    /// A finger went down: sets which ways it may pan from there before Windows starts to recognize its gesture.
++    fn handle_gesture_notify_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
++        let contact = unsafe { (lparam.0 as *const GESTURENOTIFYSTRUCT).as_ref() }?;
++        let mut at = POINT {
++            x: contact.ptsLocation.x.into(),
++            y: contact.ptsLocation.y.into(),
++        };
++        let mut client = RECT::default();
++        unsafe {
++            ScreenToClient(handle, &mut at).ok().log_err();
++            GetClientRect(handle, &mut client).log_err();
++        }
++        let resizes_at_top = self.hide_title_bar
++            && self.is_resizable
++            && !self.state.is_fullscreen()
++            && !self.state.is_maximized();
++        let top_border =
++            resizes_at_top.then(|| get_frame_thicknessx(unsafe { GetDpiForWindow(handle) }));
++        let start = point(at.x, at.y);
++        let pan = if is_content(start, size(client.right, client.bottom), top_border) {
++            self.touch_pan_at(start)
++        } else {
++            None
++        };
++
++        let mut scroll = self.state.touch_scroll.get();
++        let interrupted = scroll.contact(pan.is_some().then_some(start));
++        self.state.touch_scroll.set(scroll);
++        if let Some(step) = interrupted
++            && let Some(mut func) = self.state.callbacks.input.take()
++        {
++            func(self.touch_scroll_input(step));
++            self.state.callbacks.input.set(Some(func));
++        }
++
++        unsafe {
++            SetGestureConfig(
++                handle,
++                0,
++                &[pan_config(pan)],
++                std::mem::size_of::<GESTURECONFIG>() as u32,
++            )
++            .log_err();
++        }
++        // `DefWindowProc` must see this message.
          None
      }
  
++    fn touch_pan_at(&self, at: Point<i32>) -> Option<TouchPan> {
++        let mut callback = self.state.callbacks.touch_pan.take()?;
++        let scale_factor = self.state.scale_factor.get();
++        let pan = callback(logical_point(at.x as f32, at.y as f32, scale_factor));
++        self.state.callbacks.touch_pan.set(Some(callback));
++        pan
++    }
++
++    fn touch_scroll_input(&self, step: ScrollStep) -> PlatformInput {
++        PlatformInput::Scroll(step.event(self.state.scale_factor.get(), current_modifiers()))
++    }
++
++    fn handle_gesture_msg(&self, lparam: LPARAM) -> Option<isize> {
++        let gesture = HGESTUREINFO(lparam.0 as _);
++        let mut info = GESTUREINFO {
++            cbSize: std::mem::size_of::<GESTUREINFO>() as u32,
++            ..Default::default()
++        };
++        unsafe { GetGestureInfo(gesture, &mut info) }.log_err()?;
++        if info.dwID != GID_PAN.0 {
++            return None;
++        }
++        let at = point(info.ptsLocation.x.into(), info.ptsLocation.y.into());
++        let mut scroll = self.state.touch_scroll.get();
++        let step = scroll.pan(info.dwFlags, at)?;
++        // While the window is busy with another input the finger's position is not taken over, so the next message
++        // scrolls the distance of this one too.
++        if let Some(mut func) = self.state.callbacks.input.take() {
++            self.state.touch_scroll.set(scroll);
++            func(self.touch_scroll_input(step));
++            self.state.callbacks.input.set(Some(func));
++        }
++        // The handle of a handled gesture is closed here instead of by `DefWindowProc`.
++        unsafe { CloseGestureInfoHandle(gesture) }.log_err();
++        Some(0)
++    }
++
      #[inline]
      fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
 +        if !force_render
@@ -12569,7 +13006,7 @@ index 4dd0c38..1da9294 100644
          let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
              log::debug!("deferring re-entrant draw of window {handle:?}");
              if force_render {
-@@ -1358,16 +1390,48 @@ impl WindowsWindowInner {
+@@ -1358,16 +1477,48 @@ impl WindowsWindowInner {
              }
              // Validate the region so a nested message pump doesn't keep
              // re-dispatching WM_PAINT for the still-invalid region in a busy
@@ -12623,7 +13060,7 @@ index 4dd0c38..1da9294 100644
  
          let events = self.state.direct_manipulation.drain_events();
          if !events.is_empty() {
-@@ -1379,7 +1443,19 @@ impl WindowsWindowInner {
+@@ -1379,7 +1530,19 @@ impl WindowsWindowInner {
              }
          }
  
@@ -12644,7 +13081,7 @@ index 4dd0c38..1da9294 100644
          if force_render {
              // Re-enable drawing after a device loss recovery. The forced render
              // will rebuild the scene with fresh atlas textures.
-@@ -1389,14 +1465,17 @@ impl WindowsWindowInner {
+@@ -1389,14 +1552,17 @@ impl WindowsWindowInner {
              (None, FrameRequestSource::NativeCallback),
              |(at, source)| (Some(at), source),
          );
@@ -13140,10 +13577,10 @@ index 0000000..6ca6249
 +    }
 +}
 diff --git a/crates/gpui_windows/src/gpui_windows.rs b/crates/gpui_windows/src/gpui_windows.rs
-index e7a45a0..41434b9 100644
+index e7a45a0..05be7a7 100644
 --- a/crates/gpui_windows/src/gpui_windows.rs
 +++ b/crates/gpui_windows/src/gpui_windows.rs
-@@ -11,6 +11,8 @@ mod directx_renderer;
+@@ -11,10 +11,13 @@ mod directx_renderer;
  mod dispatcher;
  mod display;
  mod events;
@@ -13152,7 +13589,12 @@ index e7a45a0..41434b9 100644
  mod keyboard;
  mod platform;
  mod system_notifications;
-@@ -29,6 +31,7 @@ pub(crate) use directx_renderer::*;
+ mod system_settings;
++mod touch_scroll;
+ mod util;
+ mod vsync;
+ mod window;
+@@ -29,15 +32,17 @@ pub(crate) use directx_renderer::*;
  pub(crate) use dispatcher::*;
  pub(crate) use display::*;
  pub(crate) use events::*;
@@ -13160,7 +13602,10 @@ index e7a45a0..41434b9 100644
  pub(crate) use keyboard::*;
  pub(crate) use platform::*;
  pub(crate) use system_notifications::*;
-@@ -38,6 +41,6 @@ pub(crate) use vsync::*;
+ pub(crate) use system_settings::*;
++pub(crate) use touch_scroll::*;
+ pub(crate) use util::*;
+ pub(crate) use vsync::*;
  pub(crate) use window::*;
  pub(crate) use wrapper::*;
  
@@ -13168,6 +13613,244 @@ index e7a45a0..41434b9 100644
 +pub use platform::{WindowsPlatform, set_end_session_flush};
  
  pub(crate) use windows::Win32::Foundation::HWND;
+diff --git a/crates/gpui_windows/src/touch_scroll.rs b/crates/gpui_windows/src/touch_scroll.rs
+new file mode 100644
+index 0000000..5975125
+--- /dev/null
++++ b/crates/gpui_windows/src/touch_scroll.rs
+@@ -0,0 +1,232 @@
++//! Scrolling with a finger on a touchscreen.
++//!
++//! Windows tells a tap, a long press, a pan and a drag apart by itself and sends mouse messages for all but the pan.
++//! When a finger goes down (`WM_GESTURENOTIFY`) the window says which ways a pan may go from there; a movement it did
++//! not ask for stays a mouse drag. A pan, with the inertia after it, arrives as `WM_GESTURE` messages and never as
++//! mouse messages, so it cannot click, select or drag.
++
++use gpui::{Modifiers, Point, ScrollDelta, ScrollEvent, ScrollSource, Size, TouchPan, TouchPhase};
++use windows::Win32::UI::Input::Touch::{GESTURECONFIG, GID_PAN};
++
++use crate::logical_point;
++
++// `WinUser.h` values the `windows` crate leaves out.
++const GF_BEGIN: u32 = 0x1;
++const GF_END: u32 = 0x4;
++const GC_PAN: u32 = 0x1;
++const GC_PAN_WITH_SINGLE_FINGER_VERTICALLY: u32 = 0x2;
++const GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY: u32 = 0x4;
++const GC_PAN_WITH_GUTTER: u32 = 0x8;
++const GC_PAN_WITH_INERTIA: u32 = 0x10;
++
++/// The pan settings for a finger that went down where `pan` applies. `None` (a title bar or a border) names no
++/// setting, which puts back the system's own.
++pub(crate) fn pan_config(pan: Option<TouchPan>) -> GESTURECONFIG {
++    let mut config = GESTURECONFIG {
++        dwID: GID_PAN,
++        dwWant: 0,
++        dwBlock: 0,
++    };
++    let Some(pan) = pan else {
++        return config;
++    };
++    config.dwWant = GC_PAN | GC_PAN_WITH_GUTTER | GC_PAN_WITH_INERTIA;
++    for (wanted, flag) in [
++        (pan.vertical, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY),
++        (pan.horizontal, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY),
++    ] {
++        if wanted {
++            config.dwWant |= flag;
++        } else {
++            config.dwBlock |= flag;
++        }
++    }
++    config
++}
++
++/// Whether a point of the client area is content: inside it, and below the strip along its top edge (`top_border`
++/// pixels) that resizes a window without a system title bar.
++pub(crate) fn is_content(at: Point<i32>, client: Size<i32>, top_border: Option<i32>) -> bool {
++    (0..client.width).contains(&at.x)
++        && (0..client.height).contains(&at.y)
++        && top_border.is_none_or(|border| at.y > border)
++}
++
++/// One step of a finger's scroll, in physical pixels.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct ScrollStep {
++    /// Where the finger went down, in the client area.
++    pub(crate) start: Point<i32>,
++    pub(crate) delta: Point<i32>,
++    pub(crate) phase: TouchPhase,
++}
++
++impl ScrollStep {
++    pub(crate) fn event(self, scale_factor: f32, modifiers: Modifiers) -> ScrollEvent {
++        let logical = |at: Point<i32>| logical_point(at.x as f32, at.y as f32, scale_factor);
++        ScrollEvent {
++            position: logical(self.start),
++            delta: ScrollDelta::Pixels(logical(self.delta)),
++            modifiers,
++            touch_phase: self.phase,
++            source: ScrollSource::Touch,
++        }
++    }
++}
++
++/// Turns the pan messages of one finger into scroll steps that all stay at the place where it went down.
++#[derive(Clone, Copy, Debug, Default)]
++pub(crate) struct TouchScroll {
++    /// Where the finger went down, in the client area; `None` where a pan is not the window's to handle.
++    start: Option<Point<i32>>,
++    /// The screen position scrolled to so far, while a pan or its inertia runs.
++    reached: Option<Point<i32>>,
++}
++
++impl TouchScroll {
++    /// A finger went down. Returns the end of a scroll that was still running, inertia included.
++    pub(crate) fn contact(&mut self, start: Option<Point<i32>>) -> Option<ScrollStep> {
++        let running = self.start.filter(|_| self.reached.is_some());
++        *self = Self {
++            start,
++            reached: None,
++        };
++        running.map(|start| ScrollStep {
++            start,
++            delta: Point::default(),
++            phase: TouchPhase::Ended,
++        })
++    }
++
++    /// A pan message with its `GF_*` flags and screen position. `None` leaves the message to the system.
++    pub(crate) fn pan(&mut self, flags: u32, at: Point<i32>) -> Option<ScrollStep> {
++        let start = self.start?;
++        let from = self.reached.filter(|_| flags & GF_BEGIN == 0);
++        let ended = flags & GF_END != 0;
++        self.reached = (!ended).then_some(at);
++        Some(ScrollStep {
++            start,
++            delta: at - from.unwrap_or(at),
++            phase: match from {
++                _ if ended => TouchPhase::Ended,
++                Some(_) => TouchPhase::Moved,
++                None => TouchPhase::Started,
++            },
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use gpui::{point, px, size};
++
++    const GF_INERTIA: u32 = 0x2;
++
++    fn step(start: (i32, i32), delta: (i32, i32), phase: TouchPhase) -> Option<ScrollStep> {
++        Some(ScrollStep {
++            start: point(start.0, start.1),
++            delta: point(delta.0, delta.1),
++            phase,
++        })
++    }
++
++    #[test]
++    fn a_pan_and_its_inertia_stay_where_the_finger_went_down() {
++        let mut scroll = TouchScroll::default();
++        assert_eq!(scroll.contact(Some(point(40, 300))), None);
++        // Screen positions: the window sits at (1000, 500), the pan is recognized 12 px after the contact.
++        assert_eq!(
++            scroll.pan(GF_BEGIN, point(1040, 788)),
++            step((40, 300), (0, 0), TouchPhase::Started)
++        );
++        assert_eq!(
++            scroll.pan(0, point(1041, 760)),
++            step((40, 300), (1, -28), TouchPhase::Moved)
++        );
++        assert_eq!(
++            scroll.pan(GF_INERTIA, point(1041, 700)),
++            step((40, 300), (0, -60), TouchPhase::Moved)
++        );
++        assert_eq!(
++            scroll.pan(GF_INERTIA | GF_END, point(1041, 695)),
++            step((40, 300), (0, -5), TouchPhase::Ended)
++        );
++        // The end was sent once.
++        assert_eq!(scroll.contact(Some(point(1, 1))), None);
++    }
++
++    #[test]
++    fn a_second_touch_ends_the_inertia_and_scrolls_from_its_own_place() {
++        let mut scroll = TouchScroll::default();
++        scroll.contact(Some(point(40, 300)));
++        scroll.pan(GF_BEGIN, point(40, 300));
++        scroll.pan(GF_INERTIA, point(40, 200));
++        assert_eq!(
++            scroll.contact(Some(point(500, 90))),
++            step((40, 300), (0, 0), TouchPhase::Ended)
++        );
++        // No jump from the first finger's place to the second's, even without `GF_BEGIN`.
++        assert_eq!(
++            scroll.pan(0, point(500, 80)),
++            step((500, 90), (0, 0), TouchPhase::Started)
++        );
++    }
++
++    #[test]
++    fn a_step_is_scaled_to_logical_pixels() {
++        let step = step((300, 150), (6, -45), TouchPhase::Moved).expect("a step");
++        let event = step.event(1.5, Modifiers::default());
++        assert_eq!(event.position, point(px(200.), px(100.)));
++        assert_eq!(event.delta.pixel_delta(px(1.)), point(px(4.), px(-30.)));
++        assert_eq!(event.touch_phase, TouchPhase::Moved);
++        assert_eq!(event.source, ScrollSource::Touch);
++    }
++
++    #[test]
++    fn a_tap_scrolls_nothing() {
++        let mut scroll = TouchScroll::default();
++        assert_eq!(scroll.contact(Some(point(5, 50))), None);
++        assert_eq!(scroll.contact(Some(point(5, 50))), None);
++    }
++
++    #[test]
++    fn a_pan_from_a_title_bar_or_a_border_is_left_to_the_system() {
++        let mut scroll = TouchScroll::default();
++        scroll.contact(None);
++        assert_eq!(scroll.pan(GF_BEGIN, point(5, 5)), None);
++        assert_eq!(scroll.pan(GF_END, point(5, 50)), None);
++
++        let client = size(800, 600);
++        assert!(is_content(point(0, 9), client, Some(8)));
++        assert!(!is_content(point(0, 8), client, Some(8)));
++        assert!(is_content(point(0, 0), client, None));
++        for outside in [point(-1, 50), point(800, 50), point(50, -1), point(50, 600)] {
++            assert!(!is_content(outside, client, None));
++        }
++    }
++
++    #[test]
++    fn only_the_ways_that_scroll_are_asked_for() {
++        let config = |vertical, horizontal| {
++            let config = pan_config(Some(TouchPan {
++                vertical,
++                horizontal,
++            }));
++            assert_eq!(config.dwID, GID_PAN);
++            (config.dwWant, config.dwBlock)
++        };
++        let always = GC_PAN | GC_PAN_WITH_GUTTER | GC_PAN_WITH_INERTIA;
++        let (down, across) = (
++            GC_PAN_WITH_SINGLE_FINGER_VERTICALLY,
++            GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY,
++        );
++        assert_eq!(config(true, true), (always | down | across, 0));
++        assert_eq!(config(true, false), (always | down, across));
++        // A slider: one finger never pans, so its drag reaches the window as a mouse drag.
++        assert_eq!(config(false, false), (always, down | across));
++
++        let system = pan_config(None);
++        assert_eq!((system.dwWant, system.dwBlock), (0, 0));
++    }
++}
 diff --git a/crates/gpui_windows/src/health.rs b/crates/gpui_windows/src/health.rs
 new file mode 100644
 index 0000000..9f5b447
@@ -15644,7 +16327,7 @@ index 5121c41..8eb2964 100644
      }
  }
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 5d8415a..15e6038 100644
+index 5d8415a..ce2ec4f 100644
 --- a/crates/gpui_windows/src/window.rs
 +++ b/crates/gpui_windows/src/window.rs
 @@ -55,6 +55,8 @@ pub struct WindowsWindowState {
@@ -15656,7 +16339,7 @@ index 5d8415a..15e6038 100644
      pub input_handler: Cell<Option<PlatformInputHandler>>,
      pub ime_enabled: Cell<bool>,
      pub pending_surrogate: Cell<Option<u16>>,
-@@ -73,6 +75,10 @@ pub struct WindowsWindowState {
+@@ -73,12 +75,17 @@ pub struct WindowsWindowState {
      /// and when a forced render was requested while another draw was in
      /// progress and had to be deferred.
      pub force_render_pending: Cell<bool>,
@@ -15667,7 +16350,14 @@ index 5d8415a..15e6038 100644
  
      pub click_state: ClickState,
      pub current_cursor: Cell<Option<HCURSOR>>,
-@@ -171,6 +177,11 @@ impl WindowsWindowState {
+     /// Shared with [`WindowsPlatformState::cursor_visible`].
+     pub cursor_visible: Arc<AtomicBool>,
+     pub nc_button_pressed: Cell<Option<u32>>,
++    pub(crate) touch_scroll: Cell<TouchScroll>,
+ 
+     pub display: Cell<WindowsDisplay>,
+     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
+@@ -171,6 +178,11 @@ impl WindowsWindowState {
              min_size,
              callbacks,
              frame_signal: Arc::new(PlatformFrameSignal::new()),
@@ -15679,7 +16369,7 @@ index 5d8415a..15e6038 100644
              input_handler: Cell::new(input_handler),
              ime_enabled: Cell::new(true),
              pending_surrogate: Cell::new(pending_surrogate),
-@@ -180,6 +191,8 @@ impl WindowsWindowState {
+@@ -180,10 +192,13 @@ impl WindowsWindowState {
              last_visibility: Cell::new(None),
              renderer: RefCell::new(renderer),
              force_render_pending: Cell::new(false),
@@ -15688,7 +16378,12 @@ index 5d8415a..15e6038 100644
              click_state,
              current_cursor: Cell::new(current_cursor),
              cursor_visible,
-@@ -201,6 +214,57 @@ impl WindowsWindowState {
+             nc_button_pressed: Cell::new(nc_button_pressed),
++            touch_scroll: Cell::new(TouchScroll::default()),
+             display: Cell::new(display),
+             fullscreen: Cell::new(fullscreen),
+             initial_placement: Cell::new(initial_placement),
+@@ -201,6 +216,57 @@ impl WindowsWindowState {
          self.fullscreen.get().is_some()
      }
  
@@ -15746,7 +16441,7 @@ index 5d8415a..15e6038 100644
      pub(crate) fn is_maximized(&self) -> bool {
          !self.is_fullscreen() && unsafe { IsZoomed(self.hwnd) }.as_bool()
      }
-@@ -337,7 +401,8 @@ impl WindowsWindowInner {
+@@ -337,7 +403,8 @@ impl WindowsWindowInner {
                                  | WS_SYSMENU
                                  | WS_MAXIMIZEBOX
                                  | WS_MINIMIZEBOX
@@ -15756,7 +16451,15 @@ index 5d8415a..15e6038 100644
                          let physical_bounds = this.state.display.get().physical_bounds();
                          StyleAndBounds {
                              style,
-@@ -613,7 +678,11 @@ impl rwh::HasDisplayHandle for WindowsWindow {
+@@ -409,6 +476,7 @@ pub(crate) struct Callbacks {
+     pub(crate) should_close: Cell<Option<Box<dyn FnMut() -> bool>>>,
+     pub(crate) close: Cell<Option<Box<dyn FnOnce()>>>,
+     pub(crate) hit_test_window_control: Cell<Option<Box<dyn FnMut() -> Option<WindowControlArea>>>>,
++    pub(crate) touch_pan: Cell<Option<Box<dyn FnMut(Point<Pixels>) -> Option<TouchPan>>>>,
+     pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
+ }
+ 
+@@ -613,7 +681,11 @@ impl rwh::HasDisplayHandle for WindowsWindow {
  impl Drop for WindowsWindow {
      fn drop(&mut self) {
          self.0.dialog_owner.close();
@@ -15769,7 +16472,7 @@ index 5d8415a..15e6038 100644
          // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
          // resulting visibility report has nothing to notify.
          self.0.state.callbacks.visibility_change.take();
-@@ -625,8 +694,10 @@ impl Drop for WindowsWindow {
+@@ -625,8 +697,10 @@ impl Drop for WindowsWindow {
                  this.dialog_owner.when_idle().await;
                  let handle = this.hwnd;
                  unsafe {
@@ -15782,7 +16485,7 @@ index 5d8415a..15e6038 100644
                  }
              })
              .detach();
-@@ -946,6 +1017,21 @@ impl PlatformWindow for WindowsWindow {
+@@ -946,6 +1020,21 @@ impl PlatformWindow for WindowsWindow {
          unsafe { ShowWindowAsync(self.0.hwnd, SW_MINIMIZE).ok().log_err() };
      }
  
@@ -15804,7 +16507,7 @@ index 5d8415a..15e6038 100644
      fn zoom(&self) {
          unsafe {
              if IsWindowVisible(self.0.hwnd).as_bool() {
-@@ -974,6 +1060,20 @@ impl PlatformWindow for WindowsWindow {
+@@ -974,6 +1063,20 @@ impl PlatformWindow for WindowsWindow {
          self.state.callbacks.request_frame.set(Some(callback));
      }
  
@@ -15825,7 +16528,18 @@ index 5d8415a..15e6038 100644
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
          self.state.callbacks.input.set(Some(callback));
      }
-@@ -1036,13 +1136,57 @@ impl PlatformWindow for WindowsWindow {
+@@ -1027,6 +1130,10 @@ impl PlatformWindow for WindowsWindow {
+             .set(Some(callback));
+     }
+ 
++    fn on_touch_pan(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Option<TouchPan>>) {
++        self.0.state.callbacks.touch_pan.set(Some(callback));
++    }
++
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+         self.0
+             .state
+@@ -1036,13 +1143,57 @@ impl PlatformWindow for WindowsWindow {
      }
  
      fn draw(&self, scene: &Scene) {

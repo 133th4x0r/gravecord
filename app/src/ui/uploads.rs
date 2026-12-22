@@ -7,8 +7,8 @@ use dc_proto::pin;
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, DispatchPhase, ExternalPaths, FontWeight,
     HitboxBehavior, Image, ImageFormat, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, canvas, div, fill, hsla, img,
-    point, prelude::*, px, rgb, size,
+    MouseUpEvent, PathPromptOptions, ScrollHandle, SharedString, TouchRegion, canvas, div, fill,
+    hsla, img, point, prelude::*, px, rgb, size,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -350,6 +350,7 @@ fn upload_scrollbar(handle: ScrollHandle) -> impl IntoElement {
             let scrolled = (-f32::from(handle.offset().x) / max).clamp(0., 1.);
             let thumb_local = travel * scrolled;
             let current_view = window.current_view();
+            window.insert_touch_region(TouchRegion::Drag, hitbox.clone());
 
             {
                 let handle = handle.clone();

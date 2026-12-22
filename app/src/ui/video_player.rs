@@ -2311,6 +2311,7 @@ impl Root {
                     let entity = cx.entity().downgrade();
                     let pill = div()
                         .id(("vp-vol-pop", key_hash))
+                        .touch_drag()
                         .parity("video-volume-popout")
                         .w(px(VOLUME_POPOUT_WIDTH))
                         .h(px(VOLUME_POPOUT_HEIGHT))

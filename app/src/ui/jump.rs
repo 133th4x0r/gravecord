@@ -1647,6 +1647,9 @@ impl Root {
                 let max = f32::from(list.max_offset_for_scrollbar().y);
                 let scrolled = -f32::from(list.scroll_px_offset_for_scrollbar().y);
                 let span = thumb_span(viewport, max, scrolled);
+                if span.is_some() {
+                    super::scrollbar::touch_gutter(&hitbox, 16., window);
+                }
 
                 // Left-press in the 16px right gutter: grab the thumb or jump the track and drag.
                 {
