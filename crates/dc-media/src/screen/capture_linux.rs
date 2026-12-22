@@ -16,6 +16,7 @@ use std::os::fd::AsRawFd as _;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc,
 };
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,9 @@ const MAX_SOURCE_BYTES: usize = 7680 * 4320 * 4;
 const STALE: Duration = Duration::from_secs(5);
 const UNAVAILABLE: &str =
     "Screen capture needs GStreamer with its PipeWire plugin (gst-plugin-pipewire)";
+const NOT_PLAYING: &str = "The desktop's PipeWire stream did not start";
+/// When a `gst::init()` still running is first written to the log.
+const INIT_REPORT: Duration = Duration::from_secs(5);
 
 /// A captured picture: tightly packed BGRA, alpha ignored.
 pub(crate) struct Frame {
@@ -76,6 +80,22 @@ static PICKS: Mutex<Picks> = Mutex::new(Picks {
 });
 
 static GST_INIT: GstInitTracker = GstInitTracker::new();
+
+/// Writes to the log while `gst::init()` runs long, until the returned sender is dropped.
+fn watch_gst_init() -> mpsc::Sender<()> {
+    let (running, ended) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("dc-media-gst-init".into())
+        .spawn(move || {
+            gst_diag::report_while_running(&ended, INIT_REPORT, |elapsed| {
+                tracing::warn!(
+                    elapsed_ms = elapsed.as_millis() as u64,
+                    "linux screen capture still initializing gstreamer"
+                );
+            });
+        });
+    running
+}
 
 /// Keep this with the running share, including across quality changes.
 pub struct StreamPick {
@@ -228,7 +248,19 @@ impl Selection {
             list: vec![reader],
             closed: false,
         }));
-        *stream = Some(Stream::open(&self.portal, readers.clone(), cancel)?);
+        let opening = Instant::now();
+        let opened = Stream::open(&self.portal, readers.clone(), cancel).inspect_err(|error| {
+            // The picker's preview drops this error, so it is written here.
+            if !cancel.load(Ordering::Acquire) {
+                tracing::warn!(
+                    elapsed_ms = opening.elapsed().as_millis() as u64,
+                    replaced_closed,
+                    %error,
+                    "linux screen capture stream did not open"
+                );
+            }
+        })?;
+        *stream = Some(opened);
         tracing::debug!(
             reused = false,
             replaced_closed,
@@ -512,6 +544,19 @@ pub(crate) struct Capture {
     id: u64,
     readers: Arc<Mutex<Readers>>,
     selection: Arc<Selection>,
+    end_logged: bool,
+}
+
+/// Why a capture ended by itself, for the log. A desktop that ends the session takes the stream down with it, so the
+/// session is named first; what the pipeline reported is logged as it happens.
+fn end_reason(pipeline_closed: bool, session_closed: bool) -> Option<&'static str> {
+    if session_closed {
+        Some("portal_session_closed")
+    } else if pipeline_closed {
+        Some("pipeline_ended")
+    } else {
+        None
+    }
 }
 
 impl Drop for Capture {
@@ -573,7 +618,10 @@ impl Capture {
             );
         }
         let gst_started = Instant::now();
-        match gst::init() {
+        let running = gst_diag::should_watch(gst_prior).then(watch_gst_init);
+        let initialized = gst::init();
+        drop(running);
+        match initialized {
             Ok(()) => {
                 GST_INIT.finish(true);
                 let elapsed_ms = gst_started.elapsed().as_millis() as u64;
@@ -619,6 +667,7 @@ impl Capture {
             id,
             readers,
             selection,
+            end_logged: false,
         })
     }
 
@@ -626,23 +675,36 @@ impl Capture {
 
     /// Whether the stream still runs: the desktop did not end the session and the pipeline did not fail.
     pub(crate) fn is_source_alive(&self) -> bool {
-        !self
+        self.ended().is_none()
+    }
+
+    fn ended(&self) -> Option<&'static str> {
+        let pipeline_closed = self
             .readers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .closed
-            && !self
-                .selection
-                .portal
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_closed()
+            .closed;
+        let session_closed = self
+            .selection
+            .portal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_closed();
+        end_reason(pipeline_closed, session_closed)
     }
 
     pub(crate) fn source_state(&mut self, stop_requested: bool) -> SourceState {
+        let ended = self.ended();
+        if let Some(reason) = ended
+            && !stop_requested
+            && !self.end_logged
+        {
+            self.end_logged = true;
+            tracing::warn!(reason, "linux screen capture ended by itself");
+        }
         classify_source_state(
             stop_requested,
-            !self.is_source_alive(),
+            ended.is_some(),
             false,
             ClosePolicy {
                 close_confirms_gone: true,
@@ -766,9 +828,10 @@ impl Stream {
                 })
                 .build(),
         );
-        let state_change = pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|_| Error::unavailable(UNAVAILABLE))?;
+        // pipewiresrc waits here, up to 30 s, until the desktop's stream has agreed on a format and runs.
+        tracing::debug!(uses_serial, "linux screen capture pipeline starting");
+        let state_change = crate::gst_state::play(&pipeline)
+            .map_err(|_| Error::unavailable(NOT_PLAYING))?;
         tracing::info!(
             uses_serial,
             ?state_change,
@@ -971,6 +1034,14 @@ mod tests {
         clients.close();
         assert!(clients.closed);
         assert_eq!(recv.try_iter().collect::<Vec<_>>(), [(3, "closed")]);
+    }
+
+    #[test]
+    fn a_capture_that_ends_by_itself_names_what_ended_it() {
+        assert_eq!(end_reason(false, false), None);
+        assert_eq!(end_reason(true, false), Some("pipeline_ended"));
+        assert_eq!(end_reason(false, true), Some("portal_session_closed"));
+        assert_eq!(end_reason(true, true), Some("portal_session_closed"));
     }
 
     #[test]
