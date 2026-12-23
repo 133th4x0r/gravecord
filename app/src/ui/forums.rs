@@ -72,7 +72,10 @@ pub(super) struct Forum {
     menu: Option<&'static str>,
     posts: HashMap<Id, Message>,
     requested: HashSet<Id>,
+    /// The posts of the loaded archive pages, in the order they came ([`older_threads`] draws the group).
     archived: Vec<Id>,
+    /// Where the next archive page starts: 25 further for each page that arrived, as `ArchivedThreadsStore` counts.
+    next_offset: usize,
     results: Option<Vec<Id>>,
     loading: bool,
     has_more: bool,
@@ -217,13 +220,45 @@ fn active_threads(
     threads.sort_by_key(|t| {
         (
             std::cmp::Reverse(t.pinned()),
-            std::cmp::Reverse(if sort == 0 {
-                t.last_message_id.unwrap_or(t.id)
-            } else {
-                t.id
-            }),
+            std::cmp::Reverse(sort_key(t, sort)),
         )
     });
+    threads.into_iter().map(|t| t.id).collect()
+}
+
+fn sort_key(thread: &Thread, sort: u64) -> Id {
+    if sort == 0 {
+        thread.last_message_id.unwrap_or(thread.id)
+    } else {
+        thread.id
+    }
+}
+
+/// The "Older Posts": the loaded archive pages and every other closed post this client knows, so a post closed after
+/// the page was loaded moves down here instead of vanishing (`m` of module 45494). While the server has more pages,
+/// a closed post older than the last loaded one waits for its page.
+fn older_threads(
+    threads: &[Thread],
+    parent: Id,
+    sort: u64,
+    tags: &BTreeSet<Id>,
+    all: bool,
+    loaded: &[Id],
+    has_more: bool,
+) -> Vec<Id> {
+    let last = loaded
+        .last()
+        .filter(|_| has_more)
+        .and_then(|last| threads.iter().find(|t| t.id == *last))
+        .map(|last| sort_key(last, sort));
+    let mut threads: Vec<_> = threads
+        .iter()
+        .filter(|t| t.parent_id == parent && t.archived && matching(t, tags, all))
+        .filter(|t| {
+            last.is_none_or(|last| sort_key(t, sort) >= last) || loaded.contains(&t.id)
+        })
+        .collect();
+    threads.sort_by_key(|t| std::cmp::Reverse(sort_key(t, sort)));
     threads.into_iter().map(|t| t.id).collect()
 }
 
@@ -297,7 +332,8 @@ fn build_forum_rows(
         push_group(results, false);
     } else {
         push_group(active, false);
-        push_group(archived, true);
+        // The divider stands between the two groups: alone, the older posts have no title (`sP` of module 745431).
+        push_group(archived, active.iter().any(|id| known.contains_key(id)));
     }
     rows
 }
@@ -1104,6 +1140,7 @@ impl Root {
                 posts: HashMap::new(),
                 requested: HashSet::new(),
                 archived: Vec::new(),
+                next_offset: 0,
                 results: None,
                 loading: false,
                 has_more: true,
@@ -1229,6 +1266,7 @@ impl Root {
         if let Some(view) = self.forums.get_mut(&channel) {
             view.generation += 1;
             view.archived.clear();
+            view.next_offset = 0;
             view.results = None;
             view.loading = false;
             view.has_more = true;
@@ -1261,7 +1299,7 @@ impl Root {
             &view.query,
             &view.tags,
             view.match_all,
-            view.archived.len(),
+            view.next_offset,
         );
         let _ = self.requests.send(Request::Rest {
             key: Some(format!("forum-page:{channel}:{}", view.generation)),
@@ -1374,6 +1412,7 @@ impl Root {
         }
         if kind == "forum-page" {
             view.loading = false;
+            view.rows_key = None;
         }
         if report["ok"].as_bool() != Some(true) {
             if kind == "forum-page" {
@@ -1427,6 +1466,7 @@ impl Root {
                         view.archived.push(id);
                     }
                 }
+                view.next_offset += 25;
                 view.has_more = body["has_more"].as_bool().unwrap_or(false) && !threads.is_empty();
             } else {
                 view.results = Some(ids);
@@ -1479,9 +1519,6 @@ impl Root {
                 .users
                 .insert(message.author.id, message.author.clone());
             view.posts.insert(message.channel_id, message);
-        }
-        if kind == "forum-page" {
-            view.rows_key = None;
         }
         for (key, url) in images {
             self.request_image(key, url);
@@ -3320,7 +3357,7 @@ impl Root {
             }
             return;
         }
-        let (active, new_rows, thread_index) = {
+        let (new_rows, thread_index) = {
             let view = &self.forums[&id];
             let active = active_threads(threads, id, view.sort, &view.tags, view.match_all);
             let mut thread_index = HashMap::with_capacity(threads.len());
@@ -3329,17 +3366,30 @@ impl Root {
                     thread_index.insert(thread.id, ix);
                 }
             }
+            // Nothing older before the first page has answered: its posts would push in between the known ones.
+            let older = if view.next_offset == 0 && !view.failed {
+                Vec::new()
+            } else {
+                older_threads(
+                    threads,
+                    id,
+                    view.sort,
+                    &view.tags,
+                    view.match_all,
+                    &view.archived,
+                    view.has_more,
+                )
+            };
             let new_rows = build_forum_rows(
                 &active,
-                &view.archived,
+                &older,
                 view.results.as_deref(),
                 &thread_index,
                 view.gallery,
                 columns,
             );
-            (active, new_rows, thread_index)
+            (new_rows, thread_index)
         };
-        let _ = active;
         let view = self.forums.get_mut(&id).unwrap();
         let header_changed = view.header_key != header_key || view.new_post.is_some();
         view.list_width = list_width;
@@ -4743,6 +4793,37 @@ mod tests {
         );
     }
     #[test]
+    fn older_posts_hold_every_closed_post_the_loaded_pages_reach() {
+        let post = |id: Id, last: Id, archived: bool| Thread {
+            id,
+            parent_id: 2,
+            last_message_id: Some(last),
+            applied_tags: vec![4],
+            archived,
+            ..Thread::default()
+        };
+        // 20 and 21 came with the page; 22 was closed afterwards; 21 was opened again; 5 is on a later page.
+        let list = [
+            post(20, 200, true),
+            post(21, 300, false),
+            post(22, 250, true),
+            post(5, 50, true),
+            Thread {
+                parent_id: 3,
+                ..post(23, 400, true)
+            },
+        ];
+        let none = BTreeSet::new();
+        let older = |tags: &BTreeSet<Id>, has_more| {
+            older_threads(&list, 2, 0, tags, false, &[21, 20], has_more)
+        };
+        assert_eq!(older(&none, true), [22, 20]);
+        assert_eq!(older(&none, false), [22, 20, 5]);
+        assert!(older(&BTreeSet::from([7]), false).is_empty());
+        // An archive that was empty when the forum opened.
+        assert_eq!(older_threads(&list, 2, 1, &none, false, &[], false), [22, 20, 5]);
+    }
+    #[test]
     fn a_failed_page_stops_scroll_loading_until_retried() {
         let now = Instant::now();
         assert!(can_retry(false, None, now));
@@ -5430,6 +5511,66 @@ mod tests {
                     saw_page_request,
                     "load_forum_page must issue a threads/search request"
                 );
+            });
+        }
+
+        #[test]
+        fn a_post_closed_after_the_forum_opened_moves_to_the_older_posts() {
+            window_test(|app| {
+                let (requests, _queue) = request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                let (forum, ids) = root.update(app, |root, _| seed_many_forum_posts(root, 3));
+                let shown = root.clone();
+                let (_host, cx) = app.add_window_view(|_, cx| {
+                    cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                    ForumListHost {
+                        root: shown,
+                        channel: forum.clone(),
+                        split: None,
+                    }
+                });
+                cx.run_until_parked();
+                let rows = |cx: &mut gpui::VisualTestContext| {
+                    root.read_with(cx, |r, _| r.forums[&FORUM_ID].rows.clone())
+                };
+                let set_archived = |cx: &mut gpui::VisualTestContext, archived: bool| {
+                    root.update(cx, |root, cx| {
+                        let threads = &mut root.stores.guilds[0].threads;
+                        threads.iter_mut().find(|t| t.id == ids[1]).unwrap().archived = archived;
+                        root.data_revision += 1;
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                };
+                // The archive is empty when the forum opens.
+                root.update(cx, |root, cx| {
+                    let page = json!({"ok": true, "status": 200,
+                        "body": {"threads": [], "has_more": false}});
+                    assert!(root.forum_fetched(&format!("forum-page:{FORUM_ID}:0"), &page, cx));
+                });
+                cx.run_until_parked();
+                let open = vec![
+                    ForumRow::Header,
+                    ForumRow::Card(ids[0]),
+                    ForumRow::Card(ids[1]),
+                    ForumRow::Card(ids[2]),
+                ];
+                assert_eq!(rows(cx), open);
+                set_archived(cx, true);
+                assert_eq!(
+                    rows(cx),
+                    [
+                        ForumRow::Header,
+                        ForumRow::Card(ids[0]),
+                        ForumRow::Card(ids[2]),
+                        ForumRow::OlderDivider,
+                        ForumRow::Card(ids[1]),
+                    ]
+                );
+                // Opened again, it is back in its place and only there.
+                set_archived(cx, false);
+                assert_eq!(rows(cx), open);
             });
         }
 
