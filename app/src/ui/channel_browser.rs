@@ -959,7 +959,7 @@ impl Root {
             .rounded(px(crate::ui::theme_radius(8.)))
             .p(px(16.))
             .mb(px(24.))
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
             .child(div().flex().items_center().child(art).child(text))
             .child(
                 div()
@@ -1076,7 +1076,7 @@ impl Root {
                 row.border_b_1().rounded_b(px(crate::ui::theme_radius(8.)))
             })
             .when(first, |row| row.rounded_t(px(crate::ui::theme_radius(8.))))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .when(!parent_followed, |row| {
                 row.cursor_pointer()
                     .hover(|style| style.bg(color("--background-mod-subtle")))

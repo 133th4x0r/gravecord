@@ -1858,7 +1858,7 @@ fn reply_badge() -> gpui::Div {
         .size(px(16.))
         .flex_none()
         .rounded_full()
-        .bg(color("--background-base-lowest"))
+        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
         .flex()
         .items_center()
         .justify_center()
@@ -8907,14 +8907,14 @@ impl Root {
                     .flex_none()
                     .size(px(32.))
                     .rounded_full()
-                    .bg(color("--background-base-low")),
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low")),
             )
             .child(
                 div()
                     .w(px(width))
                     .h(px(14.))
                     .rounded(px(8.))
-                    .bg(color("--background-base-low")),
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low")),
             )
             .into_any_element()
     }
@@ -11077,7 +11077,7 @@ impl Root {
                     .size(px(16.))
                     .rounded(px(4.))
                     .overflow_hidden()
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .flex()
                     .justify_center()
                     .text_size(px(8.))
@@ -12715,7 +12715,7 @@ fn render_voice_user_limit_pill(
         .when(!pill.video_limit && pill.users < 100, |d| d.w(px(28.)))
         .flex_none()
         .px(px(4.))
-        .bg(color("--background-base-low"))
+        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
         .flex()
         .items_center()
         .font_features(voice_message::tnum())
@@ -12774,7 +12774,7 @@ fn render_voice_user_limit_pill(
         .flex_none()
         .h(px(20.))
         .rounded(px(outer_radius))
-        .bg(color("--background-base-low"))
+        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
         .border_1()
         .border_color(color("--border-normal"))
         .overflow_hidden()
@@ -18374,8 +18374,17 @@ impl Root {
                             })
                             .child(
                                 div()
+                                    .relative()
                                     .px(px(4.))
-                                    .bg(color("--background-base-lower"))
+                                    // `.content_4TfzT5`: the chat's surface, opaque. Its 8px radius does not show on
+                                    // that same surface, and rounded corners would leave a lighter edge.
+                                    .when_some(settings::client_theme::over_chat_fill(), |pill, fill| {
+                                        pill.bg(fill)
+                                    })
+                                    .children(settings::client_theme::token_cover(
+                                        "--background-base-lower",
+                                        0.,
+                                    ))
                                     .text_size(px(12.))
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(600.))

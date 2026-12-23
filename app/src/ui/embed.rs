@@ -1241,7 +1241,7 @@ impl Root {
             .h(height)
             .rounded(px(crate::ui::theme_radius(4.)))
             .overflow_hidden()
-            .when(!ready, |this| this.bg(color("--background-base-low")))
+            .when(!ready, |this| this.bg(crate::ui::settings::client_theme::solid("--background-base-low")))
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseUpEvent, _, _| {
@@ -1507,7 +1507,7 @@ impl Root {
                 .h(height)
                 .rounded(px(if proxied { 3. } else { 4. }))
                 .overflow_hidden()
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .on_mouse_up(
                     MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseUpEvent, _, _| {

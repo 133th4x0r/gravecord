@@ -1861,7 +1861,7 @@ impl Root {
             .h(px(geometry.height))
             .rounded(px(geometry.radius))
             .when(!framed, |root| root.overflow_hidden())
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .flex()
             .font_family(super::ui_font())
             .font_features(kerning())

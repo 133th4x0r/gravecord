@@ -498,7 +498,9 @@ impl Root {
                                         .mt(px(9.))
                                         .p(px(16.))
                                         .rounded(px(super::theme_radii().sm_or(8.)))
-                                        .bg(color("--background-base-low"))
+                                        .bg(super::settings::client_theme::solid(
+                                            "--background-base-low",
+                                        ))
                                         .text_center()
                                         .child(text(
                                             dc_intl::t!("ngJ/5u"),
@@ -1053,7 +1055,7 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .rounded(px(super::theme_radii().md_or(12.)))
-                    .bg(color("--background-base-lower")),
+                    .bg(super::settings::client_theme::solid("--background-base-lower")),
                 )
             })
             .into_any_element()

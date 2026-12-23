@@ -217,7 +217,7 @@ impl Root {
                     .rounded_t(px(crate::ui::theme_radius(8.)))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .when(markdown, |card| {
                         card.child(self.markdown_preview(attachment, &shown_text, notice.clone()))
                     })
@@ -460,7 +460,7 @@ impl Root {
             .rounded(px(crate::ui::theme_radius(5.)))
             .overflow_hidden()
             .flex()
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .shadow(vec![gpui::BoxShadow {
                 color: color("--background-base-lower").into(),
                 offset: gpui::point(px(0.), px(0.)),

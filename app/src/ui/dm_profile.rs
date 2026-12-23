@@ -2635,12 +2635,14 @@ impl Root {
                     .w(px(320.))
                     .h_full()
                     .p(px(8.))
-                    .bg(color("--background-base-lower"))
+                    .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| {
+                        aside.bg(fill)
+                    })
                     .child(
                         div()
                             .size_full()
                             .rounded(px(8.))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .child(self.blocked_profile_gate(&user, ignored, cx)),
                     )
                     .into_any_element(),
@@ -3071,7 +3073,7 @@ impl Root {
             .w(px(320. + 2. * margins.side))
             .h_full()
             .p(px(8.))
-            .bg(color("--background-base-lower"))
+            .when_some(super::settings::client_theme::over_chat_fill(), |aside, fill| aside.bg(fill))
             .flex()
             .justify_center()
             .child(framed_card)

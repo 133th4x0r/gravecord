@@ -952,7 +952,7 @@ impl Root {
                         div()
                             .min_h(px(104.))
                             .rounded(px(8.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .when(code_known, |this| {
                                 let first = &chunks[..chunks.len().min(3)];
                                 let rest = chunks.get(3..).unwrap_or_default();
@@ -1645,7 +1645,7 @@ impl Root {
                 .border_1()
                 .border_t_0()
                 .border_color(color("--border-muted"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .flex()
                 .flex_col()
                 .justify_center()
@@ -1664,7 +1664,7 @@ impl Root {
                 .border_1()
                 .border_t_0()
                 .border_color(color("--border-muted"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .flex()
                 .items_center()
                 .justify_center()

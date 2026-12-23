@@ -2025,7 +2025,7 @@ impl Root {
                             .flex_none()
                             .size(px(24.))
                             .rounded_full()
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .justify_center()

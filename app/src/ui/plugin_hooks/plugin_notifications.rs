@@ -274,7 +274,7 @@ impl Root {
                     .flex_col()
                     .rounded(px(6.))
                     .overflow_hidden()
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .text_color(color("--text-default"))
                     .cursor_pointer()
                     .occlude()

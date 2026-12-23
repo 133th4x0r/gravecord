@@ -575,7 +575,7 @@ impl Root {
             .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .when(playable, move |this| {
                 this.on_hover(move |hovered, window, _| {
                     let mut hub = over_hub.borrow_mut();
@@ -708,7 +708,7 @@ impl Root {
             .flex()
             .rounded(px(5.))
             .overflow_hidden()
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .opacity(0.);
         // While the volume slider is open the group stays hidden (the golden's group is at opacity 0 then).
         if !slider_open {

@@ -75,7 +75,7 @@ fn loading_opacity(index: usize) -> f32 {
 fn loading_card(index: usize) -> gpui::Div {
     div()
         .rounded(px(12.))
-        .bg(color("--background-base-low"))
+        .bg(super::super::settings::client_theme::solid("--background-base-low"))
         .opacity(loading_opacity(index))
 }
 
@@ -129,7 +129,7 @@ pub(super) fn notice_row(key: &'static str, channel: &str) -> AnyElement {
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(4.))
-                .bg(color("--background-base-lowest"))
+                .bg(super::super::settings::client_theme::solid("--background-base-lowest"))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -372,7 +372,7 @@ impl Root {
             .p(px(16.))
             .mb(px(16.))
             .rounded(px(12.))
-            .bg(color("--background-base-low"))
+            .bg(super::super::settings::client_theme::solid("--background-base-low"))
             .flex()
             .flex_col()
             .items_center()
@@ -447,7 +447,7 @@ impl Root {
                 .border_1()
                 .border_color(color("--border-subtle"))
                 .rounded(px(12.))
-                .bg(color("--background-base-low"))
+                .bg(super::super::settings::client_theme::solid("--background-base-low"))
                 .child(
                     div()
                         .flex()
@@ -600,7 +600,7 @@ impl Root {
             .px(px(18.))
             .py(px(12.))
             .rounded(px(8.))
-            .bg(color("--background-base-lower"))
+            .bg(super::super::settings::client_theme::solid("--background-base-lower"))
             .hover(|step| step.bg(color("--background-mod-normal")))
             .cursor_pointer()
             .flex()
@@ -664,7 +664,7 @@ fn role_pill(guild: &Guild, role: Id) -> AnyElement {
         .rounded(px(4.))
         .border_1()
         .border_color(color("--border-subtle"))
-        .bg(color("--background-base-lowest"))
+        .bg(super::super::settings::client_theme::solid("--background-base-lowest"))
         .flex()
         .items_center()
         .gap(px(4.))
