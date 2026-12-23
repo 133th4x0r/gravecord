@@ -23638,6 +23638,7 @@ impl Render for Root {
             .children(self.stream_report_modal(cx))
             .children(self.stream_report_list(cx))
             .children(self.sticker_dialog_modal(cx))
+            .children(self.emoji_processing_modal_layer(cx))
             .children(self.access_dialog_modal(cx))
             .children(self.onboarding_layer(cx))
             .children(self.screening_layer(window, cx))
