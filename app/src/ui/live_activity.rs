@@ -2643,6 +2643,44 @@ mod tests {
         assert_eq!(poster_height(&game, 60.), 60.);
     }
 
+    /// The size a 100x150 picture is laid out at.
+    fn poster_size(
+        cx: &mut gpui::TestAppContext,
+        place: impl FnOnce(gpui::Img) -> gpui::Div + 'static,
+    ) -> (f32, f32) {
+        let pixels = image::RgbaImage::from_pixel(100, 150, image::Rgba([1, 2, 3, 255]));
+        let picture = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]));
+        let window = cx.add_empty_window();
+        window.draw(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(300.), px(300.)),
+            move |_, _| {
+                place(
+                    img(picture)
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .debug_selector(|| "poster".into()),
+                )
+            },
+        );
+        let bounds = window.debug_bounds("poster").expect("the picture is drawn");
+        (bounds.size.width.as_f32(), bounds.size.height.as_f32())
+    }
+
+    #[gpui::test]
+    fn a_tall_picture_stays_inside_the_box_it_is_given(cx: &mut gpui::TestAppContext) {
+        let square = || div().size(px(60.));
+        assert_eq!(poster_size(cx, move |p| square().child(p.size(px(60.)))), (60., 60.));
+        assert_eq!(poster_size(cx, move |p| square().child(p.size_full())), (60., 60.));
+        assert_eq!(poster_size(cx, move |p| square().flex().child(p.size_full())), (60., 60.));
+    }
+
+    #[gpui::test]
+    fn a_picture_in_a_box_with_no_height_takes_its_ratio(cx: &mut gpui::TestAppContext) {
+        let narrow = || div().w(px(60.));
+        assert_eq!(poster_size(cx, move |p| div().child(narrow().child(p.size_full()))), (60., 90.));
+        assert_eq!(poster_size(cx, move |p| div().child(narrow().child(p.w(px(60.))))), (60., 90.));
+    }
+
     #[test]
     fn playback_value_text_floors_the_elapsed_time_to_ten_seconds() {
         let text = playback_value_text(83, 200);
