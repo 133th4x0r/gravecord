@@ -310,20 +310,17 @@ fn the_cross_on_a_group_row_asks_before_leaving() {
                 "owner_id": OTHER.to_string(),
                 "recipients": [{"id": OTHER.to_string(), "username": "other"}]}),
         );
-        let mut asked = false;
-        for y in (300..420).step_by(6) {
-            let at = point(px(350.), px(y as f32));
-            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-            cx.run_until_parked();
-            cx.simulate_click(at, gpui::Modifiers::none());
-            cx.run_until_parked();
-            asked = root.read_with(cx, |root, _| root.group_leave.is_some());
-            if asked {
-                break;
-            }
-        }
-        assert!(asked, "the cross opens the Leave Group confirmation");
+        root.update(cx, |root, cx| {
+            root.hovered_dm = Some(GROUP);
+            super::regions::wake(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let cross = cx.debug_bounds("group-leave-cross").expect("the cross of the hovered row");
+        cx.simulate_click(cross.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
         root.read_with(cx, |root, _| {
+            assert!(root.group_leave.is_some(), "the Leave Group confirmation is open");
             assert!(root.stores.private_channels.iter().any(|known| known.id == GROUP));
         });
         let left = std::iter::from_fn(|| queue.try_recv()).any(|request| {

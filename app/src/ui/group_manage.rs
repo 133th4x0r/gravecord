@@ -496,6 +496,7 @@ impl Root {
                         super::home::DmRightAccessory::Close => Some(
                             div()
                                 .id(SharedString::from(format!("dm-close-{id}")))
+                                .debug_selector(|| "group-leave-cross".into())
                                 .size(px(18.))
                                 .flex_none()
                                 .rounded_full()
