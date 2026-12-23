@@ -2073,6 +2073,7 @@ pub struct Root {
     rail_scroll_spring: std::rc::Rc<std::cell::RefCell<settings::ScrollSpring>>,
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
     sidebar_places: std::cell::RefCell<sidebar_scroll::Places>,
+    sidebar_anchor: std::cell::Cell<Option<sidebar_scroll::Anchor>>,
     /// Which rows of the channel list the last frames built (`sidebar_window`).
     sidebar_window: std::cell::Cell<sidebar_window::State>,
     /// Channel id to scroll into view in the left channel list on the next sidebar render (e.g. clicking the active
@@ -3134,6 +3135,7 @@ impl Root {
             )),
             sidebar_scroll: Default::default(),
             sidebar_places: Default::default(),
+            sidebar_anchor: Default::default(),
             sidebar_window: Default::default(),
             pending_sidebar_scroll_channel: std::cell::Cell::new(None),
             dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
@@ -12851,6 +12853,7 @@ impl Root {
                 }
             };
             if let Some(place) = place {
+                self.sidebar_anchor.set(None);
                 raw_scroll_y = place;
                 self.sidebar_scroll
                     .handle
@@ -13014,6 +13017,7 @@ impl Root {
             crate::perf::tally("sidebar_off");
         }
         let mut rows_height = 0.;
+        let mut row_tops: Vec<(Id, f32)> = Vec::new();
         let rows: Vec<AnyElement> = guild
             .map(|guild| {
                 let collapsed = |category: Option<Id>| {
@@ -13084,6 +13088,7 @@ impl Root {
                             )
                     })
                 {
+                    row_tops.push((row.id, y));
                     let is_vocal = voice_drag::is_vocal_channel(row.kind);
                     let threaded = matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
                         || row.is_forum();
@@ -13248,6 +13253,24 @@ impl Root {
             } else {
                 "sidebar_all_rows"
             });
+        }
+        if let Some(guild) = guild.map(|guild| guild.id) {
+            let moved = self
+                .sidebar_anchor
+                .get()
+                .filter(|_| raw_scroll_y > 0. && self.channel_drag.drag.is_none())
+                .map_or(0., |anchor| anchor.moved(guild, &row_tops));
+            if moved.abs() > 0.01 {
+                raw_scroll_y = (raw_scroll_y + moved).max(0.);
+                self.sidebar_scroll
+                    .handle
+                    .set_offset(gpui::point(px(0.), px(-raw_scroll_y)));
+            }
+            self.sidebar_anchor.set(sidebar_scroll::Anchor::pick(
+                guild,
+                raw_scroll_y,
+                &row_tops,
+            ));
         }
         if view_h > 1. {
             if let Some((row_top, row_bottom)) = pending_scroll_span {

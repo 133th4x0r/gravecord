@@ -48,6 +48,41 @@ impl Places {
     }
 }
 
+/// The row the channel list holds still while the rows above it come, go or change height: the first one that
+/// starts in view (module 74533, the `anchor` its layout effect scrolls back to).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Anchor {
+    guild: dc_state::Id,
+    row: dc_state::Id,
+    top: f32,
+}
+
+impl Anchor {
+    /// The row to hold in the list scrolled to `scroll_y`; `rows` are its rows and their tops, in order.
+    /// A list at its top holds none.
+    pub(super) fn pick(
+        guild: dc_state::Id,
+        scroll_y: f32,
+        rows: &[(dc_state::Id, f32)],
+    ) -> Option<Self> {
+        if scroll_y <= 0. {
+            return None;
+        }
+        let at = rows.partition_point(|(_, top)| *top < scroll_y);
+        rows.get(at).map(|&(row, top)| Self { guild, row, top })
+    }
+
+    /// How far the list has to scroll for the row to stay where it was. Nothing when the row is gone.
+    pub(super) fn moved(self, guild: dc_state::Id, rows: &[(dc_state::Id, f32)]) -> f32 {
+        if self.guild != guild {
+            return 0.;
+        }
+        rows.iter()
+            .find(|(row, _)| *row == self.row)
+            .map_or(0., |(_, top)| top - self.top)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Thumb {
     top: f32,
@@ -218,6 +253,26 @@ mod tests {
         assert_eq!(places.show(2, 310.), Arrival::Back(40.));
         // Home and back: the list was not shown in between.
         assert_eq!(places.show(2, 40.), Arrival::Stay);
+    }
+
+    #[test]
+    fn people_joining_a_voice_channel_above_leave_the_rows_in_view_where_they_are() {
+        // Channel 2 is a voice channel above the view, 4 the first row that starts in it.
+        let before = [(1, 100.), (2, 134.), (3, 200.), (4, 234.), (5, 268.)];
+        let anchor = Anchor::pick(9, 210., &before).unwrap();
+        let joined = [(1, 100.), (2, 134.), (3, 232.), (4, 266.), (5, 300.)];
+        assert_eq!(anchor.moved(9, &joined), 32.);
+        // They leave again, and the list is back where it was.
+        let anchor = Anchor::pick(9, 242., &joined).unwrap();
+        assert_eq!(anchor.moved(9, &before), -32.);
+        // Someone joins a channel in view: the rows above it stay.
+        let below = [(1, 100.), (2, 134.), (3, 200.), (4, 234.), (5, 300.)];
+        assert_eq!(Anchor::pick(9, 210., &before).unwrap().moved(9, &below), 0.);
+        // The row is gone, another server is open, the list is at its top, no row starts in view.
+        assert_eq!(anchor.moved(9, &before[..2]), 0.);
+        assert_eq!(anchor.moved(8, &before), 0.);
+        assert_eq!(Anchor::pick(9, 0., &before), None);
+        assert_eq!(Anchor::pick(9, 900., &before), None);
     }
 
     #[test]
