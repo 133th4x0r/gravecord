@@ -6,7 +6,6 @@
 //! editor and the toast are in `ui::clips`. What follows module 489496 `yd` (the save), module 419490 (the store's counters and its handling of
 //! `CLIPS_SAVE_CLIP_*` and `CLIPS_LOAD_DIRECTORY_SUCCESS`) and module 596339 (the keybind).
 use super::*;
-#[cfg(windows)]
 use crate::net::Update;
 use crate::ui::plugin_hooks::plugin_notifications::{Action, Notification};
 use dc_clips::{Clip, ClipMetadata, SnapshotError, SourceInfo};
