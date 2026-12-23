@@ -1431,6 +1431,13 @@ impl Cache {
         self.frame(key).is_some()
     }
 
+    /// Whether the tile's file could not be decoded, so nothing will be drawn for it.
+    pub(super) fn is_broken(&self, key: &str) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|tile| tile.failed && !self.has_frame(key))
+    }
+
     /// Whether the tile already has a decoded picture matching `image`, `size`, and `cover`.
     pub(super) fn has_frame_for(
         &self,
@@ -1577,12 +1584,31 @@ impl AsRef<[u8]> for ImageBytes {
     }
 }
 
+/// The frames that can be decoded: a damaged one is left out, as a browser goes on with the next. A file that is cut off
+/// reports the same error for ever, so a few in a row end it with that error.
+fn past_damaged(
+    mut frames: impl Iterator<Item = image::ImageResult<image::Frame>>,
+) -> impl Iterator<Item = image::ImageResult<image::Frame>> {
+    const TRIES: usize = 4;
+    std::iter::from_fn(move || {
+        let mut last = None;
+        for _ in 0..TRIES {
+            match frames.next() {
+                Some(Err(error)) => last = Some(Err(error)),
+                Some(frame) => return Some(frame),
+                None => break,
+            }
+        }
+        last
+    })
+}
+
 fn frames_of(image: &Arc<gpui::Image>) -> Option<Frames> {
     let bytes = image.bytes();
     let cursor = Cursor::new(ImageBytes(Arc::clone(image)));
     if bytes.starts_with(b"GIF8") {
         let decoder = image::codecs::gif::GifDecoder::new(cursor).ok()?;
-        Some(Box::new(decoder.into_frames()))
+        Some(Box::new(past_damaged(decoder.into_frames())))
     } else if bytes.starts_with(b"RIFF") {
         let mut decoder = image::codecs::webp::WebPDecoder::new(cursor).ok()?;
         if !decoder.has_animation() {
@@ -1632,7 +1658,20 @@ fn poster(
     post: Option<&Post>,
 ) -> Option<RgbaImage> {
     let frame = frames_of(image)?.next()?.ok()?;
+    if frame.buffer().is_empty() {
+        return None;
+    }
     Some(prepared(frame, size, cover_fit, post).1)
+}
+
+/// Why `poster` has no picture for `image`.
+fn decode_error(image: &Arc<gpui::Image>) -> String {
+    match frames_of(image).map(|mut frames| frames.next()) {
+        None => "its header is not readable".into(),
+        Some(None) => "it has no frames".into(),
+        Some(Some(Err(error))) => error.to_string(),
+        Some(Some(Ok(_))) => "its first frame has no size".into(),
+    }
 }
 
 /// A picker can uncover dozens of small loops in one frame. Share two
@@ -1888,7 +1927,17 @@ impl super::Root {
             cx.spawn(async move |this, cx| {
                 let decoded = cx
                     .background_executor()
-                    .spawn(async move { poster(&image, size, cover_fit, post.as_ref()) })
+                    .spawn(async move {
+                        let decoded = poster(&image, size, cover_fit, post.as_ref());
+                        if decoded.is_none() {
+                            tracing::warn!(
+                                bytes = image.bytes().len(),
+                                "an animated picture cannot be decoded: {}",
+                                decode_error(&image)
+                            );
+                        }
+                        decoded
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     let view = this
@@ -2504,6 +2553,39 @@ mod tests {
         assert_eq!(plays(&gif(2, 5, Some(0))), None);
         assert_eq!(plays(&gif(2, 5, Some(2))), Some(3));
         assert_eq!(plays(&gif(2, 5, None)), Some(1));
+    }
+
+    /// A file that cannot be decoded is an error state, not a box that loads for ever.
+    #[test]
+    fn a_picture_that_cannot_be_decoded_is_broken() {
+        let mut bytes = gif(3, 10, Some(0));
+        bytes.truncate(bytes.len() / 6);
+        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Gif, bytes));
+        let mut cache = Cache::default();
+        let key = "media-broken";
+        seen(&mut cache, key, &image, true);
+        let job = step(&mut cache, true, Instant::now()).posters.remove(0);
+        assert!(!cache.is_broken(key), "it is on its way");
+        let decoded = poster(&image, (2, 2), true, None);
+        assert!(decoded.is_none(), "{}", decode_error(&image));
+        cache.poster_decoded(key, job.5, decoded);
+        assert!(cache.is_broken(key));
+    }
+
+    #[test]
+    fn a_damaged_first_frame_does_not_hide_the_rest() {
+        let mut bytes = gif(3, 10, Some(0));
+        // The file loses its colour table and the first image its own.
+        bytes.drain(13..13 + (3 << ((bytes[10] & 7) + 1)));
+        bytes[10] = 0;
+        let frame = 13 + bytes[13..].iter().position(|byte| *byte == 0x2c).unwrap();
+        let flags = bytes[frame + 9];
+        assert_ne!(flags & 0x80, 0);
+        bytes[frame + 9] = 0;
+        bytes.drain(frame + 10..frame + 10 + (3 << ((flags & 7) + 1)));
+        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Gif, bytes));
+        assert_eq!(frames_of(&image).unwrap().take(9).filter(Result::is_ok).count(), 2);
+        assert!(poster(&image, (2, 2), true, None).is_some());
     }
 
     #[test]

@@ -1232,6 +1232,7 @@ impl Root {
         // Module 251843 / 774702: `.imageWrapperBackground_W6wEGA` (`b.LF`) only applies when
         // `readyState !== READY`; drop the opaque placeholder fill once the picture is ready.
         let ready = self.media_tile_ready(picture.as_deref(), &key, playable);
+        let broken = playable && self.media_tile_broken(picture.as_deref(), &key);
         let picture_box = div()
             .id(SharedString::from(format!("picture-{key}")))
             .flex_none()
@@ -1273,7 +1274,7 @@ impl Root {
             })
             .children(self.picture_loading(
                 &key,
-                !ready && !self.image_has_failed(&key),
+                !ready && !broken && !self.image_has_failed(&key),
                 placeholder_for(message, &key),
                 [crate::ui::theme_radius(4.); 4],
                 cx,
@@ -1282,7 +1283,7 @@ impl Root {
             // The same Image component draws an embed's picture: one that did not load shows its error state
             // instead of an empty box.
             .when(
-                self.images.get(&key).is_none() && self.image_has_failed(&key),
+                broken || self.images.get(&key).is_none() && self.image_has_failed(&key),
                 |this| this.child(self.image_failed(cx)),
             );
         match filename_tip {
