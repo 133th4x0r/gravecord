@@ -728,12 +728,7 @@ struct SendTally {
     open_output: f64,
     /// The loudest frame after the processors, as a peak.
     peak: f32,
-    fallbacks: u64,
     dropped: u64,
-    /// Frames the standard suppressor carried in DeepFilterNet's place (loading, falling behind, a quiet microphone).
-    standard: u64,
-    /// 10 ms hops DeepFilterNet ran per treatment `[Muted, Both, ErbOnly, Bypass]` at the last tally.
-    stage_hops: [u64; 4],
 }
 
 fn energy(frame: &Frame) -> f64 {
@@ -766,22 +761,7 @@ impl SendTally {
     }
 
     fn log(&mut self, suppressed: f64) {
-        let fallbacks = crate::process::DEEP_FALLBACKS.load(Ordering::Relaxed);
         let dropped = CAPTURE_DROPPED.load(Ordering::Relaxed);
-        let standard = crate::process::DEEP_STANDARD_FRAMES.load(Ordering::Relaxed);
-        let stage_hops: [u64; 4] = std::array::from_fn(|i| {
-            crate::process::DEEP_STAGE_HOPS[i].load(Ordering::Relaxed)
-        });
-        let stage_delta: [u64; 4] =
-            std::array::from_fn(|i| stage_hops[i].saturating_sub(self.stage_hops[i]));
-        let stage_total: u64 = stage_delta.iter().sum();
-        let stage_share = |count: u64| -> f32 {
-            if stage_total == 0 {
-                0.0
-            } else {
-                count as f32 / stage_total as f32
-            }
-        };
         if self.frames > 0 {
             let open_in = level_db(self.open_input, self.open);
             let open_out = level_db(self.open_output, self.open);
@@ -801,26 +781,13 @@ impl SendTally {
                 sent_peak = self.peak,
                 gate_open = self.open,
                 gate_closes = self.closes,
-                denoiser_late = fallbacks.saturating_sub(self.fallbacks),
-                denoiser_boost_db =
-                    f32::from_bits(crate::process::DEEP_BOOST.load(Ordering::Relaxed)),
-                denoiser_speech_db =
-                    f32::from_bits(crate::process::DEEP_SPEECH_LEVEL.load(Ordering::Relaxed)),
-                denoiser_standard_frames = standard.saturating_sub(self.standard),
-                denoiser_muted_share = stage_share(stage_delta[0]),
-                denoiser_both_share = stage_share(stage_delta[1]),
-                denoiser_erb_share = stage_share(stage_delta[2]),
-                denoiser_bypass_share = stage_share(stage_delta[3]),
                 capture_dropped = dropped.saturating_sub(self.dropped),
                 "voice microphone tally"
             );
         }
         *self = SendTally {
             was_open: self.was_open,
-            fallbacks,
             dropped,
-            standard,
-            stage_hops,
             ..SendTally::default()
         };
     }
@@ -851,9 +818,9 @@ pub(crate) fn process_frame_inner(
     // A manual threshold is calibrated against the microphone. If it listens after noise
     // suppression, changing filters can close it on a quiet syllable at the very same input level.
     let manual = (!processing.auto_threshold() && !processing.push_to_talk())
-        .then(|| voice.update(frame, processing));
-    processor.capture(frame, processing);
-    let (level, open) = manual.unwrap_or_else(|| voice.update(frame, processing));
+        .then(|| voice.update(frame, processing, None));
+    let speech = processor.capture_gated(frame, processing);
+    let (level, open) = manual.unwrap_or_else(|| voice.update(frame, processing, speech));
     if update_meter {
         processing.set_meter(level, open);
     }

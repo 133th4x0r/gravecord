@@ -80,7 +80,7 @@ This page covers the connections gravecord's own code makes. Pages shown inside 
 video players, the captcha, Activities) run in Microsoft's WebView2 and behave as those pages do in a browser,
 including whatever they load themselves.
 
-Noise suppression (DeepFilterNet) runs on your PC with its model built in, and downloads nothing.
+Noise suppression (DPDFNet) runs on your PC with its model built in, and downloads nothing.
 
 ### Only when you turn a plugin on
 

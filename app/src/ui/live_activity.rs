@@ -209,6 +209,16 @@ fn playback_span(activity: &Value) -> Option<(i64, i64)> {
     (end > start).then_some((start, end))
 }
 
+/// The time an activity's timestamps are read against. Discord's clock for Spotify and for everyone else: a computer
+/// that is slow or fast would show them all off by as much. What this computer's own programs report is on its clock.
+fn activity_now(own: bool, activity: &Value) -> i64 {
+    if own && activity["name"] != "Spotify" {
+        chrono::Utc::now().timestamp_millis()
+    } else {
+        dc_http::spotify::server_now_ms()
+    }
+}
+
 pub(super) fn elapsed(activity: &Value, now: i64) -> Option<String> {
     let start =
         millis(&activity["timestamps"]["start"]).or_else(|| millis(&activity["created_at"]))?;
@@ -1124,7 +1134,6 @@ impl Root {
         } else {
             overlay_edge
         };
-        let now = chrono::Utc::now().timestamp_millis();
         let stacked = !bare_direct && pick.is_none() && !large && activities.len() > 1;
         activities
             .into_iter()
@@ -1148,6 +1157,7 @@ impl Root {
                     .and_then(|a| a.first());
                 // `tk` leaves Connect Account out of the card of this account's own activity.
                 let own = self.stores.me().is_some_and(|me| me.id == user);
+                let now = activity_now(own, activity);
                 let connect_url = application.filter(|_| !own).and_then(|application| {
                     needs_account_link(
                         application,
@@ -1413,7 +1423,6 @@ impl Root {
                     );
                 }
                 if let Some((start, end)) = playback {
-                    let now = dc_http::spotify::server_now_ms();
                     let progress =
                         ((now - start) as f32 / (end - start) as f32).clamp(0., 1.);
                     // Module 753713: the bar is a progress bar named Playback progress whose value reads "{elapsed} of

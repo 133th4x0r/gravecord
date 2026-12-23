@@ -1166,6 +1166,17 @@ impl Attempts {
     }
 }
 
+/// The same attachment on Discord's other file host. Some networks reach only one of the two (reported with a VPN);
+/// both take the same signature.
+fn other_host(url: &str) -> Option<String> {
+    let other = url.replacen(
+        "//media.discordapp.net/attachments/",
+        "//cdn.discordapp.com/attachments/",
+        1,
+    );
+    (other != url).then_some(other)
+}
+
 fn allowed(url: &str) -> bool {
     url.starts_with("https://") || (cfg!(test) && url.starts_with("http://127.0.0.1:"))
 }
@@ -1241,6 +1252,15 @@ async fn front(
         let begun = source.received.load(Ordering::Relaxed) > 0;
         if begun {
             attempts.bytes_arrived();
+        }
+        // Before the first byte the file can still come from the other host.
+        if !begun
+            && !matches!(failure, dc_http::download::Failure::TooLarge)
+            && let Some(other) = other_host(&url)
+        {
+            tracing::info!("video did not start ({failure}), asking the other file host");
+            attempts.url = other;
+            continue;
         }
         // Without its length, nothing tells whether the rest belongs to the same file.
         if (begun && source.total().is_none()) || !attempts.again(&failure).await {
@@ -1705,7 +1725,7 @@ mod tests {
             let reader = Reader::new(Arc::clone(&source), Arc::new(|| false));
             let scanned = source.demux_len().map(|len| len as u64);
             let mut sender = Some(sender);
-            let _ = dc_voice::sound::decode_stream(reader, scanned, |samples| {
+            let _ = dc_voice::sound::decode_stream(reader, scanned, |samples, _| {
                 if let Some(sender) = sender.take() {
                     let _ = sender.send(Some(samples.len()));
                 }
@@ -2001,6 +2021,34 @@ mod tests {
         let (_, whole) = fetched(&url);
         assert!(matches!(whole, Err(ReadError::Failed(_))), "{whole:?}");
         assert_eq!(asked.lock().unwrap().len(), 1 + TRIES as usize);
+    }
+
+    #[test]
+    fn a_file_one_host_does_not_give_comes_from_the_other() {
+        let file = numbered(100_000);
+        // Refused, and a connection that ends before the first byte.
+        for refused in [(403, "", 0), (206, "b", 0)] {
+            let (server, asked) = serve(file.clone(), move |_, path| {
+                if path.contains("media.discordapp.net") {
+                    refused
+                } else {
+                    (206, "a", usize::MAX)
+                }
+            });
+            let url = format!("{server}//media.discordapp.net/attachments/1/2/a.mp4?ex=1");
+            assert_eq!(*fetched(&url).1.unwrap(), file);
+            let paths: Vec<String> = asked.lock().unwrap().iter().map(|(path, _)| path.clone()).collect();
+            assert_eq!(
+                paths,
+                [
+                    "//media.discordapp.net/attachments/1/2/a.mp4?ex=1",
+                    "//cdn.discordapp.com/attachments/1/2/a.mp4?ex=1"
+                ]
+            );
+        }
+        // An embed's file is on the proxy only: its own address belongs to someone else's server.
+        let proxied = "https://images-ext-1.discordapp.net/external/s/https/media.discordapp.net/attachments/a.mp4";
+        assert_eq!(other_host(proxied), None);
     }
 
     #[test]

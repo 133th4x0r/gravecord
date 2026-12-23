@@ -1321,7 +1321,7 @@ impl Root {
             .w(px(width))
             .h(px(height))
             .rounded(px(8.))
-            .bg(color("--background-base-lower"))
+            .bg(super::super::settings::client_theme::solid("--background-base-lower"))
             .child(face)
             .when_some(chosen, |tile, index| {
                 let form = self.post_form(forum);
@@ -1351,7 +1351,7 @@ impl Root {
             .pt(px(24.))
             .px(px(48.))
             .pb(px(16.))
-            .bg(color("--background-base-lower"))
+            .bg(super::super::settings::client_theme::solid("--background-base-lower"))
             .text_color(color("--text-muted"))
             .child(
                 div()

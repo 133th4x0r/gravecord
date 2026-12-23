@@ -1781,7 +1781,7 @@ impl Root {
                             .flex_none()
                             .rounded_full()
                             .overflow_hidden()
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .when_some(picture, |this, picture| {
                                 this.child(gpui::img(picture).size(px(32.)).rounded_full())
                             }),

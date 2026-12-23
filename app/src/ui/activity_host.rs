@@ -1917,7 +1917,7 @@ impl Root {
                                         .px(px(10.))
                                         .h(px(26.))
                                         .rounded(px(6.))
-                                        .bg(color("--background-base-lowest"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                         .border_1()
                                         .border_color(color("--border-subtle"))
                                         .child(icon("home_quests", 14., "--icon-subtle"))

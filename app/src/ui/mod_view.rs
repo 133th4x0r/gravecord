@@ -1825,7 +1825,7 @@ impl Root {
                             .gap(px(12.))
                             .p(px(12.))
                             .rounded(px(8.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .when(elevated, |card| {
                                 card.shadow(vec![super::timeout_banner::elevation_stroke()])
                             })

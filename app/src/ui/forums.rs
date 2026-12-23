@@ -979,6 +979,7 @@ impl Root {
         let body = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_placeholder("Enter a message...".into());
+            editor.set_markdown_preview(true);
             editor.set_max_height(px(360.));
             editor.set_enter_inserts_newline(true);
             editor
@@ -1741,6 +1742,8 @@ impl Root {
                             .border_color(color("--border-strong"))
                     })
             })
+            .relative()
+            .children(super::settings::client_theme::high_cover(11.))
             .cursor_pointer()
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::keep_input_for_background_tab))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -2133,7 +2136,7 @@ impl Root {
                         .aria_label(dc_intl::t("hqwnc2"))
                         .size(px(72.))
                         .rounded(px(8.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(super::settings::client_theme::solid("--background-base-lowest"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()
@@ -2160,7 +2163,7 @@ impl Root {
                         .aria_label(dc_intl::t("FlNoSV"))
                         .size(px(72.))
                         .rounded(px(8.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(super::settings::client_theme::solid("--background-base-lowest"))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()
@@ -2248,6 +2251,8 @@ impl Root {
             .border_color(color("--border-subtle"))
             .rounded(px(12.))
             .bg(color("--background-base-low"))
+            .relative()
+            .children(super::settings::client_theme::high_cover(11.))
             .overflow_hidden()
             .cursor_pointer()
             .on_mouse_down(
@@ -2392,7 +2397,7 @@ impl Root {
                             .id(format!("forum-gallery-obscured-{id}"))
                             .aria_label(dc_intl::t("hqwnc2"))
                             .size_full()
-                            .bg(color("--background-base-lowest"))
+                            .bg(super::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2420,7 +2425,7 @@ impl Root {
                             .id(format!("forum-gallery-video-{id}"))
                             .aria_label(dc_intl::t("FlNoSV"))
                             .size_full()
-                            .bg(color("--background-base-lowest"))
+                            .bg(super::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2605,7 +2610,11 @@ impl Root {
                 header
                     .border_b_1()
                     .border_color(color("--background-mod-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .when_some(super::settings::client_theme::over_chat_fill(), |header, fill| {
+                        header.bg(fill)
+                    })
+                    .relative()
+                    .children(super::settings::client_theme::header_bar_cover())
             })
             .pl(px(16.))
             // The toolbar ends 9px short of the panel edge (1271 of 1280 in pt-forum-post-open).
@@ -3145,7 +3154,9 @@ impl Root {
             .flex()
             .flex_col()
             .child(self.forum_post_actions_bar(false, width, None, cx))
-            .child(div().h(px(8.)).bg(color("--background-base-lowest")))
+            .child(div().h(px(8.)).bg(super::settings::client_theme::solid(
+                "--background-base-lowest",
+            )))
             .into_any_element()
     }
 
@@ -3192,6 +3203,11 @@ impl Root {
                 .block_mouse_except_scroll()
                 .bg(fill)
                 .shadow(super::unread::elevation_low())
+                // `.container_HeWz1C`: the chat's surface.
+                .children(super::settings::client_theme::token_cover(
+                    "--background-base-lower",
+                    0.,
+                ))
                 .child(self.forum_post_actions_bar(true, width, side, cx))
                 .into_any_element(),
         )
@@ -3235,7 +3251,11 @@ impl Root {
                 header
                     .border_b_1()
                     .border_color(color("--background-mod-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .when_some(super::settings::client_theme::over_chat_fill(), |header, fill| {
+                        header.bg(fill)
+                    })
+                    .relative()
+                    .children(super::settings::client_theme::header_bar_cover())
             })
             .pl(px(15.))
             .pr(px(8.))
@@ -3807,7 +3827,7 @@ impl Root {
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .rounded(px(12.))
-                            .bg(color("--background-base-low"))
+                            .bg(super::settings::client_theme::solid("--background-base-low"))
                             .child(
                                 div()
                                     .flex()
@@ -4238,11 +4258,22 @@ impl Root {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .pt(px(1.))
-            .bg(color("--background-base-lower"))
+            // Under a colour theme the header carries its own layer over the window's gradient, as in a chat.
+            .map(|page| {
+                if super::settings::client_theme::active().is_some() {
+                    page.child(super::settings::client_theme::frame_border_row(
+                        super::settings::client_theme::BorderOver::ChatOnLower,
+                    ))
+                } else {
+                    page.pt(px(1.)).bg(color("--background-base-lower"))
+                }
+            })
             .child(header)
             .child(
                 div()
+                    .when(super::settings::client_theme::active().is_some(), |body| {
+                        body.bg(color("--background-base-lower"))
+                    })
                     .relative()
                     .flex()
                     .flex_1()

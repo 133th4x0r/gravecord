@@ -1071,6 +1071,52 @@ fn the_first_ready_of_the_run_lands_the_open_channel_on_its_line() {
     });
 }
 
+/// The start draws what the last run kept, with the acks of that run's READY; the page asked for at the start can come
+/// before this run's READY. The channel opens on the messages unread now, not on those unread at the last start.
+#[test]
+fn a_start_from_the_cache_lands_on_the_ack_of_the_new_session() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        cx.update(|window, _| window.activate_window());
+        root.update(cx, |root, cx| {
+            root.notification_focused = true;
+            root.stores.read_states.ack_local(DM, LAST - 48, false);
+            root.hydrated_from_cache = true;
+            root.select_home(Some(DM));
+            newest_page(root, DM, LAST, cx);
+            assert_eq!(root.divider_after(), None);
+            assert!(!root.jump_pending());
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            let mut ready = ready();
+            ready["read_state"] = json!({"entries": [
+                {"id": DM.to_string(), "last_message_id": (LAST - 36).to_string(), "mention_count": 36},
+            ]});
+            dispatch(root, "READY", ready, cx);
+            newest_page(root, DM, LAST, cx);
+            assert_eq!(root.divider_after(), Some(LAST - 36));
+            cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, _| {
+            assert_eq!(root.divider_after(), Some(LAST - 36));
+            assert_eq!(root.stores.read_states.acked(DM, 0), LAST - 36);
+            assert_eq!(acks(&mut queue, DM), Vec::<Id>::new());
+            // The row under the line starts the view, with the line's 32px above it.
+            let line = root
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::NewDivider { .. }))
+                .unwrap();
+            let line = root.list.bounds_for_item(line).unwrap().top();
+            let top = f32::from(line - root.list.viewport_bounds().top());
+            assert!((top - 32.).abs() < 1.5, "the line is {top}px under the top");
+        });
+    });
+}
+
 /// Whether a post of a message in `channel` was queued since the last drain.
 fn sent_to(queue: &mut RequestQueue, channel: Id) -> bool {
     drain(queue)

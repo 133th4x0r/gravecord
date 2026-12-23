@@ -134,6 +134,8 @@ pub enum Update {
         code: u32,
         down: bool,
     },
+    /// The desktop portal answered for a keybind (Wayland): the notices on the settings pages may change.
+    KeybindPortal,
     /// The system-wide `SAVE_CLIP` keybind went down.
     ClipSaveKey,
     /// A custom keybind (`KeybindsStore`) went down or up.
@@ -480,6 +482,12 @@ pub enum Request {
     /// Not in the pinned client: cancels an in-flight `FileUpload` batch.
     PluginFileUploadCancel {
         batch_id: u64,
+    },
+    /// Not in the pinned client: OrbolayBridge's connection to the overlay on this machine (`plugins::orbolay_bridge`),
+    /// kept until the sender of `outgoing` is dropped.
+    PluginOrbolay {
+        port: u16,
+        outgoing: tokio::sync::mpsc::UnboundedReceiver<String>,
     },
     /// Not in the pinned client: XSOverlay VR notification delivery over localhost UDP (`42069`) or WebSocket.
     PluginXSOverlay {
@@ -1762,6 +1770,7 @@ impl Request {
             Request::PluginSongSpotlightHttp { .. } => "PluginSongSpotlightHttp",
             Request::PluginFileUpload { .. } => "PluginFileUpload",
             Request::PluginFileUploadCancel { .. } => "PluginFileUploadCancel",
+            Request::PluginOrbolay { .. } => "PluginOrbolay",
             Request::PluginXSOverlay { .. } => "PluginXSOverlay",
             Request::PluginRpcAssets { .. } => "PluginRpcAssets",
             Request::PluginCloneSticker { .. } => "PluginCloneSticker",
@@ -1902,6 +1911,7 @@ impl Request {
             | Request::PluginAddAttachments { .. }
             | Request::PluginFileUpload { .. }
             | Request::PluginFileUploadCancel { .. }
+            | Request::PluginOrbolay { .. }
             | Request::PluginXSOverlay { .. }
             | Request::Edit { .. }
             | Request::Delete { .. }
@@ -5371,6 +5381,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             }
             Request::PluginTidalCommand { ws_url, command } => {
                 tidal_ws_dispatch(&updates, ws_url, command);
+            }
+            Request::PluginOrbolay { port, outgoing } => {
+                tokio::spawn(crate::plugins::orbolay_bridge::run(updates, port, outgoing));
             }
             Request::PluginXSOverlay {
                 prefer_udp,

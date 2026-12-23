@@ -826,7 +826,7 @@ impl Root {
                                     } else {
                                         "--border-subtle"
                                     }))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -989,7 +989,7 @@ impl Root {
                 .rounded(px(12.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-low"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                 .flex()
                 .flex_col()
                 .child(
@@ -1102,7 +1102,7 @@ impl Root {
                         .py(px(14.))
                         .border_t_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .rounded_b(px(12.))
                         .flex()
                         .items_center()
@@ -1188,7 +1188,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .flex()
             .flex_col()
             .child(
@@ -1286,7 +1286,7 @@ impl Root {
                     .py(px(14.))
                     .border_t_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .rounded_b(px(12.))
                     .flex()
                     .items_center()

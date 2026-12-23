@@ -396,6 +396,40 @@ pub(in crate::ui) fn token_cover(name: &str, radius: f32) -> Option<AnyElement> 
     cover_with(radius, 0., opacity, opacity)
 }
 
+/// `background: var(--background-gradient-high, …)` (`.mainCard_BkGrJJ`): the gradient under its `high` layer, which
+/// is the opacity `level` gives `--background-base-lowest`. A gradient is an image, so the plain colours an element
+/// takes on hover or while open stay under it. `None` while no colour theme is on.
+pub(in crate::ui) fn high_cover(radius: f32) -> Option<AnyElement> {
+    token_cover("--background-base-lowest", radius)
+}
+
+/// The fill of a panel laid over the chat's own surface whose background is the chat's as well
+/// (`var(--background-gradient-chat, var(--background-base-lower))`, such as `.aside_HbUF2J`). The official repaints
+/// the window's gradient there, so the panel comes out the colour of the chat around it; the token's flat colour is a
+/// translucent layer that would darken that surface a second time. `None` under a colour theme: the chat's shows.
+pub(in crate::ui) fn over_chat_fill() -> Option<Rgba> {
+    active().is_none().then(|| color("--background-base-lower"))
+}
+
+/// The header bar of a page that already lies on the chat's surface, in place of [`header_bar_background`]'s
+/// translucent layer. It goes under the bar's 1px bottom border too, which is translucent. `None` while no colour
+/// theme is on.
+pub(in crate::ui) fn header_bar_cover() -> Option<AnyElement> {
+    active()?;
+    let opacity = header_bar_opacity(custom_mix_amount().unwrap_or(1.));
+    let cover = cover_with(0., 0., opacity, opacity)?;
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom(px(-1.))
+            .child(cover)
+            .into_any_element(),
+    )
+}
+
 /// What a page's 1px top border (`border-top: 1px solid var(--app-frame-border)`) lies on. The border alone is
 /// translucent, and under a colour theme nothing covers the window's gradient in the content column: over it, the
 /// border came out as a bright line under the title bar.

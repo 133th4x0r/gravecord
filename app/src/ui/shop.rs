@@ -2347,7 +2347,7 @@ impl Root {
                         .right(px(-1. - 2.))
                         .size(px(8. + 4.))
                         .rounded_full()
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                         .flex()
                         .items_center()
                         .justify_center()

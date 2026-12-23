@@ -2080,6 +2080,7 @@ impl Client {
         let mut last_retry_after = None;
         for attempt in 0..=rate_limit_retries {
             let asked = std::time::Instant::now();
+            let asked_utc = spotify::wall_utc_ms();
             let response = match client {
                 Some(client) => {
                     self.send_on_origin(
@@ -2107,6 +2108,9 @@ impl Client {
                 }
             };
             let status = response.status();
+            if self.has_alt_api_origin() {
+                spotify::note_discord_answer(response.headers(), asked_utc, asked);
+            }
             self.note_clock_skew(response.headers());
             let has_set_cookie = response.headers().contains_key(reqwest::header::SET_COOKIE);
             let content_type = content_type(response.headers());

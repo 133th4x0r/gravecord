@@ -411,7 +411,7 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                     .cursor_pointer()
                     .hover(|style| {
                         style
@@ -448,7 +448,7 @@ impl Root {
                                     .rounded(px(12.))
                                     .border(px(4.))
                                     .border_color(color("--background-base-low"))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .overflow_hidden()
                                     .children(icon_image.map(|image| {
                                         img(image)
@@ -1233,7 +1233,7 @@ impl Root {
                     .h(px(main_w * 9. / 16.))
                     .rounded(px(5.))
                     .overflow_hidden()
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                     .children(carousel_image_handle.map(|image| {
                         img(image)
                             .size_full()
@@ -1338,7 +1338,7 @@ impl Root {
                                         .rounded(px(24.))
                                         .border(px(4.))
                                         .border_color(color("--background-base-low"))
-                                        .bg(color("--background-base-low"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
                                         .overflow_hidden()
                                         .children(icon_image.map(|image| {
                                             img(image)
@@ -1515,7 +1515,7 @@ impl Root {
                                                         .rounded(px(4.))
                                                         .border_1()
                                                         .border_color(color("--border-subtle"))
-                                                        .bg(color("--background-base-lowest"))
+                                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                                         .font_family(crate::ui::MONO)
                                                         .child(format!("/{name}")),
                                                 )
@@ -1726,7 +1726,7 @@ impl Root {
             .id(SharedString::from(format!("discover-similar-{id}")))
             .p(px(16.))
             .rounded(px(8.))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -1800,7 +1800,7 @@ fn app_section(title: &'static str, content: impl IntoElement) -> AnyElement {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .child(content),
         )
         .into_any_element()

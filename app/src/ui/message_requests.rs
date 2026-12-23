@@ -1130,7 +1130,7 @@ impl Root {
                             .when(index + 1 < count.min(3), |this| this.mr(px(-3.)))
                             .rounded(px(5.))
                             .overflow_hidden()
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .children(image.map(|image| img(image).size(px(16.)).rounded(px(5.))))
                     })),
             )
@@ -1374,7 +1374,7 @@ impl Root {
             } else {
                 "--border-subtle"
             }))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .when(floating, |this| {
                 // `floating_FrbQJp`: `box-shadow: 0 8px 40px var(--opacity-black-52)`.
                 this.shadow(vec![gpui::BoxShadow {

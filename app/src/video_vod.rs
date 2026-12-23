@@ -70,6 +70,29 @@ const PICK_EPSILON: f64 = 0.000_5;
 /// Late frames the decoder may skip in a row before it hands one over anyway, so an overloaded machine still sees
 /// the picture move.
 const MAX_SKIPPED_IN_A_ROW: u32 = 4;
+/// A decoder this far behind the playhead was left behind (the window was covered or minimised while the sound went
+/// on). It starts again from the last keyframe before the playhead and hands over nothing on the way: every fifth
+/// frame of the way would play the missed part in fast motion.
+const CATCH_UP_SECS: f64 = 0.5;
+/// How long the last picture stays up for that. A machine too slow to get there sees the way after all.
+const CATCH_UP_GIVE_UP: Duration = Duration::from_secs(2);
+/// How often a decoder on its way to the playhead looks for a newer keyframe to go on from.
+const CATCH_UP_JUMP_EVERY: Duration = Duration::from_millis(250);
+
+/// The playhead of a playing video as of the last frame drawn.
+#[derive(Clone, Copy)]
+struct Playhead {
+    secs: f64,
+    at: Instant,
+    rate: f64,
+}
+
+impl Playhead {
+    /// Where it is by now. A frame is drawn at least every quarter second while the window can be seen.
+    fn now(&self) -> f64 {
+        self.secs + self.at.elapsed().as_secs_f64().min(CATCH_UP_SECS) * self.rate
+    }
+}
 
 /// The clock the picture follows while the sound plays, as a browser's media element follows its audio output: the
 /// sound's last reported playhead is carried forward on the wall clock for a little while ([`AV_CARRY_SECS`]), and the
@@ -508,7 +531,7 @@ struct WorkerShared {
     /// Frames decoded too late to be shown (`droppedVideoFrames`).
     dropped_frames: u64,
     /// The playhead while the video plays: frames that end before it are not converted for the screen.
-    late_before: Option<f64>,
+    late_before: Option<Playhead>,
     loaded_at: Option<Instant>,
     ring: VecDeque<DecodedFrame>,
     retired: Vec<Arc<RenderImage>>,
@@ -1770,8 +1793,13 @@ impl VodPlayer {
                         }
                         self.frame_stale = false;
                     }
-                    shared.late_before =
-                        (self.playing && self.current_frame.is_some()).then_some(target);
+                    shared.late_before = (self.playing && self.current_frame.is_some()).then(|| {
+                        Playhead {
+                            secs: target,
+                            at: Instant::now(),
+                            rate: f64::from(self.playback_rate),
+                        }
+                    });
                     if shared.eof_decoded
                         && shared.ring.is_empty()
                         && self.playing
@@ -2092,8 +2120,8 @@ fn decode_sound(
         let clip = Arc::new(clip);
         let mut published = false;
         let mut followed = true;
-        let write = |samples: &[f32]| {
-            writer.push(samples);
+        let write = |samples: &[f32], side: &[f32]| {
+            writer.push_stereo(samples, side);
             if !published && writer.len() >= SOUND_HEAD_SAMPLES {
                 publish_sound(&sync, &clip);
                 published = true;
@@ -2132,9 +2160,9 @@ fn decode_sound(
         let audio = dc_clips::mp4::read_clip(&mut std::io::Cursor::new(bytes.as_slice()))
             .ok()
             .filter(|clip| !clip.audio.is_empty())
-            .map(|clip| clip.decode_mixed_mono(None))
+            .map(|clip| clip.decode_mixed_stereo())
             .filter(|samples| !samples.is_empty())
-            .map(|samples| Arc::new(Clip::from_samples(samples)))
+            .map(|samples| Arc::new(Clip::from_stereo(&samples)))
             .or_else(|| Clip::from_shared_file(bytes).ok().map(Arc::new));
         if let Some(clip) = audio {
             publish_sound(&sync, &clip);
@@ -2166,7 +2194,7 @@ fn decode_fragments(
     header: Vec<u8>,
     track: u32,
     stopped: &dyn Fn() -> bool,
-    write: impl FnMut(&[f32]) -> bool,
+    write: impl FnMut(&[f32], &[f32]) -> bool,
 ) -> (Result<(), &'static str>, bool) {
     let Some(mut stream) = Fmp4Stream::for_trak(&header, source.total(), track as usize) else {
         return (Err("no fragmented sound track"), false);
@@ -2610,9 +2638,12 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
     // forward past it, within the same keyframe's reach, goes on decoding from here instead of starting over.
     let mut last_out_100ns: Option<i64> = None;
     let mut skipped_in_a_row = 0u32;
+    // Since when the decoder has been on its way to the playhead, and when it last looked for a keyframe to jump to.
+    let mut behind_since: Option<Instant> = None;
+    let mut jump_checked: Option<Instant> = None;
 
     loop {
-        let (seek_req, seek_gen, ring_len, eof_done, shutdown) = {
+        let (seek_req, seek_gen, ring_len, eof_done, shutdown, playhead) = {
             let mut shared = match sync.shared.lock() {
                 Ok(guard) => guard,
                 Err(_) => return,
@@ -2647,6 +2678,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                 shared.ring.len(),
                 shared.eof_decoded,
                 shared.shutdown,
+                shared.late_before,
             )
         };
         if shutdown {
@@ -2805,6 +2837,8 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         let lookup_duration = |pts| timing.frame_duration(pts);
 
         if let Some(target_secs) = seek_req {
+            behind_since = None;
+            jump_checked = None;
             let target_100ns = (target_secs * 10_000_000.0).round() as i64;
             let key_idx = track.keyframe_before(target_100ns);
             if whole.is_none()
@@ -2973,6 +3007,24 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             continue;
         }
 
+        if let Some(now) = playhead.map(|playhead| playhead.now())
+            && let Some(last) = last_out_100ns
+            && now - (last as f64) / 10_000_000.0 > CATCH_UP_SECS
+        {
+            behind_since.get_or_insert_with(Instant::now);
+            if jump_checked.is_none_or(|at| at.elapsed() >= CATCH_UP_JUMP_EVERY) {
+                jump_checked = Some(Instant::now());
+                let key_idx = track.keyframe_before((now * 10_000_000.0) as i64);
+                if key_idx > decode_idx {
+                    if let Err(error) = decoder.flush() {
+                        warn!("VOD flush failed on {key}: {error}");
+                    }
+                    decode_idx = key_idx;
+                    last_out_100ns = None;
+                }
+            }
+        }
+
         let batch = if decode_idx < samples.len() {
             let sample = &samples[decode_idx];
             decode_idx += 1;
@@ -3028,6 +3080,14 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             .and_then(|shared| shared.late_before);
         let mut converted = Vec::with_capacity(frames.len());
         let mut late = 0u64;
+        let catching_up = behind_since.is_some_and(|since| since.elapsed() < CATCH_UP_GIVE_UP);
+        let late_before = late_before.map(|playhead| {
+            if catching_up {
+                playhead.now()
+            } else {
+                playhead.secs
+            }
+        });
         for (pts_100ns, picture) in frames {
             last_out_100ns = Some(last_out_100ns.map_or(pts_100ns, |last| last.max(pts_100ns)));
             if dimensions.is_none() {
@@ -3039,12 +3099,16 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             let duration_secs = lookup_duration(pts_100ns);
             // A frame whose time is already over is decoded (the next ones refer to it) but not converted for the
             // screen, so a decoder that fell behind catches up with the sound instead of staying behind it.
-            if skipped_in_a_row < MAX_SKIPPED_IN_A_ROW
-                && late_before.is_some_and(|clock| frame_is_late(pts_secs, duration_secs, clock))
-            {
-                skipped_in_a_row += 1;
+            let is_late =
+                late_before.is_some_and(|clock| frame_is_late(pts_secs, duration_secs, clock));
+            if is_late && (catching_up || skipped_in_a_row < MAX_SKIPPED_IN_A_ROW) {
+                skipped_in_a_row = skipped_in_a_row.saturating_add(1);
                 late += 1;
                 continue;
+            }
+            if !is_late {
+                behind_since = None;
+                jump_checked = None;
             }
             skipped_in_a_row = 0;
             if let Some(frame_visual) = picture_to_vod_frame(picture, transform, &sync, colour) {
@@ -3732,6 +3796,45 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("timed out waiting for VOD player frame");
+    }
+
+    /// The window is covered for three seconds while the video plays on: nothing ticks the player and its decoder
+    /// waits with a full ring. The first new picture after it is the playhead's, not one of the way there.
+    #[test]
+    fn a_player_left_behind_goes_on_at_the_playhead_without_showing_the_way() {
+        let palette: Vec<[u8; 3]> = (0..360u32).map(|i| [(i % 200) as u8, 90, 160]).collect();
+        let mp4 = synthetic_mp4(320, 240, 30, &palette, 45).unwrap();
+        let mut player = VodPlayer::new(
+            "video:test-left-behind",
+            "https://example.invalid/v.mp4",
+            Some(Arc::new(mp4)),
+        );
+        player.start_load();
+        wait_ready(&mut player);
+        player.play(1.0, false);
+        let pts = |player: &VodPlayer| player.current_frame.as_ref().map(|frame| frame.pts_secs);
+        for _ in 0..40 {
+            player.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(player.playing());
+        std::thread::sleep(Duration::from_secs(3));
+
+        // What was in the ring already is shown by the first tick.
+        player.tick();
+        let mut shown = pts(&player);
+        let mut new_pictures = 0;
+        for _ in 0..160 {
+            let tick = player.tick();
+            if pts(&player) != shown {
+                shown = pts(&player);
+                new_pictures += 1;
+                let behind = tick.position - shown.unwrap();
+                assert!(behind < 0.2, "a picture {behind} s behind, number {new_pictures}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(new_pictures >= 8, "plays on: {new_pictures}");
     }
 
     #[test]

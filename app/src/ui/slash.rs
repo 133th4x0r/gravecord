@@ -2576,7 +2576,7 @@ impl Root {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .rule(super::motion::Rule::SlashRail)
-                .when(marked, |item| item.bg(color("--background-base-low")))
+                .when(marked, |item| item.bg(crate::ui::settings::client_theme::solid("--background-base-low")))
                 .when(!marked, |item| {
                     item.hover(|style| style.bg(color("--interactive-background-hover")))
                 })
@@ -3295,7 +3295,7 @@ impl Root {
                 .occlude()
                 .rounded(px(8.))
                 .overflow_hidden()
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 // `contentWrapper_Z0Mo0M`: a 1px ring outside the box (a shadow, no border), over `--shadow-high`.
                 .shadow(vec![super::shadow_border(), super::shadow_high()])
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {

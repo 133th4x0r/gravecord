@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 #[path = "editor_drag.rs"]
 mod drag;
+#[path = "editor_format.rs"]
+mod format;
 #[path = "editor_rich.rs"]
 mod rich;
 use rich::Line;
@@ -580,6 +582,8 @@ pub struct Editor {
     spell: Option<Spell>,
     /// Styles the typed markdown while the preview setting is on (the composer).
     markdown: bool,
+    /// The formatting bar over a selection.
+    bar: format::Bar,
     /// Filter and answer boxes a single-line field draws (the search box).
     tokens: Option<TokenSource>,
     /// A one-line field whose text ends at the right edge (`text-align: end`).
@@ -603,17 +607,28 @@ impl EventEmitter<EditorEvent> for Editor {}
 thread_local! {
     /// The focus handles of the text fields that exist now, so the keyboard layer can tell whether typing is going to
     /// a field (the official global handler skips keys while an input has focus).
-    static FIELDS: RefCell<Vec<gpui::WeakFocusHandle>> = RefCell::default();
+    static FIELDS: RefCell<Vec<(gpui::WeakFocusHandle, gpui::WeakEntity<Editor>)>> = RefCell::default();
 }
 
 /// Whether `handle` is the focus handle of a live text field.
 pub fn is_field(handle: &FocusHandle) -> bool {
-    FIELDS.with(|fields| fields.borrow().iter().any(|field| handle == field))
+    FIELDS.with(|fields| fields.borrow().iter().any(|(field, _)| handle == field))
+}
+
+/// Whether the text field with the focus handle `handle` formats its text with `stroke`. Its own listener comes before
+/// the window's shortcuts, as the source's stops the event there (module 84046).
+pub fn formats_with(handle: &FocusHandle, stroke: &gpui::Keystroke, cx: &App) -> bool {
+    let field = FIELDS.with(|fields| {
+        let fields = fields.borrow();
+        let found = fields.iter().find(|(field, _)| handle == field);
+        found.and_then(|(_, editor)| editor.upgrade())
+    });
+    field.is_some_and(|editor| editor.read(cx).formats(stroke).is_some())
 }
 
 impl Drop for Editor {
     fn drop(&mut self) {
-        FIELDS.with(|fields| fields.borrow_mut().retain(|field| self.focus != *field));
+        FIELDS.with(|fields| fields.borrow_mut().retain(|(field, _)| self.focus != *field));
     }
 }
 
@@ -652,7 +667,8 @@ impl Editor {
 
     pub fn new(style: EditorStyle, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        FIELDS.with(|fields| fields.borrow_mut().push(focus.downgrade()));
+        let field = (focus.downgrade(), cx.weak_entity());
+        FIELDS.with(|fields| fields.borrow_mut().push(field));
         Self {
             focus,
             buffer: TextBuffer::default(),
@@ -671,6 +687,7 @@ impl Editor {
             scroll_box: None,
             spell: None,
             markdown: false,
+            bar: format::Bar::default(),
             tokens: None,
             vertical: None,
             tab_stop: false,
@@ -1324,12 +1341,17 @@ impl Editor {
         if self.disabled {
             return;
         }
+        self.hide_bar(cx);
         let stroke = &event.keystroke;
         let (control, shift) = (stroke.modifiers.control, stroke.modifiers.shift);
         // AltGr+Z is `ż` on a Polish keyboard, not an undo.
         let command = control && !is_altgr_text(stroke);
         // While the input method composes, it owns these keys.
         if self.is_composing() {
+            return;
+        }
+        if self.format_key(stroke, cx) {
+            cx.stop_propagation();
             return;
         }
         let vertical = matches!(stroke.key.as_str(), "up" | "down")
@@ -1715,8 +1737,9 @@ impl EntityInputHandler for Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_spell(cx);
+        let bar = self.format_bar(window, cx);
         div()
             .id("editor")
             .w_full()
@@ -1745,6 +1768,7 @@ impl Render for Editor {
                     caret_follow(cx.entity(), handle.clone(), seen.clone())
                 }),
             )
+            .children(bar)
     }
 }
 
@@ -2746,7 +2770,7 @@ mod blink_tests {
 mod navigation_tests {
     use super::*;
 
-    fn style() -> EditorStyle {
+    pub(super) fn style() -> EditorStyle {
         EditorStyle {
             font: gpui::font("Arial"),
             size: 16.,

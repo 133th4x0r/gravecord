@@ -558,6 +558,12 @@ impl Root {
         }
     }
 
+    /// Whether `picture` arrived but is an animation that cannot be decoded.
+    pub(super) fn media_tile_broken(&self, picture: Option<&Image>, key: &str) -> bool {
+        picture.is_some_and(|picture| super::gif_tiles::animated(picture.bytes()))
+            && self.gif_tiles.borrow().is_broken(&format!("media-{key}"))
+    }
+
     /// The picture of an attachment `size` points large in a box with `radius` corners; `cover` crops it to the box
     /// (the mosaic). The box must be positioned (an animation fills it absolutely).
     pub(super) fn media_image(
@@ -942,9 +948,11 @@ impl Root {
                 format: 1,
             }
         });
-        let failed = image.is_none() && attachment.is_image() && self.image_has_failed(&key);
+        let broken = self.media_tile_broken(image.as_deref(), &key);
+        let failed =
+            broken || image.is_none() && attachment.is_image() && self.image_has_failed(&key);
         let ready = self.media_tile_ready(image.as_deref(), &key, true);
-        let loading = !hidden && !ready && !self.image_has_failed(&key);
+        let loading = !hidden && !ready && !broken && !self.image_has_failed(&key);
         let radius = super::theme_radii().sm_or(8.);
         let placeholder = attachment.placeholder.as_deref();
         let layer = self.picture_loading(&key, loading, placeholder, [radius; 4], cx);

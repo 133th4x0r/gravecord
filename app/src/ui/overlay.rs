@@ -2855,11 +2855,16 @@ impl Root {
     /// `CLIPS_SAVE_CLIP_START` and `CLIPS_SAVE_CLIP_ERROR` of a manual clip (module 348639 `ts`): "Saving clip"
     /// (`NBMK9m`) or "Unable to save clip" (`1ZbZuh`), the clips icon, the store's default options.
     pub(in crate::ui) fn overlay_clip_notice(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.overlay_clip_text(dc_intl::t(key).to_owned(), cx);
+    }
+
+    /// A clips toast with a text of its own.
+    pub(in crate::ui) fn overlay_clip_text(&mut self, text: String, cx: &mut Context<Self>) {
         if self.overlay.shown.is_none() {
             return;
         }
         self.overlay_push(
-            clips_toast(dc_intl::t(key).to_owned()),
+            clips_toast(text),
             Options::default(),
             cx,
         );

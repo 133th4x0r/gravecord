@@ -886,6 +886,7 @@ impl Root {
                 } else {
                     self.speaking.remove(&user_id);
                 }
+                self.orbolay_speaking(user_id, speaking);
             }
             dc_voice::Event::Ping { ms } => {
                 if let Some(call) = self.call.as_mut() {
@@ -1454,7 +1455,7 @@ impl Root {
         } else {
             self.with_tip(
                 "voice-krisp-tip",
-                Tip::text("Noise Suppression powered by DeepFilterNet", Side::Top),
+                Tip::text("Noise Suppression powered by DPDFNet", Side::Top),
                 noise,
                 cx,
             )
@@ -2025,7 +2026,7 @@ impl Root {
                             .flex_none()
                             .size(px(24.))
                             .rounded_full()
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                             .flex()
                             .items_center()
                             .justify_center()

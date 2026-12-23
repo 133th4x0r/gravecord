@@ -697,7 +697,7 @@ const SELECT_OPTIONS: &[(&str, &str, &[&str])] = &[
     (
         "voice_noise_suppression_setting",
         "voice_noise_suppression_setting/open",
-        &["DeepFilterNet", "Standard", "None"],
+        &["DPDFNet", "Standard", "None"],
     ),
     // Module 158935 `nu`: `render_spoilers` ON_CLICK, ALWAYS, IF_MODERATOR.
     (
@@ -770,17 +770,17 @@ const SELECT_OPTIONS: &[(&str, &str, &[&str])] = &[
 ];
 
 /// Noise Suppression's description names what runs. The official one says "Powered by Krisp", which cannot run here;
-/// DeepFilterNet, which does, is named in the same design.
+/// DPDFNet, which does, is named in the same design.
 const NOISE_DESCRIPTION: Runs = &[
     ("Reduces background noise from your mic. Powered by ", false),
-    ("DeepFilterNet", true),
+    ("DPDFNet", true),
     (".", false),
 ];
 
 /// The select's option index as the processors take it: Krisp, Standard, None.
 pub(super) fn suppression(index: usize) -> dc_voice::Suppression {
     match index {
-        0 => dc_voice::Suppression::DeepFilterNet,
+        0 => dc_voice::Suppression::Dpdfnet,
         1 => dc_voice::Suppression::Standard,
         _ => dc_voice::Suppression::None,
     }
@@ -2083,8 +2083,8 @@ mod voice_tests {
             .iter()
             .find(|(key, ..)| *key == "voice_noise_suppression_setting")
             .expect("the select opens");
-        assert_eq!(*options, ["DeepFilterNet", "Standard", "None"]);
-        assert_eq!(suppression(0), dc_voice::Suppression::DeepFilterNet);
+        assert_eq!(*options, ["DPDFNet", "Standard", "None"]);
+        assert_eq!(suppression(0), dc_voice::Suppression::Dpdfnet);
         assert_eq!(suppression(1), dc_voice::Suppression::Standard);
         assert_eq!(suppression(2), dc_voice::Suppression::None);
     }

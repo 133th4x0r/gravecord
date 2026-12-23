@@ -12,7 +12,7 @@ use gpui::{
     Bounds, DispatchPhase, IntoElement, Modifiers, MouseDownEvent, Pixels, PlatformInput, Point,
     ScrollDelta, ScrollEvent, ScrollSource, Styled, TouchPhase, Window, point, px,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -21,9 +21,6 @@ pub(crate) const PIXELS_PER_LINE: f32 = 100.0 / 3.0;
 
 /// Exponential ease-out time constant (ms): fast initial movement (~27% on a 60 Hz first frame) settling in ~180 ms.
 const TAU_MS: f64 = 52.0;
-
-/// Step duration used on the first frame after idle so the opening frame moves crisply without a dead tick.
-const FIRST_STEP_MS: f64 = 16.0;
 
 /// Bounds on per-frame elapsed time so wake jitter or a stalled frame never explodes or stalls the glide.
 const MIN_STEP_MS: f64 = 1.0;
@@ -52,7 +49,13 @@ impl WheelGlide {
         self.last_tick = None;
     }
 
-    fn add_wheel(&mut self, position: Point<Pixels>, lines: Point<f32>, modifiers: Modifiers) {
+    fn add_wheel(
+        &mut self,
+        now: Instant,
+        position: Point<Pixels>,
+        lines: Point<f32>,
+        modifiers: Modifiers,
+    ) {
         let dx = f64::from(lines.x) * f64::from(PIXELS_PER_LINE);
         let dy = f64::from(lines.y) * f64::from(PIXELS_PER_LINE);
         if dx == 0.0 && dy == 0.0 {
@@ -69,6 +72,11 @@ impl WheelGlide {
         self.rem_y += dy;
         self.position = position;
         self.modifiers = modifiers;
+        if !self.active {
+            // A glide starts when the wheel turns, so its first step is as long as the wait for the frame that shows
+            // it: about as far as the next one, whatever the display's refresh rate.
+            self.last_tick = Some(now);
+        }
         self.active = true;
     }
 
@@ -80,11 +88,8 @@ impl WheelGlide {
         if !self.active {
             return None;
         }
-        let dt_ms = match self.last_tick {
-            Some(prev) => (now.saturating_duration_since(prev).as_secs_f64() * 1000.0)
-                .clamp(MIN_STEP_MS, MAX_STEP_MS),
-            None => FIRST_STEP_MS,
-        };
+        let elapsed = now.saturating_duration_since(self.last_tick.unwrap_or(now));
+        let dt_ms = (elapsed.as_secs_f64() * 1000.0).clamp(MIN_STEP_MS, MAX_STEP_MS);
         self.last_tick = Some(now);
         let fraction = if reduced {
             1.0
@@ -136,12 +141,18 @@ pub(super) struct Shared(Rc<RefCell<WheelGlide>>);
 thread_local! {
     /// Active window's wheel glide so scrollbar drags and programmatic springs can cancel it directly.
     static CURRENT: RefCell<Option<Shared>> = const { RefCell::new(None) };
+    /// "Smooth scrolling" is off: a wheel step lands in one frame, as with reduced motion.
+    static INSTANT: Cell<bool> = const { Cell::new(false) };
     /// Screen bounds of discrete non-scroller wheel widgets drawn in the current frame.
     static BYPASS: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Clears per-frame discrete wheel bypass bounds at the start of `Root::render`.
-pub(super) fn begin_frame() {
+/// The switch under Reduced Motion on the Accessibility page. Not in the pinned client.
+pub(super) const SETTING: &str = "smooth_scrolling";
+
+/// Clears per-frame discrete wheel bypass bounds at the start of `Root::render`; `smooth` is the [`SETTING`].
+pub(super) fn begin_frame(smooth: bool) {
+    INSTANT.with(|instant| instant.set(!smooth));
     BYPASS.with(|list| list.borrow_mut().clear());
 }
 
@@ -179,7 +190,10 @@ fn schedule_tick(shared: Shared, window: &Window) {
         let step = {
             let mut state = shared.0.borrow_mut();
             state.scheduled = false;
-            let step = state.step(Instant::now(), motion::reduced());
+            let step = state.step(
+                Instant::now(),
+                motion::reduced() || INSTANT.with(Cell::get),
+            );
             if step.is_some() {
                 state.sending = true;
             }
@@ -246,6 +260,7 @@ pub(super) fn layer(shared: Shared, bypass_all: bool) -> impl IntoElement {
                         }
                         cx.stop_propagation();
                         wheel_state.0.borrow_mut().add_wheel(
+                            Instant::now(),
                             event.position,
                             lines,
                             event.modifiers,
@@ -271,21 +286,45 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// The first step after a rest is the longest of the glide, and only a little longer than the second: at a high
+    /// refresh rate it is no jump.
+    #[test]
+    fn the_first_step_fits_the_refresh_rate() {
+        for hertz in [60.0, 144.0, 240.0, 360.0] {
+            let frame = Duration::from_secs_f64(1.0 / hertz);
+            let mut glide = WheelGlide::default();
+            let mut now = Instant::now();
+            glide.add_wheel(
+                now,
+                point(px(400.), px(300.)),
+                Point { x: 0.0, y: -3.0 },
+                Modifiers::default(),
+            );
+            let mut step = || {
+                now += frame;
+                -f32::from(glide.step(now, false).unwrap().1.y)
+            };
+            let (first, second) = (step(), step());
+            assert!(second < first && first < second * 1.4, "{hertz} Hz: {first} then {second}");
+        }
+    }
+
     #[test]
     fn one_windows_notch_glides_exactly_100_pixels_monotonically() {
         let mut glide = WheelGlide::default();
+        let mut now = Instant::now();
         glide.add_wheel(
+            now,
             point(px(400.), px(300.)),
             Point { x: 0.0, y: -3.0 },
             Modifiers::default(),
         );
-        let mut now = Instant::now();
         let mut steps = Vec::new();
         while glide.active && steps.len() < 120 {
+            now += Duration::from_micros(16_667);
             if let Some((_, delta, _)) = glide.step(now, false) {
                 steps.push(f32::from(delta.y));
             }
-            now += Duration::from_micros(16_667);
         }
         assert!(!glide.active, "glide should finish within 120 frames");
         assert!(
@@ -313,12 +352,13 @@ mod tests {
     #[test]
     fn high_refresh_rate_converges_to_same_distance_with_more_frames() {
         let mut glide = WheelGlide::default();
+        let mut now = Instant::now();
         glide.add_wheel(
+            now,
             point(px(400.), px(300.)),
             Point { x: 0.0, y: -3.0 },
             Modifiers::default(),
         );
-        let mut now = Instant::now();
         let mut steps = Vec::new();
         while glide.active && steps.len() < 200 {
             if let Some((_, delta, _)) = glide.step(now, false) {
@@ -336,12 +376,12 @@ mod tests {
     fn reversing_direction_cancels_opposing_momentum_immediately() {
         let mut glide = WheelGlide::default();
         let pos = point(px(100.), px(100.));
-        glide.add_wheel(pos, Point { x: 0.0, y: -6.0 }, Modifiers::default());
         let now = Instant::now();
+        glide.add_wheel(now, pos, Point { x: 0.0, y: -6.0 }, Modifiers::default());
         let first = glide.step(now, false).unwrap().1;
         assert!(f32::from(first.y) < 0.0);
         // Reverse immediately: old negative remainder is dropped and positive delta starts fresh.
-        glide.add_wheel(pos, Point { x: 0.0, y: 3.0 }, Modifiers::default());
+        glide.add_wheel(now, pos, Point { x: 0.0, y: 3.0 }, Modifiers::default());
         let next = glide
             .step(now + Duration::from_millis(16), false)
             .unwrap()
@@ -362,6 +402,7 @@ mod tests {
     fn reduced_motion_delivers_full_step_in_one_frame() {
         let mut glide = WheelGlide::default();
         glide.add_wheel(
+            Instant::now(),
             point(px(100.), px(100.)),
             Point { x: 0.0, y: -3.0 },
             Modifiers::default(),
@@ -378,7 +419,7 @@ mod tests {
         let mut now = Instant::now();
         let mut total = 0.0f32;
         for _ in 0..4 {
-            glide.add_wheel(pos, Point { x: 0.0, y: -3.0 }, Modifiers::default());
+            glide.add_wheel(now, pos, Point { x: 0.0, y: -3.0 }, Modifiers::default());
             for _ in 0..3 {
                 if let Some((_, d, _)) = glide.step(now, false) {
                     total += f32::from(d.y);

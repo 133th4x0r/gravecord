@@ -91,11 +91,9 @@ pub use signal::{
 #[cfg(test)]
 mod capture_lab;
 #[cfg(test)]
-mod deep_lab;
-#[cfg(test)]
 mod level_lab;
 #[cfg(test)]
-mod quiet_lab;
+mod noise_lab;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod sound;
@@ -105,8 +103,6 @@ mod speech_lab;
 mod stream_conn;
 pub mod streams;
 mod transport_cc;
-#[cfg(test)]
-mod vad_lab;
 mod video;
 pub mod voice_player;
 pub mod voice_recorder;

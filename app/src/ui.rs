@@ -1858,7 +1858,7 @@ fn reply_badge() -> gpui::Div {
         .size(px(16.))
         .flex_none()
         .rounded_full()
-        .bg(color("--background-base-lowest"))
+        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
         .flex()
         .items_center()
         .justify_center()
@@ -2072,6 +2072,8 @@ pub struct Root {
     rail_scroll: gpui::ScrollHandle,
     rail_scroll_spring: std::rc::Rc<std::cell::RefCell<settings::ScrollSpring>>,
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
+    sidebar_places: std::cell::RefCell<sidebar_scroll::Places>,
+    sidebar_anchor: std::cell::Cell<Option<sidebar_scroll::Anchor>>,
     /// Which rows of the channel list the last frames built (`sidebar_window`).
     sidebar_window: std::cell::Cell<sidebar_window::State>,
     /// Channel id to scroll into view in the left channel list on the next sidebar render (e.g. clicking the active
@@ -3132,6 +3134,8 @@ impl Root {
                 settings::ScrollSpring::default(),
             )),
             sidebar_scroll: Default::default(),
+            sidebar_places: Default::default(),
+            sidebar_anchor: Default::default(),
             sidebar_window: Default::default(),
             pending_sidebar_scroll_channel: std::cell::Cell::new(None),
             dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
@@ -4701,6 +4705,7 @@ impl Root {
                 if name == "MESSAGE_CREATE" {
                     announced = self.notify_message(&data, cx);
                 }
+                self.orbolay_on_dispatch(&name, &data);
                 if name == "THREAD_CREATE" {
                     self.notify_forum_post(&data, cx);
                 }
@@ -5052,6 +5057,9 @@ impl Root {
                 }
                 // The first page of a channel just opened (`restoreScroll` runs once, as its list mounts).
                 let first_open = for_open && self.take_opening(channel);
+                // The acks of a start drawn from the cache are those of the last run's READY: nothing is read or
+                // landed on with them. This run's READY opens the channel again (`reopen_at_first_ready`).
+                let old_acks = self.hydrated_from_cache;
                 self.messages_retry_attempts.remove(&channel);
                 self.stores.load_messages_since(
                     channel,
@@ -5063,7 +5071,9 @@ impl Root {
                 self.send_pump();
                 if for_open {
                     self.drop_read_line(channel);
-                    if anchor.is_some() && !self.read_wherever_shown(channel) {
+                    if old_acks {
+                        // Read or landed on once READY is in.
+                    } else if anchor.is_some() && !self.read_wherever_shown(channel) {
                         // A view held above the bottom keeps the channel unread until it gets there (module
                         // 218461 `eP`, "Not at bottom").
                         if self.hold_unread_until_bottom(channel) {
@@ -5153,6 +5163,11 @@ impl Root {
                 // Always deliver releases so a modifier started while focused (e.g. Right Win) cannot stay stuck.
                 if self.is_recording_shortcut() && (!down || motion::window_active()) {
                     self.record_raw_modifier(code, down, cx);
+                }
+            }
+            Update::KeybindPortal => {
+                if self.settings.is_some() {
+                    cx.notify();
                 }
             }
             Update::ClipSaveKey => self.clips_save_key(cx),
@@ -5354,6 +5369,7 @@ impl Root {
                     || self.more_stickers_fetched(&key, &body, cx)
                     || self.fake_nitro_fetched(&key, &body, cx)
                     || self.music_controls_fetched(&key, &body, cx)
+                    || self.orbolay_fetched(&key, &body, cx)
                     || self.login_with_qr_fetched(&key, &body, cx)
                     || self.sekai_stickers_fetched(&key, &body, cx)
                     || self.song_spotlight_fetched(&key, &body, cx)
@@ -6902,11 +6918,6 @@ impl Root {
             self.onboarding_flow = None;
         }
         self.voice_record_stop_leaving(channel);
-        if self.guild != Some(guild) {
-            self.sidebar_scroll
-                .handle
-                .set_offset(gpui::point(px(0.), px(0.)));
-        }
         self.guild = Some(guild);
         self.channel = channel;
         let cached = timed && self.open_channel_has_messages();
@@ -8956,14 +8967,14 @@ impl Root {
                     .flex_none()
                     .size(px(32.))
                     .rounded_full()
-                    .bg(color("--background-base-low")),
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low")),
             )
             .child(
                 div()
                     .w(px(width))
                     .h(px(14.))
                     .rounded(px(8.))
-                    .bg(color("--background-base-low")),
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-low")),
             )
             .into_any_element()
     }
@@ -11126,7 +11137,7 @@ impl Root {
                     .size(px(16.))
                     .rounded(px(4.))
                     .overflow_hidden()
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .flex()
                     .justify_center()
                     .text_size(px(8.))
@@ -12764,7 +12775,7 @@ fn render_voice_user_limit_pill(
         .when(!pill.video_limit && pill.users < 100, |d| d.w(px(28.)))
         .flex_none()
         .px(px(4.))
-        .bg(color("--background-base-low"))
+        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
         .flex()
         .items_center()
         .font_features(voice_message::tnum())
@@ -12823,7 +12834,7 @@ fn render_voice_user_limit_pill(
         .flex_none()
         .h(px(20.))
         .rounded(px(outer_radius))
-        .bg(color("--background-base-low"))
+        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
         .border_1()
         .border_color(color("--border-normal"))
         .overflow_hidden()
@@ -12886,7 +12897,30 @@ impl Root {
                 None
             }
         });
-        let raw_scroll_y = (-f32::from(self.sidebar_scroll.handle.offset().y)).max(0.);
+        let mut raw_scroll_y = (-f32::from(self.sidebar_scroll.handle.offset().y)).max(0.);
+        if let Some(known) = guild {
+            let arrival = self
+                .sidebar_places
+                .borrow_mut()
+                .show(known.id, raw_scroll_y);
+            let place = match arrival {
+                sidebar_scroll::Arrival::Stay => None,
+                sidebar_scroll::Arrival::Back(place) => Some(place),
+                sidebar_scroll::Arrival::First => {
+                    if self.pending_sidebar_scroll_channel.get().is_none() {
+                        self.pending_sidebar_scroll_channel.set(self.channel);
+                    }
+                    Some(0.)
+                }
+            };
+            if let Some(place) = place {
+                self.sidebar_anchor.set(None);
+                raw_scroll_y = place;
+                self.sidebar_scroll
+                    .handle
+                    .set_offset(gpui::point(px(0.), px(-place)));
+            }
+        }
         let banner_state = guild_banner_scroll_state(raw_scroll_y);
         let channel_notice = self.channel_notice(cx);
         let live_now = self.live_now_card(cx);
@@ -13044,6 +13078,7 @@ impl Root {
             crate::perf::tally("sidebar_off");
         }
         let mut rows_height = 0.;
+        let mut row_tops: Vec<(Id, f32)> = Vec::new();
         let rows: Vec<AnyElement> = guild
             .map(|guild| {
                 let collapsed = |category: Option<Id>| {
@@ -13114,6 +13149,7 @@ impl Root {
                             )
                     })
                 {
+                    row_tops.push((row.id, y));
                     let is_vocal = voice_drag::is_vocal_channel(row.kind);
                     let threaded = matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
                         || row.is_forum();
@@ -13278,6 +13314,24 @@ impl Root {
             } else {
                 "sidebar_all_rows"
             });
+        }
+        if let Some(guild) = guild.map(|guild| guild.id) {
+            let moved = self
+                .sidebar_anchor
+                .get()
+                .filter(|_| raw_scroll_y > 0. && self.channel_drag.drag.is_none())
+                .map_or(0., |anchor| anchor.moved(guild, &row_tops));
+            if moved.abs() > 0.01 {
+                raw_scroll_y = (raw_scroll_y + moved).max(0.);
+                self.sidebar_scroll
+                    .handle
+                    .set_offset(gpui::point(px(0.), px(-raw_scroll_y)));
+            }
+            self.sidebar_anchor.set(sidebar_scroll::Anchor::pick(
+                guild,
+                raw_scroll_y,
+                &row_tops,
+            ));
         }
         if view_h > 1. {
             if let Some((row_top, row_bottom)) = pending_scroll_span {
@@ -18423,8 +18477,17 @@ impl Root {
                             })
                             .child(
                                 div()
+                                    .relative()
                                     .px(px(4.))
-                                    .bg(color("--background-base-lower"))
+                                    // `.content_4TfzT5`: the chat's surface, opaque. Its 8px radius does not show on
+                                    // that same surface, and rounded corners would leave a lighter edge.
+                                    .when_some(settings::client_theme::over_chat_fill(), |pill, fill| {
+                                        pill.bg(fill)
+                                    })
+                                    .children(settings::client_theme::token_cover(
+                                        "--background-base-lower",
+                                        0.,
+                                    ))
                                     .text_size(px(12.))
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(600.))
@@ -22040,6 +22103,7 @@ impl Render for Root {
         self.sync_glass_caption(window, cx);
         self.shiki_ensure_custom_theme();
         self.rich_presence_ensure_poller(cx);
+        self.orbolay_ensure();
         dc_gateway::set_json_encoding(equi_tweaks_json_gateway());
         // Not in the pinned client: MuteChannelMentions keeps the read states' filter current
         // (`plugin_hooks/mute_channel_mentions.rs`).
@@ -22049,7 +22113,7 @@ impl Render for Root {
         motion::set_main_view(cx.entity_id());
         motion::begin_view(cx.entity_id());
         motion::side_panel::sync_context((self.guild, self.channel));
-        smooth_scroll::begin_frame();
+        smooth_scroll::begin_frame(self.pref_on(smooth_scroll::SETTING, true));
         self.regions.ensure(&cx.entity(), cx);
         regions::begin_frame(window.window_handle().window_id().as_u64());
         let side_messages = self.thread_side.as_ref().and_then(|side| self.stores.messages.get(&side.channel));
@@ -23670,6 +23734,7 @@ impl Render for Root {
             .children(self.stream_report_modal(cx))
             .children(self.stream_report_list(cx))
             .children(self.sticker_dialog_modal(cx))
+            .children(self.emoji_processing_modal_layer(cx))
             .children(self.access_dialog_modal(cx))
             .children(self.onboarding_layer(cx))
             .children(self.screening_layer(window, cx))

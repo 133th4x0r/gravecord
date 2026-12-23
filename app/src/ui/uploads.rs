@@ -1268,7 +1268,7 @@ impl Root {
                                 .px(px(6.))
                                 .py(px(2.))
                                 .rounded(px(4.))
-                                .bg(color("--background-base-lowest"))
+                                .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .font_weight(FontWeight(500.))

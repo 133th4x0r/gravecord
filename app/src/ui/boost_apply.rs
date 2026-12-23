@@ -490,7 +490,7 @@ impl Root {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .bg(color("--background-base-low"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -506,7 +506,7 @@ impl Root {
             .my(px(16.))
             .p(px(16.))
             .rounded(px(8.))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
             .flex()
             .items_center()
             .child(chip)
@@ -793,7 +793,7 @@ impl Root {
                                         .rounded(px(8.))
                                         .border_1()
                                         .border_color(color("--border-subtle"))
-                                        .bg(color("--background-base-lowest"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))

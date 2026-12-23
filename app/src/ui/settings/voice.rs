@@ -197,7 +197,7 @@ impl Profile {
 }
 
 /// What `MediaEngineStore` keeps for the default context (754712 `e5()`), as far as this page shows it. Noise
-/// suppression is the select's index: Krisp (DeepFilterNet here), Standard, None.
+/// suppression is the select's index: Krisp (DPDFNet here), Standard, None.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Stored {
     pub profile: Profile,
@@ -629,11 +629,13 @@ const GAMEPAD_BUTTON: u32 = 3;
 pub(super) const WINDOWS: u32 = 1;
 
 /// 350535's `f = invert(u.Nu)` with `f["223"] = "`"`: lodash keeps the last name a code appears under.
-/// Windows emits `92` (`VK_RWIN`) for the right Windows key whereas `u.Nu` stores `93` as `"right meta"`.
+/// Windows emits `92` (`VK_RWIN`) for the right Windows key whereas `u.Nu` stores `93` as `"right meta"`. The Linux
+/// table (`u.Nu`'s sibling for X11 codes) calls that key `"menu"`.
 fn windows_key_name(code: u32) -> Option<&'static str> {
     match code {
         223 => return Some("`"),
         92 => return Some("right meta"),
+        93 if cfg!(target_os = "linux") => return Some("menu"),
         _ => {}
     }
     WINDOWS_KEYS
@@ -851,6 +853,9 @@ pub(super) fn resolved_modifier_codes(modifiers: &Modifiers) -> Vec<u32> {
     if cfg!(test) || storage::is_capture_run() {
         return modifier_codes(modifiers);
     }
+    #[cfg(target_os = "linux")]
+    return sided_modifier_codes(modifiers, &held_modifier_codes());
+    #[cfg(not(target_os = "linux"))]
     dc_hotkey::active_modifier_codes(
         modifiers.control,
         modifiers.shift,
@@ -858,6 +863,60 @@ pub(super) fn resolved_modifier_codes(modifiers: &Modifiers) -> Vec<u32> {
         modifiers.platform,
     )
     .unwrap_or_else(|| modifier_codes(modifiers))
+}
+
+/// The modifier keys gpui saw go down, as Windows codes, each with whether gpui's modifiers have it.
+#[cfg(target_os = "linux")]
+fn held_modifier_codes() -> Vec<(u32, bool)> {
+    use gpui_platform::ModifierKey;
+    gpui_platform::held_modifier_keys()
+        .into_iter()
+        .map(|held| {
+            let code = match held.key {
+                ModifierKey::ShiftLeft => 160,
+                ModifierKey::ShiftRight => 161,
+                ModifierKey::ControlLeft => 162,
+                ModifierKey::ControlRight => 163,
+                ModifierKey::AltLeft => 164,
+                ModifierKey::AltRight => 165,
+                ModifierKey::PlatformLeft => 91,
+                ModifierKey::PlatformRight => 92,
+                ModifierKey::CapsLock => 20,
+                ModifierKey::NumLock => 144,
+                ModifierKey::Menu => 93,
+            };
+            (code, held.in_modifiers)
+        })
+        .collect()
+}
+
+/// `modifiers` with the sides of the keys in `held` ([`held_modifier_codes`]): the left one where no side is known (the
+/// key went down in another window). Keys that are none of gpui's modifiers, like AltGr, follow.
+#[cfg(any(test, target_os = "linux"))]
+fn sided_modifier_codes(modifiers: &Modifiers, held: &[(u32, bool)]) -> Vec<u32> {
+    let mut codes = Vec::new();
+    for (down, sides) in [
+        (modifiers.control, [162, 163]),
+        (modifiers.shift, [160, 161]),
+        (modifiers.alt, [164, 165]),
+        (modifiers.platform, [91, 92]),
+    ] {
+        if !down {
+            continue;
+        }
+        let known = codes.len();
+        codes.extend(sides.into_iter().filter(|side| held.contains(&(*side, true))));
+        // Some layouts set alt with AltGr; that key follows below.
+        if codes.len() == known && !held.iter().any(|(code, _)| sides.contains(code)) {
+            codes.push(sides[0]);
+        }
+    }
+    for &(code, in_modifiers) in held {
+        if !in_modifiers && !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
 }
 
 /// Adds `[kind, code]` to a shortcut recorder's held parts, returning the updated combo when newly added.
@@ -1416,7 +1475,7 @@ impl Root {
                 .is_some_and(|open| open.page == Page::VoiceVideo)
     }
 
-    /// `getNoiseCancellation()`: DeepFilterNet is what suppresses noise, under the input profile's choice.
+    /// `getNoiseCancellation()`: DPDFNet is what suppresses noise, under the input profile's choice.
     pub(in crate::ui) fn noise_cancellation(&self) -> bool {
         self.voice.stored.effective().suppression == 0
     }
@@ -3257,7 +3316,19 @@ impl Root {
                             )),
                     ),
             )
-            .child(recorder)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(RECORDER))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(recorder)
+                    .children(super::portal_notices::under_recorder(
+                        shortcut,
+                        self.ptt_hook.as_ref(),
+                    )),
+            )
             .into_any_element()
     }
 }
@@ -3931,9 +4002,47 @@ mod tests {
     }
 
     #[test]
+    fn linux_modifiers_take_the_side_of_the_key_held() {
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(sided_modifier_codes(&alt, &[(165, true)]), [165]);
+        assert_eq!(
+            sided_modifier_codes(&alt, &[(165, true), (164, true)]),
+            [164, 165]
+        );
+        // No side known.
+        assert_eq!(sided_modifier_codes(&alt, &[]), [164]);
+        // AltGr on a layout that sets alt with it.
+        assert_eq!(sided_modifier_codes(&alt, &[(165, false)]), [165]);
+        // A key whose modifier is already gone.
+        assert!(sided_modifier_codes(&Modifiers::default(), &[(161, true)]).is_empty());
+        // AltGr, and menu as the compose key, set no modifier.
+        assert_eq!(
+            sided_modifier_codes(&Modifiers::default(), &[(165, false), (93, false)]),
+            [165, 93]
+        );
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            sided_modifier_codes(&shift, &[(165, false), (161, true)]),
+            [161, 165]
+        );
+    }
+
+    #[test]
     fn side_specific_modifier_names_and_shortcut_text() {
         assert_eq!(windows_key_name(92), Some("right meta"));
-        assert_eq!(windows_key_name(93), Some("right meta"));
+        let menu = if cfg!(target_os = "linux") {
+            "menu"
+        } else {
+            "right meta"
+        };
+        assert_eq!(windows_key_name(93), Some(menu));
+        assert_eq!(windows_code("menu"), Some(93));
         assert_eq!(windows_code("right meta"), Some(93));
         for (code, label) in [
             (160, "SHIFT"),

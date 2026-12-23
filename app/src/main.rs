@@ -637,6 +637,8 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    mem_report::count_heap();
     start_trace::init();
     latency::init();
     heap_trim::start();
