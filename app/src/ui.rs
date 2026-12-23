@@ -10284,19 +10284,32 @@ impl Root {
         }
     }
 
+    /// A reply that pings its author unless NoReplyMention, which is not in the pinned client, says otherwise.
     pub(crate) fn begin_reply(
         &mut self,
         message: Message,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ping = self.no_reply_mention(&message, false).unwrap_or(true);
+        self.begin_reply_with(message, ping, window, cx);
+    }
+
+    /// A reply to `message`, in the composer of the view it is in, with the mention on or off.
+    fn begin_reply_with(
+        &mut self,
+        message: Message,
+        ping: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A reply to a message of the open thread panel is written in the panel's composer.
-        if self.begin_thread_reply(&message, window, cx) {
+        if self.begin_thread_reply(&message, ping, window, cx) {
             return;
         }
         self.sync_channel_reply();
         self.replying = Some(message);
-        self.reply_ping = true;
+        self.reply_ping = ping;
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
@@ -19619,11 +19632,11 @@ impl Root {
                     let found = message.clone();
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
                         this.tip = None;
-                        this.begin_reply(found.clone(), window, cx);
                         // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
                         // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
                         let shift = hover_bar::shift_held();
-                        this.reply_ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
+                        let ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
+                        this.begin_reply_with(found.clone(), ping, window, cx);
                     })))
                 }
                 Button::Forward => {

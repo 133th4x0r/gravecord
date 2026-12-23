@@ -505,10 +505,10 @@ impl Root {
                                 .opacity(0.7)
                                 .hover(|style| style.opacity(1.))
                                 .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                    move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        // `closePrivateChannel(id, _, shift)`: holding shift leaves without telling the group.
-                                        this.close_dm_with(id, event.modifiers().shift, cx);
+                                        // Module 181254 (`onClick: isMultiUserDM ? tl : e6`): leaving a group asks first.
+                                        this.open_group_leave(id, false, cx);
                                     },
                                 ))
                                 .child(icon("friend_ignore", 16., tint))

@@ -295,6 +295,44 @@ fn closing_a_dm_forgets_it_in_every_store_at_once() {
     });
 }
 
+/// Module 181254 (`onClick: isMultiUserDM ? tl : e6`): the cross on a group's row asks before it leaves the group.
+#[test]
+fn the_cross_on_a_group_row_asks_before_leaving() {
+    const GROUP: Id = 210;
+    run(|app| {
+        let (root, mut queue, cx) = windowed(app);
+        cx.simulate_resize(gpui::size(px(1280.), px(720.)));
+        gw(
+            &root,
+            cx,
+            "CHANNEL_CREATE",
+            json!({"id": GROUP.to_string(), "type": 3, "name": "group", "last_message_id": "990",
+                "owner_id": OTHER.to_string(),
+                "recipients": [{"id": OTHER.to_string(), "username": "other"}]}),
+        );
+        let mut asked = false;
+        for y in (300..420).step_by(6) {
+            let at = point(px(350.), px(y as f32));
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            asked = root.read_with(cx, |root, _| root.group_leave.is_some());
+            if asked {
+                break;
+            }
+        }
+        assert!(asked, "the cross opens the Leave Group confirmation");
+        root.read_with(cx, |root, _| {
+            assert!(root.stores.private_channels.iter().any(|known| known.id == GROUP));
+        });
+        let left = std::iter::from_fn(|| queue.try_recv()).any(|request| {
+            matches!(request, Request::Rest { method, .. } if method == reqwest::Method::DELETE)
+        });
+        assert!(!left, "nothing was left or closed");
+    });
+}
+
 /// ChannelSectionStore (module 799704) `THREAD_DELETE`: the sidebar showing the deleted thread closes.
 #[test]
 fn the_thread_beside_closes_when_its_thread_is_deleted() {

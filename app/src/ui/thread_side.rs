@@ -222,10 +222,10 @@ impl Default for SideDraft {
 }
 
 impl SideDraft {
-    /// Starts a reply to `message` in this view, pinging its author as a new reply does.
-    pub(super) fn reply_to(&mut self, message: dc_state::Message) {
+    /// Starts a reply to `message` in this view, `ping` saying whether it mentions the author.
+    pub(super) fn reply_to(&mut self, message: dc_state::Message, ping: bool) {
         self.replying = Some(message);
-        self.reply_ping = true;
+        self.reply_ping = ping;
     }
 
     /// Takes what the composer's Submit sends with `content`: the files waiting and the reply (in `guild`), leaving
@@ -547,6 +547,7 @@ impl Root {
     pub(super) fn begin_thread_reply(
         &mut self,
         message: &dc_state::Message,
+        ping: bool,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -558,7 +559,7 @@ impl Root {
         let Some(side) = self.side_view_mut(kind) else {
             return false;
         };
-        side.draft.reply_to(message.clone());
+        side.draft.reply_to(message.clone(), ping);
         let focus = gpui::Focusable::focus_handle(side.composer.read(cx), cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -1681,12 +1682,12 @@ mod tests {
             "embeds": []
         }))
         .unwrap();
-        // A fresh draft holds nothing; a reply pings by default.
+        // A fresh draft holds nothing.
         let mut draft = SideDraft::default();
         assert!(draft.replying.is_none() && draft.reply_ping && draft.pending_files.is_empty());
-        draft.reply_to(theirs.clone());
+        draft.reply_to(theirs.clone(), true);
         assert!(draft.reply_ping);
-        draft.reply_ping = false;
+        draft.reply_to(theirs.clone(), false);
         // Nothing goes without text or a file, and the reply stays.
         assert!(draft.take_send("  ", guild).is_none());
         assert!(draft.replying.is_some());
