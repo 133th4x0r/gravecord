@@ -3316,7 +3316,19 @@ impl Root {
                             )),
                     ),
             )
-            .child(recorder)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(RECORDER))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(recorder)
+                    .children(super::portal_notices::under_recorder(
+                        shortcut,
+                        self.ptt_hook.as_ref(),
+                    )),
+            )
             .into_any_element()
     }
 }

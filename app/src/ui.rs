@@ -5165,6 +5165,11 @@ impl Root {
                     self.record_raw_modifier(code, down, cx);
                 }
             }
+            Update::KeybindPortal => {
+                if self.settings.is_some() {
+                    cx.notify();
+                }
+            }
             Update::ClipSaveKey => self.clips_save_key(cx),
             Update::Keybind { id, down } => {
                 self.kb_fire(&id, down, settings::KeybindSource::Hook, cx)

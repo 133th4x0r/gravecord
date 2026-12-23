@@ -134,6 +134,8 @@ pub enum Update {
         code: u32,
         down: bool,
     },
+    /// The desktop portal answered for a keybind (Wayland): the notices on the settings pages may change.
+    KeybindPortal,
     /// The system-wide `SAVE_CLIP` keybind went down.
     ClipSaveKey,
     /// A custom keybind (`KeybindsStore`) went down or up.
