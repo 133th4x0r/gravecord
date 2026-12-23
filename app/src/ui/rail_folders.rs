@@ -329,14 +329,87 @@ struct Frame {
     /// Top of the Add a Server tile.
     add_top: Option<f32>,
     last_root: Option<Id>,
+    /// Left edge of BetterFolders' column; the rail has none.
+    left: Option<f32>,
 }
 
 thread_local! {
     static FRAME: RefCell<Frame> = RefCell::default();
+    /// The rows of BetterFolders' column (`plugin_hooks/better_folders.rs`), drawn apart from the rail.
+    static COLUMN: RefCell<Frame> = RefCell::default();
 }
 
-fn record(row: RowRect) {
-    FRAME.with(|frame| frame.borrow_mut().rows.push(row));
+/// Which list a row is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lane {
+    Rail,
+    Column,
+}
+
+fn with_frame(lane: Lane, f: impl FnOnce(&mut Frame)) {
+    match lane {
+        Lane::Rail => FRAME.with(|frame| f(&mut frame.borrow_mut())),
+        Lane::Column => COLUMN.with(|frame| f(&mut frame.borrow_mut())),
+    }
+}
+
+fn record(lane: Lane, row: RowRect) {
+    with_frame(lane, |frame| frame.rows.push(row));
+}
+
+/// Forgets the column's rows: before it is built again, and when it is not drawn.
+pub(super) fn clear_column() {
+    with_frame(Lane::Column, |frame| *frame = Frame::default());
+}
+
+/// A part of the column a drag needs to know the place of.
+#[derive(Clone, Copy)]
+pub(super) enum ColumnPart {
+    Column,
+    Header(Id),
+    Group(Id),
+}
+
+/// Laid over that part, it notes where the part was painted.
+pub(super) fn column_probe(part: ColumnPart) -> impl IntoElement {
+    canvas(
+        move |bounds: Bounds<Pixels>, _, _| {
+            with_frame(Lane::Column, |frame| match part {
+                ColumnPart::Column => frame.left = Some(f32::from(bounds.left())),
+                ColumnPart::Header(id) => frame.rows.push(RowRect {
+                    id,
+                    folder: true,
+                    parent: None,
+                    top: f32::from(bounds.top()),
+                    height: f32::from(bounds.size.height),
+                }),
+                ColumnPart::Group(id) => frame.ends.push((id, f32::from(bounds.bottom()))),
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The target in the column at a point of the window; `None` when the point is not over the column.
+fn column_target(frame: &Frame, source: (Id, bool), x: f32, y: f32) -> Option<Option<Over>> {
+    let x = x - frame.left?;
+    if !(0. ..rail_width()).contains(&x) {
+        return None;
+    }
+    let header = |id: Id| frame.rows.iter().any(|row| row.folder && row.id == id);
+    Some(
+        target_at(frame, source, x, y)
+            // The whole icon of a folder means "into this folder": its place among the servers is the rail's.
+            .map(|over| match over {
+                Over::Above(id) if header(id) => Over::Center(id),
+                over => over,
+            })
+            .filter(|over| can_drop(source, *over, &frame.rows)),
+    )
 }
 
 /// A zone of the transparent drop layer, `y0..y1` from the top of the window.
@@ -680,6 +753,7 @@ impl Root {
                             scan.visit_row(entries_top + top, AVATAR, counts.high_mentions > 0);
                             far.flush(&mut out);
                             out.push(self.rail_draggable(
+                                Lane::Rail,
                                 *id,
                                 false,
                                 None,
@@ -746,8 +820,10 @@ impl Root {
 
     /// One row of the rail as a drag source and a drop target. While it is the item being dragged its place shows the
     /// dashed placeholder (`dragInner_OkKLIP`).
-    fn rail_draggable(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn rail_draggable(
         &self,
+        lane: Lane,
         id: Id,
         folder: bool,
         parent: Option<Id>,
@@ -792,7 +868,7 @@ impl Root {
             .child(
                 canvas(
                     move |bounds: Bounds<Pixels>, _, _| {
-                        record(RowRect {
+                        record(lane, RowRect {
                             id,
                             folder,
                             parent,
@@ -977,7 +1053,7 @@ impl Root {
         let n = folder.guilds.len() as f32;
         let label = self.folder_label(folder);
         let over = self.rail_folders.over;
-        let header = self.rail_draggable(id, true, None, FOLDER, cx, |this, cx| {
+        let header = self.rail_draggable(Lane::Rail, id, true, None, FOLDER, cx, |this, cx| {
             this.folder_header(
                 folder,
                 expanded,
@@ -1077,7 +1153,7 @@ impl Root {
                     }
                     far.flush(&mut children);
                     let child =
-                        self.rail_draggable(*guild_id, false, Some(id), AVATAR, cx, |this, cx| {
+                        self.rail_draggable(Lane::Rail, *guild_id, false, Some(id), AVATAR, cx, |this, cx| {
                             this.rail_item_with_counts(guild, counts, cx)
                                 .into_any_element()
                         });
@@ -1108,7 +1184,8 @@ impl Root {
             );
         }
         if expanded && !dragging {
-            let bottom_line = over == Some(Over::FolderEnd(id));
+            // With BetterFolders the end of the folder is in its column.
+            let bottom_line = listed && over == Some(Over::FolderEnd(id));
             group = group
                 .child(
                     canvas(
@@ -1305,7 +1382,12 @@ impl Root {
         let source = (drag.id, drag.folder);
         let at = event.event.position;
         let (cross, along) = flow().drag_point(self.rail_scroll.bounds(), at);
-        let over = FRAME.with(|frame| target_at(&frame.borrow(), source, cross, along));
+        let column = COLUMN.with(|frame| {
+            column_target(&frame.borrow(), source, f32::from(at.x), f32::from(at.y))
+        });
+        let over = column.unwrap_or_else(|| {
+            FRAME.with(|frame| target_at(&frame.borrow(), source, cross, along))
+        });
         if self.rail_folders.drag != Some(source) || self.rail_folders.over != over {
             self.rail_folders.drag = Some(source);
             self.rail_folders.over = over;
@@ -1363,7 +1445,7 @@ fn placeholder(folder: bool) -> AnyElement {
 }
 
 /// The green line of an upper target (`.target.dragOver:before`): 4px, 2px corners, a soft shadow.
-fn drop_line(height: f32, width: f32) -> gpui::Div {
+pub(super) fn drop_line(height: f32, width: f32) -> gpui::Div {
     let (height, width) = if flow().horizontal() {
         (width, height)
     } else {
@@ -1632,6 +1714,7 @@ mod tests {
             ends: Vec::new(),
             add_top: Some(185.),
             last_root: Some(2),
+            left: None,
         }
     }
 
@@ -1687,6 +1770,7 @@ mod tests {
             ends: vec![(100, 233.)],
             add_top: Some(293.),
             last_root: Some(3),
+            left: None,
         };
         // Over the lower target of a root server, a folder source finds nothing to combine with.
         assert!(!can_drop((100, true), Over::Center(3), &frame.rows));
@@ -1701,6 +1785,39 @@ mod tests {
             target_at(&frame, (3, false), 36., 231.),
             Some(Over::FolderEnd(100))
         );
+    }
+
+    #[test]
+    fn the_folder_column_takes_drops_between_its_servers() {
+        // An open folder at the top of a column that starts 72px from the left: its icon, then two servers.
+        let frame = Frame {
+            rows: vec![
+                row(100, true, None, 40., 48.),
+                row(1, false, Some(100), 92., 40.),
+                row(2, false, Some(100), 140., 40.),
+            ],
+            ends: vec![(100, 184.)],
+            left: Some(72.),
+            ..Frame::default()
+        };
+        let at = |source, x, y| column_target(&frame, source, x, y);
+        // Left and right of the column is not its business.
+        assert_eq!(at((9, false), 60., 100.), None);
+        assert_eq!(at((9, false), 72. + rail_width() + 1., 100.), None);
+        // The icon puts a server into the folder, wherever on the icon it is held.
+        assert_eq!(at((9, false), 100., 45.), Some(Some(Over::Center(100))));
+        assert_eq!(at((9, false), 100., 70.), Some(Some(Over::Center(100))));
+        assert_eq!(at((9, false), 100., 100.), Some(Some(Over::Above(1))));
+        assert_eq!(at((9, false), 100., 140.), Some(Some(Over::Above(2))));
+        assert_eq!(at((9, false), 100., 175.), Some(Some(Over::FolderEnd(100))));
+        // A server of the folder can be put elsewhere in it; a folder finds no place here.
+        assert_eq!(at((2, false), 100., 100.), Some(Some(Over::Above(1))));
+        assert_eq!(at((200, true), 100., 45.), Some(None));
+        assert_eq!(at((200, true), 100., 100.), Some(None));
+        // Below the last folder there is nothing to drop on.
+        assert_eq!(at((9, false), 100., 400.), Some(None));
+        // No column, no target.
+        assert_eq!(column_target(&Frame::default(), (9, false), 100., 100.), None);
     }
 
     #[test]
