@@ -50,7 +50,7 @@ UI framework of the Zed editor.
   NV12 hardware H.264 encode and decode on isolated capture and encode devices, noise suppression and echo cancellation.
 - **Spotify Listen Along.** Launches Spotify if it is closed, stays in sync with clock-skew and drift correction,
   supports podcasts and shared-server listeners, and includes a native status bar with re-sync and device picker controls.
-- **328 plugins built in.** Vencord and Equicord plugins rewritten in Rust and compiled into the client. Nothing is
+- **329 plugins built in.** Vencord and Equicord plugins rewritten in Rust and compiled into the client. Nothing is
   injected and nothing is patched, so a Discord update cannot break them. All of them are off until you turn them on.
 - **Nothing phones home.** There is no gravecord server, account or analytics. It talks to Discord, and to GitHub
   for updates.
@@ -252,12 +252,12 @@ contributed to the two projects:
 - [Equicord](https://github.com/Equicord/Equicord): Copyright (c) Equicord contributors (a fork of Vencord),
   GPL-3.0-or-later.
 
-**Coverage:** 328 plugins are ported, and PasscodeLock is one of gravecord's own. 17 more are things gravecord already does without a plugin, and 1 is
+**Coverage:** 329 plugins are ported, and PasscodeLock is one of gravecord's own. 17 more are things gravecord already does without a plugin, and 1 is
 planned and not listed here. [PLUGINS.md](PLUGINS.md) has the full status table, with each plugin's source and settings.
 Plugin names are the ones the Plugins page shows. Plugins marked † can reach a site outside Discord once turned on; [PRIVACY.md](PRIVACY.md) says what each one sends.
 
 <details>
-<summary><b>The 328 ported plugins</b></summary>
+<summary><b>The 329 ported plugins</b></summary>
 
 | Plugin | From | Authors | What it does |
 | - | - | - | - |
@@ -460,6 +460,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | NoTypingAnimation | Vencord | AutumnVN | Draws still typing dots. |
 | OnePingPerDM | Vencord | ProffDea | Plays one sound per DM until you read it, not one per message. |
 | OpenInApp † | Vencord | V, Chloe | Opens Spotify, Steam, Epic, Tidal, Apple Music, VRChat and Telegram links in their apps. |
+| OrbolayBridge | Equicord | SpikeHD | Connects to the Orbolay overlay running on your computer: it shows who is in your call and who speaks, and its buttons mute, deafen and disconnect. |
 | OverrideForumDefaults | Vencord | Inbestigator | Applies configured default layout and sort order to forum channels without a saved override. |
 | PartyMode | Equicord | UwU | Displays combo counters and confetti/shake effects while typing in chat. |
 | PasscodeLock | gravecord | | Asks for a 6 digit PIN at the start, from a title bar button, with `/lock` or when idle. Hides the app from someone at your PC; it does not encrypt anything. |

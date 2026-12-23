@@ -280,6 +280,7 @@ pub(crate) fn tags_for(id: &str) -> &'static [PluginTag] {
         "NotificationVolume" => &[Notifications, Voice],
         "OnePingPerDM" => &[Notifications, Customisation],
         "OpenInApp" => &[Utility],
+        "OrbolayBridge" => &[Utility, Voice],
         "OverrideForumDefaults" => &[Servers, Organisation, Customisation],
         "PartyMode" => &[Fun],
         "PasscodeLock" => &[Privacy, Utility],

@@ -610,6 +610,8 @@ impl Root {
         }
         // Not in the pinned client: XSOverlay VR notifications (`plugin_hooks/xs_overlay.rs`).
         self.xs_overlay_on_message(message, channel, &author, &title, &body, cx);
+        // Not in the pinned client: OrbolayBridge (`plugin_hooks/orbolay_bridge.rs`).
+        self.orbolay_on_message(message, &author, &title, &body);
         if !deliver_desktop {
             return announced;
         }

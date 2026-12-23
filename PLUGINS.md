@@ -13,7 +13,7 @@ The list is every plugin of the Equicord checkout of 2026-11-14 (410): first the
 my Equicord backup of 2026-09-21, then the other 254, whose verdicts are in
 `tools/plugin-verdicts.tsv` (`src/plugins` is Vencord's, `src/equicordplugins` Equicord's).
 
-Totals: 328 ported, 17 native, 1 planned, 63 not applicable.
+Totals: 329 ported, 17 native, 1 planned, 62 not applicable.
 
 Status: **ported** works and has its proof; **native** is what gravecord already does without a plugin;
 **planned** is not built yet (an import keeps its settings for when it is); **not applicable** has nothing to
@@ -334,7 +334,7 @@ and `app/src/ui/plugin_hooks/passcode_lock.rs`, tests in both) asks for a 6 digi
 | NoSystemBadge | ported | plugins/noSystemBadge.discordDesktop/index.ts | rushii | Disables the taskbar and system tray unread count badge. | notifications.rs, tray.rs: `setBadge` does nothing (no taskbar overlay count is set while on) and `setSystemTrayIcon` does nothing (the tray keeps the plain icon: no unread, connected, speaking, muted or deafened icon); the tray menu still follows the call. | `switch_only_plugins_follow_their_switch_and_the_master`, tray `connected_voice_overrides_unread_with_deaf_mute_speaking_priority` |
 | NotificationTitle | ported | equicordplugins/notificationTitle.discordDesktop/index.tsx | Kyuuhachi | Makes desktop notifications more informative | plugin_hooks/notification_title.rs, notifications.rs: a desktop notification (and the overlay's text toast, which takes the same title) is titled with the author's name (server nickname or DM name), "{author} replying to {repliedAuthor}" for a reply with its replied message, and outside a one-to-one DM a second line `(#channel, Server)`, `("thread" in #parent, Server)` or `(Group)`. | `the_place_line_names_the_channel_thread_and_server` |
 | NotificationVolume | ported | plugins/notificationVolume/index.ts | philipbry | Save your ears and set a separate volume for notifications and in-app sounds | plugin_hooks/notification_volume.rs, sounds.rs, dc-voice `sound.rs`: scales UI and notification sound gain independently by `notificationVolume / 100` applied after `min(outputVolume / 100 * volume, 1)`. | dc-voice: `volume_is_the_output_volume_times_the_factor_capped_at_one`, hooks `off_state_keeps_none_and_on_scales_slider_value` |
-| OrbolayBridge | not applicable | equicordplugins/orbolayBridge/index.tsx | SpikeHD | Bridge plugin to connect Orbolay to Discord | Pure websocket bridge (setting port, 6888) that streams Discord voice and message state to the external Orbolay overlay app; the user gets nothing without that third-party app, and gravecord has its own native state and overlay path. |  |
+| OrbolayBridge | ported | equicordplugins/orbolayBridge/index.tsx | SpikeHD | Bridge plugin to connect Orbolay to Discord | plugins/orbolay_bridge.rs + plugin_hooks/orbolay_bridge.rs + net.rs: a WebSocket to the Orbolay overlay on 127.0.0.1, tried again every five seconds, carrying the people in the call, who speaks, message notifications, the voice channel's chat when the overlay asks for it, streamer mode and the soundboard; the overlay's mute, deafen, disconnect, stop stream and go to message buttons work. GAP: the "Open Orbolay settings" button of the card, and ShowMeYourName's names in the overlay. | `plugins::orbolay_bridge::tests` (2), `plugin_hooks::orbolay_bridge::tests` (2) |
 | OverrideForumDefaults | ported | plugins/overrideForumDefaults/index.tsx | Inbestigator | Allows you to override default forum layout/sort order. you can still change it on a per-channel basis | plugin_hooks/override_forum_defaults.rs + forums.rs: seeds `defaultLayout` and `defaultSortOrder` for forum channels without a stored user override. | `plugin_hooks::override_forum_defaults::tests` (1) |
 | PartyMode | ported | equicordplugins/partyMode/index.ts | UwU | Allows you to use party mode cause the party never ends ✨ | plugins/party_mode.rs + plugin_hooks/party_mode.rs + ui.rs: triggers typing combo bursts and window-edge confetti/shake overlays scaled by `superIntensePartyMode`. | `plugins::party_mode::tests` (1), `plugin_hooks::party_mode::tests` (1) |
 | PauseInvitesForever | ported | plugins/pauseInvitesForever/index.tsx | Dolfies, amia | Brings back the option to pause invites indefinitely that stupit Discord removed. | plugin_hooks/pause_invites_forever.rs + raid_alerts.rs: restores the indefinite "Pause Indefinitely." duration toggle inside server Security Actions invite pause controls. | `plugin_hooks::pause_invites_forever::tests` (1) |
@@ -1324,6 +1324,8 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | NoReplyMention | `inverseShiftReply` | BOOLEAN | `false` | ported |
 | NoServerEmojis | `shownEmojis` | SELECT | `"onlyUnicode"` | ported |
 | NotificationVolume | `notificationVolume` | SLIDER | `100` | ported |
+| OrbolayBridge | `port` | NUMBER | `6888` | ported |
+| OrbolayBridge | `openConfig` | COMPONENT | | not ported: the overlay has its own settings window (GAP). |
 | OverrideForumDefaults | `defaultLayout` | SELECT | `1` | ported |
 | OverrideForumDefaults | `defaultSortOrder` | SELECT | `0` | ported |
 | PartyMode | `superIntensePartyMode` | SELECT | `Intensity.Normal` | ported |

@@ -109,6 +109,7 @@ pub(in crate::ui) mod no_profile_themes;
 pub(in crate::ui) mod no_role_headers;
 pub(in crate::ui) mod no_rpc;
 pub(crate) use no_rpc::disabled as no_rpc_disabled;
+pub(in crate::ui) mod orbolay_bridge;
 pub(in crate::ui) mod override_forum_defaults;
 pub(in crate::ui) mod party_mode;
 pub(crate) mod passcode_lock;

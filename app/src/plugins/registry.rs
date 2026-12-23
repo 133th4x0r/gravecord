@@ -9036,6 +9036,26 @@ pub(crate) const DEFS: &[Def] = &[
         ],
     },
     Def {
+        id: "OrbolayBridge",
+        name: "OrbolayBridge",
+        description: "Connects to Orbolay, an overlay app you install and start yourself, so it can show your call over games.",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/orbolayBridge/index.tsx",
+        authors: &["SpikeHD"],
+        default_on: false,
+        settings: &[Setting {
+            key: "port",
+            label: "Port",
+            description: "The port Orbolay listens on, on this computer.",
+            kind: Kind::Number {
+                default: 6888.,
+                min: 1024.,
+                max: 65535.,
+                step: 1.,
+            },
+        }],
+    },
+    Def {
         id: "OverrideForumDefaults",
         name: "OverrideForumDefaults",
         description: "Allows you to override default forum layout and sort order.",

@@ -886,6 +886,7 @@ impl Root {
                 } else {
                     self.speaking.remove(&user_id);
                 }
+                self.orbolay_speaking(user_id, speaking);
             }
             dc_voice::Event::Ping { ms } => {
                 if let Some(call) = self.call.as_mut() {
