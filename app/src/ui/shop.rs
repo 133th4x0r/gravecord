@@ -2391,9 +2391,10 @@ impl Root {
         // The promotion's tab: its icon (`size: "sm"`, 18px) 4px from the `body-md/medium` title.
         if let Some(promotion) = deals::nav_tab(&self.shop.promotions) {
             let icon = nav_icon(promotion.icon.as_deref()).map_or(0., |_| 18. + 4.);
-            let mut font = gpui::font(super::SANS);
+            let mut font = gpui::font(super::ui_font());
             font.features = super::kerning();
             font.weight = gpui::FontWeight(500.);
+            font.letter_spacing = super::ui_letter_spacing();
             let run = gpui::TextRun {
                 len: promotion.title.len(),
                 font,

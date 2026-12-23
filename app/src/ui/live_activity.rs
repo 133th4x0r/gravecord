@@ -1606,6 +1606,7 @@ impl Root {
                                 .child(icon("game_controller_link", 16., "--text-strong"))
                                 .child(
                                     div()
+                                        .letter_spacing(px(0.))
                                         .text_size(px(14.))
                                         .line_height(px(18.))
                                         .font_weight(FontWeight(500.))

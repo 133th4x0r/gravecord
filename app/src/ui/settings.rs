@@ -41,7 +41,7 @@ mod preview;
 mod privacy;
 mod render;
 mod scroll_spring;
-mod search;
+pub(super) mod search;
 mod search_terms;
 mod server_boost_page;
 mod soundboard;
@@ -724,6 +724,7 @@ fn button(
                 .bg(color(hover_background))
                 .border_color(color(hover_border))
         })
+        .letter_spacing(px(0.))
         .text_size(px(16.))
         .line_height(px(20.))
         .font_weight(FontWeight(500.))
@@ -3264,7 +3265,7 @@ impl Root {
         let (sidebar_view, content_view) = self.settings_views.ensure(&root, window, cx);
         // User Settings is a modal (`layer-modal`, module 521489), not a layer of the layer stack: the scrim and the
         // dialog enter on the modal spring (module 150591, `scale(.9)` to 1).
-        let pose = motion::modal_pose("settings");
+        let pose = motion::modal_pose_around_views("settings");
         let mut scrim = color("--background-scrim");
         scrim.a *= pose.scrim;
         // At 1080 CSS pixels and under the modal fills the window (`modal__F9ieB`): no margin, border, radius or

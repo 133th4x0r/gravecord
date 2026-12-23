@@ -41,6 +41,20 @@ pub(super) fn attachment_preview_url(attachment: &Attachment) -> Option<String> 
     }
 }
 
+/// A channel's messages, oldest first, in the order their pictures come into view: from the message the view starts at
+/// down, then the ones above it upwards. A view at the bottom (no message) starts at the newest.
+pub(super) fn shown_first(
+    messages: &[Message],
+    start: Option<dc_state::Id>,
+) -> impl Iterator<Item = &Message> {
+    let split = start.map_or(messages.len(), |start| {
+        messages.partition_point(|message| message.id < start)
+    });
+    messages[split..]
+        .iter()
+        .chain(messages[..split].iter().rev())
+}
+
 pub(super) fn wanted(
     message: &Message,
     animate_gifs: bool,
@@ -929,13 +943,17 @@ impl Root {
             }
         });
         let failed = image.is_none() && attachment.is_image() && self.image_has_failed(&key);
+        let ready = self.media_tile_ready(image.as_deref(), &key, true);
+        let loading = !hidden && !ready && !self.image_has_failed(&key);
         let radius = super::theme_radii().sm_or(8.);
+        let placeholder = attachment.placeholder.as_deref();
+        let layer = self.picture_loading(&key, loading, placeholder, [radius; 4], cx);
         let rendered_media = image.as_ref().map(|image| {
             self.media_image_frozen(image.clone(), &key, (w, h), radius, (mosaic_cell, hidden), cx)
         });
         let tile_bg = if hidden {
             Some(color("--spoiler-hidden-background"))
-        } else if attachment.is_video() || !self.media_tile_ready(image.as_deref(), &key, true) {
+        } else if attachment.is_video() || !ready {
             Some(color("--background-base-low"))
         } else {
             None
@@ -945,6 +963,7 @@ impl Root {
             .size_full()
             .rounded(px(radius))
             .overflow_hidden()
+            .children(layer)
             .children(rendered_media)
             .when(failed && !hidden, |this| this.child(self.image_failed(cx)))
             .when(!hidden && attachment.is_clip(), |this| {

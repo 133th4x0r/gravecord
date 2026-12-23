@@ -738,6 +738,7 @@ impl Root {
             .id(id)
             .cursor_pointer()
             .hover(|style| style.underline())
+            .letter_spacing(px(0.))
             .text_size(px(if brand { 14. } else { 16. }))
             .line_height(px(if brand { 18. } else { 20. }))
             .font_weight(FontWeight(500.))

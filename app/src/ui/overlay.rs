@@ -216,7 +216,7 @@ impl Render for OverlayView {
             .id("overlay-root")
             .track_focus(&self.focus)
             .size_full()
-            .font_family(super::SANS)
+            .font_family(super::ui_font())
             .font_features(kerning())
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let _ = this.root.update(cx, |root, cx| {

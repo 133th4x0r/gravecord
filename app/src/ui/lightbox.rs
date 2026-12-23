@@ -1309,6 +1309,7 @@ impl Root {
                         }))
                         // Not in the pinned client: ImageZoom bounds probe (`plugin_hooks/image_zoom.rs`).
                         .children(self.image_zoom_probe())
+                        .touch_drag()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {

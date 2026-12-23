@@ -1149,6 +1149,7 @@ impl Root {
             .cursor_pointer()
             .flex()
             .items_center()
+            .letter_spacing(px(0.))
             .text_size(px(16.))
             .line_height(px(20.))
             .font_weight(FontWeight(500.))

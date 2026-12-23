@@ -135,6 +135,7 @@ pub async fn run(
     cx: &mut AsyncApp,
 ) {
     let mut output = String::new();
+    let mut opening: Option<String> = None;
     for step in script
         .split(';')
         .map(str::trim)
@@ -142,6 +143,9 @@ pub async fn run(
     {
         let words: Vec<&str> = step.split_whitespace().collect();
         let step_started = std::time::Instant::now();
+        if let Some(name) = opening.take() {
+            crate::latency::opening_begin(&name);
+        }
         match words.as_slice() {
             ["crawl", rest @ ..] => {
                 let report = crawl::run(rest, window, &root, cx).await;
@@ -1119,7 +1123,7 @@ pub async fn run(
                     };
                     let item =
                         gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes));
-                    root.update(cx, |root, cx| root.paste_clipboard_item(&item, cx));
+                    root.update(cx, |root, cx| root.script_paste(&item, cx));
                 }
             }
             // Pastes files, as copying them in the file manager does.
@@ -1128,7 +1132,7 @@ pub async fn run(
                 let item = gpui::ClipboardItem {
                     entries: vec![gpui::ClipboardEntry::ExternalPaths(paths)],
                 };
-                root.update(cx, |root, cx| root.paste_clipboard_item(&item, cx));
+                root.update(cx, |root, cx| root.script_paste(&item, cx));
             }
             ["compose", ..] => {
                 let text = step.trim_start_matches("compose").trim_start();
@@ -3006,6 +3010,11 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_au(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // Capture only: `spotify-card <verb> <kind>/<id>` drives a Spotify card (see `ui/spotify_card/demo.rs`).
+            ["spotify-card", rest @ ..] => {
+                let line = root.update(cx, |root, cx| root.script_spotify_card(rest, cx));
+                let _ = writeln!(output, "{line}");
+            }
             ["vm", rest @ ..] => {
                 let line = root.update(cx, |root, cx| root.script_vm(rest, cx));
                 let _ = writeln!(output, "{line}");
@@ -3152,6 +3161,13 @@ pub async fn run(
                 }
             }
             ["latency", "reset"] => crate::latency::reset(),
+            // `latency open <name>`: the next step opens something, timed under `name` to its first frame and to its
+            // last late content (`latency shut` ends it). The next step follows without the gap between steps.
+            ["latency", "open", name] => {
+                opening = Some((*name).to_owned());
+                continue;
+            }
+            ["latency", "shut"] => crate::latency::opening_end(),
             ["perf", "watch", "begin"] => crate::perf::watch_begin(),
             ["perf", "watch", "end", label @ ..] => {
                 let _ = writeln!(
@@ -3176,12 +3192,13 @@ pub async fn run(
                 let private_ws = crate::perf::private_working_set();
                 let _ = writeln!(
                     output,
-                    "perf sample {}: wall_ms={} cpu_ms={} ui_thread_cpu_ms={} working_set={working} private={private} private_peak={private_peak} private_ws={private_ws} heap={heap} heap_peak={heap_peak} commit_image={image} commit_mapped={mapped} commit_private={committed_private} threads={} renders={renders}",
+                    "perf sample {}: wall_ms={} cpu_ms={} ui_thread_cpu_ms={} working_set={working} private={private} private_peak={private_peak} private_ws={private_ws} heap={heap} heap_peak={heap_peak} commit_image={image} commit_mapped={mapped} commit_private={committed_private} threads={} segments={} renders={renders}",
                     label.join(" "),
                     crate::perf::since_process_start_ms(),
                     crate::perf::cpu_ms(),
                     crate::perf::thread_cpu_ms(),
                     crate::perf::threads(),
+                    dc_proto::scratch::segments_in_use(),
                 );
             }
             // `perf release <reason>`: what the window leaving sight or memory pressure releases

@@ -1066,6 +1066,7 @@ impl Root {
         });
         let saturation_box = div()
             .id("custom-theme-square")
+            .touch_drag()
             .relative()
             .flex_none()
             .w(px(264.))

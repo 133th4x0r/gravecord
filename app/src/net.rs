@@ -15,7 +15,9 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 pub(crate) mod file_upload;
+pub(crate) mod picture_queue;
 mod song_spotlight;
+pub(crate) mod spotify_embed;
 pub(crate) mod warm_pages;
 
 pub enum Update {
@@ -272,6 +274,17 @@ pub enum Request {
         /// ISO 8601 UTC with milliseconds, as `toISOString()` writes it.
         timestamp: String,
     },
+    /// A new post of a forum or media channel whose first message carries files (module 971389): they are uploaded
+    /// first, then `POST /channels/{id}/threads` names them in `message.attachments`. The outcome comes back under
+    /// `key` shaped like `Rest`'s; `"upload": true` marks a failure of the upload.
+    CreatePost {
+        key: String,
+        channel: u64,
+        body: Value,
+        files: Vec<Upload>,
+        /// The first file is the post's thumbnail (a media channel's `isThumbnail`).
+        thumbnail: bool,
+    },
     /// MessagePeek owns the per-account budget, deadline and rate-limit backoff.
     MessagePreview {
         key: String,
@@ -434,6 +447,12 @@ pub enum Request {
     PluginSongSpotlightRender {
         key: String,
         song: crate::plugins::song_spotlight::Song,
+    },
+    /// Not in the pinned client: Spotify's public page of `<kind>/<id>` for the Spotify card, without an account or
+    /// cookies. The outcome is `Update::Fetched { key, body }` with a `spotify_embed::Answer`.
+    SpotifyEmbed {
+        key: String,
+        page: String,
     },
     /// Not in the pinned client: SongSpotlight validates imported songs via `plain::client`.
     PluginSongSpotlightValidate {
@@ -719,19 +738,36 @@ pub enum Request {
 pub(crate) const MESSAGE_PAGE: u32 = dc_state::message_window::INITIAL_PAGE;
 /// Held while a settings-proto PATCH is in flight.
 /// Pictures downloaded at once. Opening a picker or a shop asks for hundreds together; without a limit they all start
-/// at once and the connections, the memory and the CPU are shared out among them.
-static IMAGE_FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(24);
-/// Low-priority background/bulk image fetches share at most 6 slots so chat media retains priority.
-static IMAGE_FETCHES_BG: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
-/// Dedicated concurrency lane for chrome assets (server icons, badges, role icons) so bulk loads cannot starve them.
-static IMAGE_FETCHES_CHROME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
-/// The GIF picker's own lane: a picker opening or scrolling asks for its tiles by the dozen, and on the shared
-/// background lane they queued behind the Shop's and every other bulk picture.
-static IMAGE_FETCHES_PICKER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(12);
-/// The Shop's own lane. The official client asks for a Shop page's pictures all at once over one HTTP/2 connection;
-/// six at a time on the shared background lane, behind avatars and other bulk pictures, a page of fifty filled in for
-/// seconds.
-static IMAGE_FETCHES_SHOP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+/// at once and the connections, the memory and the CPU are shared out among them. Those a view has left a place for
+/// may take as many again: they do not wait for the others to end.
+static IMAGE_FETCHES: picture_queue::Queue = picture_queue::Queue::new(24, 48);
+/// Pictures of other sites: Discord's proxy fetches them first, and one whose site hangs keeps its slot until the
+/// timeout. They have slots of their own, so that attachments and avatars do not wait on them.
+static IMAGE_FETCHES_EXTERNAL: picture_queue::Queue = picture_queue::Queue::new(24, 48);
+
+/// The download slots of a picture's address.
+fn image_slots(url: &str) -> &'static picture_queue::Queue {
+    if url.starts_with("https://images-ext-") || !dc_http::plain::is_discord_url(url) {
+        &IMAGE_FETCHES_EXTERNAL
+    } else {
+        &IMAGE_FETCHES
+    }
+}
+
+/// The lane a picture is downloaded in.
+fn image_lane(key: &str) -> picture_queue::Lane {
+    if is_high_priority_image(key) {
+        picture_queue::Lane::Front
+    } else if is_chrome_priority_image(key) {
+        picture_queue::Lane::Chrome
+    } else if is_picker_image(key) {
+        picture_queue::Lane::Picker
+    } else if key.starts_with("shop:img:") {
+        picture_queue::Lane::Shop
+    } else {
+        picture_queue::Lane::Back
+    }
+}
 
 /// The GIF picker's pictures: result and favourite tiles, category covers and collection covers.
 pub(crate) fn is_picker_image(key: &str) -> bool {
@@ -781,6 +817,32 @@ impl Drop for InFlightUrlGuard {
             map.remove(&self.key);
         }
     }
+}
+
+/// The download of `url` that is on its way or waits for its slot, to wait for its answer, or the right to start it.
+fn join_download(
+    url: &str,
+) -> Result<
+    (
+        tokio::sync::broadcast::Sender<InFlightImageResult>,
+        InFlightUrlGuard,
+    ),
+    tokio::sync::broadcast::Receiver<InFlightImageResult>,
+> {
+    let mut inflight = IMAGE_INFLIGHT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(tx) = inflight.get(url) {
+        return Err(tx.subscribe());
+    }
+    let (tx, _) = tokio::sync::broadcast::channel(8);
+    inflight.insert(url.to_owned(), tx.clone());
+    Ok((
+        tx,
+        InFlightUrlGuard {
+            key: url.to_owned(),
+        },
+    ))
 }
 
 /// Coalesces concurrent identical `Request::Fetch` GET routes within one network session so parallel callers
@@ -894,7 +956,7 @@ pub(crate) fn image_fetch_timeout(key: &str) -> std::time::Duration {
 /// Download slots not in use, for the harness's `badge state` line.
 #[cfg(feature = "capture")]
 pub(crate) fn image_permits_free() -> usize {
-    IMAGE_FETCHES.available_permits()
+    IMAGE_FETCHES.free()
 }
 /// The last transport error of each picture that failed, by image key, for the harness's `badge state` line.
 #[cfg(feature = "capture")]
@@ -1104,6 +1166,8 @@ async fn download_image(
     // `POST /attachments/refresh-urls` once on 403/404 and retry.
     if let Ok(Err(ref error)) = answer
         && matches!(http_status(error), 403 | 404)
+        // The link of a file sent just now is new: the file is not ready yet, and the picture is asked for again.
+        && !crate::ui::image_retry::just_sent(key, crate::ui::image_retry::wall_ms())
         && is_refreshable_discord_attachment_url(url)
         && let Some(refreshed) = refresh_discord_attachment_url(client, url).await
     {
@@ -1147,7 +1211,7 @@ fn http_status(error: &dc_http::Error) -> u16 {
         dc_http::Error::Transport(error) => error.status().map_or(0, |status| status.as_u16()),
         dc_http::Error::Status { status, .. } => status.as_u16(),
         dc_http::Error::RateLimited { .. } => 429,
-        dc_http::Error::Header => 0,
+        dc_http::Error::Header | dc_http::Error::Stalled(_) => 0,
     }
 }
 
@@ -1172,25 +1236,40 @@ static IMAGE_DRAWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6
 /// Lottie stills drawn at once. Parsing and preparing one file holds a multi-copy AST (~30x the JSON), and
 /// overlapping prepares bloat and fragment the Windows segment heap; serializing stills to one at a time pairs with
 /// `lottie`'s prepare lock so at most one AST peak is live at once.
-static LOTTIE_STILLS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static LOTTIE_STILLS: picture_queue::Queue = picture_queue::Queue::new(1, 1);
 /// Reads and writes of the picture cache on disk at once. Each ran on its own blocking thread: a settings page asking
 /// for a hundred pictures started a hundred threads (45 to 160), and the heap kept what they had touched.
-static DISK_CACHE_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+static DISK_CACHE_IO: picture_queue::Queue = picture_queue::Queue::new(4, 4);
 
 /// Runs `work` (a read of the picture cache on disk) on a blocking thread once one of the [`DISK_CACHE_IO`] slots is
 /// free.
 async fn disk_cache_io<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    picture_disk_io(picture_queue::Lane::Front, "", "", work).await
+}
+
+/// [`disk_cache_io`] for the picture `key`: the pictures a view waits for are read first.
+async fn picture_disk_io<T: Send + 'static>(
+    lane: picture_queue::Lane,
+    key: &str,
+    url: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     #[cfg(feature = "capture")]
     if crate::perf::legacy("diskio") {
         return tokio::task::spawn_blocking(work).await.ok();
     }
-    let _slot = DISK_CACHE_IO.acquire().await.ok();
+    let _slot = DISK_CACHE_IO.slot(lane, key, url).await;
     tokio::task::spawn_blocking(work).await.ok()
 }
 
-/// Writes to the picture cache on disk behind the [`DISK_CACHE_IO`] slots, without waiting for the write.
+/// Writes to the picture cache on disk behind the [`DISK_CACHE_IO`] slots and the reads, without waiting for the write.
 fn save_to_disk_cache(work: impl FnOnce() + Send + 'static) {
-    tokio::spawn(disk_cache_io(work));
+    tokio::spawn(picture_disk_io(
+        picture_queue::Lane::Write,
+        "",
+        "",
+        work,
+    ));
 }
 /// Pure classification of whether an asset kind is suitable for `img-cache` raw disk persistence.
 pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
@@ -1655,6 +1734,7 @@ impl Request {
             Request::RestForm { .. } => "RestForm",
             Request::UploadLogs { .. } => "UploadLogs",
             Request::Schedule { .. } => "Schedule",
+            Request::CreatePost { .. } => "CreatePost",
             Request::MessagePreview { .. } => "MessagePreview",
             Request::Fetch { .. } => "Fetch",
             Request::FetchCdn { .. } => "FetchCdn",
@@ -1677,6 +1757,7 @@ impl Request {
             Request::PluginSekaiFontLoad { .. } => "PluginSekaiFontLoad",
             Request::PluginSongSpotlightResolve { .. } => "PluginSongSpotlightResolve",
             Request::PluginSongSpotlightRender { .. } => "PluginSongSpotlightRender",
+            Request::SpotifyEmbed { .. } => "SpotifyEmbed",
             Request::PluginSongSpotlightValidate { .. } => "PluginSongSpotlightValidate",
             Request::PluginSongSpotlightHttp { .. } => "PluginSongSpotlightHttp",
             Request::PluginFileUpload { .. } => "PluginFileUpload",
@@ -1744,6 +1825,7 @@ impl Request {
             | Request::PluginSekaiFontLoad { .. }
             | Request::PluginSongSpotlightResolve { .. }
             | Request::PluginSongSpotlightRender { .. }
+            | Request::SpotifyEmbed { .. }
             | Request::PluginSongSpotlightValidate { .. }
             | Request::PluginTranslate { .. }
             | Request::PluginTranslateExt { .. }
@@ -1806,6 +1888,7 @@ impl Request {
             | Request::RestForm { .. }
             | Request::UploadLogs { .. }
             | Request::Schedule { .. }
+            | Request::CreatePost { .. }
             | Request::Typing { .. }
             | Request::React { .. }
             | Request::Send { .. }
@@ -1903,7 +1986,7 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
         Request::Rest { key, .. }
         | Request::RestWithCaptcha { key, .. }
         | Request::RestWithContext { key, .. } => key.clone(),
-        Request::RestForm { key, .. } => Some(key.clone()),
+        Request::RestForm { key, .. } | Request::CreatePost { key, .. } => Some(key.clone()),
         _ => None,
     };
     if let Some(key) = key {
@@ -2885,6 +2968,60 @@ async fn schedule_message(
             json!({"ok": false, "status": 0, "body": null})
         }
     }
+}
+
+/// The request of `Request::CreatePost`: the uploads, then the thread create, which goes the way of every
+/// `Request::Rest` and is answered there. A failed upload is answered here, with the server's code.
+async fn create_post(
+    client: &Arc<Client>,
+    commands: &mpsc::UnboundedSender<Command>,
+    updates: &mpsc::UnboundedSender<Update>,
+    (key, channel): (String, u64),
+    mut body: Value,
+    (files, thumbnail): (Vec<Upload>, bool),
+) {
+    let route = format!("/channels/{channel}/threads?use_nested_fields=true");
+    if !refuses_account_write(&reqwest::Method::POST, &route, Some(&body)) {
+        let uploaded = crate::upload_flow::upload_files(
+            client,
+            channel,
+            &files,
+            Arc::new(|_, _, _| {}),
+            Arc::default(),
+        )
+        .await;
+        match uploaded {
+            Ok(mut attachments) => {
+                if thumbnail && let Some(first) = attachments.first_mut() {
+                    first["is_thumbnail"] = json!(true);
+                }
+                body["message"]["attachments"] = Value::Array(attachments);
+            }
+            Err(ended) => {
+                warn!("the upload of a post ended: {ended:?}");
+                let (status, code) = match ended {
+                    crate::upload_flow::End::Failed(failure) => (failure.status, failure.code),
+                    crate::upload_flow::End::Cancelled => (None, None),
+                };
+                let body = json!({"ok": false, "status": status.unwrap_or(0), "upload": true,
+                    "body": {"code": code}});
+                let _ = updates.send(Update::Fetched { key, body });
+                return;
+            }
+        }
+    }
+    dispatch_rest_request(
+        client,
+        commands,
+        updates,
+        None,
+        Some(key),
+        reqwest::Method::POST,
+        route,
+        Some(body),
+        None,
+        None,
+    );
 }
 
 /// The name a voice message's file goes by. The desktop client's native recorder names its file; the name is not in
@@ -3940,6 +4077,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             return;
         }
     };
+    if let Ok(mut signed_in) = SIGNED_IN.lock() {
+        *signed_in = Arc::downgrade(&client);
+    }
     let installation_id = installation_id(&identity).await;
     let (commands, mut events) = spawn(Config {
         token,
@@ -4491,6 +4631,19 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         key: "scheduled-create".to_owned(),
                         body: report,
                     });
+                });
+            }
+            Request::CreatePost {
+                key,
+                channel,
+                body,
+                files,
+                thumbnail,
+            } => {
+                let commands = commands.clone();
+                tokio::spawn(async move {
+                    let files = (files, thumbnail);
+                    create_post(&client, &commands, &updates, (key, channel), body, files).await;
                 });
             }
             Request::Rest {
@@ -5138,6 +5291,15 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     });
                 });
             }
+            Request::SpotifyEmbed { key, page } => {
+                tokio::spawn(async move {
+                    let answer = spotify_embed::fetch(&page).await;
+                    let _ = updates.send(Update::Fetched {
+                        key,
+                        body: json!(answer),
+                    });
+                });
+            }
             Request::PluginSongSpotlightValidate { key, songs } => {
                 tokio::spawn(async move {
                     let ok =
@@ -5760,9 +5922,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let shop_box = shop_art_box(&key);
                     let cache_raw =
                         !key.starts_with("shop:img:") && disk_cacheable_raw_image(&key, &url);
+                    let lane = image_lane(&key);
                     if key.starts_with("shop:img:") {
                         let (at, drawn_in) = (url.clone(), shop_box);
-                        let cached = disk_cache_io(move || {
+                        let cached = picture_disk_io(lane, &key, &url, move || {
                             crate::ui::shop::art_cache::read(&at, drawn_in)
                         })
                         .await
@@ -5787,7 +5950,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         let mut served_lottie_still = false;
                         if lottie_still {
                             let still_at = at.clone();
-                            let still = disk_cache_io(move || {
+                            let still = picture_disk_io(lane, &key, &url, move || {
                                 crate::ui::shop::art_cache::read_lottie_still(&still_at)
                             })
                             .await
@@ -5807,21 +5970,22 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         let cached = if served_lottie_still {
                             None
                         } else {
-                            disk_cache_io(move || crate::ui::shop::art_cache::read_raw(&at))
-                                .await
-                                .flatten()
+                            picture_disk_io(lane, &key, &url, move || {
+                                crate::ui::shop::art_cache::read_raw(&at)
+                            })
+                            .await
+                            .flatten()
                         };
                         if let Some(cached) = cached {
                             let needs_mp4_decode =
                                 is_picker_image(&key) && cached.bytes.get(4..8) == Some(b"ftyp");
                             let decoded = if lottie_still || needs_mp4_decode {
                                 let image_key = key.clone();
-                                let pool = if lottie_still {
-                                    &LOTTIE_STILLS
+                                let (_still, _draw) = if lottie_still {
+                                    (LOTTIE_STILLS.slot(lane, &key, &url).await, None)
                                 } else {
-                                    &IMAGE_DRAWS
+                                    (None, IMAGE_DRAWS.acquire().await.ok())
                                 };
-                                let _slot = pool.acquire().await;
                                 tokio::task::spawn_blocking(move || {
                                     cached_image_bytes(&image_key, lottie_still, cached.bytes)
                                 })
@@ -5862,61 +6026,31 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let fetched = if injected {
                         Err(("injected failure".to_owned(), injected_image_status()))
                     } else {
-                        // Acquire background/chrome concurrency budget before entering IMAGE_INFLIGHT so high-priority
-                        // chat media and server/badge chrome assets never stall behind bulk Shop/GIF fetches.
-                        let _bg_slot = if is_high_priority_image(&key) {
-                            None
-                        } else if is_chrome_priority_image(&key) {
-                            Some(IMAGE_FETCHES_CHROME.acquire().await)
-                        } else if is_picker_image(&key) {
-                            Some(IMAGE_FETCHES_PICKER.acquire().await)
-                        } else if key.starts_with("shop:img:") {
-                            Some(IMAGE_FETCHES_SHOP.acquire().await)
-                        } else {
-                            Some(IMAGE_FETCHES_BG.acquire().await)
-                        };
-                        let dedup_key = url.clone();
-                        let existing_rx = {
-                            IMAGE_INFLIGHT
-                                .lock()
-                                .ok()
-                                .and_then(|map| map.get(&dedup_key).map(|tx| tx.subscribe()))
-                        };
-                        let waited = if let Some(mut rx) = existing_rx {
-                            rx.recv()
-                                .await
-                                .ok()
-                                .map(|res| res.map(|bytes| (*bytes).clone()))
-                        } else {
-                            None
-                        };
-                        if let Some(res) = waited {
-                            res
-                        } else {
-                            let (tx, _guard) = {
-                                let (tx, _) = tokio::sync::broadcast::channel(8);
-                                let inserted = if let Ok(mut map) = IMAGE_INFLIGHT.lock() {
-                                    map.insert(dedup_key.clone(), tx.clone());
-                                    true
-                                } else {
-                                    false
-                                };
-                                (
-                                    tx,
-                                    inserted.then(|| InFlightUrlGuard { key: dedup_key }),
-                                )
-                            };
-                            let _slot = IMAGE_FETCHES.acquire().await;
-                            #[cfg(feature = "capture")]
-                            let checked = download_image(&client, &key, &url, asked).await;
-                            #[cfg(not(feature = "capture"))]
-                            let checked = download_image(&client, &key, &url).await;
-                            let shared = checked
-                                .as_ref()
-                                .map(|b| Arc::new(b.clone()))
-                                .map_err(Clone::clone);
-                            let _ = tx.send(shared);
-                            checked
+                        loop {
+                            match join_download(&url) {
+                                Ok((tx, _guard)) => {
+                                    let _slot = image_slots(&url).slot(lane, &key, &url).await;
+                                    #[cfg(feature = "capture")]
+                                    let checked = download_image(&client, &key, &url, asked).await;
+                                    #[cfg(not(feature = "capture"))]
+                                    let checked = download_image(&client, &key, &url).await;
+                                    if tx.receiver_count() > 0 {
+                                        let shared = checked
+                                            .as_ref()
+                                            .map(|b| Arc::new(b.clone()))
+                                            .map_err(Clone::clone);
+                                        let _ = tx.send(shared);
+                                    }
+                                    break checked;
+                                }
+                                Err(mut rx) => {
+                                    image_slots(&url).also(&key, &url);
+                                    if let Ok(shared) = rx.recv().await {
+                                        break shared.map(|bytes| (*bytes).clone());
+                                    }
+                                    // That download was given up: this one takes its place.
+                                }
+                            }
                         }
                     };
                     if fetched.is_ok() {
@@ -5988,7 +6122,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         Ok(bytes) if is_lottie_still(&key, &url) => {
                             // Lottie sticker art: one frame at twice the picker's cell, drawn off the UI thread.
                             let raw_for_cache = cache_raw.then(|| bytes.clone());
-                            let _slot = LOTTIE_STILLS.acquire().await;
+                            let _slot = LOTTIE_STILLS.slot(lane, &key, &url).await;
                             match tokio::task::spawn_blocking(move || {
                                 crate::lottie::first_frame_png(&bytes, 192)
                             })
@@ -6185,6 +6319,19 @@ pub(crate) fn apply_refreshed_attachment_url(original: &str, refreshed: &str) ->
         }
     }
     out
+}
+
+/// The signed-in client, for the video downloads: they run on a runtime of their own.
+static SIGNED_IN: std::sync::Mutex<std::sync::Weak<Client>> =
+    std::sync::Mutex::new(std::sync::Weak::new());
+
+/// A new address for a signed attachment link that expired.
+pub(crate) async fn sign_again(url: String) -> Option<String> {
+    let client = SIGNED_IN.lock().ok()?.upgrade()?;
+    if !is_refreshable_discord_attachment_url(&url) {
+        return None;
+    }
+    refresh_discord_attachment_url(&client, &url).await
 }
 
 async fn refresh_discord_attachment_url(client: &dc_http::Client, url: &str) -> Option<String> {
@@ -7655,10 +7802,18 @@ async fn load_google_font(client: &dc_http::Client, family: &str) -> Value {
     let fallback = font_loader::css2_fallback_url(family);
     let mut urls = Vec::new();
     for css_url in [primary, fallback] {
-        if let Ok(bytes) = client.fetch_public(&css_url).await
-            && let Ok(css) = std::str::from_utf8(&bytes)
+        // To a browser Google gives a file for each script, all under one family and weight, and the system then picks
+        // one of them for the whole text. Without a browser's name the answer is one whole file for each weight.
+        let answer = dc_http::plain::client()
+            .get(dc_proto::replay::rewrite(&css_url).as_ref())
+            .header(reqwest::header::USER_AGENT, "Mozilla/5.0")
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        if let Ok(answer) = answer
+            && let Ok(css) = answer.text().await
         {
-            urls = font_loader::extract_font_urls(css);
+            urls = font_loader::extract_font_urls(&css);
             if !urls.is_empty() {
                 break;
             }
@@ -8671,6 +8826,12 @@ Connection: close
             "data:image/png;base64,AAAA"
         ));
 
+        let external = super::image_slots("https://images-ext-1.discordapp.net/external/a/b.png");
+        let own = super::image_slots("https://media.discordapp.net/attachments/1/2/a.png");
+        assert!(!std::ptr::eq(external, own));
+        assert!(std::ptr::eq(own, super::image_slots("https://cdn.discordapp.com/avatars/1/a.webp")));
+        assert!(std::ptr::eq(external, super::image_slots("https://i.scdn.co/image/ab67616d")));
+
         assert!(super::is_high_priority_image("attachment:123"));
         assert!(super::is_high_priority_image("embed:123"));
         assert!(super::is_high_priority_image("gifv:123"));
@@ -9064,6 +9225,84 @@ mod preview_tests {
                 .get("description")
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod create_post_tests {
+    use super::{Update, Upload, create_post};
+    use crate::upload_flow::test_server::{Put, Seen, client, fixture, serve};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// Creates a post of channel 77 with one file through a local server that answers the upload with
+    /// `grant_status`; returns the report and what the server saw.
+    async fn create(grant_status: u16, thumbnail: bool) -> (Value, Vec<Seen>) {
+        let (origin, seen, server) = serve(grant_status, Put::Ok).await;
+        let (commands, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (updates, mut reports) = tokio::sync::mpsc::unbounded_channel();
+        let file = Upload {
+            path: fixture("post.txt", b"a file"),
+            name: "SPOILER_post.txt".to_owned(),
+            description: Some("the alt text".to_owned()),
+            ..Upload::default()
+        };
+        create_post(
+            &Arc::new(client(&origin)),
+            &commands,
+            &updates,
+            ("forum-create:77".to_owned(), 77),
+            json!({"name": "Title", "message": {"content": "", "sticker_ids": []}}),
+            (vec![file], thumbnail),
+        )
+        .await;
+        let report = loop {
+            if let Update::Fetched { key, body } = reports.recv().await.expect("a report") {
+                assert_eq!(key, "forum-create:77");
+                break body;
+            }
+        };
+        server.abort();
+        let seen = seen.lock().unwrap().clone();
+        (report, seen)
+    }
+
+    #[tokio::test]
+    async fn a_post_with_a_file_names_the_uploaded_file_in_its_first_message() {
+        for thumbnail in [false, true] {
+            let (report, seen) = create(200, thumbnail).await;
+            assert_eq!(report["ok"], true);
+            let order: Vec<_> = seen
+                .iter()
+                .map(|request| (request.method.as_str(), request.path.as_str()))
+                .collect();
+            assert_eq!(
+                order,
+                [
+                    ("POST", "/channels/77/attachments"),
+                    ("PUT", "/put"),
+                    ("POST", "/channels/77/threads?use_nested_fields=true"),
+                ]
+            );
+            let body: Value = serde_json::from_slice(&seen[2].body).unwrap();
+            assert_eq!(body["name"], "Title");
+            assert_eq!(body["message"]["content"], "");
+            let mut entry = json!({"id": "0", "filename": "SPOILER_post.txt",
+                "uploaded_filename": "up/abc/notes.txt", "description": "the alt text"});
+            if thumbnail {
+                entry["is_thumbnail"] = json!(true);
+            }
+            assert_eq!(body["message"]["attachments"], json!([entry]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_upload_makes_no_post_and_reports_the_code() {
+        let (report, seen) = create(403, false).await;
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["upload"], true);
+        assert_eq!(report["body"]["code"], 50013);
+        assert!(seen.iter().all(|request| !request.path.contains("/threads")));
     }
 }
 

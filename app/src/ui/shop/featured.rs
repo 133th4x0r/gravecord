@@ -1783,6 +1783,7 @@ fn overlay_button(id: impl Into<gpui::ElementId>, label: &str) -> gpui::Stateful
 fn secondary_button(id: impl Into<gpui::ElementId>, label: &str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .letter_spacing(px(0.))
         .flex_none()
         .h(px(40.))
         .px(px(16.))

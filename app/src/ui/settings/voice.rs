@@ -664,7 +664,8 @@ pub(super) fn shortcut_text(shortcut: &[[u32; 3]]) -> String {
 
 /// gpui's key name for a key that went down, as the Windows code the official recorder stores. gpui names a few
 /// keys differently, and turns shift with a symbol key into the shifted symbol; those are taken back to the key
-/// that makes them on a US layout.
+/// that makes them on a US layout. On Linux a key goes by its xkb name, and the usual layouts name F13 to F23 (extra
+/// mouse buttons, macro pads) after what laptops use them for.
 pub(super) fn windows_code(key: &str) -> Option<u32> {
     let name = match key {
         "escape" => "esc",
@@ -674,6 +675,27 @@ pub(super) fn windows_code(key: &str) -> Option<u32> {
         "capslock" | "caps_lock" => "caps lock",
         "numlock" | "num_lock" => "numpad clear",
         "menu" => "right meta",
+        "print" => "print screen",
+        "pause" => "break",
+        "scroll_lock" => "scroll lock",
+        "add" => "numpad +",
+        "subtract" => "numpad -",
+        "multiply" => "numpad *",
+        "divide" => "numpad /",
+        "decimal" | "separator" => "numpad .",
+        "xf86tools" => "f13",
+        "xf86launch5" => "f14",
+        "xf86launch6" => "f15",
+        "xf86launch7" => "f16",
+        "xf86launch8" => "f17",
+        "xf86launch9" => "f18",
+        "xf86audiomicmute" => "f20",
+        "xf86touchpadtoggle" => "f21",
+        "xf86touchpadon" => "f22",
+        "xf86touchpadoff" => "f23",
+        "xf86audioprev" => "rewind",
+        "xf86audioplay" => "play",
+        "xf86audionext" => "fast forward",
         "!" => "1",
         "@" => "2",
         "#" => "3",
@@ -1202,6 +1224,7 @@ fn small_button(text: &'static str, background: Rgba, border: Rgba, foreground: 
         .flex()
         .items_center()
         .justify_center()
+        .letter_spacing(px(0.))
         .text_size(px(14.))
         .line_height(px(18.))
         .font_weight(FontWeight(500.))
@@ -3698,6 +3721,19 @@ mod tests {
         assert_eq!(windows_code("pageup"), Some(33));
         assert_eq!(windows_code("!"), Some(49));
         assert_eq!(windows_code("`"), Some(192));
+        for (name, code) in [
+            ("xf86tools", 124),
+            ("xf86launch9", 129),
+            ("f19", 130),
+            ("xf86touchpadoff", 134),
+            ("add", 107),
+            ("decimal", 110),
+            ("print", 44),
+            ("pause", 19),
+            ("scroll_lock", 145),
+        ] {
+            assert_eq!(windows_code(name), Some(code), "{name}");
+        }
         assert_eq!(
             modifier_codes(&Modifiers {
                 control: true,

@@ -1072,7 +1072,7 @@ fn fragment_matches_hover(
 /// them after two animation frames (e.g. an animated DM nameplate or glowing display name while hovering a link).
 /// Returns `true` when the hover boolean changed.
 fn sync_fragment_hover(key: u64, inside: bool) -> bool {
-    if crate::ui::motion::hovered(key) != inside {
+    if crate::ui::motion::hover_state(key) != inside {
         crate::ui::motion::set_hover(key, inside);
         true
     } else {
@@ -2637,6 +2637,9 @@ impl Element for Inline {
                 let key = hover_key(piece, fragment, target);
                 let inside = fragment_matches_hover(&self.pieces, fragment, over);
                 sync_fragment_hover(key, inside);
+                if inside {
+                    crate::ui::motion::hover_built_in(key, window.current_view());
+                }
             }
         }
         let selected = self.selected_bytes();
