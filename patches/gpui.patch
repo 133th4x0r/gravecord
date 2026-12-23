@@ -8155,16 +8155,44 @@ index 74cd7cc..5b8e2a7 100644
                      });
                      &mut runs.last_mut().unwrap().glyphs
                  }
+diff --git a/crates/gpui_linux/src/gpui_linux.rs b/crates/gpui_linux/src/gpui_linux.rs
+index a5390e7..3cc790d 100644
+--- a/crates/gpui_linux/src/gpui_linux.rs
++++ b/crates/gpui_linux/src/gpui_linux.rs
+@@ -1,4 +1,6 @@
+ #![cfg(any(target_os = "linux", target_os = "freebsd"))]
+ mod linux;
+ 
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub use linux::{HeldModifierKey, ModifierKey, held_modifier_keys};
+ pub use linux::{current_platform, linux_platform};
 diff --git a/crates/gpui_linux/src/linux.rs b/crates/gpui_linux/src/linux.rs
-index c5afc4a..fdfb345 100644
+index c5afc4a..952a6f1 100644
 --- a/crates/gpui_linux/src/linux.rs
 +++ b/crates/gpui_linux/src/linux.rs
-@@ -1,3 +1,5 @@
+@@ -1,7 +1,11 @@
 +#[cfg(any(feature = "wayland", feature = "x11"))]
 +mod clipboard_files;
  mod dispatcher;
  mod display_connection;
  mod headless;
+ mod keyboard;
++#[cfg(any(feature = "wayland", feature = "x11"))]
++mod modifier_keys;
+ mod platform;
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ mod power;
+@@ -20,6 +24,10 @@ pub use dispatcher::*;
+ pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
+ pub(crate) use headless::*;
+ pub(crate) use keyboard::*;
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub use modifier_keys::{HeldModifierKey, ModifierKey, held_modifier_keys};
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub(crate) use modifier_keys::{forget_modifier_keys, note_modifier_key};
+ pub(crate) use platform::*;
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) use text_system::*;
 diff --git a/crates/gpui_linux/src/linux/clipboard_files.rs b/crates/gpui_linux/src/linux/clipboard_files.rs
 new file mode 100644
 index 0000000..83bc1a0
@@ -8279,6 +8307,225 @@ index 0000000..83bc1a0
 +        }
 +    }
 +}
+diff --git a/crates/gpui_linux/src/linux/modifier_keys.rs b/crates/gpui_linux/src/linux/modifier_keys.rs
+new file mode 100644
+index 0000000..7eae0b7
+--- /dev/null
++++ b/crates/gpui_linux/src/linux/modifier_keys.rs
+@@ -0,0 +1,213 @@
++//! Which modifier keys are held, by side.
++//!
++//! [`gpui::Modifiers`] says that alt is held, not which alt key, and has nothing for the lock keys, for AltGr, or for a
++//! key the layout turned into one of these or into Compose. Neither client sends a key event for a modifier key, so they
++//! note the keys here as they go down and up.
++
++use std::cell::RefCell;
++
++use xkbcommon::xkb::{Keycode, Keysym};
++
++/// A key that is a modifier, or that the layout made one.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ModifierKey {
++    ShiftLeft,
++    ShiftRight,
++    ControlLeft,
++    ControlRight,
++    AltLeft,
++    AltRight,
++    PlatformLeft,
++    PlatformRight,
++    CapsLock,
++    NumLock,
++    Menu,
++}
++
++/// A [`ModifierKey`] that is down.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct HeldModifierKey {
++    pub key: ModifierKey,
++    /// Whether [`gpui::Modifiers`] has the key.
++    pub in_modifiers: bool,
++}
++
++impl HeldModifierKey {
++    /// A key that sets one of [`gpui::Modifiers`] is the one it acts as; any other is the one it is on the keyboard.
++    fn new(keycode: u32, keysym: Keysym) -> Option<Self> {
++        let acts_as = match keysym {
++            Keysym::Shift_L => Some(ModifierKey::ShiftLeft),
++            Keysym::Shift_R => Some(ModifierKey::ShiftRight),
++            Keysym::Control_L => Some(ModifierKey::ControlLeft),
++            Keysym::Control_R => Some(ModifierKey::ControlRight),
++            // Alt with shift held is meta on the usual layouts.
++            Keysym::Alt_L | Keysym::Meta_L => Some(ModifierKey::AltLeft),
++            Keysym::Alt_R | Keysym::Meta_R => Some(ModifierKey::AltRight),
++            Keysym::Super_L => Some(ModifierKey::PlatformLeft),
++            Keysym::Super_R => Some(ModifierKey::PlatformRight),
++            _ => None,
++        };
++        if let Some(key) = acts_as {
++            return Some(Self {
++                key,
++                in_modifiers: true,
++            });
++        }
++        if !keysym.is_modifier_key() && keysym != Keysym::Multi_key {
++            return None;
++        }
++        let key = match keycode {
++            50 => ModifierKey::ShiftLeft,
++            62 => ModifierKey::ShiftRight,
++            37 => ModifierKey::ControlLeft,
++            105 => ModifierKey::ControlRight,
++            64 => ModifierKey::AltLeft,
++            108 => ModifierKey::AltRight,
++            133 => ModifierKey::PlatformLeft,
++            134 => ModifierKey::PlatformRight,
++            66 => ModifierKey::CapsLock,
++            77 => ModifierKey::NumLock,
++            135 => ModifierKey::Menu,
++            _ => return None,
++        };
++        Some(Self {
++            key,
++            in_modifiers: false,
++        })
++    }
++
++    fn other_side(self) -> Option<ModifierKey> {
++        Some(match self.key {
++            ModifierKey::ShiftLeft => ModifierKey::ShiftRight,
++            ModifierKey::ShiftRight => ModifierKey::ShiftLeft,
++            ModifierKey::ControlLeft => ModifierKey::ControlRight,
++            ModifierKey::ControlRight => ModifierKey::ControlLeft,
++            ModifierKey::AltLeft => ModifierKey::AltRight,
++            ModifierKey::AltRight => ModifierKey::AltLeft,
++            ModifierKey::PlatformLeft => ModifierKey::PlatformRight,
++            ModifierKey::PlatformRight => ModifierKey::PlatformLeft,
++            ModifierKey::CapsLock | ModifierKey::NumLock | ModifierKey::Menu => return None,
++        })
++    }
++}
++
++/// The keys down with their key codes: a key let go may have another name than when it went down.
++#[derive(Default)]
++struct Held(Vec<(u32, HeldModifierKey)>);
++
++impl Held {
++    /// Takes a key going down or up. True when the keys held changed and [`gpui::Modifiers`] stay as they are, so the
++    /// display server may send no change of its own.
++    fn note(&mut self, keycode: u32, keysym: Keysym, pressed: bool) -> bool {
++        let at = self.0.iter().position(|(code, _)| *code == keycode);
++        let held = match (pressed, at) {
++            (true, None) => {
++                let Some(held) = HeldModifierKey::new(keycode, keysym) else {
++                    return false;
++                };
++                self.0.push((keycode, held));
++                held
++            }
++            (false, Some(at)) => self.0.remove(at).1,
++            _ => return false,
++        };
++        !held.in_modifiers
++            || held.other_side().is_some_and(|key| {
++                self.0
++                    .iter()
++                    .any(|(_, other)| other.in_modifiers && other.key == key)
++            })
++    }
++}
++
++thread_local! {
++    static HELD: RefCell<Held> = RefCell::default();
++}
++
++/// The modifier keys held while a window of this app has the keyboard.
++pub fn held_modifier_keys() -> Vec<HeldModifierKey> {
++    HELD.with_borrow(|held| held.0.iter().map(|(_, key)| *key).collect())
++}
++
++/// See [`Held::note`].
++pub(crate) fn note_modifier_key(keycode: Keycode, keysym: Keysym, pressed: bool) -> bool {
++    HELD.with_borrow_mut(|held| held.note(keycode.raw(), keysym, pressed))
++}
++
++/// The keyboard went to another window, which gets the releases.
++pub(crate) fn forget_modifier_keys() {
++    HELD.with_borrow_mut(|held| held.0.clear());
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn keys(held: &Held) -> Vec<(ModifierKey, bool)> {
++        held.0
++            .iter()
++            .map(|(_, held)| (held.key, held.in_modifiers))
++            .collect()
++    }
++
++    #[test]
++    fn a_single_side_leaves_the_change_to_the_display_server() {
++        let mut held = Held::default();
++        assert!(!held.note(108, Keysym::Alt_R, true));
++        assert_eq!(keys(&held), [(ModifierKey::AltRight, true)]);
++        assert!(!held.note(108, Keysym::Alt_R, false));
++        assert!(keys(&held).is_empty());
++    }
++
++    #[test]
++    fn a_second_side_needs_a_change_of_its_own() {
++        let mut held = Held::default();
++        assert!(!held.note(50, Keysym::Shift_L, true));
++        assert!(held.note(62, Keysym::Shift_R, true));
++        assert!(held.note(50, Keysym::Shift_L, false));
++        assert_eq!(keys(&held), [(ModifierKey::ShiftRight, true)]);
++        assert!(!held.note(62, Keysym::Shift_R, false));
++    }
++
++    #[test]
++    fn a_key_the_layout_gave_another_job_is_the_key_on_the_keyboard() {
++        for (keycode, keysym, key) in [
++            (108, Keysym::ISO_Level3_Shift, ModifierKey::AltRight),
++            (108, Keysym::Multi_key, ModifierKey::AltRight),
++            (135, Keysym::ISO_Level3_Shift, ModifierKey::Menu),
++            (135, Keysym::Multi_key, ModifierKey::Menu),
++            (66, Keysym::Caps_Lock, ModifierKey::CapsLock),
++            (77, Keysym::Num_Lock, ModifierKey::NumLock),
++        ] {
++            let mut held = Held::default();
++            assert!(held.note(keycode, keysym, true));
++            assert_eq!(keys(&held), [(key, false)]);
++            assert!(held.note(keycode, keysym, false));
++            assert!(keys(&held).is_empty());
++        }
++        // Caps lock as another ctrl.
++        let mut held = Held::default();
++        assert!(!held.note(66, Keysym::Control_L, true));
++        assert_eq!(keys(&held), [(ModifierKey::ControlLeft, true)]);
++    }
++
++    #[test]
++    fn a_key_let_go_under_another_name_is_let_go() {
++        let mut held = Held::default();
++        held.note(64, Keysym::Alt_L, true);
++        held.note(50, Keysym::Shift_L, true);
++        held.note(64, Keysym::Meta_L, false);
++        assert_eq!(keys(&held), [(ModifierKey::ShiftLeft, true)]);
++    }
++
++    #[test]
++    fn repeats_and_keys_with_events_of_their_own_change_nothing() {
++        let mut held = Held::default();
++        held.note(50, Keysym::Shift_L, true);
++        assert!(!held.note(50, Keysym::Shift_L, true));
++        assert!(!held.note(135, Keysym::Menu, true));
++        assert!(!held.note(24, Keysym::q, true));
++        assert!(!held.note(62, Keysym::Shift_R, false));
++        assert_eq!(keys(&held), [(ModifierKey::ShiftLeft, true)]);
++    }
++}
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
 index b24300b..a8ff6de 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
@@ -8322,6 +8569,53 @@ index cbc962b..ba36bd6 100644
 +        CursorStyle::PanSouthWest => Shape::SwResize,
      }
  }
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index 625b1d5..b220031 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -89,9 +89,9 @@ use super::{
+ 
+ use crate::linux::{
+     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
+-    capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
+-    keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
+-    open_uri_internal, read_fd_with_timeout, reveal_path_internal,
++    capslock_from_xkb, cursor_style_to_icon_names, forget_modifier_keys, get_xkb_compose_state,
++    is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
++    modifiers_from_xkb, new_xkb_context, note_modifier_key, open_uri_internal, read_fd_with_timeout, reveal_path_internal,
+     wayland::{
+         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
+         cursor::Cursor,
+@@ -2107,6 +2107,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                 let keyboard_focused_window = get_window(&mut state, &surface.id());
+                 state.keyboard_focused_window = None;
+                 state.enter_token.take();
++                forget_modifier_keys();
+                 // Prevent keyboard events from repeating after opening e.g. a file chooser and closing it quickly
+                 state.repeat.current_id += 1;
+                 state.restore_cursor_after_hide();
+@@ -2175,9 +2176,20 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                     return;
+                 };
+ 
+-                let keymap_state = state.keymap_state.as_ref().unwrap();
+                 let keycode = Keycode::from(key + MIN_KEYCODE);
++                let keymap_state = state.keymap_state.as_ref().unwrap();
+                 let keysym = keymap_state.key_get_one_sym(keycode);
++                let pressed = key_state == wl_keyboard::KeyState::Pressed;
++                if note_modifier_key(keycode, keysym, pressed) {
++                    let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
++                        modifiers: state.modifiers,
++                        capslock: state.capslock,
++                    });
++                    drop(state);
++                    focused_window.handle_input(input);
++                    state = client.borrow_mut();
++                }
++                let keymap_state = state.keymap_state.as_ref().unwrap();
+ 
+                 match key_state {
+                     wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
 diff --git a/crates/gpui_linux/src/linux/wayland/clipboard.rs b/crates/gpui_linux/src/linux/wayland/clipboard.rs
 index 86dc7da..37bf060 100644
 --- a/crates/gpui_linux/src/linux/wayland/clipboard.rs
@@ -8400,6 +8694,78 @@ index 6647a8e..e1340fc 100644
      fn schedule_frame(&self) {
          self.0.schedule_frame();
      }
+diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
+index e21f019..0287e62 100644
+--- a/crates/gpui_linux/src/linux/x11/client.rs
++++ b/crates/gpui_linux/src/linux/x11/client.rs
+@@ -49,9 +49,10 @@ use super::{
+ };
+ 
+ use crate::linux::{
+-    DEFAULT_CURSOR_ICON_NAME, capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
+-    is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
+-    log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
++    DEFAULT_CURSOR_ICON_NAME, capslock_from_xkb, cursor_style_to_icon_names, forget_modifier_keys,
++    get_xkb_compose_state, is_within_click_distance, keystroke_from_xkb,
++    keystroke_underlying_dead_key, log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context,
++    note_modifier_key, open_uri_internal,
+     platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
+     reveal_path_internal,
+     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
+@@ -1075,6 +1076,7 @@ impl X11Client {
+                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
+                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
+                 state.keyboard_focused_window = None;
++                forget_modifier_keys();
+                 if let Some(compose_state) = state.compose_state.as_mut() {
+                     compose_state.reset();
+                 }
+@@ -1151,10 +1153,20 @@ impl X11Client {
+                 state.pre_key_char_down.take();
+                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
+ 
++                let code = event.detail.into();
++                let keysym = key_event_state.key_get_one_sym(code);
++                if note_modifier_key(code, keysym, true) {
++                    let capslock = state.capslock;
++                    drop(state);
++                    window.handle_input(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
++                        modifiers,
++                        capslock,
++                    }));
++                    state = self.0.borrow_mut();
++                }
++
+                 let keystroke = {
+-                    let code = event.detail.into();
+                     let mut keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
+-                    let keysym = key_event_state.key_get_one_sym(code);
+ 
+                     if keysym.is_modifier_key() {
+                         return Some(());
+@@ -1214,10 +1226,20 @@ impl X11Client {
+                 state.modifiers = modifiers;
+                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
+ 
++                let code = event.detail.into();
++                let keysym = key_event_state.key_get_one_sym(code);
++                if note_modifier_key(code, keysym, false) {
++                    let capslock = state.capslock;
++                    drop(state);
++                    window.handle_input(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
++                        modifiers,
++                        capslock,
++                    }));
++                    state = self.0.borrow_mut();
++                }
++
+                 let keystroke = {
+-                    let code = event.detail.into();
+                     let keystroke = keystroke_from_xkb(&key_event_state, modifiers, code);
+-                    let keysym = key_event_state.key_get_one_sym(code);
+ 
+                     if keysym.is_modifier_key() {
+                         return Some(());
 diff --git a/crates/gpui_linux/src/linux/x11/clipboard.rs b/crates/gpui_linux/src/linux/x11/clipboard.rs
 index 9835786..530144d 100644
 --- a/crates/gpui_linux/src/linux/x11/clipboard.rs
@@ -8509,13 +8875,20 @@ index 8ede1a5..44b256d 100644
          AtlasTextureKind::Subpixel => unreachable!(),
      };
 diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
-index 0b2dde5..741454f 100644
+index 0b2dde5..446ef64 100644
 --- a/crates/gpui_platform/src/gpui_platform.rs
 +++ b/crates/gpui_platform/src/gpui_platform.rs
-@@ -58,6 +58,17 @@ pub fn web_init() {
+@@ -58,6 +58,24 @@ pub fn web_init() {
      gpui_web::init_logging();
  }
  
++#[cfg(all(
++    any(target_os = "linux", target_os = "freebsd"),
++    not(target_env = "ohos"),
++    any(feature = "wayland", feature = "x11")
++))]
++pub use gpui_linux::{HeldModifierKey, ModifierKey, held_modifier_keys};
++
 +/// Whether windows are still being drawn: frame and draw counters, draw failures and device recoveries
 +/// (`gpui_windows::health`).
 +#[cfg(target_os = "windows")]
