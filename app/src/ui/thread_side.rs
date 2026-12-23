@@ -32,19 +32,41 @@ fn reply_line_from(runs: Vec<(String, Option<Box<str>>)>) -> (String, Vec<std::o
     (text, hooks)
 }
 
-/// The reply bar's label: one text element, so the ellipsis lands at the end of the whole line.
-pub(super) fn reply_label(name: &str, name_color: Option<gpui::Hsla>) -> gpui::StyledText {
+/// The reply bar's label: one text element, so the ellipsis lands at the end of the whole line. `font` is the family
+/// and weight of the name's own style (`displayNameStylesFont`).
+pub(super) fn reply_label(
+    name: &str,
+    name_color: Option<gpui::Hsla>,
+    font: Option<(gpui::SharedString, f32)>,
+) -> gpui::StyledText {
     let (text, hooks) = reply_line(name);
-    gpui::StyledText::new(text).with_highlights(hooks.into_iter().map(|range| {
-        (
-            range,
-            gpui::HighlightStyle {
-                font_weight: Some(FontWeight(600.)),
-                color: name_color,
-                ..Default::default()
-            },
-        )
-    }))
+    let weight = font.as_ref().map_or(600., |(_, weight)| *weight);
+    let families: Vec<_> = font
+        .iter()
+        .flat_map(|(family, _)| hooks.iter().map(|range| (range.clone(), family.clone())))
+        .collect();
+    gpui::StyledText::new(text)
+        .with_highlights(hooks.into_iter().map(|range| {
+            (
+                range,
+                gpui::HighlightStyle {
+                    font_weight: Some(FontWeight(weight)),
+                    color: name_color,
+                    ..Default::default()
+                },
+            )
+        }))
+        .with_font_family_overrides(families)
+}
+
+/// `.stackedBars_2x8-Qn`: the reply bar's background and the 1px line under it. Under a colour theme the background is
+/// the window's gradient under the `lowest` layer (dark) or the `lower` one (light), darker than the text area.
+pub(super) fn reply_bar_fill(bar: gpui::Div) -> gpui::Div {
+    let bar = bar.border_b_1().border_color(color("--border-subtle"));
+    match super::settings::client_theme::stacked_bar_cover(8.) {
+        Some(cover) => bar.child(cover),
+        None => bar.bg(color("--background-surface-higher")),
+    }
 }
 
 /// The panel's width at its default size (`design/dom/channel/thread-view`: 480 of the 905px page).
@@ -1094,8 +1116,9 @@ impl Root {
             let own = own_id == Some(message.author.id);
             gpui::div()
                 .h(px(36.))
+                .relative()
                 .rounded_t(px(8.))
-                .bg(color("--background-surface-higher"))
+                .map(reply_bar_fill)
                 .flex()
                 .items_center()
                 .pl(px(16.))
@@ -1109,7 +1132,11 @@ impl Root {
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .child(reply_label(message.author.display_name(), None)),
+                        .child(reply_label(
+                            message.author.display_name(),
+                            None,
+                            self.name_font(&message.author),
+                        )),
                 )
                 .children((!own).then(|| {
                     gpui::div()
@@ -1916,7 +1943,7 @@ mod layout_tests {
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .child(reply_label(self.name, None))
+                        .child(reply_label(self.name, None, None))
                         .child(
                             canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| {})
                                 .absolute()

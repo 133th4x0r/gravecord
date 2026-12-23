@@ -7873,19 +7873,6 @@ impl Root {
                 };
                 media.push((stickers::art_key(id), stickers::art_url(&sticker)));
             }
-            // A thread's card shows its latest message: load each started thread once.
-            let threads: Vec<Id> = messages
-                .iter()
-                .filter(|message| message.kind == dm::THREAD_CREATED)
-                .filter_map(|message| message.reference_channel_id)
-                .collect();
-            for thread in threads {
-                if self.requested.insert(format!("thread-load:{thread}")) {
-                    let _ = self
-                        .requests
-                        .send(Request::LoadMessages { channel: thread });
-                }
-            }
             let checkpoint_cards = self.checkpoint_cards_enabled();
             // The download slots serve in order: what the view shows first.
             for message in media_image::shown_first(messages, self.view_starts_at()).chain(&starters) {
@@ -7935,14 +7922,6 @@ impl Root {
                 stickers::art_key(id),
                 stickers::format_art_url(id, dc_state::stickers::Format::from_wire(format_type)),
             ));
-        }
-        if message.kind == dm::THREAD_CREATED
-            && let Some(thread) = message.reference_channel_id
-            && self.requested.insert(format!("thread-load:{thread}"))
-        {
-            let _ = self
-                .requests
-                .send(Request::LoadMessages { channel: thread });
         }
         for (key, url) in media {
             self.request_image(key, url);
@@ -18668,6 +18647,7 @@ impl Root {
                         },
                     )
                     .when(hovered, |this| this.child(hover_bar::probe(id, false)))
+                    .children((!compact).then(|| self.thread_spine(message)).flatten())
                     .child(hover_bar::pointer_probe(id, cx.weak_entity()));
                 // `.buttonContainer_2i8Bfm` is the last child of `.wrapper_2i8Bfm` (module 491182), after the avatar,
                 // header and content, so `.container_V_VY9Q` (`z-index: 1`) paints and hit-tests above them.
@@ -20316,8 +20296,9 @@ impl Root {
             let jump_target = message.clone();
             div()
                 .h(px(36.))
+                .relative()
                 .rounded_t(px(8.))
-                .bg(color("--background-surface-higher"))
+                .map(thread_side::reply_bar_fill)
                 .flex()
                 .items_center()
                 .pl(px(16.))
@@ -20341,6 +20322,7 @@ impl Root {
                         .child(thread_side::reply_label(
                             author_name.as_str(),
                             Some(author_color.into()),
+                            self.name_font(&message.author),
                         )),
                 )
                 .children((!own).then(|| {

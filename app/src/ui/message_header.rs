@@ -585,7 +585,7 @@ impl Root {
 
     /// `ev` of module 549587: 16px of padding, the leaf at 40px beside the two lines, then the mention button.
     fn new_member_card(&self, user: Id, name: &str, cx: &mut Context<Self>) -> AnyElement {
-        let label = dc_intl::format("+xsVS6", &[("username", dc_intl::Arg::Str(name))]);
+        let label = dc_intl::format("+xsVS6", &[("username", dc_intl::Arg::Str(name.into()))]);
         shell()
             .child(
                 div()
