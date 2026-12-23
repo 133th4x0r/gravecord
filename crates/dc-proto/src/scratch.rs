@@ -9,7 +9,9 @@
 
 #[cfg(windows)]
 use crate::small;
-use std::alloc::{GlobalAlloc, Layout, System};
+#[cfg(not(target_os = "linux"))]
+use std::alloc::System;
+use std::alloc::{GlobalAlloc, Layout};
 
 /// A payload of at least this many bytes is parsed inside a [`scope`]; a smaller one is not worth a segment.
 pub const LARGE_PAYLOAD: usize = 64 * 1024;
@@ -32,6 +34,19 @@ pub fn scope_for<R>(bytes: usize, make: impl FnOnce() -> R) -> R {
     } else {
         make()
     }
+}
+
+/// Has the allocator count what the program holds of the system allocator from now on, for [`counted`]. The graphics
+/// driver and the C libraries use that heap too, and nothing else tells their blocks from ours.
+#[cfg(target_os = "linux")]
+pub fn count() {
+    system::COUNTING.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Bytes in the program's blocks of the system allocator, with what it adds to each; `None` unless [`count`] was called.
+#[cfg(target_os = "linux")]
+pub fn counted() -> Option<usize> {
+    system::counted()
 }
 
 /// How many segments hold memory now.
@@ -107,30 +122,97 @@ unsafe fn move_block(pointer: *mut u8, layout: Layout, new: Layout) -> *mut u8 {
     }
 }
 
+/// The system allocator, counted while [`count`] asks for it.
+#[cfg(target_os = "linux")]
+mod system {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+    pub(super) static COUNTING: AtomicBool = AtomicBool::new(false);
+    /// Below zero when more was freed of what was there before the count began.
+    static BYTES: AtomicIsize = AtomicIsize::new(0);
+
+    pub(super) fn counted() -> Option<usize> {
+        COUNTING
+            .load(Ordering::Relaxed)
+            .then(|| BYTES.load(Ordering::Relaxed).max(0) as usize)
+    }
+
+    /// What glibc's heap spends on a block: its usable size and the word in front of it.
+    #[cold]
+    fn size(block: *mut u8) -> isize {
+        if block.is_null() {
+            return 0;
+        }
+        // SAFETY: a live block of the system allocator, which is `malloc`.
+        let usable = unsafe { libc::malloc_usable_size(block.cast()) };
+        (usable + size_of::<usize>()) as isize
+    }
+
+    #[inline]
+    fn made(block: *mut u8) -> *mut u8 {
+        if COUNTING.load(Ordering::Relaxed) {
+            BYTES.fetch_add(size(block), Ordering::Relaxed);
+        }
+        block
+    }
+
+    #[inline]
+    pub(super) unsafe fn alloc(layout: Layout) -> *mut u8 {
+        made(unsafe { System.alloc(layout) })
+    }
+
+    #[inline]
+    pub(super) unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
+        made(unsafe { System.alloc_zeroed(layout) })
+    }
+
+    #[inline]
+    pub(super) unsafe fn dealloc(block: *mut u8, layout: Layout) {
+        if COUNTING.load(Ordering::Relaxed) {
+            BYTES.fetch_sub(size(block), Ordering::Relaxed);
+        }
+        unsafe { System.dealloc(block, layout) }
+    }
+
+    #[inline]
+    pub(super) unsafe fn realloc(block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if !COUNTING.load(Ordering::Relaxed) {
+            return unsafe { System.realloc(block, layout, new_size) };
+        }
+        let before = size(block);
+        let moved = unsafe { System.realloc(block, layout, new_size) };
+        if !moved.is_null() {
+            BYTES.fetch_add(size(moved) - before, Ordering::Relaxed);
+        }
+        moved
+    }
+}
+
 // SAFETY: a block comes from `System` or a segment, and the address alone says which, so it is freed and resized where
 // it was made. A segment's block is inside committed memory that no other block overlaps (`segments::alloc`) and that
 // stays committed until every block of the segment was freed.
 #[cfg(target_os = "linux")]
 unsafe impl GlobalAlloc for Alloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        segments::alloc(layout).unwrap_or_else(|| unsafe { System.alloc(layout) })
+        segments::alloc(layout).unwrap_or_else(|| unsafe { system::alloc(layout) })
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // The system zeroes the memory it commits, and a segment hands out no byte twice before it is given back.
-        segments::alloc(layout).unwrap_or_else(|| unsafe { System.alloc_zeroed(layout) })
+        segments::alloc(layout).unwrap_or_else(|| unsafe { system::alloc_zeroed(layout) })
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         match segments::of(pointer) {
             Some(segment) => segments::free(segment, 1),
-            None => unsafe { System.dealloc(pointer, layout) },
+            None => unsafe { system::dealloc(pointer, layout) },
         }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if segments::of(pointer).is_none() {
-            return unsafe { System.realloc(pointer, layout, new_size) };
+            return unsafe { system::realloc(pointer, layout, new_size) };
         }
         if new_size <= layout.size() || segments::grow(pointer, layout.size(), new_size) {
             return pointer;
@@ -561,6 +643,30 @@ mod tests {
         }
         assert_eq!(places[0], places[1]);
         assert_eq!(segments_in_use(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn blocks_of_the_system_allocator_are_counted_once_asked_for() {
+        // Far more than the other tests hold at a time.
+        const LARGE: usize = 512 << 20;
+        let _alone = alone();
+        let about = |bytes: usize| {
+            let counted = counted().unwrap();
+            assert!(counted.abs_diff(bytes) < LARGE / 8, "{counted} for {bytes}");
+        };
+        count();
+        about(0);
+        let mut block: Vec<u8> = Vec::with_capacity(LARGE);
+        about(LARGE);
+        block.reserve_exact(2 * LARGE);
+        about(2 * LARGE);
+        let zeroed = vec![0u8; LARGE];
+        about(3 * LARGE);
+        drop(block);
+        about(LARGE);
+        drop(zeroed);
+        about(0);
     }
 
     /// Bytes of memory behind the segments, as the kernel counts them.
