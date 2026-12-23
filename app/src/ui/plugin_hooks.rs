@@ -299,7 +299,7 @@ pub(in crate::ui) use permissions_viewer::{permissions_viewer, permissions_viewe
 mod pin_dms;
 mod platform_indicators;
 mod plugin_commands;
-mod plugin_notifications;
+pub(in crate::ui) mod plugin_notifications;
 mod preview_message;
 mod quick_reply;
 mod quoter;

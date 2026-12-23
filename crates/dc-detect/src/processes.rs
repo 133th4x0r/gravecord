@@ -166,6 +166,11 @@ pub fn foreground_pid() -> Option<u32> {
     native::foreground_pid()
 }
 
+/// Whether the foreground window covers its whole screen and has no title bar: a game in fullscreen or borderless.
+pub fn foreground_fills_screen() -> bool {
+    native::foreground_fills_screen()
+}
+
 /// The window a process draws its picture in: its largest visible, titled, unowned top-level window (`windowHandle` of
 /// the official client's visible game), as a handle value. `None` when the process has no such window.
 pub fn main_window(pid: u32) -> Option<u64> {
@@ -613,6 +618,32 @@ mod native {
         }
     }
 
+    pub fn foreground_fills_screen() -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW, WS_CAPTION};
+        // SAFETY: plain queries into zeroed structs of the sizes given.
+        unsafe {
+            let window = GetForegroundWindow();
+            let mut rect: RECT = std::mem::zeroed();
+            if window.is_null() || GetWindowRect(window, &mut rect) == 0 {
+                return false;
+            }
+            let mut monitor: MONITORINFO = std::mem::zeroed();
+            monitor.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut monitor) == 0 {
+                return false;
+            }
+            let screen = monitor.rcMonitor;
+            GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION != WS_CAPTION
+                && rect.left <= screen.left
+                && rect.top <= screen.top
+                && rect.right >= screen.right
+                && rect.bottom >= screen.bottom
+        }
+    }
+
     pub fn visible_window_pids() -> HashSet<u32> {
         let mut pids = HashSet::new();
         // SAFETY: the callback only touches the set behind the pointer, which outlives the call.
@@ -817,6 +848,10 @@ mod native {
         None
     }
 
+    pub fn foreground_fills_screen() -> bool {
+        false
+    }
+
     pub fn main_window(_pid: u32) -> Option<u64> {
         None
     }
@@ -866,6 +901,10 @@ mod native {
 
     pub fn foreground_pid() -> Option<u32> {
         None
+    }
+
+    pub fn foreground_fills_screen() -> bool {
+        false
     }
 
     pub fn main_window(_pid: u32) -> Option<u64> {

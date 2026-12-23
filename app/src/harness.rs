@@ -1249,6 +1249,9 @@ pub async fn run(
             ["games", "demo"] => {
                 root.update(cx, |root, cx| root.script_games_demo(cx));
             }
+            ["games", "unknown"] => {
+                root.update(cx, |root, cx| root.script_games_unknown(cx));
+            }
             // Capture only: the game overlay (`ui::overlay`). `overlay shot <png>` renders the overlay window, which
             // the main capture does not show; the others drive a made-up game in the foreground.
             ["overlay", "shot", path] => {

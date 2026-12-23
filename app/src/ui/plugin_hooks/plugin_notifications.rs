@@ -51,6 +51,8 @@ pub(in crate::ui) enum Action {
     JumpTo(Id, Id),
     /// Opens the Quests page (`/quest-home`).
     OpenQuests,
+    /// Adds the running program to the games by hand ("Add it!").
+    AddGame(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -209,6 +211,7 @@ impl Root {
             Action::OpenQuests => {
                 self.open_quests(cx);
             }
+            Action::AddGame(pid) => self.add_game(pid, cx),
             Action::None => {}
         }
     }

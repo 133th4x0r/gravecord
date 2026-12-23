@@ -18,6 +18,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
+pub mod names;
+
 /// How often the process table is read. The native observer's interval is not in the snapshot; Serein scans every
 /// ten seconds (`SCAN_INTERVAL` in `apps/desktop/src/game_activity.rs`).
 const SCAN_INTERVAL: Duration = Duration::from_secs(10);
@@ -45,6 +47,8 @@ pub struct GameScan {
     pub non_games: Vec<Detected>,
     pub candidates: Vec<Candidate>,
     pub foreground: Option<u32>,
+    /// The foreground window is fullscreen or borderless ([`dc_detect::foreground_fills_screen`]).
+    pub fills_screen: bool,
     /// Running OBS, XSplit and the other streamer tools (`RUNNING_STREAMER_TOOLS_CHANGE`'s count).
     pub streamer_tools: usize,
 }
@@ -817,6 +821,51 @@ struct ScanSnapshot<'a> {
     steam_app_ids: &'a [u32],
     window_titles: &'a std::collections::HashMap<u32, String>,
     foreground: Option<u32>,
+    fills_screen: bool,
+}
+
+/// Adds the games that run in a shared runtime and are told by their window title only, and names one that was added
+/// by hand as the bare runtime.
+fn name_runtime_games(
+    lists: &Detectables,
+    snapshot: &ScanSnapshot<'_>,
+    scan: &mut dc_detect::Scan,
+) {
+    for process in snapshot.processes {
+        let exe_name = process.name.to_ascii_lowercase();
+        let Some(game) = snapshot
+            .windows
+            .contains(&process.pid)
+            .then(|| snapshot.window_titles.get(&process.pid))
+            .flatten()
+            .and_then(|title| names::game_in_runtime(lists, &exe_name, title))
+        else {
+            continue;
+        };
+        let exe_path = dc_detect::normalize_path(&process.path);
+        if lists.should_block(Some(&game.id), &exe_path, dc_detect::matcher::WINDOWS)
+            || scan.observed.iter().any(|(app, _)| app.pid == process.pid)
+        {
+            continue;
+        }
+        match scan.games.iter_mut().find(|known| known.pid == process.pid) {
+            Some(known) if known.id.is_none() && exe_name.strip_suffix(".exe").unwrap_or(&exe_name) == known.name => {
+                known.id = Some(game.id.to_string());
+                known.name = game.name.to_string();
+            }
+            Some(_) => {}
+            None => scan.games.push(Detected {
+                pid: process.pid,
+                pid_path: vec![process.pid],
+                exe_path,
+                exe_name,
+                id: Some(game.id.to_string()),
+                name: game.name.to_string(),
+                is_launcher: false,
+                elevated: process.elevated,
+            }),
+        }
+    }
 }
 
 fn scan_with_inputs(
@@ -827,13 +876,18 @@ fn scan_with_inputs(
 ) -> GameScan {
     let effective_windows =
         merge_seen_windowed(snapshot.processes, snapshot.windows, seen_windowed);
-    let scan = lists.scan_with_index(snapshot.processes, dc_detect::matcher::WINDOWS, index);
-    let candidates = lists.candidates(
+    let mut scan = lists.scan_with_index(snapshot.processes, dc_detect::matcher::WINDOWS, index);
+    name_runtime_games(lists, snapshot, &mut scan);
+    let mut candidates = lists.candidates(
         snapshot.processes,
         snapshot.windows,
         &scan,
         dc_detect::matcher::WINDOWS,
     );
+    for candidate in &mut candidates {
+        let title = snapshot.window_titles.get(&candidate.pid);
+        candidate.name = names::name_program(&candidate.name, title.map(String::as_str));
+    }
     let streamer_tools = scan
         .observed
         .iter()
@@ -876,6 +930,7 @@ fn scan_with_inputs(
         non_games,
         candidates,
         foreground: snapshot.foreground,
+        fills_screen: snapshot.fills_screen,
     }
 }
 
@@ -903,6 +958,7 @@ fn scan_with(
         steam_app_ids: &steam_app_ids,
         window_titles: &window_titles,
         foreground: dc_detect::foreground_pid(),
+        fills_screen: dc_detect::foreground_fills_screen(),
     };
     scan_with_inputs(lists, index, &snapshot, seen_windowed)
 }
@@ -1458,6 +1514,7 @@ mod tests {
                 steam_app_ids: &[3219630],
                 window_titles: &titles,
                 foreground: Some(4242),
+                fills_screen: false,
             },
             &mut seen,
         );
@@ -1510,6 +1567,7 @@ mod tests {
                 steam_app_ids: &[1144200, 534380],
                 window_titles: &std::collections::HashMap::new(),
                 foreground: None,
+                fills_screen: false,
             },
             &mut seen,
         );
@@ -1565,6 +1623,7 @@ mod tests {
                 steam_app_ids: &[534380],
                 window_titles: &titles,
                 foreground: Some(2001),
+                fills_screen: false,
             },
             &mut seen,
         );
@@ -1606,6 +1665,7 @@ mod tests {
                 steam_app_ids: &[],
                 window_titles: &std::collections::HashMap::new(),
                 foreground: None,
+                fills_screen: false,
             },
             &mut seen,
         );
@@ -1661,6 +1721,7 @@ mod tests {
                 steam_app_ids: &[],
                 window_titles: &std::collections::HashMap::new(),
                 foreground: Some(6328),
+                fills_screen: false,
             },
             &mut seen,
         );
@@ -1681,6 +1742,7 @@ mod tests {
                 steam_app_ids: &[],
                 window_titles: &std::collections::HashMap::new(),
                 foreground: Some(100),
+                fills_screen: false,
             },
             &mut seen,
         );
@@ -1698,6 +1760,7 @@ mod tests {
                 steam_app_ids: &[],
                 window_titles: &std::collections::HashMap::new(),
                 foreground: Some(7892),
+                fills_screen: false,
             },
             &mut seen,
         );

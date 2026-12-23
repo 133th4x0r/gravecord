@@ -8,6 +8,7 @@
 use super::*;
 #[cfg(windows)]
 use crate::net::Update;
+use crate::ui::plugin_hooks::plugin_notifications::{Action, Notification};
 use dc_clips::{Clip, ClipMetadata, SnapshotError, SourceInfo};
 use dc_voice::sound::Output;
 use std::collections::BTreeMap;
@@ -39,6 +40,108 @@ impl NoOp {
             NoOp::BufferWarmingUp => "buffer_warming_up",
             NoOp::RecordingNotReady => "recording_not_ready",
         }
+    }
+}
+
+/// What the user is told when the save key saved nothing. The pinned client says nothing at all; someone in a game then
+/// presses again and again and finds out afterwards that no clip exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Silence {
+    NoFolder,
+    /// "Record clips without streaming" is off and nothing of ours streams.
+    OnlyStreams,
+    /// No game is known and the program in front is not one either.
+    NoGame,
+    /// The program in front was on no list: it is recorded from now on.
+    NowRecordingUnknown(String),
+    /// The game is known and its recording had not started: it starts now.
+    NowRecording(String),
+    ExclusiveFullscreen(String),
+    /// Recording, with nothing to cut a clip from yet.
+    JustStarted,
+    /// The recording could not start, and why.
+    Failed(String),
+    TooManySaves,
+}
+
+impl Silence {
+    /// The notice's title and body. `keys` is the save keybind.
+    pub(super) fn text(&self, keys: &str) -> (String, String) {
+        let nothing = "No clip saved".to_owned();
+        match self {
+            Silence::NoFolder => (nothing, "Choose where clips are saved in Settings, Clips.".to_owned()),
+            Silence::OnlyStreams => (
+                nothing,
+                "You are not streaming. Turn on \"Record clips without streaming\" in Settings, Clips to clip any game."
+                    .to_owned(),
+            ),
+            Silence::NoGame => (
+                nothing,
+                format!("There is no game in front. Press {keys} while you are in the game."),
+            ),
+            Silence::NowRecordingUnknown(name) => (
+                format!("Recording {name} from now on"),
+                format!(
+                    "It is not on the game list, so nothing was recorded until now. Press {keys} again to save a clip. Click here to always record it."
+                ),
+            ),
+            Silence::NowRecording(name) => (
+                format!("Recording {name} from now on"),
+                format!("The recording had not started yet. Press {keys} again to save a clip."),
+            ),
+            Silence::ExclusiveFullscreen(name) => (
+                nothing,
+                format!("{name} is in exclusive fullscreen, which cannot be recorded. Set it to borderless or windowed."),
+            ),
+            Silence::JustStarted => (
+                nothing,
+                "The recording has only just started. Try again in a few seconds.".to_owned(),
+            ),
+            Silence::Failed(why) => (nothing, format!("The recording could not start: {why}")),
+            Silence::TooManySaves => (nothing, "The clips before it are still being saved.".to_owned()),
+        }
+    }
+}
+
+/// What the save key's silence is about, from what is known at that moment (`None` in `game`: no game is known).
+pub(super) struct SilenceFacts<'a> {
+    pub reason: NoOp,
+    pub location_set: bool,
+    pub streaming: bool,
+    pub decoupled: bool,
+    pub game: Option<&'a str>,
+    /// `game` is on no list: the program in front, picked by this very key press.
+    pub picked_now: bool,
+    pub exclusive_fullscreen: bool,
+    pub recording: bool,
+    pub last_error: Option<&'a str>,
+}
+
+pub(super) fn silence(facts: &SilenceFacts) -> Silence {
+    if facts.reason == NoOp::MaxConcurrentSaves {
+        return Silence::TooManySaves;
+    }
+    if !facts.location_set {
+        return Silence::NoFolder;
+    }
+    if facts.streaming || facts.recording {
+        return Silence::JustStarted;
+    }
+    if !facts.decoupled {
+        return Silence::OnlyStreams;
+    }
+    let Some(game) = facts.game.map(str::to_owned) else {
+        return Silence::NoGame;
+    };
+    if facts.exclusive_fullscreen {
+        return Silence::ExclusiveFullscreen(game);
+    }
+    if facts.picked_now {
+        return Silence::NowRecordingUnknown(game);
+    }
+    match facts.last_error {
+        Some(error) => Silence::Failed(error.to_owned()),
+        None => Silence::NowRecording(game),
     }
 }
 
@@ -74,6 +177,10 @@ pub(in crate::ui) struct Engine {
     /// `getVisibleGame()` with its `windowHandle`: the game the decoupled path records.
     #[cfg(windows)]
     pub game: Option<crate::clips_capture::Game>,
+    /// A program on no list the save key was pressed in: recorded until it ends while no game is known. It is not a
+    /// game to the rest of the app, so the status says nothing about it.
+    #[cfg(windows)]
+    picked: Option<crate::clips_capture::Game>,
     /// The running capture of that game.
     #[cfg(windows)]
     pub capture: Option<crate::clips_capture::GameCapture>,
@@ -117,6 +224,17 @@ impl Engine {
             settings.clips_enabled && self.listed.get(),
             settings.clips_length.millis(),
         );
+    }
+
+    /// [`Engine::picked`] with its window as it is now, while it has one.
+    #[cfg(windows)]
+    pub(in crate::ui) fn picked_game(&mut self) -> Option<crate::clips_capture::Game> {
+        let picked = self.picked.as_mut()?;
+        match dc_detect::main_window(picked.pid) {
+            Some(window) => picked.window = window,
+            None => self.picked = None,
+        }
+        self.picked.clone()
     }
 
     fn note(&mut self, line: impl Into<String>) {
@@ -929,7 +1047,117 @@ impl Root {
         {
             return;
         }
-        self.clips_save(cx);
+        self.clips_save_or_say(cx);
+    }
+
+    /// A manual save that never ends in silence: when there is nothing to save it says why, and gets the recording
+    /// going where it can, also of a program that is on no list.
+    pub(in crate::ui) fn clips_save_or_say(&mut self, cx: &mut Context<Self>) {
+        let SaveStart::NoOp(reason) = self.clips_save(cx) else {
+            return;
+        };
+        let location = &self.clips.store.settings.storage_location;
+        let location_set = !location.is_empty() && location != DEFAULT_LOCATION;
+        let decoupled = self.clips_decoupled_enabled();
+        let streaming = self.own_stream_active();
+        #[cfg(windows)]
+        let picked_now = location_set && decoupled && !streaming && self.clips_pick_front_program(cx);
+        #[cfg(not(windows))]
+        let picked_now = false;
+        let engine = &self.clips.engine;
+        #[cfg(windows)]
+        let (game, recording, exclusive_fullscreen) = (
+            engine.game.as_ref().map(|game| game.name.as_str()),
+            engine.capture.is_some(),
+            engine
+                .game
+                .as_ref()
+                .is_some_and(|game| crate::clips_capture::exclusive_fullscreen(game.window)),
+        );
+        #[cfg(not(windows))]
+        let (game, recording, exclusive_fullscreen) = (None, false, false);
+        let why = silence(&SilenceFacts {
+            reason,
+            location_set,
+            streaming,
+            decoupled,
+            game,
+            picked_now,
+            exclusive_fullscreen,
+            recording,
+            last_error: engine.last_error.as_deref(),
+        });
+        #[cfg(windows)]
+        if matches!(
+            why,
+            Silence::NowRecording(_) | Silence::NowRecordingUnknown(_) | Silence::Failed(_)
+        ) {
+            // A new game is left alone for its first seconds, and a failed start for ten; someone who wants a clip
+            // of it does not wait.
+            self.clips.engine.game_delay = Duration::ZERO;
+            self.clips_sync_capture(cx);
+        }
+        self.clips_say(&why, cx);
+    }
+
+    /// No game is known and the save key was pressed: the program in front is the one meant.
+    #[cfg(windows)]
+    fn clips_pick_front_program(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.clips.engine.game.is_some() || self.clips.engine.test_game {
+            return false;
+        }
+        let Some(program) = self.unknown_program_in_front() else {
+            return false;
+        };
+        let Some((pid, window)) = program
+            .pid
+            .and_then(|pid| Some((pid, dc_detect::main_window(pid)?)))
+        else {
+            return false;
+        };
+        let game = crate::clips_capture::Game {
+            pid,
+            window,
+            name: program.name.unwrap_or_default(),
+            application_id: None,
+        };
+        self.clips.engine.last_error = None;
+        self.clips.engine.picked = Some(game.clone());
+        self.clips_game_changed(Some(game), cx);
+        true
+    }
+
+    /// Says it where someone in a game notices: the error sound, then the overlay, or a card or desktop notification.
+    fn clips_say(&mut self, why: &Silence, cx: &mut Context<Self>) {
+        let (title, body) = why.text(&shortcut_text(&self.clips.keybind));
+        tracing::info!("clip key: {title}: {body}");
+        self.clips.engine.note(format!("notice \"{title}\" \"{body}\""));
+        if crate::storage::is_capture_run() {
+            return;
+        }
+        crate::sounds::play_with("clip_error", SAVE_SOUND_VOLUME, Output::Default);
+        if self.overlay.shown.is_some() {
+            self.overlay_clip_text(format!("{title}. {body}"), cx);
+            return;
+        }
+        #[cfg(windows)]
+        let action = match (why, &self.clips.engine.picked) {
+            (Silence::NowRecordingUnknown(_), Some(game)) => Action::AddGame(game.pid),
+            _ => Action::None,
+        };
+        #[cfg(not(windows))]
+        let action = Action::None;
+        let focused = self.notification_runtime.foreground(false);
+        self.plugin_notify(
+            Notification {
+                title,
+                body,
+                icon: None,
+                action,
+            },
+            focused,
+            cx,
+        );
     }
 
     /// `yd` for a manual clip on the Go Live path.
@@ -1206,7 +1434,7 @@ impl Root {
                 if is_auto {
                     tracing::debug!("autoclip: save skipped (buffer warming up)");
                 } else if !crate::storage::is_capture_run() {
-                    self.show_app_toast("Clip buffer is still warming up", cx);
+                    self.clips_say(&Silence::JustStarted, cx);
                 }
             }
             Err(SaveFailure::Error(message)) => {
@@ -1301,6 +1529,48 @@ mod tests {
             filepath: PathBuf::from(format!("{id}.mp4")),
             size_bytes: 10,
         }
+    }
+
+    #[test]
+    fn a_save_key_press_that_saves_nothing_says_the_one_thing_that_helps() {
+        let facts = || SilenceFacts {
+            reason: NoOp::NoEligibleSource,
+            location_set: true,
+            streaming: false,
+            decoupled: true,
+            game: Some("Outlast"),
+            picked_now: false,
+            exclusive_fullscreen: false,
+            recording: false,
+            last_error: None,
+        };
+        let name = || "Outlast".to_owned();
+        assert_eq!(silence(&facts()), Silence::NowRecording(name()));
+        for (facts, expected) in [
+            (SilenceFacts { picked_now: true, ..facts() }, Silence::NowRecordingUnknown(name())),
+            (SilenceFacts { game: None, ..facts() }, Silence::NoGame),
+            (SilenceFacts { decoupled: false, game: None, ..facts() }, Silence::OnlyStreams),
+            (SilenceFacts { location_set: false, game: None, ..facts() }, Silence::NoFolder),
+            (
+                SilenceFacts { exclusive_fullscreen: true, last_error: Some("x"), ..facts() },
+                Silence::ExclusiveFullscreen(name()),
+            ),
+            (SilenceFacts { last_error: Some("x"), ..facts() }, Silence::Failed("x".into())),
+            (
+                SilenceFacts { reason: NoOp::RecordingNotReady, recording: true, ..facts() },
+                Silence::JustStarted,
+            ),
+            (
+                SilenceFacts { reason: NoOp::RecordingNotReady, streaming: true, decoupled: false, ..facts() },
+                Silence::JustStarted,
+            ),
+            (SilenceFacts { reason: NoOp::MaxConcurrentSaves, ..facts() }, Silence::TooManySaves),
+        ] {
+            assert_eq!(silence(&facts), expected);
+        }
+        let (title, body) = Silence::NowRecordingUnknown(name()).text("ALT+F10");
+        assert_eq!(title, "Recording Outlast from now on");
+        assert!(body.contains("ALT+F10"));
     }
 
     #[test]
