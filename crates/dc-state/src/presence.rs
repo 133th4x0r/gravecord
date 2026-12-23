@@ -132,6 +132,8 @@ pub struct Presence {
     pub activities: Activities,
     pub clients: Clients,
     revision: u64,
+    /// When Discord handled the change this copy tells of (`processed_at_timestamp`), 0 while no copy said.
+    processed_at: u64,
 }
 
 /// The clients a presence lists (`desktop`, `mobile`, ...) in `client_status`.
@@ -336,6 +338,7 @@ impl PresenceStore {
             activities: Activities(ActivityData::Ready(activities)),
             clients: Clients::default(),
             revision: self.revision,
+            processed_at: 0,
         });
     }
 
@@ -353,7 +356,7 @@ impl PresenceStore {
             .get(&user)?
             .iter()
             .filter_map(|scope| self.entries.get(&(*scope, user)))
-            .max_by_key(|presence| (presence.revision, presence.activities.len()))
+            .max_by_key(|presence| presence.age_order())
     }
 
     /// Remembers that a view asked for `user`'s presence, found or not, and which reader it was (`reading`).
@@ -458,20 +461,20 @@ impl PresenceStore {
             })
             .filter(|(_, presence)| !Self::offline(&presence.status))
             .filter_map(|(gid, presence)| {
-                find_spotify(presence).map(|activity| (presence.revision, Some(gid), activity))
+                find_spotify(presence).map(|activity| (presence.age_order(), Some(gid), activity))
             })
-            .max_by_key(|(rev, _, _)| *rev);
+            .max_by_key(|(age, _, _)| *age);
         if let Some(friend) = friend {
             if let Some(activity) = find_spotify(friend) {
                 return match best_guild {
-                    Some((guild_rev, guild_scope, guild_act)) if guild_rev > friend.revision => {
+                    Some((guild_age, guild_scope, guild_act)) if guild_age > friend.age_order() => {
                         Some((guild_scope, guild_act))
                     }
                     _ => Some((None, activity)),
                 };
             }
-            if let Some((guild_rev, guild_scope, guild_act)) = best_guild {
-                return (guild_rev > friend.revision).then_some((guild_scope, guild_act));
+            if let Some((guild_age, guild_scope, guild_act)) = best_guild {
+                return (guild_age > friend.age_order()).then_some((guild_scope, guild_act));
             }
             return None;
         }
@@ -689,7 +692,35 @@ impl PresenceStore {
         })
     }
 
+    /// The time the copies of one change are ordered by. A copy without one is newer than all that is known, but a row
+    /// of a member list, which may have been made earlier, is not.
+    fn processed_at(&self, user: Id, data: &Value, listed: bool) -> u64 {
+        if let Some(at) = id(&data["processed_at_timestamp"]) {
+            return at;
+        }
+        let known = self
+            .by_user
+            .get(&user)
+            .into_iter()
+            .flatten()
+            .filter_map(|scope| self.entries.get(&(*scope, user)))
+            .map(|presence| presence.processed_at)
+            .max()
+            .unwrap_or(0);
+        match known {
+            0 => 0,
+            known if listed => known - 1,
+            known => known + 1,
+        }
+    }
+
     fn update(&mut self, guild: Option<Id>, user: Option<Id>, data: &Value) {
+        self.update_from(guild, user, data, false);
+    }
+
+    /// One change reaches the friend list and every shared server as a copy of its own, some of them half a minute
+    /// late: 290863 `y` shows the one Discord handled last (`processedAtTimestamp`), not the one that came last.
+    fn update_from(&mut self, guild: Option<Id>, user: Option<Id>, data: &Value, listed: bool) {
         let Some(user) = user
             .or_else(|| id(&data["user_id"]))
             .or_else(|| id(&data["user"]["id"]))
@@ -703,12 +734,22 @@ impl PresenceStore {
         if !known && data["status"].as_str().is_some_and(Self::offline) {
             return;
         }
+        let processed_at = self.processed_at(user, data, listed);
+        if !listed
+            && self
+                .entries
+                .get(&(guild, user))
+                .is_some_and(|held| 0 < processed_at && processed_at < held.processed_at)
+        {
+            return;
+        }
         self.revision += 1;
         if !known {
             self.by_user.entry(user).or_default().push(guild);
         }
         let presence = self.entries.entry((guild, user)).or_default();
         presence.revision = self.revision;
+        presence.processed_at = processed_at;
         if let Some(status) = data["status"].as_str() {
             presence.status = status.to_owned();
         }
@@ -808,7 +849,7 @@ impl PresenceStore {
                     for item in items {
                         let member = &item["member"];
                         if let Some(presence) = member.get("presence") {
-                            self.update(guild, id(&member["user"]["id"]), presence);
+                            self.update_from(guild, id(&member["user"]["id"]), presence, true);
                         }
                     }
                 }
@@ -831,6 +872,16 @@ impl PresenceStore {
 }
 
 impl Presence {
+    /// Newer copies are greater. Copies of the same change differ only in what a server may not see: the fullest wins.
+    fn age_order(&self) -> (u64, u64, u64) {
+        let of_same_time = if self.processed_at == 0 {
+            self.revision
+        } else {
+            self.activities.len() as u64
+        };
+        (self.processed_at, of_same_time, self.revision)
+    }
+
     pub fn custom(&self) -> Option<&Value> {
         self.activities.iter().find(|a| {
             a["type"] == 4
@@ -976,6 +1027,52 @@ mod tests {
         );
         assert_eq!(store.saved_activity_usage(), (0, 0));
         assert!(store.get(2, None).unwrap().activities.is_empty());
+    }
+
+    /// A friend changes the song: the friend list hears of it at once, and a shared server then still delivers the
+    /// song before. Neither the card nor a Listen Along goes back to it.
+    #[test]
+    fn a_late_copy_from_a_shared_server_does_not_bring_the_last_song_back() {
+        let song = |guild: Option<&str>, track: &str, at: u64| {
+            serde_json::json!({"guild_id":guild,"user":{"id":"2"},"status":"online",
+                "processed_at_timestamp":at.to_string(),
+                "activities":[{"type":2,"name":"Spotify","sync_id":track,"party":{"id":"spotify:1"}}]})
+        };
+        let mut store = PresenceStore::default();
+        let shown = |store: &PresenceStore| {
+            let card = store.get(2, None).unwrap().activities[0]["sync_id"].clone();
+            let (_, synced) = store.spotify_activity_merged(2).unwrap();
+            assert_eq!(card, synced["sync_id"]);
+            card
+        };
+        store.dispatch("PRESENCE_UPDATE", &song(Some("7"), "one", 1_000));
+        store.dispatch("PRESENCE_UPDATE", &song(None, "two", 31_000));
+        assert_eq!(shown(&store), "two");
+        for guild in ["7", "8"] {
+            store.dispatch("PRESENCE_UPDATE", &song(Some(guild), "one", 1_200));
+            assert_eq!(shown(&store), "two");
+        }
+        // Not even within one server.
+        store.dispatch("PRESENCE_UPDATE", &song(None, "one", 1_300));
+        assert_eq!(shown(&store), "two");
+        // A member list row carries no time.
+        let row = |track: &str| {
+            let mut presence = song(None, track, 0);
+            presence.as_object_mut().unwrap().remove("processed_at_timestamp");
+            serde_json::json!({"guild_id":"9","ops":[{"op":"INSERT","item":{"member":{
+                "user":{"id":"2"},"presence":presence}}}]})
+        };
+        store.dispatch("GUILD_MEMBER_LIST_UPDATE", &row("one"));
+        assert_eq!(shown(&store), "two");
+        assert_eq!(store.get(2, Some(9)).unwrap().activities[0]["sync_id"], "one");
+        store.dispatch("PRESENCE_UPDATE", &song(Some("8"), "three", 60_000));
+        assert_eq!(shown(&store), "three");
+
+        // The same change without the song, from a server that may not see it.
+        let mut hidden = song(Some("7"), "", 60_000);
+        hidden["activities"] = serde_json::json!([]);
+        store.dispatch("PRESENCE_UPDATE", &hidden);
+        assert_eq!(shown(&store), "three");
     }
 
     #[test]

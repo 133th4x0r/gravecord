@@ -730,7 +730,11 @@ impl Observer {
     }
 }
 
-fn dispatch(updates: &mpsc::UnboundedSender<Update>, name: &'static str, data: Value) {
+fn dispatch(updates: &mpsc::UnboundedSender<Update>, name: &'static str, mut data: Value) {
+    // A state without a time would be read on this computer's clock, the session's deadlines are on Discord's.
+    if name == "SPOTIFY_PLAYER_STATE" && data.get("capturedAtMs").is_none() {
+        data["capturedAtMs"] = json!(dc_http::spotify::server_now_ms());
+    }
     let _ = updates.send(Update::Dispatch {
         name: name.into(),
         data,
@@ -2091,7 +2095,6 @@ async fn session(
         tokio::select! {
             _ = tokio::time::sleep_until(at) => {}
             _ = wake.notified() => {
-                api.reset_clock();
                 delay = Duration::from_millis(500);
             }
         }
@@ -2387,7 +2390,6 @@ async fn connection(
                 return Err(Error::Transport);
             }
             _ = wake.notified() => {
-                api.reset_clock();
                 dealer.ping().await?;
                 awaiting_pong = Some(Instant::now() + timing.pong_timeout);
                 spawn_player_probe(
