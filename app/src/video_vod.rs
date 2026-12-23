@@ -2092,8 +2092,8 @@ fn decode_sound(
         let clip = Arc::new(clip);
         let mut published = false;
         let mut followed = true;
-        let write = |samples: &[f32]| {
-            writer.push(samples);
+        let write = |samples: &[f32], side: &[f32]| {
+            writer.push_stereo(samples, side);
             if !published && writer.len() >= SOUND_HEAD_SAMPLES {
                 publish_sound(&sync, &clip);
                 published = true;
@@ -2132,9 +2132,9 @@ fn decode_sound(
         let audio = dc_clips::mp4::read_clip(&mut std::io::Cursor::new(bytes.as_slice()))
             .ok()
             .filter(|clip| !clip.audio.is_empty())
-            .map(|clip| clip.decode_mixed_mono(None))
+            .map(|clip| clip.decode_mixed_stereo())
             .filter(|samples| !samples.is_empty())
-            .map(|samples| Arc::new(Clip::from_samples(samples)))
+            .map(|samples| Arc::new(Clip::from_stereo(&samples)))
             .or_else(|| Clip::from_shared_file(bytes).ok().map(Arc::new));
         if let Some(clip) = audio {
             publish_sound(&sync, &clip);
@@ -2166,7 +2166,7 @@ fn decode_fragments(
     header: Vec<u8>,
     track: u32,
     stopped: &dyn Fn() -> bool,
-    write: impl FnMut(&[f32]) -> bool,
+    write: impl FnMut(&[f32], &[f32]) -> bool,
 ) -> (Result<(), &'static str>, bool) {
     let Some(mut stream) = Fmp4Stream::for_trak(&header, source.total(), track as usize) else {
         return (Err("no fragmented sound track"), false);

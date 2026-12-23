@@ -1725,7 +1725,7 @@ mod tests {
             let reader = Reader::new(Arc::clone(&source), Arc::new(|| false));
             let scanned = source.demux_len().map(|len| len as u64);
             let mut sender = Some(sender);
-            let _ = dc_voice::sound::decode_stream(reader, scanned, |samples| {
+            let _ = dc_voice::sound::decode_stream(reader, scanned, |samples, _| {
                 if let Some(sender) = sender.take() {
                     let _ = sender.send(Some(samples.len()));
                 }

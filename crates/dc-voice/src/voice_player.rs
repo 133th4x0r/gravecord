@@ -36,18 +36,56 @@ const IDLE_CLOSE: Duration = Duration::from_secs(5);
 /// How often a playing message is rendered ahead and its position published.
 const TICK: Duration = Duration::from_millis(5);
 
-/// A decoded voice message: mono samples at 48 kHz.
+/// A decoded voice message, audio file or sound of a video at 48 kHz.
 #[derive(Debug)]
 pub struct Clip {
-    samples: Vec<f32>,
-    /// The samples of a clip that keeps growing while it plays ([`Clip::growing`]); `samples` is then empty.
+    sound: Sound,
+    /// The samples of a clip that keeps growing while it plays ([`Clip::growing`]); `sound` is then empty.
     growing: Option<Arc<Growing>>,
 }
 
 #[derive(Debug, Default)]
 struct Growing {
-    samples: RwLock<Vec<f32>>,
+    sound: RwLock<Sound>,
     complete: AtomicBool,
+}
+
+/// Samples as their mono mix, which waveforms and visualisers read as it is, and the side: half of what the left
+/// channel has over the right one, so left is their sum and right their difference. The side is held in 16 bits, and
+/// not at all while the channels are the same, as in a voice message or a one-channel recording in a stereo file.
+#[derive(Debug, Default)]
+struct Sound {
+    mix: Vec<f32>,
+    side: Vec<i16>,
+}
+
+const SIDE_SCALE: f32 = i16::MAX as f32;
+
+fn side_bits(value: f32) -> i16 {
+    (value * SIDE_SCALE).round() as i16
+}
+
+impl Sound {
+    fn of(mix: Vec<f32>, side: impl Iterator<Item = f32>) -> Self {
+        let mut side: Vec<i16> = side.map(side_bits).collect();
+        if side.iter().all(|&value| value == 0) {
+            side = Vec::new();
+        }
+        Self { mix, side }
+    }
+
+    fn extend(&mut self, mix: &[f32], side: &[f32]) {
+        let start = self.mix.len();
+        self.mix.extend_from_slice(mix);
+        if self.side.is_empty() {
+            if side.iter().all(|&value| side_bits(value) == 0) {
+                return;
+            }
+            self.side.reserve(self.mix.capacity());
+        }
+        self.side.resize(start, 0);
+        self.side.extend(side.iter().map(|&value| side_bits(value)));
+    }
 }
 
 /// The decoding side of a [`Clip::growing`] clip: it appends samples, and marks the clip complete when it is done or
@@ -57,14 +95,19 @@ pub struct ClipWriter(Arc<Growing>);
 
 impl ClipWriter {
     pub fn push(&self, samples: &[f32]) {
-        if let Ok(mut held) = self.0.samples.write() {
-            held.extend_from_slice(samples);
+        self.push_stereo(samples, &[]);
+    }
+
+    /// The mono mix of the next samples and their side, as [`crate::sound::decode_stream`] gives them.
+    pub fn push_stereo(&self, samples: &[f32], side: &[f32]) {
+        if let Ok(mut held) = self.0.sound.write() {
+            held.extend(samples, side);
         }
     }
 
     /// The samples written so far.
     pub fn len(&self) -> usize {
-        self.0.samples.read().map_or(0, |held| held.len())
+        self.0.sound.read().map_or(0, |held| held.mix.len())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -87,7 +130,7 @@ impl Clip {
     /// Decodes an Ogg Opus file.
     pub fn from_ogg(bytes: &[u8]) -> Result<Self, &'static str> {
         let pcm = ogg_opus::decode(bytes)?;
-        Ok(Self::from_samples(pcm.samples))
+        Ok(Self::whole(Sound::of(pcm.samples, pcm.side.into_iter())))
     }
 
     /// The file of a voice message attachment. It is Ogg Opus when the sender's client recorded it, but some clients
@@ -100,25 +143,42 @@ impl Clip {
         }
     }
 
-    /// Any audio file (mp3, ogg, wav, flac, m4a): decoded whole, mixed down to mono at 48 kHz.
+    /// Any audio file (mp3, ogg, wav, flac, m4a): decoded whole, at 48 kHz.
     pub fn from_file(bytes: Vec<u8>) -> Result<Self, &'static str> {
-        let sound = crate::sound::decode_attachment(bytes)?;
-        Ok(Self::from_samples(crate::sound::render(
-            &sound, RATE as u32, 1, 1.0,
-        )))
+        crate::sound::decode_attachment(bytes).map(|sound| Self::from_decoded(&sound))
+    }
+
+    fn from_decoded(sound: &crate::sound::Decoded) -> Self {
+        let mix = crate::sound::render(sound, RATE as u32, 1, 1.0);
+        let side = crate::sound::render_side(sound, RATE as u32);
+        Self::whole(Sound::of(mix, side))
     }
 
     /// Zero-copy variant of [`Self::from_file`] for an already-shared attachment buffer.
     pub fn from_shared_file(bytes: Arc<Vec<u8>>) -> Result<Self, &'static str> {
-        let sound = crate::sound::decode_attachment_shared(bytes)?;
-        Ok(Self::from_samples(crate::sound::render(
-            &sound, RATE as u32, 1, 1.0,
-        )))
+        crate::sound::decode_attachment_shared(bytes).map(|sound| Self::from_decoded(&sound))
     }
 
+    /// Mono samples at 48 kHz.
     pub fn from_samples(samples: Vec<f32>) -> Self {
+        Self::whole(Sound {
+            mix: samples,
+            side: Vec::new(),
+        })
+    }
+
+    /// Interleaved stereo samples at 48 kHz.
+    pub fn from_stereo(samples: &[f32]) -> Self {
+        let pairs = samples.as_chunks::<2>().0;
+        Self::whole(Sound::of(
+            pairs.iter().map(|pair| (pair[0] + pair[1]) * 0.5).collect(),
+            pairs.iter().map(|pair| (pair[0] - pair[1]) * 0.5),
+        ))
+    }
+
+    fn whole(sound: Sound) -> Self {
         Self {
-            samples,
+            sound,
             growing: None,
         }
     }
@@ -127,11 +187,14 @@ impl Clip {
     /// `capacity` samples. Playing past the samples in waits for more instead of ending, until the writer finishes.
     pub fn growing(capacity: usize) -> (Self, ClipWriter) {
         let growing = Arc::new(Growing {
-            samples: RwLock::new(Vec::with_capacity(capacity)),
+            sound: RwLock::new(Sound {
+                mix: Vec::with_capacity(capacity),
+                side: Vec::new(),
+            }),
             complete: AtomicBool::new(false),
         });
         let clip = Self {
-            samples: Vec::new(),
+            sound: Sound::default(),
             growing: Some(Arc::clone(&growing)),
         };
         (clip, ClipWriter(growing))
@@ -143,25 +206,24 @@ impl Clip {
 
     pub fn len(&self) -> usize {
         match &self.growing {
-            Some(growing) => growing.samples.read().map_or(0, |held| held.len()),
-            None => self.samples.len(),
+            Some(growing) => growing.sound.read().map_or(0, |held| held.mix.len()),
+            None => self.sound.mix.len(),
         }
     }
 
-    /// The decoded samples: mono at 48 kHz. Empty for a [`Clip::growing`] clip, which is read with
-    /// [`Clip::with_samples`].
+    /// The mono mix of the decoded samples, at 48 kHz. Empty for a [`Clip::growing`] clip.
     pub fn samples(&self) -> &[f32] {
-        &self.samples
+        &self.sound.mix
     }
 
     /// Runs `read` on the samples in so far.
-    pub fn with_samples<T>(&self, read: impl FnOnce(&[f32]) -> T) -> T {
+    fn with_sound<T>(&self, read: impl FnOnce(&Sound) -> T) -> T {
         match &self.growing {
-            Some(growing) => match growing.samples.read() {
+            Some(growing) => match growing.sound.read() {
                 Ok(held) => read(&held),
-                Err(_) => read(&[]),
+                Err(_) => read(&Sound::default()),
             },
-            None => read(&self.samples),
+            None => read(&self.sound),
         }
     }
 
@@ -232,6 +294,7 @@ impl Playback {
 // takes &self, but the decoder advances. No locks or sharing on the audio path.
 struct Mix {
     len: usize,
+    stereo: bool,
     reader: std::cell::RefCell<MixReader>,
 }
 
@@ -240,6 +303,7 @@ struct MixReader {
     // Only needed when time stretching probes nearby samples out of order.
     start: usize,
     window: Vec<f32>,
+    side: Vec<f32>,
 }
 
 impl Mix {
@@ -247,10 +311,12 @@ impl Mix {
         let audio = PreviewMix::new(tracks);
         Playback::Mixed(Box::new(Self {
             len: audio.len(),
+            stereo: audio.is_stereo(),
             reader: std::cell::RefCell::new(MixReader {
                 audio,
                 start: 0,
                 window: Vec::new(),
+                side: Vec::new(),
             }),
         }))
     }
@@ -330,7 +396,7 @@ impl Engine {
         self.play_source(key, Playback::Single(clip), from)
     }
 
-    /// Play complete mono tracks of an edited clip in sync. Growing voice
+    /// Play complete tracks of an edited clip in sync. Growing voice
     /// messages have no fixed samples and use `play` instead.
     pub fn play_tracks(&self, key: &str, mut tracks: Vec<Arc<PreviewTrack>>, from: f64) {
         tracks.retain(|clip| !clip.is_empty());
@@ -401,6 +467,9 @@ struct Stretch {
     position: f64,
     /// The falling half of the last window, to be added to the next hop.
     tail: Vec<f32>,
+    /// The side of the hop handed out last ([`Sound`]) and of `tail`; empty for a source of one channel.
+    side: Vec<f32>,
+    side_tail: Vec<f32>,
     /// Where the last window started.
     last: Option<usize>,
 }
@@ -418,7 +487,20 @@ trait Samples {
     fn count(&self) -> usize;
     fn at(&self, index: usize) -> f32;
 
-    fn hop(&self, start: usize) -> Vec<f32> {
+    /// Whether [`Self::side`] is ever anything but 0.
+    fn is_stereo(&self) -> bool {
+        false
+    }
+
+    fn side(&self, _index: usize) -> f32 {
+        0.
+    }
+
+    /// The hop from `start`, its side in `side` when there is one.
+    fn hop(&self, start: usize, side: &mut Vec<f32>) -> Vec<f32> {
+        if self.is_stereo() {
+            side.extend((0..HOP).map(|i| self.side(start + i)));
+        }
         (0..HOP).map(|i| self.at(start + i)).collect()
     }
 }
@@ -433,20 +515,38 @@ impl Samples for [f32] {
     }
 }
 
-impl Samples for Mix {
+impl Samples for Sound {
     fn count(&self) -> usize {
-        self.len
+        self.mix.len()
     }
 
     fn at(&self, index: usize) -> f32 {
+        self.mix.get(index).copied().unwrap_or(0.)
+    }
+
+    fn is_stereo(&self) -> bool {
+        !self.side.is_empty()
+    }
+
+    fn side(&self, index: usize) -> f32 {
+        self.side
+            .get(index)
+            .map_or(0., |&value| f32::from(value) / SIDE_SCALE)
+    }
+}
+
+impl Mix {
+    /// The mix and the side at `index`.
+    fn pair(&self, index: usize) -> (f32, f32) {
         if index >= self.len {
-            return 0.;
+            return (0., 0.);
         }
         let mut reader = self.reader.borrow_mut();
         let MixReader {
             audio,
             start,
             window,
+            side,
         } = &mut *reader;
         if index < *start || index - *start >= window.len() {
             // A stretch search probes the same samples many times.
@@ -458,19 +558,44 @@ impl Samples for Mix {
                 .filter(|&skip| skip < window.len())
                 .map(|skip| {
                     window.copy_within(skip.., 0);
+                    side.copy_within(skip.., 0);
                     window.len() - skip
                 })
                 .unwrap_or(0);
             *start = next;
             window.resize(WINDOW + SEARCH * 2 + HOP, 0.);
-            audio.read(next + overlap, &mut window[overlap..]);
+            side.resize(window.len(), 0.);
+            audio.read_stereo(next + overlap, &mut window[overlap..], &mut side[overlap..]);
         }
-        window[index - *start].clamp(-1., 1.)
+        let at = index - *start;
+        (window[at].clamp(-1., 1.), side[at])
+    }
+}
+
+impl Samples for Mix {
+    fn count(&self) -> usize {
+        self.len
     }
 
-    fn hop(&self, start: usize) -> Vec<f32> {
+    fn at(&self, index: usize) -> f32 {
+        self.pair(index).0
+    }
+
+    fn is_stereo(&self) -> bool {
+        self.stereo
+    }
+
+    fn side(&self, index: usize) -> f32 {
+        self.pair(index).1
+    }
+
+    fn hop(&self, start: usize, side: &mut Vec<f32>) -> Vec<f32> {
         let mut out = vec![0f32; HOP];
-        self.reader.borrow_mut().audio.read(start, &mut out);
+        side.resize(HOP, 0.);
+        self.reader
+            .borrow_mut()
+            .audio
+            .read_stereo(start, &mut out, side);
         for value in &mut out {
             *value = value.clamp(-1., 1.);
         }
@@ -489,14 +614,15 @@ impl Stretch {
         self.position >= source.count() as f64
     }
 
-    /// The next 20 ms of output.
+    /// The next 20 ms of output; its side is in `self.side`.
     fn next(&mut self, source: &(impl Samples + ?Sized), speed: f32) -> Vec<f32> {
+        self.side.clear();
         if (speed - 1.).abs() < 1e-3 {
             let start = self.position as usize;
             self.tail.clear();
             self.last = None;
             self.position += HOP as f64;
-            return source.hop(start);
+            return source.hop(start, &mut self.side);
         }
         let nominal = self.position as usize;
         let start = match self.last {
@@ -530,8 +656,24 @@ impl Stretch {
             _ => nominal,
         };
         let window = hann();
+        let first = self.tail.is_empty();
+        if source.is_stereo() {
+            // Both channels take the same windows, so they stay in step with each other.
+            let tail = &self.side_tail;
+            self.side.extend((0..HOP).map(|index| {
+                let side = source.side(start + index);
+                if first {
+                    side
+                } else {
+                    tail.get(index).copied().unwrap_or(0.) + side * window[index]
+                }
+            }));
+            self.side_tail = (0..HOP)
+                .map(|index| source.side(start + HOP + index) * window[HOP + index])
+                .collect();
+        }
         let mut out: Vec<f32> = Vec::with_capacity(HOP);
-        if self.tail.is_empty() {
+        if first {
             // The first window after a start or a seek: its rising half is played as it is.
             out.extend((0..HOP).map(|index| source.at(start + index)));
         } else {
@@ -592,8 +734,9 @@ struct Shared {
 /// does; a flush only tells the callback to drop what was queued.
 struct Sink {
     _stream: cpal::Stream,
-    ring: rtrb::Producer<f32>,
-    /// Samples pushed since the sink opened.
+    /// The left and the right sample of each frame.
+    ring: rtrb::Producer<[f32; 2]>,
+    /// Frames pushed since the sink opened.
     pushed: u64,
     shared: Arc<Shared>,
     opened: Instant,
@@ -602,8 +745,8 @@ struct Sink {
 }
 
 impl Sink {
-    fn push(&mut self, sample: f32) {
-        if self.ring.push(sample).is_ok() {
+    fn push(&mut self, frame: [f32; 2]) {
+        if self.ring.push(frame).is_ok() {
             self.pushed += 1;
         }
     }
@@ -851,7 +994,7 @@ impl Worker {
         match &clip {
             Playback::Single(clip) => {
                 let complete = clip.is_complete();
-                clip.with_samples(|source| self.render_from(source, complete));
+                clip.with_sound(|source| self.render_from(source, complete));
             }
             Playback::Mixed(mix) => self.render_from(mix.as_ref(), true),
         }
@@ -906,8 +1049,9 @@ impl Worker {
                 let hop = self.stretch.next(source, self.speed);
                 self.rendered += hop.len() as u64;
                 if let Some(sink) = &mut self.sink {
-                    for sample in hop {
-                        sink.push((sample * gain).clamp(-1., 1.));
+                    for (index, mix) in hop.into_iter().enumerate() {
+                        let side = self.stretch.side.get(index).copied().unwrap_or(0.);
+                        sink.push([mix + side, mix - side].map(|s| (s * gain).clamp(-1., 1.)));
                     }
                 }
             }
@@ -952,7 +1096,7 @@ fn open_sink() -> Result<Sink, &'static str> {
     let config = output_config(&device)?;
     let channels = usize::from(config.channels()).max(1);
     let device_rate = f64::from(config.sample_rate());
-    let (producer, consumer) = rtrb::RingBuffer::<f32>::new(RATE);
+    let (producer, consumer) = rtrb::RingBuffer::<[f32; 2]>::new(RATE);
     let shared = Arc::new(Shared::default());
     let opened = Instant::now();
     let mut feed = Feed::new(consumer, shared.clone(), RATE as f64 / device_rate);
@@ -1048,48 +1192,48 @@ const FADE_SECONDS: f64 = 0.005;
 /// out over [`FADE_SECONDS`] what was sounding, so a pause or seek makes no click. What it takes from the ring also
 /// goes to a share of the screen, as the desktop client's browser-side media does (`dc_media::screen::AppAudio`).
 struct Feed {
-    consumer: rtrb::Consumer<f32>,
+    consumer: rtrb::Consumer<[f32; 2]>,
     share: dc_media::screen::AppAudio,
     shared: Arc<Shared>,
     step: f64,
     phase: f64,
-    previous: f32,
-    next: f32,
+    previous: [f32; 2],
+    next: [f32; 2],
     primed: bool,
     taken: u64,
-    last: f32,
-    fade_from: f32,
+    last: [f32; 2],
+    fade_from: [f32; 2],
     fade_left: usize,
     fade_frames: usize,
 }
 
 impl Feed {
-    fn new(consumer: rtrb::Consumer<f32>, shared: Arc<Shared>, step: f64) -> Self {
+    fn new(consumer: rtrb::Consumer<[f32; 2]>, shared: Arc<Shared>, step: f64) -> Self {
         Self {
             consumer,
             share: dc_media::screen::AppAudio::new(),
             shared,
             step,
             phase: 0.,
-            previous: 0.,
-            next: 0.,
+            previous: [0.; 2],
+            next: [0.; 2],
             primed: false,
             taken: 0,
-            last: 0.,
-            fade_from: 0.,
+            last: [0.; 2],
+            fade_from: [0.; 2],
             fade_left: 0,
             fade_frames: ((RATE as f64 / step) * FADE_SECONDS).round().max(1.) as usize,
         }
     }
 
-    fn pop(&mut self) -> f32 {
+    fn pop(&mut self) -> [f32; 2] {
         match self.consumer.pop() {
-            Ok(sample) => {
+            Ok(frame) => {
                 self.taken += 1;
-                self.share.push_mono(sample);
-                sample
+                self.share.push_stereo(&frame);
+                frame
             }
-            Err(_) => 0.,
+            Err(_) => [0.; 2],
         }
     }
 
@@ -1111,7 +1255,9 @@ impl Feed {
                 self.next = self.pop();
                 self.primed = true;
             }
-            let mut value = self.previous + (self.next - self.previous) * self.phase as f32;
+            let phase = self.phase as f32;
+            let mut heard = [0, 1]
+                .map(|side| self.previous[side] + (self.next[side] - self.previous[side]) * phase);
             self.phase += self.step;
             while self.phase >= 1. {
                 self.phase -= 1.;
@@ -1120,11 +1266,18 @@ impl Feed {
             }
             if self.fade_left > 0 {
                 let old = self.fade_left as f32 / self.fade_frames as f32;
-                value = value * (1. - old) + self.fade_from * old;
+                heard = [0, 1].map(|side| heard[side] * (1. - old) + self.fade_from[side] * old);
                 self.fade_left -= 1;
             }
-            self.last = value;
-            frame.fill(value);
+            self.last = heard;
+            if let [only] = frame {
+                *only = (heard[0] + heard[1]) * 0.5;
+            } else {
+                // Speakers past the first pair repeat it.
+                for (index, slot) in frame.iter_mut().enumerate() {
+                    *slot = heard[index % 2];
+                }
+            }
         }
         self.shared.taken.store(self.taken, Ordering::Release);
     }
@@ -1342,6 +1495,86 @@ mod tests {
         }
     }
 
+    /// A 440 Hz tone on the left and a 300 Hz one on the right, interleaved.
+    fn two_tones(seconds: f32) -> Vec<f32> {
+        tone(seconds, 440.)
+            .into_iter()
+            .zip(tone(seconds, 300.))
+            .flat_map(|(left, right)| [left, right])
+            .collect()
+    }
+
+    fn channels_of(clip: &Clip, speed: f32) -> (Vec<f32>, Vec<f32>) {
+        clip.with_sound(|source| {
+            let mut stretch = Stretch::default();
+            let (mut left, mut right) = (Vec::new(), Vec::new());
+            while !stretch.finished(source) {
+                let mix = stretch.next(source, speed);
+                assert_eq!(mix.len(), stretch.side.len());
+                left.extend(mix.iter().zip(&stretch.side).map(|(mix, side)| mix + side));
+                right.extend(mix.iter().zip(&stretch.side).map(|(mix, side)| mix - side));
+            }
+            (left, right)
+        })
+    }
+
+    #[test]
+    fn a_stereo_sound_keeps_its_channels_at_every_speed() {
+        let source = two_tones(2.);
+        let clip = Clip::from_stereo(&source);
+        let (left, right) = channels_of(&clip, 1.);
+        for (index, pair) in source.as_chunks::<2>().0.iter().enumerate() {
+            assert!((left[index] - pair[0]).abs() < 1e-4 && (right[index] - pair[1]).abs() < 1e-4);
+        }
+        for speed in [0.75f32, 1.5, 2.] {
+            let (left, right) = channels_of(&clip, speed);
+            let from = left.len() / 4;
+            for (channel, cycles) in [(&left, 220), (&right, 150)] {
+                let heard = crossings(&channel[from..from + RATE / 2]);
+                assert!(
+                    heard.abs_diff(cycles) <= 6,
+                    "speed {speed}: {heard} cycles, expected {cycles}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_growing_sound_holds_a_side_only_once_its_channels_differ() {
+        let (clip, writer) = Clip::growing(RATE);
+        writer.push_stereo(&[0.5; 100], &[0.; 100]);
+        assert!(clip.with_sound(|sound| !sound.is_stereo()));
+        writer.push_stereo(&[0.5; 100], &[0.25; 100]);
+        writer.push(&[0.5; 100]);
+        writer.push_stereo(&[0.5; 100], &[-0.25; 100]);
+        clip.with_sound(|sound| {
+            assert_eq!(sound.count(), 400);
+            for (index, side) in [(99, 0.), (100, 0.25), (250, 0.), (300, -0.25), (400, 0.)] {
+                assert!((sound.side(index) - side).abs() < 1e-4, "at {index}");
+            }
+        });
+        // Both channels of a stereo file alike: held as one.
+        assert!(Clip::from_stereo(&[0.3; 200]).with_sound(|sound| !sound.is_stereo()));
+    }
+
+    /// Each channel goes to its own speaker, a mono speaker gets both, and further speakers repeat the pair.
+    #[test]
+    fn the_speakers_get_their_own_channels() {
+        for (channels, expected) in [
+            (1, vec![0.25]),
+            (2, vec![0.5, 0.]),
+            (6, vec![0.5, 0., 0.5, 0., 0.5, 0.]),
+        ] {
+            let (mut producer, consumer) = rtrb::RingBuffer::<[f32; 2]>::new(RATE);
+            for _ in 0..100 {
+                producer.push([0.5, 0.]).unwrap();
+            }
+            let mut out = vec![0f32; 20 * channels];
+            Feed::new(consumer, Arc::new(Shared::default()), 1.).fill(&mut out, channels);
+            assert!(out.chunks(channels).all(|frame| frame == expected));
+        }
+    }
+
     #[test]
     fn seeking_restarts_the_stretch_there() {
         let source = tone(2., 440.);
@@ -1396,11 +1629,11 @@ mod tests {
     /// fades into what comes next instead of being cut (no click); the stream is never reopened for it.
     #[test]
     fn a_flush_drops_the_queue_on_the_open_stream_and_fades_without_a_click() {
-        let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(RATE);
+        let (mut producer, consumer) = rtrb::RingBuffer::<[f32; 2]>::new(RATE);
         let shared = Arc::new(Shared::default());
         let mut feed = Feed::new(consumer, shared.clone(), 1.);
         for _ in 0..2000 {
-            producer.push(0.5).unwrap();
+            producer.push([0.5; 2]).unwrap();
         }
         let mut out = vec![0f32; 400];
         feed.fill(&mut out, 1);
@@ -1409,7 +1642,7 @@ mod tests {
         let before = 2000u64;
         shared.discard_until.store(before, Ordering::Release);
         for _ in 0..2000 {
-            producer.push(-0.25).unwrap();
+            producer.push([-0.25; 2]).unwrap();
         }
         let mut after = vec![0f32; 1000];
         feed.fill(&mut after, 1);
