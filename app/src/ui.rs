@@ -6035,6 +6035,11 @@ impl Root {
                     self.engagement_fetched(&key, cx);
                     return;
                 }
+                if key.starts_with(forum_post_perms::SAVE_PREFIX) {
+                    let ok = body["ok"].as_bool() == Some(true);
+                    self.forum_post_perms_answered(&key, ok, cx);
+                    return;
+                }
                 if key.starts_with(server_members::BULK_BAN_PREFIX) {
                     self.bulk_ban_answered(&key, &body, cx);
                     return;
