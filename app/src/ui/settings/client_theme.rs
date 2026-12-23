@@ -156,10 +156,15 @@ fn cache_id() -> usize {
         .wrapping_add(GENERATION.load(Ordering::Relaxed).wrapping_mul(1000))
 }
 
-/// `--custom-background-gradient-opacity-mix-amount` of a custom theme: (30 + 0.7 * (100 - baseMix)) / 100.
+/// `--custom-background-gradient-opacity-mix-amount` of a custom theme: (30 + 0.7 * (100 - baseMix)) / 100. A preset
+/// has none, also while the custom theme shown before it is still held.
 fn custom_mix_amount() -> Option<f32> {
-    let custom = custom_params()?;
-    Some((30. + 0.7 * (100. - custom.base_mix)) / 100.)
+    mix_amount(ACTIVE.load(Ordering::Relaxed), custom_params().as_ref())
+}
+
+fn mix_amount(active: usize, held: Option<&Custom>) -> Option<f32> {
+    held.filter(|_| active == CUSTOM_ACTIVE)
+        .map(|custom| (30. + 0.7 * (100. - custom.base_mix)) / 100.)
 }
 
 pub(in crate::ui) fn active() -> Option<&'static Swatch> {
@@ -1667,6 +1672,19 @@ mod tests {
         // Nothing mixed in leaves the colour as it was, and its alpha stays.
         let same = mix_oklab(rgba(0x12345680), rgba(0xffffffff), 0.);
         assert!((same.a - 128. / 255.).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_preset_takes_nothing_from_the_custom_theme_shown_before_it() {
+        let custom = Custom {
+            colors: vec![0x5348ca, 0x140730],
+            angle: 48.,
+            base_mix: 100.,
+            light: false,
+        };
+        assert_eq!(mix_amount(CUSTOM_ACTIVE, Some(&custom)), Some(0.3));
+        assert_eq!(mix_amount(13, Some(&custom)), None);
+        assert_eq!(mix_amount(CUSTOM_ACTIVE, None), None);
     }
 
     #[test]
