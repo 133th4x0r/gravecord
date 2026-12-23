@@ -22017,7 +22017,7 @@ impl Render for Root {
         motion::set_main_view(cx.entity_id());
         motion::begin_view(cx.entity_id());
         motion::side_panel::sync_context((self.guild, self.channel));
-        smooth_scroll::begin_frame();
+        smooth_scroll::begin_frame(self.pref_on(smooth_scroll::SETTING, true));
         self.regions.ensure(&cx.entity(), cx);
         regions::begin_frame(window.window_handle().window_id().as_u64());
         let side_messages = self.thread_side.as_ref().and_then(|side| self.stores.messages.get(&side.channel));
