@@ -395,6 +395,7 @@ impl Root {
     }
 
     /// A scripted paste: into the message of the form on the page, else into the composer.
+    #[cfg(feature = "capture")]
     pub(crate) fn script_paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
         let body = self
             .forum_id()
