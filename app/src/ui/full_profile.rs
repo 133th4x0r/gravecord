@@ -5074,6 +5074,28 @@ mod select_tests {
         });
     }
 
+    #[test]
+    fn a_bio_of_blank_lines_leaves_nothing_to_scroll_to() {
+        run_on_big_stack(|cx| {
+            let (root, _queue, cx) = open_profile(cx, "short", None);
+            let plain = root.read_with(cx, |root, _| {
+                root.full_profile.as_ref().unwrap().body_scroll.max_offset().y
+            });
+            let bio = format!("short{}", "\n\u{3164}".repeat(90));
+            root.update(cx, |root, cx| {
+                root.fetched.get_mut(&format!("profile:{USER}")).unwrap()["user_profile"]["bio"] =
+                    json!(bio);
+                super::super::regions::wake(cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let padded = root.read_with(cx, |root, _| {
+                root.full_profile.as_ref().unwrap().body_scroll.max_offset().y
+            });
+            assert_eq!(plain, padded);
+        });
+    }
+
     /// The first click on a hidden spoiler in the bio opens it and nothing else; a link in it follows on the next.
     /// The profile opened again covers it.
     #[test]

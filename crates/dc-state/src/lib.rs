@@ -458,6 +458,10 @@ pub enum ChannelKind {
 /// `ChannelTypes.GUILD_APP` (module 478437 / 98492).
 pub const GUILD_APP_CHANNEL_TYPE: u64 = 21;
 
+/// `ChannelTypes.GUILD_SPACE`: what a server's Server Hub page hangs on. The channel lists leave it out (as the
+/// official guild channel store does) and it takes no messages, so it is never kept as a channel.
+const GUILD_SPACE_CHANNEL_TYPE: u64 = 20;
+
 impl ChannelKind {
     fn from_u64(value: u64) -> Self {
         match value {
@@ -720,10 +724,13 @@ impl Channel {
     }
 
     fn from_value(value: &Value) -> Option<Self> {
+        let kind = value["type"]
+            .as_u64()
+            .filter(|kind| *kind != GUILD_SPACE_CHANNEL_TYPE)?;
         Some(Self {
             id: id(&value["id"])?,
             name: text(&value["name"]).unwrap_or_default(),
-            kind: ChannelKind::from_u64(value["type"].as_u64()?),
+            kind: ChannelKind::from_u64(kind),
             position: value["position"].as_i64().unwrap_or(0),
             parent_id: id(&value["parent_id"]),
             last_message_id: id(&value["last_message_id"]),
@@ -7520,6 +7527,23 @@ mod tests {
         assert!(stores.guilds[0].channels.is_empty());
         stores.dispatch("CHANNEL_DELETE", &json!({"id": "40", "type": 1}));
         assert!(stores.private_channels.is_empty());
+    }
+
+    #[test]
+    fn the_server_hub_channel_is_never_listed() {
+        let mut stores = Stores::default();
+        let hub = json!({"id": "51", "guild_id": "1", "type": 20, "name": "server-hub", "position": 0});
+        stores.dispatch(
+            "GUILD_CREATE",
+            &json!({"id": "1", "name": "g", "channels": [
+                hub, {"id": "50", "type": 0, "name": "general", "position": 1},
+            ]}),
+        );
+        for event in ["CHANNEL_CREATE", "CHANNEL_UPDATE"] {
+            stores.dispatch(event, &hub);
+        }
+        let ids: Vec<Id> = stores.guilds[0].channels.iter().map(|channel| channel.id).collect();
+        assert_eq!(ids, [50]);
     }
 
     #[test]
