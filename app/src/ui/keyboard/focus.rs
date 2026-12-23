@@ -39,6 +39,19 @@ pub(super) fn starts_typing(keystroke: &Keystroke) -> bool {
     }
 }
 
+/// The keys a browser pastes on.
+fn is_paste(keystroke: &Keystroke) -> bool {
+    let held = &keystroke.modifiers;
+    if held.alt || held.platform || held.function {
+        return false;
+    }
+    match keystroke.key.as_str() {
+        "v" => held.control,
+        "insert" => held.shift && !held.control,
+        _ => false,
+    }
+}
+
 /// Module 82038: Enter and Space belong to a focused button, link, tab or menu item; and once keyboard mode is on,
 /// anything focused other than the page itself keeps every key but letters and digits.
 pub(super) fn type_to_focus_allowed(
@@ -1250,6 +1263,31 @@ impl Root {
         true
     }
 
+    /// A paste with no field focused goes to the composer (`GLOBAL_CLIPBOARD_PASTE`, modules 596339 and 84046).
+    /// As in the focused composer, only a plain Ctrl+V attaches pictures and files.
+    fn paste_to_composer(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.composer_reachable() || self.composer_disabled() {
+            return false;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        self.focus_composer(window, cx);
+        let attach = !keystroke.modifiers.shift;
+        if !(attach && self.paste_clipboard_item(&item, cx)) {
+            self.composer
+                .update(cx, |composer, cx| composer.paste_clipboard(cx));
+        }
+        cx.notify();
+        window.refresh();
+        true
+    }
+
     /// A native foreground transition may be shorter than GPUI's activation
     /// events. Only the first negative sample gets a second look, and only in
     /// the live chat that was on screen when the message arrived.
@@ -1524,6 +1562,9 @@ impl Root {
                     self.note_typing_blocked("typing goes to an open layer");
                 }
                 false
+            }
+            Route::Pass if !event.is_held && is_paste(keystroke) => {
+                self.paste_to_composer(keystroke, window, cx)
             }
             Route::Typing | Route::Input | Route::Pass => false,
         }
@@ -2449,6 +2490,29 @@ mod root_tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(sent(&mut queue), vec![(CHAT, "hi".to_owned())]);
         assert_eq!(composer_text(&root, cx), "");
+    }
+
+    /// A paste with nothing focused lands in the message box once, and typing goes on there.
+    fn pasting_with_nothing_focused_pastes_in_the_message_box_in(cx: &mut gpui::TestAppContext) {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select(GUILD, Some(CHAT));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("copied".to_owned()));
+        for keys in ["ctrl-v", "shift-insert"] {
+            root.update(cx, |root, cx| {
+                root.composer.update(cx, |composer, _| composer.set_text(""));
+            });
+            focus_window(&root, cx);
+            assert!(!composer_focused(&root, cx), "{}", state(&root, cx));
+            cx.simulate_keystrokes(keys);
+            assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+            assert_eq!(composer_text(&root, cx), "copied", "{keys}");
+            cx.simulate_keystrokes("x");
+            assert_eq!(composer_text(&root, cx), "copiedx", "{keys}");
+        }
     }
 
     /// Ctrl+V puts the clipboard's text in the focused message box and Enter sends it.
@@ -3452,6 +3516,11 @@ mod root_tests {
     #[test]
     fn typing_with_nothing_focused_types_in_the_message_box() {
         with_window(typing_with_nothing_focused_types_in_the_message_box_in);
+    }
+
+    #[test]
+    fn pasting_with_nothing_focused_pastes_in_the_message_box() {
+        with_window(pasting_with_nothing_focused_pastes_in_the_message_box_in);
     }
 
     #[test]
