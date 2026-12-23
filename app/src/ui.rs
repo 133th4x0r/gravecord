@@ -3075,7 +3075,9 @@ impl Root {
                 {
                     composer.update(cx, |editor, _| editor.set_text(&converted));
                 }
-                this.notify_typing()
+                if !composer.read(cx).text().is_empty() {
+                    this.notify_typing()
+                }
             }
             EditorEvent::Cancel => {}
         })
@@ -6031,6 +6033,11 @@ impl Root {
                 if key.starts_with(server_engagement::ENGAGEMENT_PREFIX) {
                     self.fetched.insert(key.clone(), body.clone());
                     self.engagement_fetched(&key, cx);
+                    return;
+                }
+                if key.starts_with(forum_post_perms::SAVE_PREFIX) {
+                    let ok = body["ok"].as_bool() == Some(true);
+                    self.forum_post_perms_answered(&key, ok, cx);
                     return;
                 }
                 if key.starts_with(server_members::BULK_BAN_PREFIX) {

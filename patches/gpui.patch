@@ -1400,9 +1400,22 @@ index 9b34aa2..480be21 100644
                      };
                      if !allow_concurrent_scroll && !delta_x.is_zero() && !delta_y.is_zero() {
 diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
-index a9878f4..c654e86 100644
+index a9878f4..14d2c69 100644
 --- a/crates/gpui/src/elements/img.rs
 +++ b/crates/gpui/src/elements/img.rs
+@@ -1,9 +1,9 @@
+ use crate::{
+-    AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
++    AnyElement, AnyImageCache, App, Asset, AssetLogger, AvailableSpace, Bounds, DefiniteLength, Element, ElementId,
+     Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
+     Interactivity, IntoElement, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
+-    SharedString, SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image,
+-    decode_static_image, decode_webp_image, px,
++    SharedString, SharedUri, Style, StyleRefinement, Styled, Task, Window, decode_gif_image,
++    decode_static_image, decode_webp_image, px, size,
+ };
+ use anyhow::Result;
+ 
 @@ -13,6 +13,7 @@ use image::{ImageError, ImageFormat};
  use scheduler::Instant;
  use std::{
@@ -1708,7 +1721,41 @@ index a9878f4..c654e86 100644
  }
  
  impl Deref for Stateful<Img> {
-@@ -256,6 +515,7 @@ struct ImgState {
+@@ -245,6 +504,33 @@ impl DerefMut for Stateful<Img> {
+     }
+ }
+ 
++/// How the height of an image with both sides set is given.
++enum FixedHeight {
++    Absolute,
++    Fraction,
++}
++
++/// `None` when the picture's ratio still has a say in the layout: a side is `auto`, or a limit on one side carries over
++/// to the other.
++fn fixed_height(style: &Style) -> Option<FixedHeight> {
++    let limits = [
++        style.min_size.width,
++        style.min_size.height,
++        style.max_size.width,
++        style.max_size.height,
++    ];
++    if limits.iter().any(|limit| !matches!(limit, Length::Auto))
++        || !matches!(style.size.width, Length::Definite(_))
++    {
++        return None;
++    }
++    match style.size.height {
++        Length::Definite(DefiniteLength::Absolute(_)) => Some(FixedHeight::Absolute),
++        Length::Definite(DefiniteLength::Fraction(_)) => Some(FixedHeight::Fraction),
++        Length::Auto => None,
++    }
++}
++
+ /// The image state between frames
+ struct ImgState {
+     frame_index: usize,
+@@ -256,6 +542,7 @@ struct ImgState {
  pub struct ImgLayoutState {
      frame_index: usize,
      replacement: Option<AnyElement>,
@@ -1716,7 +1763,7 @@ index a9878f4..c654e86 100644
  }
  
  impl Element for Img {
-@@ -280,6 +540,7 @@ impl Element for Img {
+@@ -280,6 +567,7 @@ impl Element for Img {
          let mut layout_state = ImgLayoutState {
              frame_index: 0,
              replacement: None,
@@ -1724,7 +1771,7 @@ index a9878f4..c654e86 100644
          };
  
          window.with_optional_element_state(global_id, |state, window| {
-@@ -292,6 +553,7 @@ impl Element for Img {
+@@ -292,6 +580,7 @@ impl Element for Img {
              });
  
              let mut frame_index = state.as_ref().map(|state| state.frame_index).unwrap_or(0);
@@ -1732,10 +1779,11 @@ index a9878f4..c654e86 100644
  
              let layout_id = self.interactivity.request_layout(
                  global_id,
-@@ -300,14 +562,25 @@ impl Element for Img {
+@@ -300,14 +589,26 @@ impl Element for Img {
                  cx,
                  |mut style, window, cx| {
                      let mut replacement_id = None;
++                    let mut measured_ratio = None;
 +                    let cache = self
 +                        .image_cache
 +                        .clone()
@@ -1765,7 +1813,25 @@ index a9878f4..c654e86 100644
                          Some(Ok(data)) => {
                              let frame_count = data.frame_count();
                              let max_frame_index = frame_count.saturating_sub(1);
-@@ -393,6 +666,7 @@ impl Element for Img {
+@@ -343,8 +644,16 @@ impl Element for Img {
+ 
+                             let image_size = data.render_size(frame_index);
+ 
++                            // CSS ignores the ratio when both sides are set, but taffy makes a leaf at least
++                            // `width / ratio` tall: a tall picture in a square box was laid out past the bottom of
++                            // the box, so it showed its top part and lost its lower corners.
+                             if style.aspect_ratio.is_none() {
+-                                style.aspect_ratio = Some(image_size.width / image_size.height);
++                                let ratio = image_size.width / image_size.height;
++                                match fixed_height(&style) {
++                                    Some(FixedHeight::Absolute) => {}
++                                    Some(FixedHeight::Fraction) => measured_ratio = Some(ratio),
++                                    None => style.aspect_ratio = Some(ratio),
++                                }
+                             }
+ 
+                             if let Length::Auto = style.size.width {
+@@ -393,6 +702,7 @@ impl Element for Img {
                                  state.started_loading = None;
                              }
                          }
@@ -1773,7 +1839,28 @@ index a9878f4..c654e86 100644
                          None => {
                              if let Some(state) = &mut state {
                                  if let Some((started_loading, _)) = state.started_loading {
-@@ -465,6 +739,8 @@ impl Element for Img {
+@@ -418,7 +728,19 @@ impl Element for Img {
+                         }
+                     }
+ 
+-                    window.request_layout(style, replacement_id, cx)
++                    match measured_ratio {
++                        // A percentage of a parent with no height of its own is `auto`: the ratio decides then.
++                        Some(ratio) if ratio > 0. => {
++                            window.request_measured_layout(style, move |known, available, _, _| {
++                                let width = known.width.unwrap_or(match available.width {
++                                    AvailableSpace::Definite(width) => width,
++                                    _ => Pixels::ZERO,
++                                });
++                                size(width, known.height.unwrap_or(width / ratio))
++                            })
++                        }
++                        _ => window.request_layout(style, replacement_id, cx),
++                    }
+                 },
+             );
+ 
+@@ -465,6 +787,8 @@ impl Element for Img {
          cx: &mut App,
      ) {
          let source = self.source.clone();
@@ -1782,7 +1869,7 @@ index a9878f4..c654e86 100644
          self.interactivity.paint(
              global_id,
              inspector_id,
-@@ -473,16 +749,31 @@ impl Element for Img {
+@@ -473,16 +797,31 @@ impl Element for Img {
              window,
              cx,
              |style, window, cx| {
@@ -1821,7 +1908,7 @@ index a9878f4..c654e86 100644
                      let new_bounds = self
                          .style
                          .object_fit
-@@ -498,8 +789,37 @@ impl Element for Img {
+@@ -498,8 +837,37 @@ impl Element for Img {
                              self.style.grayscale,
                          )
                          .log_err();
@@ -1861,7 +1948,7 @@ index a9878f4..c654e86 100644
                  }
              },
          )
-@@ -529,11 +849,91 @@ impl IntoElement for Img {
+@@ -529,11 +897,91 @@ impl IntoElement for Img {
  impl StatefulInteractiveElement for Img {}
  
  impl ImageSource {
@@ -1953,7 +2040,7 @@ index a9878f4..c654e86 100644
      ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
          match self {
              ImageSource::Resource(resource) => {
-@@ -545,7 +945,28 @@ impl ImageSource {
+@@ -545,7 +993,28 @@ impl ImageSource {
              }
              ImageSource::Custom(loading_fn) => loading_fn(window, cx),
              ImageSource::Render(data) => Some(Ok(data.to_owned())),
@@ -1983,7 +2070,7 @@ index a9878f4..c654e86 100644
          }
      }
  
-@@ -576,7 +997,19 @@ impl ImageSource {
+@@ -576,7 +1045,19 @@ impl ImageSource {
                  cx.remove_asset::<ImgResourceLoader>(resource);
              }
              ImageSource::Custom(_) | ImageSource::Render(_) => {}
@@ -2004,7 +2091,7 @@ index a9878f4..c654e86 100644
          }
      }
  
-@@ -587,11 +1020,64 @@ impl ImageSource {
+@@ -587,11 +1068,64 @@ impl ImageSource {
          match self {
              ImageSource::Resource(resource) => cx.has_asset::<ImgResourceLoader>(resource),
              ImageSource::Custom(_) | ImageSource::Render(_) => false,
@@ -2070,7 +2157,7 @@ index a9878f4..c654e86 100644
  #[derive(Clone)]
  enum ImageDecoder {}
  
-@@ -604,7 +1090,11 @@ impl Asset for ImageDecoder {
+@@ -604,7 +1138,11 @@ impl Asset for ImageDecoder {
          cx: &mut App,
      ) -> impl Future<Output = Self::Output> + Send + 'static {
          let renderer = cx.svg_renderer();
@@ -2083,7 +2170,7 @@ index a9878f4..c654e86 100644
      }
  }
  
-@@ -738,7 +1228,6 @@ mod tests {
+@@ -738,7 +1276,6 @@ mod tests {
      use super::*;
      use crate::{ParentElement as _, TestAppContext, canvas, div, point, px, size};
      use image::{Frame, ImageBuffer, Rgba};
@@ -2091,7 +2178,7 @@ index a9878f4..c654e86 100644
  
      const TEST_IMG_ID: &str = "test-img";
  
-@@ -915,4 +1404,178 @@ mod tests {
+@@ -915,4 +1452,178 @@ mod tests {
                  .into_any_element()
          });
      }

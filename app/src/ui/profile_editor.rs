@@ -444,7 +444,6 @@ pub(super) fn profile_field_style(
 pub(super) fn configure_profile_field(editor: &mut Editor) {
     editor.set_scrolling_single_line();
     editor.set_keeps_text(true);
-    editor.set_reports_all_edits(true);
 }
 
 /// The bio field is the multi-line Slate editor of module 786826, not a one-line input: a bio keeps its line breaks
@@ -455,7 +454,6 @@ pub(super) fn configure_bio_editor(editor: &mut Editor) {
     editor.set_single_line(false);
     editor.set_enter_inserts_newline(false);
     editor.set_keeps_text(true);
-    editor.set_reports_all_edits(true);
 }
 
 /// The bio as committed (927071 `tC` `onCommit`: `bio: e.trim()`), with `String.prototype.trim`'s white space:

@@ -372,7 +372,6 @@ impl Root {
             let editor = cx.new(|cx| {
                 let mut ed = Editor::new(editor_style(), cx);
                 ed.set_keeps_text(true);
-                ed.set_reports_all_edits(true);
                 ed.set_max_utf16(if paragraph { 1000 } else { 150 });
                 if paragraph {
                     ed.set_enter_inserts_newline(true);

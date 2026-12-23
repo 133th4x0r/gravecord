@@ -1110,7 +1110,6 @@ impl Root {
             style.line_height = 20.;
             let mut input = Editor::new(style, cx);
             input.set_keeps_text(true);
-            input.set_reports_all_edits(true);
             input.set_max_utf16(NAME_LIMIT);
             input.set_scrolling_single_line();
             input.set_placeholder(placeholder);

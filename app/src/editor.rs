@@ -133,7 +133,7 @@ struct Spell {
 pub enum EditorEvent {
     Submit(String),
     Cancel,
-    /// The text changed through typing or the input method.
+    /// The text changed by hand: typing, the input method, pasting, cutting, deleting or undoing.
     Edited,
 }
 
@@ -570,8 +570,6 @@ pub struct Editor {
     drag: drag::Drag,
     /// A text area: Enter starts a new line instead of submitting.
     enter_inserts_newline: bool,
-    /// `Edited` also follows deleting, pasting, cutting and undoing, not only typing.
-    reports_all_edits: bool,
     /// A password field: bullets on screen, no copy or cut.
     masked: bool,
     /// A form field: Enter reports `Submit` with no text and leaves the field as it is.
@@ -632,7 +630,6 @@ impl Editor {
     pub fn search(style: EditorStyle, cx: &mut Context<Self>) -> Self {
         let mut input = Self::new(style, cx);
         input.set_scrolling_single_line();
-        input.set_reports_all_edits(true);
         input
     }
 
@@ -666,7 +663,6 @@ impl Editor {
             laid: Rc::default(),
             drag: drag::Drag::default(),
             enter_inserts_newline: false,
-            reports_all_edits: false,
             masked: false,
             keeps_text: false,
             undoable_send: false,
@@ -1037,10 +1033,6 @@ impl Editor {
         self.enter_inserts_newline = on;
     }
 
-    pub fn set_reports_all_edits(&mut self, on: bool) {
-        self.reports_all_edits = on;
-    }
-
     pub fn set_max_utf16(&mut self, limit: usize) {
         self.buffer.set_max_utf16(limit);
     }
@@ -1360,9 +1352,7 @@ impl Editor {
             cx.notify();
             return;
         }
-        let before = self
-            .reports_all_edits
-            .then(|| self.buffer.text().to_owned());
+        let before = self.buffer.text().to_owned();
         let enter_inserts_newline = self.enter_inserts_newline;
         let masked = self.masked;
         let voids = self.atoms();
@@ -1493,10 +1483,9 @@ impl Editor {
                         .as_deref()
                         .filter(|s| !s.is_empty() && !s.chars().all(char::is_control))
                 {
-                    let prev = before.unwrap_or_else(|| buffer.text().to_owned());
                     buffer.insert(text);
                     self.settle();
-                    if prev != self.buffer.text() {
+                    if before != self.buffer.text() {
                         cx.emit(EditorEvent::Edited);
                     }
                     window.refresh();
@@ -1509,7 +1498,7 @@ impl Editor {
             }
         }
         self.settle();
-        if before.is_some_and(|before| before != self.buffer.text()) {
+        if before != self.buffer.text() {
             cx.emit(EditorEvent::Edited);
         }
         cx.stop_propagation();
@@ -3392,7 +3381,6 @@ mod navigation_tests {
             .unwrap();
         window
             .update(cx, |editor, window, cx| {
-                editor.set_reports_all_edits(true);
                 editor.set_text("hello");
                 editor.on_key(
                     &KeyDownEvent {
@@ -3593,11 +3581,10 @@ mod navigation_tests {
     }
 
     #[gpui::test]
-    fn paste_and_backspace_emit_edited_when_reports_all_edits_is_on(cx: &mut gpui::TestAppContext) {
+    fn pasting_and_deleting_emit_edited(cx: &mut gpui::TestAppContext) {
         let window = cx.add_window(|_, cx| {
             let mut editor = Editor::new(style(), cx);
             editor.set_single_line(true);
-            editor.set_reports_all_edits(true);
             editor
         });
         let editor = window.root(cx).unwrap();
@@ -3754,7 +3741,6 @@ mod navigation_tests {
                                             let ed = cx.new(|cx| {
                                                 let mut e = Editor::new(style(), cx);
                                                 e.set_single_line(true);
-                                                e.set_reports_all_edits(true);
                                                 e
                                             });
                                             let seen = outer.seen.clone();

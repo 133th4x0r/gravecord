@@ -265,7 +265,6 @@ fn field_editor(
         }
         editor.set_max_utf16(limit);
         editor.set_placeholder(placeholder.to_owned());
-        editor.set_reports_all_edits(true);
         editor
     })
 }

@@ -258,7 +258,6 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_scrolling_single_line();
             editor.set_placeholder("Search".into());
-            editor.set_reports_all_edits(true);
             editor
         });
         let events = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {

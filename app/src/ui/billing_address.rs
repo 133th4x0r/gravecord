@@ -582,7 +582,6 @@ impl Root {
             let ed = cx.new(|cx| {
                 let mut editor = Editor::new(super::editor_style(), cx);
                 editor.set_scrolling_single_line();
-                editor.set_reports_all_edits(true);
                 if !initial.is_empty() {
                     editor.set_text(&initial);
                 }

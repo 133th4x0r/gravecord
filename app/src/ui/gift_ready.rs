@@ -260,7 +260,6 @@ impl Root {
             let mut editor = Editor::new(super::editor_style(), cx);
             editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t("J019jZ").to_owned());
-            editor.set_reports_all_edits(true);
             editor
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {

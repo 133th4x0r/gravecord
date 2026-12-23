@@ -576,7 +576,6 @@ impl Root {
                 editor.set_scrolling_single_line();
                 editor.set_max_utf16(limit);
                 // Deleting edits the value too, and Enter leaves the text where it is.
-                editor.set_reports_all_edits(true);
                 editor.set_keeps_text(true);
                 editor.set_align_end(end);
                 editor.set_text(&text);
