@@ -81,6 +81,7 @@ dc-media = { path = "crates/dc-media" }
 dc-proto = { path = "crates/dc-proto" }
 dc-rpc = { path = "crates/dc-rpc" }
 dc-denoise = { path = "crates/dc-denoise" }
+dc-keyword = { path = "crates/dc-keyword" }
 dc-voice = { path = "crates/dc-voice" }
 dc-webhost = { path = "crates/dc-webhost" }
 dc-webauthn = { path = "crates/dc-webauthn" }
@@ -112,6 +113,9 @@ opt-level = 3
 [profile.dev.package.realfft]
 opt-level = 3
 [profile.dev.package.dc-denoise]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.dc-keyword]
 opt-level = 3
 debug-assertions = false
 [profile.dev.package.dc-voice]
@@ -160,6 +164,8 @@ opt-level = 3
 [profile.release.package.realfft]
 opt-level = 3
 [profile.release.package.dc-denoise]
+opt-level = 3
+[profile.release.package.dc-keyword]
 opt-level = 3
 [profile.release.package.dc-voice]
 opt-level = 3

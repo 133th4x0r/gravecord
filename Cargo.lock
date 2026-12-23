@@ -2107,6 +2107,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-keyword"
+version = "0.0.0"
+dependencies = [
+ "dc-denoise",
+ "realfft",
+]
+
+[[package]]
 name = "dc-markdown"
 version = "0.0.0"
 dependencies = [

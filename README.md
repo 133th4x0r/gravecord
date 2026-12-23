@@ -894,6 +894,7 @@ crates/
   dc-winaudio     Windows audio pieces of the voice stack
   dc-media        camera, screen and system-audio capture, H.264 encode and decode
   dc-clips        Clips: the rolling buffer of the Go Live stream
+  dc-keyword      hears "gravecord, clip that"
   dc-callsim      call simulator for tests
   dc-hotkey       system-wide push to talk
   dc-detect       game detection
@@ -969,6 +970,8 @@ If you share a fork, keep the credit, say that it's based on gravecord and give 
   `app/assets/plugins/clearurls-rules.json`.
 - **[DPDFNet](https://github.com/ceva-ip/DPDFNet)** by Ceva (Apache-2.0): the noise suppression model, run by
   `crates/dc-denoise`.
+- **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** by the k2-fsa project (Apache-2.0): the keyword spotting
+  model `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`, run by `crates/dc-keyword`.
 - The voice tests talk with eight sentences of the CSTR VCTK corpus (University of Edinburgh, CC BY 4.0).
 - Fonts and some artwork load at run time from Discord's own servers, as they do in the official client. No extracted
   Discord assets are stored in this repository.

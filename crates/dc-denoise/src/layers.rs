@@ -6,8 +6,9 @@
 /// Channels of every feature map.
 pub const CH: usize = 64;
 
+/// `a * b + c`.
 #[inline(always)]
-fn madd<const F: bool>(a: f32, b: f32, c: f32) -> f32 {
+pub fn madd<const F: bool>(a: f32, b: f32, c: f32) -> f32 {
     if F { a.mul_add(b, c) } else { a * b + c }
 }
 
@@ -56,6 +57,41 @@ fn add_product_avx2<const B: usize>(strip: &[[f32; B]], x: &[f32], sum: &mut [f3
         32 => product!(0 a, 1 b, 2 c, 3 d),
         16 => product!(0 a, 1 b),
         _ => unreachable!(),
+    }
+}
+
+/// Adds a strip of 16 outputs times each of `N` rows to their sums. Several rows at once read the weights only once.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn add_products_avx2<const B: usize, const N: usize>(
+    strip: &[[f32; B]],
+    x: &[&[f32]; N],
+    sums: &mut [[f32; B]; N],
+) {
+    use std::arch::x86_64::*;
+    assert!(B == 16 && x.iter().all(|x| x.len() == strip.len()));
+    // SAFETY: each read and write is eight values from 0 or 8, inside a sum or a row of 16, or a value of a row of
+    // `x`, which are as long as the strip.
+    unsafe {
+        let mut low = [_mm256_setzero_ps(); N];
+        let mut high = low;
+        for n in 0..N {
+            low[n] = _mm256_loadu_ps(sums[n].as_ptr());
+            high[n] = _mm256_loadu_ps(sums[n].as_ptr().add(8));
+        }
+        for (input, row) in strip.iter().enumerate() {
+            let left = _mm256_loadu_ps(row.as_ptr());
+            let right = _mm256_loadu_ps(row.as_ptr().add(8));
+            for n in 0..N {
+                let value = _mm256_set1_ps(*x[n].get_unchecked(input));
+                low[n] = _mm256_fmadd_ps(left, value, low[n]);
+                high[n] = _mm256_fmadd_ps(right, value, high[n]);
+            }
+        }
+        for n in 0..N {
+            _mm256_storeu_ps(sums[n].as_mut_ptr(), low[n]);
+            _mm256_storeu_ps(sums[n].as_mut_ptr().add(8), high[n]);
+        }
     }
 }
 
@@ -156,12 +192,50 @@ impl<const B: usize> Linear<B> {
     /// The layer over every row of a feature map.
     #[inline(always)]
     pub fn map<const F: bool>(&self, x: &[f32], y: &mut [f32]) {
+        #[cfg(target_arch = "x86_64")]
+        let (x, y) = if F && B == 16 {
+            let (x, y) = self.map_together::<6>(x, y);
+            self.map_together::<4>(x, y)
+        } else {
+            (x, y)
+        };
         for (x, y) in x
             .chunks_exact(self.inputs)
             .zip(y.chunks_exact_mut(self.outputs))
         {
             self.apply::<F>(x, y);
         }
+    }
+
+    /// The layer over `N` rows at a time. Returns the rows that are left.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn map_together<'a, 'b, const N: usize>(
+        &self,
+        x: &'a [f32],
+        y: &'b mut [f32],
+    ) -> (&'a [f32], &'b mut [f32]) {
+        let mut rows = x.chunks_exact(N * self.inputs);
+        let mut outs = y.chunks_exact_mut(N * self.outputs);
+        for (x, y) in rows.by_ref().zip(outs.by_ref()) {
+            let x: [&[f32]; N] = std::array::from_fn(|n| &x[n * self.inputs..][..self.inputs]);
+            for (at, (strip, bias)) in self
+                .weights
+                .chunks_exact(self.inputs)
+                .zip(&self.bias)
+                .enumerate()
+            {
+                let mut sums = [*bias; N];
+                // SAFETY: `map` only comes here inside the AVX2 and FMA build of the network.
+                unsafe { add_products_avx2(strip, &x, &mut sums) };
+                for (sum, y) in sums.iter().zip(y.chunks_exact_mut(self.outputs)) {
+                    let out = &mut y[at * B..];
+                    let count = out.len().min(B);
+                    out[..count].copy_from_slice(&sum[..count]);
+                }
+            }
+        }
+        (rows.remainder(), outs.into_remainder())
     }
 }
 

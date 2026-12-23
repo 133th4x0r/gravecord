@@ -2,7 +2,7 @@
 //! 10 ms blocks of 48 kHz sound. It takes keyboards, fans and rooms out of a voice at any microphone level, so it
 //! needs no gain before it.
 
-mod layers;
+pub mod layers;
 mod net;
 
 use net::{BINS, Net, State};
