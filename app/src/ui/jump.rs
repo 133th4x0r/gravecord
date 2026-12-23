@@ -674,6 +674,8 @@ impl Root {
     /// unread until the view reaches the bottom (module 218461 `eP`, "Not at bottom"). Returns whether it does.
     pub(super) fn open_on_new_line(&mut self, channel: Id) -> bool {
         if self.channel != Some(channel)
+            // The acks of a start drawn from the cache are the last run's; READY opens the channel again.
+            || self.hydrated_from_cache
             || self.jump.pending.is_some()
             || self.window_detached()
             || !self.stores.is_unread(channel)

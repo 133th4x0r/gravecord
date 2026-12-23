@@ -5052,6 +5052,9 @@ impl Root {
                 }
                 // The first page of a channel just opened (`restoreScroll` runs once, as its list mounts).
                 let first_open = for_open && self.take_opening(channel);
+                // The acks of a start drawn from the cache are those of the last run's READY: nothing is read or
+                // landed on with them. This run's READY opens the channel again (`reopen_at_first_ready`).
+                let old_acks = self.hydrated_from_cache;
                 self.messages_retry_attempts.remove(&channel);
                 self.stores.load_messages_since(
                     channel,
@@ -5063,7 +5066,9 @@ impl Root {
                 self.send_pump();
                 if for_open {
                     self.drop_read_line(channel);
-                    if anchor.is_some() && !self.read_wherever_shown(channel) {
+                    if old_acks {
+                        // Read or landed on once READY is in.
+                    } else if anchor.is_some() && !self.read_wherever_shown(channel) {
                         // A view held above the bottom keeps the channel unread until it gets there (module
                         // 218461 `eP`, "Not at bottom").
                         if self.hold_unread_until_bottom(channel) {
