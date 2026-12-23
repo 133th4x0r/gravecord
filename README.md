@@ -660,7 +660,7 @@ has a Windows installer and an Arch Linux package. [Linux](#linux) support is ex
 - **Video:** watching Go Live, sending Go Live, and camera, with hardware H.264 encode and decode through Media
   Foundation.
 - **Clips:** hardware H.264 High-profile VBR (BT.709) rolling buffer up to 1080p60 / 1440p60 with a built-in clip
-  editor and keybind.
+  editor and keybind, and an optional voice command ("gravecord, clip that") that is recognised on your PC.
 - **Diagnostics:** the voice connection popout shows live ping and packet loss.
 
 ### Settings
@@ -981,7 +981,8 @@ If you share a fork, keep the credit, say that it's based on gravecord and give 
 AI coding tools were used in developing and debugging this client. My focus has been on matching the official client:
 comparing builds with captures of it, identifying discrepancies, testing real calls and prioritizing fixes.
 
-Noise suppression uses the DPDFNet machine-learning model when enabled.
+Noise suppression uses the DPDFNet machine-learning model when enabled. The clips' voice command uses a small keyword
+spotting model when enabled. Both run on your PC.
 
 ## Support
 

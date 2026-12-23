@@ -2246,6 +2246,7 @@ dependencies = [
  "dc-clips",
  "dc-denoise",
  "dc-http",
+ "dc-keyword",
  "dc-media",
  "dc-proto",
  "dc-winaudio",

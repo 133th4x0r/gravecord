@@ -208,6 +208,8 @@ pub(in crate::ui) struct Engine {
     pub game_change_debounce: crate::clips_capture::GameChangeDebounce,
     /// Standalone microphone capture for no-stream clips outside a voice call.
     pub mic: Option<dc_voice::ClipMic>,
+    /// "Gravecord, clip that", while it listens.
+    pub voice_command: Option<dc_voice::ClipCommand>,
     /// The account session ended (logout, account switch, or quit): never reopen the clip mic on this view.
     pub session_ended: bool,
     /// Whether a clip mic worker-start error was already reported for the current failure streak.
@@ -447,6 +449,32 @@ pub(super) fn should_open_clip_mic(s: &ClipMicSituation) -> bool {
         && s.session_active
 }
 
+/// Inputs to [`should_listen`]: whether "gravecord, clip that" is listened for.
+#[derive(Clone, Copy)]
+pub(super) struct VoiceCommandSituation {
+    /// "Save clips with your voice" is on.
+    pub wanted: bool,
+    pub clips_enabled: bool,
+    /// A stream or a game is being recorded into the clip buffer.
+    pub buffer_running: bool,
+    /// The call or the clips' own track has a microphone open.
+    pub microphone_open: bool,
+    /// The account session is active.
+    pub session_active: bool,
+}
+
+/// Never a reason to open a microphone: without an open one it does not listen.
+pub(super) fn should_listen(s: &VoiceCommandSituation) -> bool {
+    s.wanted && s.clips_enabled && s.buffer_running && s.microphone_open && s.session_active
+}
+
+/// What the save keybind does on key down, and the voice command when it hears its phrase.
+fn save_signal(updates: tokio::sync::mpsc::UnboundedSender<Update>) -> impl Fn() + Send + 'static {
+    move || {
+        let _ = updates.send(Update::ClipSaveKey);
+    }
+}
+
 impl Root {
     /// Whether Nitro Tier 2 Auto Clipping is active for this account.
     pub(in crate::ui) fn clips_autoclip_active(&self) -> bool {
@@ -471,6 +499,37 @@ impl Root {
             || !self.clips_decoupled_mic_enabled()
         {
             self.clips_stop_mic();
+        }
+        let listen = should_listen(&self.clips_voice_command_situation());
+        self.clips_listen(listen);
+    }
+
+    fn clips_voice_command_situation(&self) -> VoiceCommandSituation {
+        VoiceCommandSituation {
+            wanted: self.clips_voice_command_enabled(),
+            clips_enabled: self.clips_enabled(),
+            buffer_running: dc_clips::recorder().has_source(),
+            microphone_open: self.call.is_some() || self.clips_mic_active(),
+            session_active: !self.clips.engine.session_ended,
+        }
+    }
+
+    /// Starts or stops listening for "gravecord, clip that".
+    fn clips_listen(&mut self, listen: bool) {
+        if listen == self.clips.engine.voice_command.is_some() {
+            return;
+        }
+        if !listen {
+            self.clips.engine.voice_command = None;
+            self.clips.engine.note("voice command stopped");
+            return;
+        }
+        match dc_voice::ClipCommand::start(save_signal(self.updates.clone())) {
+            Ok(command) => {
+                self.clips.engine.voice_command = Some(command);
+                self.clips.engine.note("voice command started");
+            }
+            Err(error) => tracing::warn!("clip voice command not started: {error}"),
         }
     }
 
@@ -501,6 +560,7 @@ impl Root {
     pub(in crate::ui) fn clips_end_session(&mut self) {
         self.clips.engine.session_ended = true;
         self.clips_stop_mic();
+        self.clips_listen(false);
     }
 
     fn clips_mic_situation(&self) -> ClipMicSituation {
@@ -684,6 +744,16 @@ impl Root {
         self.clips_sync_capture(cx);
     }
 
+    /// The one-second loop also runs without a recording while something waits for one to start.
+    pub(in crate::ui) fn clips_tick_if_needed(&mut self, cx: &mut Context<Self>) {
+        if (self.clips_autoclip_active()
+            || self.clips_enabled() && self.clips_voice_command_enabled())
+            && !crate::storage::is_capture_run()
+        {
+            self.clips_ensure_ticking(cx);
+        }
+    }
+
     /// Starts the one-second loop once.
     pub(in crate::ui) fn clips_ensure_ticking(&mut self, cx: &mut Context<Self>) {
         if self.clips.engine.ticking {
@@ -697,6 +767,8 @@ impl Root {
                     .update(cx, |this, cx| {
                         #[cfg(windows)]
                         this.clips_sync_capture(cx);
+                        #[cfg(not(windows))]
+                        this.clips_sync_engine();
                         this.clips_poll_autoclip(cx);
                         this.clips_ui_tick(cx);
                     })
@@ -716,9 +788,7 @@ impl Root {
     #[cfg(windows)]
     pub(in crate::ui) fn clips_sync_capture(&mut self, cx: &mut Context<Self>) {
         self.clips_sync_engine();
-        if self.clips_autoclip_active() && !crate::storage::is_capture_run() {
-            self.clips_ensure_ticking(cx);
-        }
+        self.clips_tick_if_needed(cx);
         let quality = &self.clips.store.settings.clips_quality;
         let wanted_quality = (
             quality.resolution.height() as u32,
@@ -948,9 +1018,7 @@ impl Root {
         self.clips_sync_engine();
         self.sync_clips_hook();
         self.clips_reload_directory(cx);
-        if self.clips_autoclip_active() && !crate::storage::is_capture_run() {
-            self.clips_ensure_ticking(cx);
-        }
+        self.clips_tick_if_needed(cx);
     }
 
     /// Loads the clips of `dir` into the library as the folder scan does, without saving it as the location.
@@ -1020,10 +1088,10 @@ impl Root {
             match &self.clips.engine.hook {
                 Some(hook) => hook.set_shortcut(shortcut),
                 None => {
-                    let updates = self.updates.clone();
+                    let save = save_signal(self.updates.clone());
                     match dc_hotkey::start(shortcut, move |down| {
                         if down {
-                            let _ = updates.send(Update::ClipSaveKey);
+                            save();
                         }
                     }) {
                         Ok(hook) => {
@@ -1698,6 +1766,27 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_command_needs_every_condition() {
+        let all = VoiceCommandSituation {
+            wanted: true,
+            clips_enabled: true,
+            buffer_running: true,
+            microphone_open: true,
+            session_active: true,
+        };
+        assert!(should_listen(&all));
+        for missing in [
+            VoiceCommandSituation { wanted: false, ..all },
+            VoiceCommandSituation { clips_enabled: false, ..all },
+            VoiceCommandSituation { buffer_running: false, ..all },
+            VoiceCommandSituation { microphone_open: false, ..all },
+            VoiceCommandSituation { session_active: false, ..all },
+        ] {
+            assert!(!should_listen(&missing));
+        }
+    }
+
+    #[test]
     fn clip_mic_decision_requires_all_conditions() {
         let active = ClipMicSituation {
             clips_enabled: true,
@@ -2006,6 +2095,47 @@ mod root_clip_mic_tests {
             assert!(!root.clips_mic_active());
             assert!(!root.clips_mic_situation().session_active);
             assert!(!should_open_clip_mic(&root.clips_mic_situation()));
+        });
+    }
+
+    #[gpui::test]
+    fn the_voice_command_exists_only_while_it_listens_and_saves_like_the_keybind(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (requests, _queue) = request_channel();
+        let (updates, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let cx = cx.add_empty_window();
+        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
+        root.update_in(cx, |root, _, cx| {
+            root.stores.dispatch(
+                "READY",
+                &json!({"user": {"id": "42", "username": "solo", "premium_type": 2}}),
+            );
+            root.clips.store.set_enabled(true);
+            assert!(!root.clips_voice_command_situation().wanted);
+            root.setting_choices
+                .insert(VOICE_COMMAND, Choice::On(true));
+            assert!(root.clips_setting_changed(VOICE_COMMAND));
+            assert!(root.clips_voice_command_situation().wanted);
+            // No microphone is open, so none is listened to.
+            assert!(!root.clips_voice_command_situation().microphone_open);
+            assert!(root.clips.engine.voice_command.is_none() && !root.clips_mic_active());
+
+            for _ in 0..2 {
+                root.clips_listen(true);
+                assert!(root.clips.engine.voice_command.is_some());
+                root.setting_choices
+                    .insert(VOICE_COMMAND, Choice::On(false));
+                assert!(root.clips_setting_changed(VOICE_COMMAND));
+                assert!(root.clips.engine.voice_command.is_none());
+            }
+            root.clips_listen(true);
+            root.end_account_session(cx);
+            assert!(root.clips.engine.voice_command.is_none());
+
+            while sent.try_recv().is_ok() {}
+            save_signal(root.updates.clone())();
+            assert!(matches!(sent.try_recv(), Ok(Update::ClipSaveKey)));
         });
     }
 }

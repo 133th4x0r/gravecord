@@ -191,6 +191,7 @@ Everything below is in `%LOCALAPPDATA%\gravecord` and is never uploaded unless t
 | Debug logs | Only while Debug Logging is on (Voice & Video > Advanced), or always in a nightly tester build. The newest five files are kept. They leave your PC only if you click Upload Logs, which sends them to Discord, or attach them to a report yourself. |
 | `panic.log` | The error message and code location of a crash. It is never sent anywhere. |
 | Clips | Clips you save |
+| Clip voice command | Off by default. While clips are being recorded, it looks for "gravecord, clip that" in the sound of the microphone that is already open, also while you are muted. That sound stays in memory for a moment and is never saved, logged or sent. |
 
 **Backup & Restore:**
 
