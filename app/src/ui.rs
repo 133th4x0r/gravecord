@@ -324,6 +324,7 @@ mod open_intent;
 mod outage;
 mod overlay;
 mod overlay_chat;
+mod overlay_clip_mark;
 mod overlay_panel;
 mod overlay_survey;
 mod overlay_video;
