@@ -51,6 +51,7 @@ mod audio_attachment;
 mod audio_menu;
 mod audit_spec;
 mod autocomplete;
+mod avatar_cut;
 mod automod_alert;
 mod autoscroll;
 mod background_updates;

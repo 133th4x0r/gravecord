@@ -191,12 +191,13 @@ impl Root {
     }
 
     /// `n.eu` or the facepile of module 598104: a group with two or more people and no icon is the first two people's
-    /// pictures on a diagonal; anything else is its icon (or the default one for its id).
+    /// pictures on a diagonal; anything else is its icon (or the default one for its id). `hole` is cut out of it for a
+    /// status corner.
     pub(super) fn group_art(
         &self,
         channel: &PrivateChannel,
         size: f32,
-        ring: &'static str,
+        hole: Option<super::typing_avatar::Rect>,
     ) -> AnyElement {
         if channel.icon.is_none() && channel.recipients.len() >= 2 {
             let part = size / 1.5;
@@ -217,34 +218,40 @@ impl Root {
                     })
                 })
                 .collect();
+            let front = super::typing_avatar::Rect {
+                x: offset - gap,
+                y: offset - gap,
+                w: part + 2. * gap,
+                h: part + 2. * gap,
+                radius: part / 2. + gap,
+            };
+            let mut behind = vec![front];
+            behind.extend(hole);
+            let ahead: Vec<_> = hole
+                .map(|hole| super::typing_avatar::Rect {
+                    x: hole.x - offset,
+                    y: hole.y - offset,
+                    ..hole
+                })
+                .into_iter()
+                .collect();
             return div()
                 .relative()
                 .flex_none()
                 .size(px(size))
                 .children(images[0].clone().map(|image| {
-                    img(image)
+                    div()
                         .absolute()
                         .left_0()
                         .top_0()
-                        .size(px(part))
-                        .rounded_full()
+                        .child(super::avatar_cut::round_cut(image, part, behind))
                 }))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(offset - gap))
-                        .top(px(offset - gap))
-                        .size(px(part + 2. * gap))
-                        .rounded_full()
-                        .bg(color(ring)),
-                )
                 .children(images[1].clone().map(|image| {
-                    img(image)
+                    div()
                         .absolute()
                         .left(px(offset))
                         .top(px(offset))
-                        .size(px(part))
-                        .rounded_full()
+                        .child(super::avatar_cut::round_cut(image, part, ahead))
                 }))
                 .into_any_element();
         }
@@ -256,7 +263,12 @@ impl Root {
         div()
             .flex_none()
             .size(px(size))
-            .children(image.map(|image| img(image).size(px(size)).rounded_full()))
+            .children(image.map(|image| match hole {
+                Some(hole) => {
+                    super::avatar_cut::round_cut(image, size, vec![hole]).into_any_element()
+                }
+                None => img(image).size(px(size)).rounded_full().into_any_element(),
+            }))
             .into_any_element()
     }
 
@@ -381,16 +393,31 @@ impl Root {
                             .flex_none()
                             .size(px(32.))
                             .when(look.dimmed, |avatar| avatar.opacity(0.3))
-                            .child(self.group_art(channel, 32., "--background-base-lowest"))
-                            .when(typing || online, |avatar| {
-                                avatar.child(super::typing_avatar::status_corner(
+                            .child({
+                                use super::typing_avatar::{cutout, spec};
+                                let hole = (typing || online)
+                                    .then(|| cutout(spec(32.), if typing { 1. } else { 0. }));
+                                self.group_art(channel, 32., hole)
+                            })
+                            .when(typing, |avatar| {
+                                avatar.child(super::typing_avatar::typing_pill_overlay(
                                     "online",
-                                    typing,
-                                    "--background-base-lowest",
                                     32.,
                                     super::motion::key(&("dm-row-avatar", id)),
                                     super::typing_avatar::css_dots(&self.stores.experiments),
                                 ))
+                            })
+                            .when(online && !typing, |avatar| {
+                                let dot = super::typing_avatar::pill(super::typing_avatar::spec(32.), 0.);
+                                avatar.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(dot.x))
+                                        .top(px(dot.y))
+                                        .size(px(dot.w))
+                                        .rounded(px(dot.radius))
+                                        .bg(color("--green-new-38")),
+                                )
                             }),
                     )
                     .child(
@@ -547,7 +574,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.group_art(channel, size, "--background-base-lower")),
+                    .child(self.group_art(channel, size, None)),
             )
             .child(
                 div()
@@ -658,7 +685,7 @@ impl Root {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_group_edit(id, window, cx);
                             }))
-                            .child(self.group_art(channel, 80., "--background-base-lower")),
+                            .child(self.group_art(channel, 80., None)),
                     )
                     .child(
                         div()

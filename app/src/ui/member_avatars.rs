@@ -1265,6 +1265,34 @@ impl Root {
         )
     }
 
+    /// The person's own avatar with its status, and no decoration.
+    pub(super) fn status_avatar(
+        &self,
+        user: &User,
+        status: &str,
+        size: Size,
+        tile_scope: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.decorated_avatar_custom(
+            user,
+            AvatarOptions {
+                guild: None,
+                status,
+                size,
+                probe: false,
+                hovered: false,
+                only_animate_decoration_on_hover: true,
+                typing: false,
+                avatar_override: None,
+                decoration_override: Some(None),
+                speaking_ring: None,
+                tile_scope,
+            },
+            cx,
+        )
+    }
+
     /// The profile popout's avatar plays whenever it is shown (module 891522 draws it as hovered).
     pub(super) fn profile_avatar(
         &self,
