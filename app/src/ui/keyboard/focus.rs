@@ -1476,6 +1476,13 @@ impl Root {
             self.keys.set_modality(true);
             cx.notify();
         }
+        // Ctrl+U underlines in a message box with text in it, and toggles the member list anywhere else.
+        if window
+            .focused(cx)
+            .is_some_and(|field| crate::editor::formats_with(&field, keystroke, cx))
+        {
+            return false;
+        }
         if self.keys.help.is_some() && self.keyboard_help_key(keystroke.key.as_str(), cx) {
             return true;
         }
@@ -2490,6 +2497,29 @@ mod root_tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(sent(&mut queue), vec![(CHAT, "hi".to_owned())]);
         assert_eq!(composer_text(&root, cx), "");
+    }
+
+    /// Ctrl+U underlines the text of a message box; an empty one leaves it to the member list.
+    fn formatting_keys_come_before_the_shortcuts_in(cx: &mut gpui::TestAppContext) {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.select(GUILD, Some(CHAT));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        focus_window(&root, cx);
+        cx.simulate_keystrokes("h i ctrl-a");
+        let members = root.read_with(cx, |root, _| root.show_members);
+        cx.simulate_keystrokes("ctrl-u");
+        assert_eq!(composer_text(&root, cx), "__hi__");
+        assert_eq!(root.read_with(cx, |root, _| root.show_members), members);
+        root.update(cx, |root, cx| {
+            root.composer.update(cx, |composer, _| composer.set_text(""));
+        });
+        assert!(composer_focused(&root, cx), "{}", state(&root, cx));
+        cx.simulate_keystrokes("ctrl-u");
+        assert_eq!(composer_text(&root, cx), "");
+        assert_ne!(root.read_with(cx, |root, _| root.show_members), members);
     }
 
     /// A paste with nothing focused lands in the message box once, and typing goes on there.
@@ -3516,6 +3546,11 @@ mod root_tests {
     #[test]
     fn typing_with_nothing_focused_types_in_the_message_box() {
         with_window(typing_with_nothing_focused_types_in_the_message_box_in);
+    }
+
+    #[test]
+    fn formatting_keys_come_before_the_shortcuts() {
+        with_window(formatting_keys_come_before_the_shortcuts_in);
     }
 
     #[test]
