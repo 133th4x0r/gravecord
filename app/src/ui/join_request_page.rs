@@ -113,7 +113,6 @@ impl Root {
             style.line_height = 21.;
             let mut ed = Editor::new(style, cx);
             ed.set_keeps_text(true);
-            ed.set_reports_all_edits(true);
             ed.set_enter_inserts_newline(true);
             ed.set_max_utf16(REJECT_REASON_MAX);
             if !initial.is_empty() {

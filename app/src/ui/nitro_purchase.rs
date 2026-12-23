@@ -1480,7 +1480,6 @@ impl Root {
                 let mut editor = Editor::new(style, cx);
                 editor.set_max_height(px(85.));
                 editor.set_max_utf16(GIFT_MESSAGE_LIMIT);
-                editor.set_reports_all_edits(true);
                 editor.set_text(DEFAULT_GIFT_MESSAGE);
                 editor
             });
@@ -6558,7 +6557,6 @@ impl Root {
             let mut ed = Editor::new(super::editor_style(), cx);
             ed.set_scrolling_single_line();
             ed.set_placeholder("Search friends".to_owned());
-            ed.set_reports_all_edits(true);
             ed
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {

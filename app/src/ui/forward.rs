@@ -380,7 +380,6 @@ impl Root {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_placeholder("Search".to_owned());
-            editor.set_reports_all_edits(true);
             editor
         });
         let note = cx.new(|cx| {
@@ -617,7 +616,6 @@ impl Root {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_placeholder("Search".to_owned());
-            editor.set_reports_all_edits(true);
             editor
         });
         let note = cx.new(|cx| {

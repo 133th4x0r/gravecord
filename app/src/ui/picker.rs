@@ -1245,7 +1245,6 @@ impl Root {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_reports_all_edits(true);
             editor.set_placeholder(search_placeholder(target));
             editor
         });

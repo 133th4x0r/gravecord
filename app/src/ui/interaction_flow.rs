@@ -413,7 +413,6 @@ impl Root {
             let editor = cx.new(|cx| {
                 let mut editor = Editor::new(super::editor_style(), cx);
                 editor.set_scrolling_single_line();
-                editor.set_reports_all_edits(true);
                 editor
             });
             let event = cx.subscribe_in(&editor, window, |_, _, event: &EditorEvent, _, cx| {

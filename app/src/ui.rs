@@ -3075,7 +3075,9 @@ impl Root {
                 {
                     composer.update(cx, |editor, _| editor.set_text(&converted));
                 }
-                this.notify_typing()
+                if !composer.read(cx).text().is_empty() {
+                    this.notify_typing()
+                }
             }
             EditorEvent::Cancel => {}
         })

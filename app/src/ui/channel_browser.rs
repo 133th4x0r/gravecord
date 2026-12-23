@@ -620,7 +620,6 @@ impl Root {
                 let mut editor = Editor::new(style, cx);
                 editor.set_scrolling_single_line();
                 editor.set_placeholder(dc_intl::tr("Search Channels").into());
-                editor.set_reports_all_edits(true);
                 editor
             });
             let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {

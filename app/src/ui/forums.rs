@@ -926,7 +926,6 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_placeholder("Title".into());
             editor.set_keeps_text(true);
-            editor.set_reports_all_edits(true);
             editor
         });
         let body = cx.new(|cx| {
@@ -934,7 +933,6 @@ impl Root {
             editor.set_placeholder("Enter a message...".into());
             editor.set_max_height(px(360.));
             editor.set_enter_inserts_newline(true);
-            editor.set_reports_all_edits(true);
             editor
         });
         let events = [&title, &body]
@@ -1032,7 +1030,6 @@ impl Root {
                 style.font.weight = FontWeight(600.);
                 let mut editor = Editor::new(style, cx);
                 editor.set_scrolling_single_line();
-                editor.set_reports_all_edits(true);
                 editor.set_placeholder(
                     if can_post {
                         "Search or create a post..."

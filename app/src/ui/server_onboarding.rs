@@ -2279,7 +2279,6 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_placeholder(placeholder);
             editor.set_text(text);
-            editor.set_reports_all_edits(true);
             editor.set_enter_inserts_newline(multiline);
             if multiline {
                 editor.set_max_height(px(3. * 21.));
