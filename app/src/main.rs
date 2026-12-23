@@ -638,7 +638,12 @@ fn main() -> std::process::ExitCode {
 
 fn run() -> Result<()> {
     #[cfg(target_os = "linux")]
-    mem_report::count_heap();
+    {
+        mem_report::count_heap();
+        // The AppImage starts the program through its own loader, whose name the kernel then gives the process and
+        // task managers list. Only the main thread's name counts for that.
+        unsafe { libc::prctl(libc::PR_SET_NAME, c"gravecord".as_ptr()) };
+    }
     start_trace::init();
     latency::init();
     heap_trim::start();
