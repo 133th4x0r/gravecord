@@ -1571,8 +1571,12 @@ pub(super) fn sidebar_channel_scroll_target(
     if row_top >= scroll_y + TOP_PAD && row_bottom <= scroll_y + view_h - BOTTOM_PAD {
         return None;
     }
-    let row_h = (row_bottom - row_top).max(0.);
-    Some((row_top - (view_h - row_h) * 0.5).max(0.))
+    // As little as it takes (module 616740 `scrollToChannel`: `scrollIntoViewRect` with 8px of padding).
+    Some(if row_top < scroll_y + TOP_PAD {
+        (row_top - TOP_PAD).max(0.)
+    } else {
+        row_bottom + BOTTOM_PAD - view_h
+    })
 }
 
 /// Module 773262 (`StreamPrivacyCodeModal`): displays a Go Live stream's 30-digit DAVE MLS epoch
@@ -2059,26 +2063,26 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_scroll_target_centers_offscreen_voice_channel_and_skips_visible_one() {
-        // Off-screen below: scrolled to top, channel at y=1200..1234 in a 600px viewport -> centers around 917.
+    fn the_channel_list_moves_just_enough_to_show_a_channel_and_not_at_all_for_a_visible_one() {
+        // Off-screen below: scrolled to top, channel at y=1200..1234 in a 600px viewport: its bottom clears the user panel.
         assert_eq!(
             sidebar_channel_scroll_target(1200., 1234., 0., 600.),
-            Some(917.)
+            Some(650.)
         );
-        // Off-screen above: scrolled to 1000, channel near top at y=100..134 -> clamps to 0.
+        // Off-screen above: scrolled to 1000, channel near top at y=100..134: 8px above it.
         assert_eq!(
             sidebar_channel_scroll_target(100., 134., 1000., 600.),
-            Some(0.)
+            Some(92.)
         );
         // Already comfortably visible inside [scroll_y + 8, scroll_y + view_h - 16]: no scroll jump.
         assert_eq!(
             sidebar_channel_scroll_target(700., 734., 500., 600.),
             None
         );
-        // Partially covered by the bottom floating user panel (last 16px): scrolls to center it.
+        // Partially covered by the bottom floating user panel (last 16px): scrolls just past it.
         assert_eq!(
             sidebar_channel_scroll_target(1060., 1094., 500., 600.),
-            Some(777.)
+            Some(510.)
         );
     }
 }

@@ -2072,6 +2072,7 @@ pub struct Root {
     rail_scroll: gpui::ScrollHandle,
     rail_scroll_spring: std::rc::Rc<std::cell::RefCell<settings::ScrollSpring>>,
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
+    sidebar_places: std::cell::RefCell<sidebar_scroll::Places>,
     /// Which rows of the channel list the last frames built (`sidebar_window`).
     sidebar_window: std::cell::Cell<sidebar_window::State>,
     /// Channel id to scroll into view in the left channel list on the next sidebar render (e.g. clicking the active
@@ -3132,6 +3133,7 @@ impl Root {
                 settings::ScrollSpring::default(),
             )),
             sidebar_scroll: Default::default(),
+            sidebar_places: Default::default(),
             sidebar_window: Default::default(),
             pending_sidebar_scroll_channel: std::cell::Cell::new(None),
             dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
@@ -6907,11 +6909,6 @@ impl Root {
             self.onboarding_flow = None;
         }
         self.voice_record_stop_leaving(channel);
-        if self.guild != Some(guild) {
-            self.sidebar_scroll
-                .handle
-                .set_offset(gpui::point(px(0.), px(0.)));
-        }
         self.guild = Some(guild);
         self.channel = channel;
         let cached = timed && self.open_channel_has_messages();
@@ -12837,7 +12834,29 @@ impl Root {
                 None
             }
         });
-        let raw_scroll_y = (-f32::from(self.sidebar_scroll.handle.offset().y)).max(0.);
+        let mut raw_scroll_y = (-f32::from(self.sidebar_scroll.handle.offset().y)).max(0.);
+        if let Some(known) = guild {
+            let arrival = self
+                .sidebar_places
+                .borrow_mut()
+                .show(known.id, raw_scroll_y);
+            let place = match arrival {
+                sidebar_scroll::Arrival::Stay => None,
+                sidebar_scroll::Arrival::Back(place) => Some(place),
+                sidebar_scroll::Arrival::First => {
+                    if self.pending_sidebar_scroll_channel.get().is_none() {
+                        self.pending_sidebar_scroll_channel.set(self.channel);
+                    }
+                    Some(0.)
+                }
+            };
+            if let Some(place) = place {
+                raw_scroll_y = place;
+                self.sidebar_scroll
+                    .handle
+                    .set_offset(gpui::point(px(0.), px(-place)));
+            }
+        }
         let banner_state = guild_banner_scroll_state(raw_scroll_y);
         let channel_notice = self.channel_notice(cx);
         let live_now = self.live_now_card(cx);

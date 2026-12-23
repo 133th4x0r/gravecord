@@ -12,6 +12,42 @@ pub(super) struct SidebarScrollbar {
     grab: Rc<Cell<Option<f32>>>,
 }
 
+/// Where each server's channel list was scrolled to, as `DimensionStore` keeps it (module 72314
+/// `getGuildDimensions`): a server comes back at the place it was left at.
+#[derive(Default)]
+pub(super) struct Places {
+    shown: Option<dc_state::Id>,
+    kept: std::collections::HashMap<dc_state::Id, f32>,
+}
+
+/// What the list does when another server's channels take it over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Arrival {
+    /// The server's list was up already.
+    Stay,
+    /// Back at the place it was left at.
+    Back(f32),
+    /// Never shown before: from the top, then to the open channel (module 616740 `componentDidUpdate`).
+    First,
+}
+
+impl Places {
+    /// The list shows `guild` now and is still scrolled to `scroll_y`, the last place of the server before it.
+    pub(super) fn show(&mut self, guild: dc_state::Id, scroll_y: f32) -> Arrival {
+        let Some(before) = self.shown.replace(guild) else {
+            return Arrival::First;
+        };
+        if before == guild {
+            return Arrival::Stay;
+        }
+        self.kept.insert(before, scroll_y);
+        match self.kept.get(&guild) {
+            Some(place) => Arrival::Back(*place),
+            None => Arrival::First,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Thumb {
     top: f32,
@@ -171,6 +207,18 @@ impl SidebarScrollbar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_s_channel_list_comes_back_where_it_was_left() {
+        let mut places = Places::default();
+        assert_eq!(places.show(1, 0.), Arrival::First);
+        assert_eq!(places.show(1, 300.), Arrival::Stay);
+        assert_eq!(places.show(2, 300.), Arrival::First);
+        assert_eq!(places.show(1, 40.), Arrival::Back(300.));
+        assert_eq!(places.show(2, 310.), Arrival::Back(40.));
+        // Home and back: the list was not shown in between.
+        assert_eq!(places.show(2, 40.), Arrival::Stay);
+    }
 
     #[test]
     fn dragging_keeps_the_grab_point_and_reaches_both_ends() {
