@@ -390,6 +390,7 @@ mod saved;
 mod screening;
 mod scrollbar;
 mod search;
+pub(crate) use search::forget_history as forget_search_history;
 mod search_feedback;
 mod search_filters;
 mod search_pager;

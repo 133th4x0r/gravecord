@@ -820,8 +820,8 @@ Run `target\release\gravecord.exe` from the repository root, so it finds `app\as
 
 The workspace builds on x86_64 Linux and the app has run there under X11; Wayland and Vulkan rendering, which gpui
 supports, are not tested on real desktops yet. The tray, system-wide keybinds, screen sharing and the camera are
-implemented. Sharing system audio,
-the overlay, game clips and web content (Activities, embedded players) are not
+implemented. A shared screen or window is encoded as H.264 (AV1 and H.265 are Windows only) and carries the sound
+of the applications you choose. The overlay, game clips and web content (Activities, embedded players) are not
 available there yet. On Ubuntu 24.04:
 
 ```bash

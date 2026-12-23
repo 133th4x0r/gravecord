@@ -184,7 +184,7 @@ Everything below is in `%LOCALAPPDATA%\gravecord` and is never uploaded unless t
 
 | What | Contents |
 | - | - |
-| `storage.json` | Your client settings, plugin settings, the Switch Accounts list (names and avatars, no tokens) and the installation id Discord handed out |
+| `storage.json` | Your client settings, plugin settings, the Switch Accounts list (names and avatars, no tokens), your last five message searches in each server and conversation (the bin next to History in the search box empties them, logging out removes them) and the installation id Discord handed out |
 | Start cache | What the first screen needs, so it draws before Discord answers: your servers, channels, friends, settings, the recent messages of the last channel you had open, and the top of its member list |
 | Picture, font, sound and language caches | Files downloaded from Discord |
 | Web view data | Cookies of the captcha, Activities and video players, kept as a browser would keep them |
