@@ -2231,6 +2231,13 @@ impl Root {
                 let ours = self.valid_user_fetched(&key, &body, cx);
                 format!("demo-user: {id} {username} ({})", if ours { "merged" } else { "not ValidUser's" })
             }
+            // `demo-translation <message> <text>`: Translate's and Translate+'s answers for a message, for their frames.
+            ["demo-translation", message, text @ ..] => {
+                let body = serde_json::json!({"ok": true, "src": "es", "text": text.join(" ")});
+                self.translate_fetched(&format!("plugin-vctrans-rx:{message}"), &body, cx);
+                self.translate_plus_fetched(&format!("plugin-translate-plus:{message}"), &body, cx);
+                format!("demo-translation: {message}")
+            }
             // `demo-favorite <emoji key>`: the emoji is made a favourite as the picker's star does (its settings write is
             // blocked in captures), for FavoriteEmojiFirst's frames.
             ["demo-favorite", key] => {
