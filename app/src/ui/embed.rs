@@ -926,7 +926,7 @@ impl Root {
         embed: Option<&Embed>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let reason = self.embed_obscure_reason(message, embed.unwrap_or(&Embed::default()));
+        let reason = self.embed_obscure_reason(message, index, embed.unwrap_or(&Embed::default()), cx);
         let visible = reason.is_none_or(|_| is_embed_revealed(message.id, index));
         let card = self.spotify_card(message.id, index, link, embed, !visible, cx);
         let Some(reason) = reason else {
@@ -968,11 +968,23 @@ impl Root {
         }
     }
 
-    fn embed_obscure_reason(&self, message: &Message, embed: &Embed) -> Option<ObscureReason> {
+    fn embed_obscure_reason(
+        &self,
+        message: &Message,
+        index: usize,
+        embed: &Embed,
+        cx: &mut Context<Self>,
+    ) -> Option<ObscureReason> {
         let harm_flags = sensitive_harm_flags(&self.stores, message);
         let spoiler_embeds =
             message_has_spoiler_link(&message.content) && self.should_obscure_spoilers();
-        obscure_reason_for(embed, message.author.bot, spoiler_embeds, harm_flags)
+        let reason = obscure_reason_for(embed, message.author.bot, spoiler_embeds, harm_flags);
+        if reason == Some(ObscureReason::PotentialExplicitContent)
+            && !self.embed_scan_waits(message, index, embed, cx)
+        {
+            return spoiler_embeds.then_some(ObscureReason::Spoiler);
+        }
+        reason
     }
 
     fn spoiler_overlay(
@@ -1856,7 +1868,7 @@ impl Root {
             return Some(self.web_frame_box(format!("{message_id}:{index}"), url, height));
         }
         let hide_media = self.embed_media_hidden();
-        let reason = self.embed_obscure_reason(message, embed);
+        let reason = self.embed_obscure_reason(message, index, embed, cx);
         if embed_layout::is_inline(embed, hide_media) {
             return self
                 .inline_media(message, index, embed, reason, cx)
@@ -2249,7 +2261,8 @@ impl Root {
             ));
         }
 
-        // The coloured edge is the card's own background showing through 4px at the start (suppressed while obscured).
+        // `border-inline-start: 4px` (suppressed while obscured). It is a border and not a background under the body: a
+        // colour theme's surfaces let what is under them through.
         let card = div()
             .id(SharedString::from(format!("{group}-card")))
             .group(group.clone())
@@ -2257,7 +2270,7 @@ impl Root {
             .relative()
             .flex_none()
             .rounded(px(radius))
-            .when(!hide_accent, |this| this.bg(edge).pl(px(4.)))
+            .when(!hide_accent, |this| this.border_l_4().border_color(edge))
             .when_some(fixed, |this, width| this.w(px(width)))
             .max_w(px(outer))
             .child(body)

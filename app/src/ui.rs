@@ -138,6 +138,7 @@ mod embed;
 #[cfg(feature = "capture")]
 mod embed_demo;
 mod embed_layout;
+mod embed_scan;
 mod emoji_popout;
 mod emoticons;
 mod family_center;

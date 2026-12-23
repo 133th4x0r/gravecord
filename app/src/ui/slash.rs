@@ -1215,6 +1215,20 @@ pub(super) fn skips_option(
     should_skip_optional(opt, text) && !(has_choices && (tab || navigated))
 }
 
+/// The texts of a message that may hold a command mention: its own, and those of its embeds.
+fn mention_texts(message: &dc_state::Message) -> Vec<&str> {
+    let mut texts = vec![message.content.as_str()];
+    for embed in &message.embeds {
+        texts.extend(embed.title.as_deref());
+        texts.extend(embed.description.as_deref());
+        for field in &embed.fields {
+            texts.push(&field.name);
+            texts.push(&field.value);
+        }
+    }
+    texts
+}
+
 impl Root {
     fn slash_context(&self) -> CommandScope {
         let guild = self.current_guild();
@@ -2209,8 +2223,9 @@ impl Root {
             .and_then(|channel| self.stores.messages.get(&channel))
             .into_iter()
             .flatten()
-            .filter(|message| message.content.contains("</"))
-            .flat_map(|message| dc_markdown::parse(&message.content))
+            .flat_map(mention_texts)
+            .filter(|text| text.contains("</"))
+            .flat_map(dc_markdown::parse)
             .flat_map(|block| super::block_spans(&block).to_vec())
             .filter_map(|span| match span.kind {
                 dc_markdown::Kind::Command { name, id } => Some((id, name)),
