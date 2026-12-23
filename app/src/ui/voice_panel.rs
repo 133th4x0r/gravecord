@@ -3,7 +3,7 @@
 //! Measured in `design/dom/popouts/voice-panel-ping-darker-cozy.json` and `voice-panel-krisp-darker-cozy.json`.
 //!
 //! The official noise popout names Krisp. gravecord does not run Krisp: the same popout names what runs,
-//! DeepFilterNet.
+//! DPDFNet.
 
 mod ping_graph;
 pub(crate) mod rtc_debug;
@@ -25,8 +25,8 @@ const CONNECTION_ERRORS: &str = "https://support.discord.com/hc/en-us/articles/1
 const STATUS_PAGE: &str = "https://discordstatus.com";
 const NOISE_ARTICLE: &str = "https://support.discord.com/hc/en-us/articles/360040843952";
 const ENCRYPTION_ARTICLE: &str = "https://support.discord.com/hc/en-us/articles/25968222946071";
-const DEEP_FILTER_NET: &str = "https://github.com/Rikorose/DeepFilterNet";
-const DEEP_FILTER_NET_NAME: &str = "DeepFilterNet";
+const DPDFNET: &str = "https://github.com/ceva-ip/DPDFNet";
+const DPDFNET_NAME: &str = "DPDFNet";
 const PRIVACY_CODE_FONT: &str = "Consolas";
 
 /// `_pings` keeps fewer than this many.
@@ -1299,7 +1299,7 @@ impl Root {
 
     /// `noiseCancellationPopout_9U6LUN`: 276 wide, centred over the button.
     fn noise_popout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let description = dc_intl::t!("uKdWn6").replace("Krisp", DEEP_FILTER_NET_NAME);
+        let description = dc_intl::t!("uKdWn6").replace("Krisp", DPDFNET_NAME);
         let on = self.noise_cancellation();
         let locked = self.noise_cancellation_locked();
         let label = |text: &'static str| {
@@ -1421,8 +1421,8 @@ impl Root {
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-strong"))
-                                    .on_click(|_, _, cx| cx.open_url(DEEP_FILTER_NET))
-                                    .child(DEEP_FILTER_NET_NAME),
+                                    .on_click(|_, _, cx| cx.open_url(DPDFNET))
+                                    .child(DPDFNET_NAME),
                             )
                             .child(
                                 div()

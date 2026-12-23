@@ -197,7 +197,7 @@ impl Profile {
 }
 
 /// What `MediaEngineStore` keeps for the default context (754712 `e5()`), as far as this page shows it. Noise
-/// suppression is the select's index: Krisp (DeepFilterNet here), Standard, None.
+/// suppression is the select's index: Krisp (DPDFNet here), Standard, None.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Stored {
     pub profile: Profile,
@@ -1416,7 +1416,7 @@ impl Root {
                 .is_some_and(|open| open.page == Page::VoiceVideo)
     }
 
-    /// `getNoiseCancellation()`: DeepFilterNet is what suppresses noise, under the input profile's choice.
+    /// `getNoiseCancellation()`: DPDFNet is what suppresses noise, under the input profile's choice.
     pub(in crate::ui) fn noise_cancellation(&self) -> bool {
         self.voice.stored.effective().suppression == 0
     }

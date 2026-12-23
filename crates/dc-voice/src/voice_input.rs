@@ -36,7 +36,7 @@ impl Microphone {
     }
 
     /// The microphone with Voice & Video's processing except echo cancellation and noise cancellation, which are as
-    /// given (noise cancellation is the official Krisp, DeepFilterNet here).
+    /// given (noise cancellation is the official Krisp, DPDFNet here).
     pub fn open_with(echo: bool, noise: bool) -> Result<Self, &'static str> {
         let mut microphone = Self::open()?;
         let own = crate::process::ProcessingPrefs::new();
@@ -45,7 +45,7 @@ impl Microphone {
         own.set_automatic_gain_control(global.automatic_gain_control());
         own.set_echo_cancellation(echo);
         own.set_suppression(if noise {
-            crate::process::Suppression::DeepFilterNet
+            crate::process::Suppression::Dpdfnet
         } else {
             crate::process::Suppression::None
         });

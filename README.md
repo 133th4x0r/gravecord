@@ -618,7 +618,7 @@ has a Windows installer and an Arch Linux package. [Linux](#linux) support is ex
 - **Login:** phone verification and suspended accounts lead to Discord's own pages, which are not built. A notice says
   so instead.
 - **Voice and video:**
-  - Krisp noise suppression only loads in Discord's own signed app, so gravecord uses DeepFilterNet instead.
+  - Krisp noise suppression only loads in Discord's own signed app, so gravecord uses DPDFNet instead.
   - Several Go Live cases are open: games in exclusive fullscreen, lowering resolution on a weak connection, and native
     HDR display output (HDR capture and HDR10/HLG video decode are tone-mapped to SDR).
 - **Game Overlay:** some widgets and menus are not built.
@@ -654,7 +654,7 @@ has a Windows installer and an Arch Linux package. [Linux](#linux) support is ex
 
 - Voice calls in servers, DMs and group DMs, with ringing and the incoming call card.
 - **Encryption:** end-to-end (DAVE), interoperating with the official clients.
-- **Audio processing:** noise suppression with DeepFilterNet, echo cancellation and Reduce Room Echo.
+- **Audio processing:** noise suppression with DPDFNet, echo cancellation and Reduce Room Echo.
 - **Controls:** push to talk that works while another window has focus, per-user volume, and the soundboard.
 - **Video:** watching Go Live, sending Go Live, and camera, with hardware H.264 encode and decode through Media
   Foundation.
@@ -966,7 +966,9 @@ If you share a fork, keep the credit, say that it's based on gravecord and give 
   names the file it follows.
 - **[ClearURLs](https://github.com/ClearURLs/Rules)** rules (LGPL-3.0), bundled in
   `app/assets/plugins/clearurls-rules.json`.
-- **[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)** (MIT OR Apache-2.0) for noise suppression.
+- **[DPDFNet](https://github.com/ceva-ip/DPDFNet)** by Ceva (Apache-2.0): the noise suppression model, run by
+  `crates/dc-denoise`.
+- The voice tests talk with eight sentences of the CSTR VCTK corpus (University of Edinburgh, CC BY 4.0).
 - Fonts and some artwork load at run time from Discord's own servers, as they do in the official client. No extracted
   Discord assets are stored in this repository.
 
@@ -975,7 +977,7 @@ If you share a fork, keep the credit, say that it's based on gravecord and give 
 AI coding tools were used in developing and debugging this client. My focus has been on matching the official client:
 comparing builds with captures of it, identifying discrepancies, testing real calls and prioritizing fixes.
 
-Noise suppression uses the DeepFilterNet machine-learning model when enabled.
+Noise suppression uses the DPDFNet machine-learning model when enabled.
 
 ## Support
 
