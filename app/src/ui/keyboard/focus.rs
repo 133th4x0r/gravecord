@@ -441,7 +441,26 @@ pub(in crate::ui) struct State {
     /// The composer, focused and not drawn, already redrawn once to give it a frame to be drawn in: it is not redrawn
     /// again until it is drawn or focus moves.
     undrawn_composer_redrawn: Option<FocusHandle>,
+    /// What the log last named as keeping typing from the message box.
+    typing_blocked: Option<(&'static str, Vec<&'static str>)>,
 }
+
+/// Two methods over one list of conditions: how many hold, and the source text of those that do.
+macro_rules! open_layers {
+    ($this:ident, $count:ident, $names:ident, [$($open:expr),* $(,)?]) => {
+        fn $count(&$this) -> usize {
+            [$($open),*].into_iter().filter(|open| *open).count()
+        }
+
+        pub(in crate::ui) fn $names(&$this) -> Vec<&'static str> {
+            [$((stringify!($open), $open)),*]
+                .into_iter()
+                .filter_map(|(name, open)| open.then_some(name))
+                .collect()
+        }
+    };
+}
+pub(in crate::ui) use open_layers;
 
 impl Root {
     /// A settings layer is open: the official `LayerStore` has entries.
@@ -452,136 +471,147 @@ impl Root {
             || self.profile_editor.is_some()
     }
 
+    open_layers!(self, dialog_count, dialog_names, [
+        self.quick_switcher.is_some(),
+        self.image_crop.select.is_some(),
+        self.image_crop.crop.is_some(),
+        self.image_crop.confirm.is_some(),
+        self.emoji_studio_open(),
+        self.forum_demo_open(),
+        self.role_verify_open(),
+        self.safety_tools_open(),
+        self.invite_accept_open(),
+        self.monetization_modal_open(),
+        self.command_permissions_open(),
+        self.menu.is_some(),
+        self.context.open.is_some(),
+        self.plus_menu,
+        self.profile_editor_banner_menu_open(),
+        self.too_long.is_some(),
+        self.confirm_delete.is_some(),
+        self.menu_extra.reactions_confirm.is_some(),
+        self.confirm_pin.is_some(),
+        self.confirm_unpin.is_some(),
+        self.leaving.is_some(),
+        self.leave_guild.is_some(),
+        self.destructive.is_some(),
+        self.logout_confirm,
+        self.rail_folders.settings.is_some(),
+        self.account_switcher_open(),
+        self.settings_extra.has_dialog(),
+        self.add_server.is_some(),
+        self.birthday_modal_open(),
+        self.group_dm.is_some(),
+        self.forward.is_some(),
+        self.invite.is_some(),
+        self.create_channel.is_some(),
+        // Report Issue: its first step has no field, so a letter typed there must not reach
+        // the composer behind it.
+        self.report_issue.is_some(),
+        self.report_modal_visible(),
+        self.member_action.is_some(),
+        self.group_edit.is_some(),
+        self.group_leave.is_some(),
+        self.group_transfer_owner.is_some(),
+        self.security_actions.is_some(),
+        self.sent_edit.is_some(),
+        self.upload_error.is_some(),
+        self.shop.modal.is_some(),
+        self.screening.is_some(),
+        self.inventory.about,
+        self.thread_modal,
+        self.guild_notifications.is_some(),
+        self.channel_status.is_some(),
+        self.boost_apply_open(),
+        self.follow.is_some(),
+        self.start_stage.is_some(),
+        self.stage_welcome.is_some(),
+        self.stage_end_confirm.is_some(),
+        self.voice_alert.is_some(),
+        self.publish_confirm.is_some(),
+        self.full_profile.is_some(),
+        self.custom_status.is_some(),
+        self.custom_reminder.is_some(),
+        self.modify_attachment.is_some(),
+        self.view_reactions.is_some(),
+        self.badge_modal.is_some(),
+        self.app_storefront_visible(),
+        self.frames_announcement,
+        self.spotify_actions.premium_dialog,
+        self.polls.modal_open(),
+        self.search_filters.is_some(),
+        self.lightbox.is_some(),
+        self.clips_modal_open(),
+        self.poll.is_some(),
+        self.schedule.modal.is_some(),
+        self.snooze_menu.is_some(),
+        self.friend_menu.is_some(),
+        self.confirm_remove_friend.is_some(),
+        self.friend_nickname.is_some(),
+        self.favorite_nickname.is_some(),
+        self.reorder_hint.is_some(),
+        self.profile_menu_can_render(),
+        self.remediation.is_some(),
+        self.file_menu.is_some(),
+        self.audio_menu.is_some(),
+        self.camera_error.is_some(),
+        self.go_live.is_some(),
+        self.activity_shelf.is_some(),
+        self.guild_events.is_some(),
+        self.keys.help.is_some(),
+        self.keys.explainer.open,
+        // Not in the pinned client: MessageLoggerEnhanced's log view
+        // (`plugin_hooks/message_logger_enhanced.rs`).
+        super::super::plugin_hooks::message_logger_enhanced_view_open(),
+        // PasscodeLock's dialog has no field: its digits must not reach the composer behind it.
+        self.passcode_dialog_open(),
+    ]);
+
     /// Dialogs and menus: what a key goes to before the global table.
     pub(in crate::ui) fn modal_open(&self) -> usize {
-        usize::from(self.layers_open())
-            + [
-                self.quick_switcher.is_some(),
-                self.image_crop.select.is_some(),
-                self.image_crop.crop.is_some(),
-                self.image_crop.confirm.is_some(),
-                self.emoji_studio_open(),
-                self.forum_demo_open(),
-                self.role_verify_open(),
-                self.safety_tools_open(),
-                self.invite_accept_open(),
-                self.monetization_modal_open(),
-                self.command_permissions_open(),
-                self.menu.is_some(),
-                self.context.open.is_some(),
-                self.plus_menu,
-                self.profile_editor_banner_menu_open(),
-                self.too_long.is_some(),
-                self.confirm_delete.is_some(),
-                self.menu_extra.reactions_confirm.is_some(),
-                self.confirm_pin.is_some(),
-                self.confirm_unpin.is_some(),
-                self.leaving.is_some(),
-                self.leave_guild.is_some(),
-                self.destructive.is_some(),
-                self.logout_confirm,
-                self.rail_folders.settings.is_some(),
-                self.account_switcher_open(),
-                self.settings_extra.has_dialog(),
-                self.add_server.is_some(),
-                self.birthday_modal_open(),
-                self.group_dm.is_some(),
-                self.forward.is_some(),
-                self.invite.is_some(),
-                self.create_channel.is_some(),
-                // Report Issue: its first step has no field, so a letter typed there must not reach
-                // the composer behind it.
-                self.report_issue.is_some(),
-                self.report_modal_visible(),
-                self.member_action.is_some(),
-                self.group_edit.is_some(),
-                self.group_leave.is_some(),
-                self.group_transfer_owner.is_some(),
-                self.security_actions.is_some(),
-                self.sent_edit.is_some(),
-                self.upload_error.is_some(),
-                self.shop.modal.is_some(),
-                self.screening.is_some(),
-                self.inventory.about,
-                self.thread_modal,
-                self.guild_notifications.is_some(),
-                self.channel_status.is_some(),
-                self.boost_apply_open(),
-                self.follow.is_some(),
-                self.start_stage.is_some(),
-                self.stage_welcome.is_some(),
-                self.stage_end_confirm.is_some(),
-                self.voice_alert.is_some(),
-                self.publish_confirm.is_some(),
-                self.full_profile.is_some(),
-                self.custom_status.is_some(),
-                self.custom_reminder.is_some(),
-                self.modify_attachment.is_some(),
-                self.view_reactions.is_some(),
-                self.badge_modal.is_some(),
-                self.app_storefront_visible(),
-                self.frames_announcement,
-                self.spotify_actions.premium_dialog,
-                self.polls.modal_open(),
-                self.search_filters.is_some(),
-                self.lightbox.is_some(),
-                self.clips_modal_open(),
-                self.poll.is_some(),
-                self.schedule.modal.is_some(),
-                self.snooze_menu.is_some(),
-                self.friend_menu.is_some(),
-                self.confirm_remove_friend.is_some(),
-                self.friend_nickname.is_some(),
-                self.favorite_nickname.is_some(),
-                self.reorder_hint.is_some(),
-                self.profile_menu_can_render(),
-                self.remediation.is_some(),
-                self.file_menu.is_some(),
-                self.audio_menu.is_some(),
-                self.camera_error.is_some(),
-                self.go_live.is_some(),
-                self.activity_shelf.is_some(),
-                self.guild_events.is_some(),
-                self.keys.help.is_some(),
-                self.keys.explainer.open,
-                // Not in the pinned client: MessageLoggerEnhanced's log view
-                // (`plugin_hooks/message_logger_enhanced.rs`).
-                super::super::plugin_hooks::message_logger_enhanced_view_open(),
-                // PasscodeLock's dialog has no field: its digits must not reach the composer behind it.
-                self.passcode_dialog_open(),
-            ]
-            .into_iter()
-            .filter(|open| *open)
-            .count()
-            + self.overlay_modal_count()
+        usize::from(self.layers_open()) + self.dialog_count() + self.overlay_modal_count()
     }
+
+    /// Names in the log what keeps typing from the message box, once for each set of names: a layer that is open and
+    /// not on screen shows nowhere else.
+    fn note_typing_blocked(&mut self, why: &'static str) {
+        let mut names = self.dialog_names();
+        names.extend(self.overlay_modal_names());
+        names.extend(self.popout_names());
+        if self.layers_open() {
+            names.push("settings");
+        }
+        let noted = Some((why, names));
+        if self.keys.typing_blocked != noted {
+            tracing::info!(open = ?noted.as_ref().map(|(_, names)| names), "{why}");
+            self.keys.typing_blocked = noted;
+        }
+    }
+
+    open_layers!(self, popout_count, popout_names, [
+        self.picker.is_some(),
+        self.picker
+            .as_ref()
+            .is_some_and(|picker| picker.tab == super::super::picker::Tab::Gifs)
+            && self.gifs.is_some(),
+        self.pins_open.is_some(),
+        self.inbox.is_some(),
+        self.status_popout.is_some(),
+        self.profile.is_some(),
+        self.role_picker.is_some(),
+        self.notify_open,
+        self.submenu.is_some(),
+        self.skin_menu,
+        self.thread_browser.is_some(),
+        self.guild_menu,
+        self.mentions_filter_open,
+        // The Apps launcher's focus lock gives focus back to what had it (module 315710).
+        self.slash.launcher.is_some(),
+    ]);
 
     /// Everything that sits over the page and gives focus back when it closes: dialogs and menus plus popouts.
     pub(in crate::ui) fn layer_count(&self) -> usize {
-        self.modal_open()
-            + [
-                self.picker.is_some(),
-                self.picker
-                    .as_ref()
-                    .is_some_and(|picker| picker.tab == super::super::picker::Tab::Gifs)
-                    && self.gifs.is_some(),
-                self.pins_open.is_some(),
-                self.inbox.is_some(),
-                self.status_popout.is_some(),
-                self.profile.is_some(),
-                self.role_picker.is_some(),
-                self.notify_open,
-                self.submenu.is_some(),
-                self.skin_menu,
-                self.thread_browser.is_some(),
-                self.guild_menu,
-                self.mentions_filter_open,
-                // The Apps launcher's focus lock gives focus back to what had it (module 315710).
-                self.slash.launcher.is_some(),
-            ]
-            .into_iter()
-            .filter(|open| *open)
-            .count()
+        self.modal_open() + self.popout_count()
     }
 
     /// Whether the chat column with its composer is what the window shows.
@@ -862,8 +892,8 @@ impl Root {
         if before.channel != now.channel || pending_composer {
             self.keys.opening_editor = now.channel;
         }
-        if now.modals > 0 || now.editing || now.layers > 0 {
-            self.keys.opening_editor = None;
+        if (now.editing || now.layers > 0) && self.keys.opening_editor.take().is_some() && now.layers > 0 {
+            self.note_typing_blocked("a layer is open over the opened channel");
         }
         let anchor_before = self.keys.anchor.clone();
         let restore = self.keys.stack.observe(layers, &anchor_before);
@@ -1054,6 +1084,7 @@ impl Root {
             })
         {
             // A dialog or another live control took focus after navigation.
+            self.note_typing_blocked("the message box is not focused with the channel");
             self.keys.opening_editor = None;
             return;
         }
@@ -1488,7 +1519,13 @@ impl Root {
                 }
                 self.type_to_composer(keystroke, window, cx)
             }
-            Route::Typing | Route::Overlay | Route::Input | Route::Pass => false,
+            Route::Overlay => {
+                if !typing && starts_typing(keystroke) && self.composer_reachable() {
+                    self.note_typing_blocked("typing goes to an open layer");
+                }
+                false
+            }
+            Route::Typing | Route::Input | Route::Pass => false,
         }
     }
 
