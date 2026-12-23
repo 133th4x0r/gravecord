@@ -1,5 +1,5 @@
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 75da2eb..2a1649f 100644
+index 75da2eb..b644a21 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -983,6 +983,8 @@ pub struct App {
@@ -55,7 +55,7 @@ index 75da2eb..2a1649f 100644
      /// Switches the platform between headless and windowed modes.
      ///
      /// On Linux, headless means no display server: windows opened afterwards lay out and handle
-@@ -1417,10 +1435,36 @@ impl App {
+@@ -1417,10 +1435,37 @@ impl App {
  
      /// Schedules all windows in the application to be redrawn. This can be called
      /// multiple times in an update cycle and still result in a single redraw.
@@ -87,12 +87,13 @@ index 75da2eb..2a1649f 100644
 +            window.trim_frame_buffers();
 +        }
 +        self.text_system.trim_raster_bounds();
++        self.text_system.trim_fonts();
 +    }
 +
      #[inline(always)]
      pub(crate) fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
          self.start_update();
-@@ -1624,6 +1668,11 @@ impl App {
+@@ -1624,6 +1669,11 @@ impl App {
                      // where DispatchTree::root_node_id asserts on empty nodes
                      let clear = window.draw(cx);
                      clear.clear(cx);
@@ -104,7 +105,7 @@ index 75da2eb..2a1649f 100644
  
                      cx.window_handles.insert(id, window.handle);
                      cx.windows.get_mut(id).unwrap().replace(Box::new(window));
-@@ -1866,6 +1915,9 @@ impl App {
+@@ -1866,6 +1916,9 @@ impl App {
  
      /// Writes data to the platform clipboard.
      pub fn write_to_clipboard(&self, item: ClipboardItem) {
@@ -114,7 +115,7 @@ index 75da2eb..2a1649f 100644
          self.platform.write_to_clipboard(item)
      }
  
-@@ -1942,7 +1994,11 @@ impl App {
+@@ -1942,7 +1995,11 @@ impl App {
      }
  
      /// Directs the platform's default browser to open the given URL.
@@ -127,7 +128,7 @@ index 75da2eb..2a1649f 100644
          self.platform.open_url(url);
      }
  
-@@ -2033,6 +2089,11 @@ impl App {
+@@ -2033,6 +2090,11 @@ impl App {
          &self,
          options: PathPromptOptions,
      ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
@@ -139,7 +140,7 @@ index 75da2eb..2a1649f 100644
          self.platform.prompt_for_paths(options)
      }
  
-@@ -2047,16 +2108,27 @@ impl App {
+@@ -2047,16 +2109,27 @@ impl App {
          directory: &Path,
          suggested_name: Option<&str>,
      ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
@@ -167,7 +168,7 @@ index 75da2eb..2a1649f 100644
          self.platform.open_with_system(path)
      }
  
-@@ -2281,12 +2353,17 @@ impl App {
+@@ -2281,12 +2354,17 @@ impl App {
      }
  
      fn apply_refresh_effect(&mut self) {
@@ -185,7 +186,7 @@ index 75da2eb..2a1649f 100644
      }
  
      fn apply_notify_global_observers_effect(&mut self, type_id: TypeId) {
-@@ -3126,12 +3203,50 @@ impl App {
+@@ -3126,12 +3204,50 @@ impl App {
          self.loading_assets.remove(&asset_id);
      }
  
@@ -238,7 +239,7 @@ index 75da2eb..2a1649f 100644
      }
  
      /// Starts loading an uncached asset and returns its result once available.
-@@ -3163,7 +3278,14 @@ impl App {
+@@ -3163,7 +3279,14 @@ impl App {
      }
  
      /// Tell GPUI that an entity has changed and observers of it should be notified.
@@ -253,7 +254,7 @@ index 75da2eb..2a1649f 100644
          let window_invalidators = mem::take(
              self.window_invalidators_by_entity
                  .entry(entity_id)
-@@ -3210,6 +3332,28 @@ impl App {
+@@ -3210,6 +3333,28 @@ impl App {
          self.platform.can_select_mixed_files_and_dirs()
      }
  
@@ -282,7 +283,7 @@ index 75da2eb..2a1649f 100644
      /// Removes an image from the sprite atlas on all windows.
      ///
      /// If the current window is being updated, it will be removed from `App.windows`, you can use `current_window` to specify the current window.
-@@ -3888,3 +4032,50 @@ mod test {
+@@ -3888,3 +4033,50 @@ mod test {
          MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
      }
  }
@@ -2982,7 +2983,7 @@ index 0000000..788c6db
 +    }
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..91d66c6 100644
+index b84bcc5..274e3bc 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -42,8 +42,8 @@ use crate::{
@@ -3065,7 +3066,16 @@ index b84bcc5..91d66c6 100644
      /// Installs a nonblocking sink for unresolved grapheme clusters.
      fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
      /// Get all available font names.
-@@ -1688,6 +1732,7 @@ impl PlatformTextSystem for NoopTextSystem {
+@@ -1555,6 +1599,8 @@ pub trait PlatformTextSystem: Send + Sync {
+     fn font_id(&self, descriptor: &Font) -> Result<FontId>;
+     /// Prewarm any system font caches needed to shape text.
+     fn prewarm_fonts(&self, _font_ids: &[FontId]) {}
++    /// Give back memory that opening fonts took and laying out text can do without.
++    fn trim(&self) {}
+     /// Get metrics for a font.
+     fn font_metrics(&self, font_id: FontId) -> FontMetrics;
+     /// Get typographic bounds for a glyph.
+@@ -1688,6 +1734,7 @@ impl PlatformTextSystem for NoopTextSystem {
              runs.push(ShapedRun {
                  font_id: FontId(0),
                  glyphs,
@@ -3073,7 +3083,7 @@ index b84bcc5..91d66c6 100644
              });
          } else {
              position = px(0.);
-@@ -1803,6 +1848,22 @@ pub trait PlatformAtlas {
+@@ -1803,6 +1850,22 @@ pub trait PlatformAtlas {
      ) -> Result<Option<AtlasTile>>;
      fn remove(&self, key: &AtlasKey);
  
@@ -3096,7 +3106,7 @@ index b84bcc5..91d66c6 100644
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, _key: &AtlasKey) -> bool {
          false
-@@ -1819,6 +1880,11 @@ pub trait AtlasBackend {
+@@ -1819,6 +1882,11 @@ pub trait AtlasBackend {
      ) -> Result<AtlasTile>;
  
      fn remove(&mut self, tile: AtlasTile);
@@ -3108,7 +3118,7 @@ index b84bcc5..91d66c6 100644
  }
  
  #[doc(hidden)]
-@@ -1839,8 +1905,19 @@ impl<Backend> AtlasState<Backend> {
+@@ -1839,8 +1907,19 @@ impl<Backend> AtlasState<Backend> {
          self.tiles_by_key.contains_key(key)
      }
  
@@ -3128,7 +3138,7 @@ index b84bcc5..91d66c6 100644
          reset_backend(&mut self.backend);
      }
  }
-@@ -1876,8 +1953,54 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+@@ -1876,8 +1955,54 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
      pub fn remove(&mut self, key: &AtlasKey) {
          if let Some(tile) = self.tiles_by_key.remove(key) {
              self.backend.remove(tile);
@@ -3183,7 +3193,7 @@ index b84bcc5..91d66c6 100644
  }
  
  /// A sprite atlas for windows without a GPU. It hands out uniquely identified
-@@ -1917,6 +2040,10 @@ impl AtlasBackend for HeadlessAtlasBackend {
+@@ -1917,6 +2042,10 @@ impl AtlasBackend for HeadlessAtlasBackend {
          })
      }
  
@@ -3194,7 +3204,7 @@ index b84bcc5..91d66c6 100644
      fn remove(&mut self, _tile: AtlasTile) {}
  }
  
-@@ -1933,6 +2060,10 @@ impl PlatformAtlas for HeadlessAtlas {
+@@ -1933,6 +2062,10 @@ impl PlatformAtlas for HeadlessAtlas {
          self.0.lock().remove(key);
      }
  
@@ -3205,7 +3215,7 @@ index b84bcc5..91d66c6 100644
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, key: &AtlasKey) -> bool {
          self.0.lock().contains(key)
-@@ -2016,7 +2147,7 @@ pub enum AtlasTextureKind {
+@@ -2016,7 +2149,7 @@ pub enum AtlasTextureKind {
      Subpixel = 2,
  }
  
@@ -3214,7 +3224,7 @@ index b84bcc5..91d66c6 100644
  #[repr(C)]
  #[expect(missing_docs)]
  pub struct TileId(pub u32);
-@@ -3095,6 +3226,42 @@ pub enum CursorStyle {
+@@ -3095,6 +3228,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -3257,7 +3267,7 @@ index b84bcc5..91d66c6 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3360,24 +3527,65 @@ pub struct Image {
+@@ -3360,24 +3529,65 @@ pub struct Image {
      pub id: u64,
  }
  
@@ -3324,7 +3334,7 @@ index b84bcc5..91d66c6 100644
  
      let mut data = image.into_rgba8();
      for pixel in data.chunks_exact_mut(4) {
-@@ -3421,13 +3629,20 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+@@ -3421,13 +3631,20 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
  }
  
  pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
@@ -3346,7 +3356,7 @@ index b84bcc5..91d66c6 100644
      }
  }
  
-@@ -3493,23 +3708,51 @@ impl Image {
+@@ -3493,23 +3710,51 @@ impl Image {
  
      /// Convert the clipboard image to an `ImageData` object.
      pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
@@ -3409,7 +3419,7 @@ index b84bcc5..91d66c6 100644
      }
  
      /// Get the format of the clipboard image
-@@ -3703,6 +3946,7 @@ mod atlas_tests {
+@@ -3703,6 +3948,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -3417,7 +3427,7 @@ index b84bcc5..91d66c6 100644
          })
      }
  
-@@ -3772,6 +4016,102 @@ mod atlas_tests {
+@@ -3772,6 +4018,102 @@ mod atlas_tests {
          assert_eq!(state.backend.removed_tiles, vec![tile]);
          Ok(())
      }
@@ -4281,7 +4291,7 @@ index 7c12b5c..52c5152 100644
 +    }
 +}
 diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
-index 1eea420..c67c991 100644
+index 1eea420..4335a66 100644
 --- a/crates/gpui/src/text_system.rs
 +++ b/crates/gpui/src/text_system.rs
 @@ -300,10 +300,25 @@ impl TextSystem {
@@ -4332,7 +4342,7 @@ index 1eea420..c67c991 100644
  
          LineWrapperHandle {
              wrapper: Some(wrapper),
-@@ -541,6 +563,16 @@ impl TextSystem {
+@@ -541,6 +563,21 @@ impl TextSystem {
          }
      }
  
@@ -4346,10 +4356,15 @@ index 1eea420..c67c991 100644
 +        }
 +    }
 +
++    /// Has the platform give back what it holds of fonts beyond what is in use.
++    pub(crate) fn trim_fonts(&self) {
++        self.platform_text_system.trim();
++    }
++
      pub(crate) fn rasterize_glyph(
          &self,
          params: &RenderGlyphParams,
-@@ -567,6 +599,17 @@ impl TextSystem {
+@@ -567,6 +604,17 @@ impl TextSystem {
      }
  
      fn resolve_font_uncached(&self, font: &Font) -> FontId {
@@ -4367,7 +4382,7 @@ index 1eea420..c67c991 100644
          let mut font_error = None;
          let font_id = {
              let mut font_ids = self.font_ids_by_font.upgradable_read();
-@@ -730,6 +773,7 @@ impl WindowTextSystem {
+@@ -730,6 +778,7 @@ impl WindowTextSystem {
  
          let mut process_line = |line_text: SharedString, line_start, line_end| {
              font_runs.clear();
@@ -4375,7 +4390,7 @@ index 1eea420..c67c991 100644
  
              let mut decoration_runs = <Vec<DecorationRun>>::with_capacity(32);
              let mut run_start = line_start;
-@@ -740,6 +784,9 @@ impl WindowTextSystem {
+@@ -740,6 +789,9 @@ impl WindowTextSystem {
                  };
  
                  let run_len_within_line = cmp::min(line_end - run_start, run.len);
@@ -4385,7 +4400,7 @@ index 1eea420..c67c991 100644
  
                  let decoration_changed = if let Some(last_run) = decoration_runs.last_mut()
                      && last_run.color == run.color
-@@ -784,6 +831,7 @@ impl WindowTextSystem {
+@@ -784,6 +836,7 @@ impl WindowTextSystem {
              let layout = self.line_layout_cache.layout_wrapped_line(
                  &line_text,
                  font_size,
@@ -4393,7 +4408,7 @@ index 1eea420..c67c991 100644
                  &font_runs,
                  wrap_width,
                  max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
-@@ -845,6 +893,10 @@ impl WindowTextSystem {
+@@ -845,6 +898,10 @@ impl WindowTextSystem {
          self.line_layout_cache.finish_frame()
      }
  
@@ -4404,7 +4419,7 @@ index 1eea420..c67c991 100644
      /// Layout the given line of text, at the given font_size.
      /// Subsets of the line can be styled independently with the `runs` parameter.
      /// Generally, you should prefer to use [`Self::shape_line`] instead, which
-@@ -859,8 +911,12 @@ impl WindowTextSystem {
+@@ -859,8 +916,12 @@ impl WindowTextSystem {
          let mut last_run = None::<&TextRun>;
          let mut font_runs = self.font_runs_buffer.take();
          font_runs.clear();
@@ -4417,7 +4432,7 @@ index 1eea420..c67c991 100644
              let decoration_changed = if let Some(last_run) = last_run
                  && last_run.color == run.color
                  && last_run.underline == run.underline
-@@ -891,6 +947,7 @@ impl WindowTextSystem {
+@@ -891,6 +952,7 @@ impl WindowTextSystem {
          let layout = self.line_layout_cache.layout_line(
              &SharedString::new(text),
              font_size,
@@ -4425,7 +4440,7 @@ index 1eea420..c67c991 100644
              &font_runs,
              force_width,
          );
-@@ -908,6 +965,7 @@ impl WindowTextSystem {
+@@ -908,6 +970,7 @@ impl WindowTextSystem {
              .layout_line(
                  buffer,
                  font_size,
@@ -4433,7 +4448,7 @@ index 1eea420..c67c991 100644
                  &[FontRun {
                      len: buffer.len(),
                      font_id,
-@@ -1148,6 +1206,9 @@ pub struct Font {
+@@ -1148,6 +1211,9 @@ pub struct Font {
  
      /// The font style.
      pub style: FontStyle,
@@ -4443,7 +4458,7 @@ index 1eea420..c67c991 100644
  }
  
  impl Default for Font {
-@@ -1164,6 +1225,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
+@@ -1164,6 +1230,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
          weight: FontWeight::default(),
          style: FontStyle::default(),
          fallbacks: None,
@@ -8573,11 +8588,53 @@ index 2a190a2..0bfbb46 100644
                  });
              }
          }
+diff --git a/crates/gpui_wgpu/Cargo.toml b/crates/gpui_wgpu/Cargo.toml
+index 600d008..56d0ef6 100644
+--- a/crates/gpui_wgpu/Cargo.toml
++++ b/crates/gpui_wgpu/Cargo.toml
+@@ -41,6 +41,9 @@ gpui_util.workspace = true
+ # WARNING: If you change this, you must also publish a new version of zed-font-kit to crates.io
+ font-kit = { workspace = true, optional = true }
+ 
++[target.'cfg(target_os = "linux")'.dependencies]
++libc.workspace = true
++
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+ wgpu = { workspace = true, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
+ 
 diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
-index 7750675..85d202f 100644
+index 7750675..91e3a42 100644
 --- a/crates/gpui_wgpu/src/cosmic_text_system.rs
 +++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
-@@ -169,6 +169,11 @@ impl PlatformTextSystem for CosmicTextSystem {
+@@ -59,6 +59,9 @@ struct CosmicTextSystemState {
+     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+     system_font_fallback: String,
+     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
++    /// How many faces had their file mapped when `release_font_pages` last ran.
++    #[cfg(target_os = "linux")]
++    mapped_faces: usize,
+ }
+ 
+ struct LoadedFont {
+@@ -141,6 +144,8 @@ impl CosmicTextSystem {
+             font_ids_by_family_cache: HashMap::default(),
+             system_font_fallback: system_font_fallback.to_string(),
+             missing_glyph_sink: None,
++            #[cfg(target_os = "linux")]
++            mapped_faces: 0,
+         }))
+     }
+ 
+@@ -160,6 +165,8 @@ impl CosmicTextSystem {
+             font_ids_by_family_cache: HashMap::default(),
+             system_font_fallback: system_font_fallback.to_string(),
+             missing_glyph_sink: None,
++            #[cfg(target_os = "linux")]
++            mapped_faces: 0,
+         }))
+     }
+ }
+@@ -169,6 +176,11 @@ impl PlatformTextSystem for CosmicTextSystem {
          self.0.write().add_fonts(fonts)
      }
  
@@ -8589,7 +8646,19 @@ index 7750675..85d202f 100644
      fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
          self.0.write().missing_glyph_sink = sink;
      }
-@@ -335,6 +340,23 @@ impl CosmicTextSystemState {
+@@ -212,6 +224,11 @@ impl PlatformTextSystem for CosmicTextSystem {
+         self.0.write().prewarm_fonts(font_ids);
+     }
+ 
++    #[cfg(target_os = "linux")]
++    fn trim(&self) {
++        self.0.write().release_font_pages();
++    }
++
+     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+         let metrics = self
+             .0
+@@ -335,6 +352,64 @@ impl CosmicTextSystemState {
          Ok(())
      }
  
@@ -8610,10 +8679,51 @@ index 7750675..85d202f 100644
 +        Ok(())
 +    }
 +
++    /// Gives the pages of all mapped font files back when fonts were opened since the last call. The search for a
++    /// font with some glyph reads the tables of every font it tries, and the font system keeps those files mapped,
++    /// also of the fonts that lack the glyph. The pages of the fonts in use come back from the page cache when they
++    /// are read next, and then stay.
++    #[cfg(target_os = "linux")]
++    fn release_font_pages(&mut self) {
++        let mut files: Vec<&[u8]> = self
++            .font_system
++            .db()
++            .faces()
++            .filter_map(|face| match &face.source {
++                cosmic_text::fontdb::Source::SharedFile(_, data) => Some((**data).as_ref()),
++                _ => None,
++            })
++            .collect();
++        if files.len() == self.mapped_faces {
++            return;
++        }
++        self.mapped_faces = files.len();
++        files.sort_unstable_by_key(|file| file.as_ptr());
++        // The faces of a collection share one mapping.
++        files.dedup_by_key(|file| file.as_ptr());
++        for file in files {
++            // SAFETY: a `SharedFile` is a whole file the font database mapped read-only. Its pages hold nothing the
++            // file does not, and the next read maps them again.
++            let released = unsafe {
++                libc::madvise(
++                    file.as_ptr().cast_mut().cast(),
++                    file.len(),
++                    libc::MADV_DONTNEED,
++                )
++            };
++            if released != 0 {
++                log::debug!(
++                    "font pages stay mapped: {}",
++                    std::io::Error::last_os_error()
++                );
++            }
++        }
++    }
++
      #[profiling::function]
      fn load_family(
          &mut self,
-@@ -830,6 +852,7 @@ impl CosmicTextSystemState {
+@@ -830,6 +905,7 @@ impl CosmicTextSystemState {
                  runs.push(ShapedRun {
                      font_id,
                      glyphs: vec![shaped_glyph],
@@ -8621,7 +8731,7 @@ index 7750675..85d202f 100644
                  });
              }
          }
-@@ -1236,6 +1259,33 @@ mod tests {
+@@ -1236,6 +1312,107 @@ mod tests {
          Ok(())
      }
  
@@ -8649,6 +8759,80 @@ index 7750675..85d202f 100644
 +                .faces()
 +                .all(|face| !matches!(face.source, cosmic_text::fontdb::Source::Binary(_)))
 +        );
++        Ok(())
++    }
++
++    /// The memory behind the mapping at `start`, in KiB, as the kernel counts it.
++    #[cfg(target_os = "linux")]
++    fn resident_kib(start: *const u8) -> usize {
++        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
++        let header = format!("{:08x}-", start as usize);
++        let mapping = smaps.lines().skip_while(|line| !line.starts_with(&header));
++        mapping
++            .skip(1)
++            .find_map(|line| line.strip_prefix("Pss:"))
++            .map(|size| size.trim().trim_end_matches(" kB").parse().unwrap())
++            .expect("the font file is mapped")
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn a_trim_gives_the_pages_of_opened_fonts_back_once() -> Result<()> {
++        let fonts =
++            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/lilex");
++        let platform = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
++        platform.add_font_files(vec![fonts.join("Lilex-Regular.ttf")])?;
++        let font_id = platform.font_id(&gpui::font("Lilex"))?;
++        let data = {
++            let state = platform.0.read();
++            let data = state.loaded_font(font_id).font.data();
++            (data.as_ptr(), data.len())
++        };
++        let read_all = || {
++            let state = platform.0.read();
++            let data = state.loaded_font(font_id).font.data();
++            data.iter().map(|byte| *byte as usize).sum::<usize>()
++        };
++        let runs = [FontRun {
++            len: 4,
++            font_id,
++        }];
++        let line = platform.layout_line("text", gpui::px(14.0), &runs);
++
++        let sum = read_all();
++        assert!(resident_kib(data.0) >= data.1 / 1024);
++        platform.trim();
++        assert_eq!(resident_kib(data.0), 0);
++
++        // The font still works, and what is read again is left alone from now on.
++        assert_eq!(read_all(), sum);
++        let again = platform.layout_line("text", gpui::px(14.0), &runs);
++        assert_eq!(again.width, line.width);
++        platform.trim();
++        assert!(resident_kib(data.0) >= data.1 / 1024);
++
++        // Another font was opened.
++        platform.add_font_files(vec![fonts.join("Lilex-Bold.ttf")])?;
++        platform.font_id(&gpui::font("Lilex"))?;
++        platform.trim();
++        assert_eq!(resident_kib(data.0), 0);
++        Ok(())
++    }
++
++    #[cfg(all(target_os = "linux", feature = "test-support"))]
++    #[test]
++    fn trimming_the_app_trims_the_fonts() -> Result<()> {
++        let fonts =
++            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/lilex");
++        let platform = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
++        platform.add_font_files(vec![fonts.join("Lilex-Regular.ttf")])?;
++        let font_id = platform.font_id(&gpui::font("Lilex"))?;
++        let start = platform.0.read().loaded_font(font_id).font.data().as_ptr();
++        assert!(resident_kib(start) > 0);
++
++        let mut cx = gpui::HeadlessAppContext::new(platform);
++        cx.update(|cx| cx.trim_frame_buffers());
++        assert_eq!(resident_kib(start), 0);
 +        Ok(())
 +    }
 +

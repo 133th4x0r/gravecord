@@ -3823,6 +3823,7 @@ dependencies = [
  "gpui_util",
  "image",
  "itertools 0.14.0",
+ "libc",
  "log",
  "parking_lot 0.12.5",
  "profiling",
