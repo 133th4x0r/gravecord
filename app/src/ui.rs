@@ -19611,14 +19611,16 @@ impl Root {
                 }
                 Button::Reply => {
                     let found = message.clone();
-                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
-                        this.tip = None;
-                        // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
-                        // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
-                        let shift = hover_bar::shift_held();
-                        let ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
-                        this.begin_reply_with(found.clone(), ping, window, cx);
-                    })))
+                    bar.child(tipped(cx).on_click(cx.listener(
+                        move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.tip = None;
+                            // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
+                            // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
+                            let shift = event.modifiers().shift;
+                            let ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
+                            this.begin_reply_with(found.clone(), ping, window, cx);
+                        },
+                    )))
                 }
                 Button::Forward => {
                     let found = message.clone();

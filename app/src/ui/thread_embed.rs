@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(started_thread_id(&message(18, 0)), Some(80));
         assert_eq!(started_thread_id(&message(0, HAS_THREAD)), Some(70));
         assert_eq!(started_thread_id(&message(0, 0)), None);
-        let thread = message(18, 0).extra.thread.unwrap();
+        let thread = message(18, 0).extra.thread.clone().unwrap();
         assert_eq!((thread.message_count, thread.archived), (5, true));
     }
 
