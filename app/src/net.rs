@@ -36,6 +36,8 @@ pub enum Update {
     },
     /// A request waits until the person confirms who they are (`ui::mfa_step`).
     MfaStep(dc_http::MfaAsk),
+    /// The READY that comes next, read here so that the window's thread only takes the parts (`Stores::prepare`).
+    ReadyAhead(Box<dc_state::ready::Ready>),
     GatewayConnected(bool),
     /// Gateway dropped or could not connect and will retry after `delay_ms` (from `Event::Reconnecting`).
     GatewayReconnecting {
@@ -4182,6 +4184,12 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         ever_ready = true;
                     }
                     GATEWAY_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if name == "READY" {
+                        let reading = std::time::Instant::now();
+                        let ready = Box::new(dc_state::ready::Ready::read(&data));
+                        crate::start_trace::took("dur_ready_read", reading);
+                        let _ = forward.send(Update::ReadyAhead(ready));
+                    }
                     let _ = forward.send(Update::Dispatch { name, data });
                     if connected {
                         GATEWAY_STATE.store(1, std::sync::atomic::Ordering::Relaxed);

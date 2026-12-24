@@ -4097,6 +4097,7 @@ impl Root {
         match update {
             Update::System(event) => self.system_event(event, cx),
             Update::GatewayReset => self.voice_gateway_reset(cx),
+            Update::ReadyAhead(ready) => self.stores.prepare(ready),
             Update::GatewayConnected(connected) => {
                 self.echo_watch_connection(connected);
                 if connected {
@@ -4385,6 +4386,11 @@ impl Root {
                         .map(|state| state.acked)
                 });
                 self.stores.dispatch(&name, &data);
+                if let Some(spent) = self.stores.take_spent() {
+                    cx.background_executor()
+                        .spawn(async move { drop(spent) })
+                        .detach();
+                }
                 // `CHANNEL_DELETE` and `THREAD_DELETE`, also those the stores send themselves (`DELETED_ENTITY_IDS`,
                 // the threads of a deleted channel).
                 let deleted = self.stores.take_deleted_channels();
