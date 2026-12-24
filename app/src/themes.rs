@@ -1723,7 +1723,11 @@ pub fn take_unregistered_font_bytes(base_theme: Theme) -> (Vec<Vec<u8>>, Option<
         }
     }
     if !out.is_empty() {
-        GENERATION.fetch_add(1, Ordering::Relaxed);
+        // The text views hold is laid out again with the new faces. What the stylesheets compiled to stays.
+        let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(compiled) = rt.compiled.as_mut() {
+            compiled.generation = generation;
+        }
     }
     (out, next_wait)
 }
@@ -2936,8 +2940,7 @@ mod tests {
             assert!(backdrop_image(Theme::Darker).is_some());
             fonts
         };
-        // The first frames register the font, here or in another test's window that draws while the theme is on, and
-        // compile again for the generation that starts.
+        // The first frames register the font, here or in another test's window that draws while the theme is on.
         let registered: Vec<Vec<u8>> = (0..3).flat_map(|_| frame()).collect();
         assert!(registered.is_empty() || registered == [font.to_vec()]);
         assert!(lock_rt().registered_font_paths.contains(&font_path));
