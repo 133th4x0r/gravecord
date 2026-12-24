@@ -4,7 +4,7 @@
 //! transition for entering and leaving, 500 ms with curve 4 (`ease-in-out`, spec at RVA `0x154da7d8`), drives the
 //! row's opacity, and the row stays mounted while it fades out. Under reduced motion it shows and goes at once.
 
-use super::{Css, Ease, key, value_from};
+use super::{Css, Ease, key, over_regions, value_from};
 use dc_state::Id;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,12 +21,15 @@ thread_local! {
 /// who types now; once nobody does the row fades out with the names it had.
 pub fn row(channel: Id, typing: Vec<Id>) -> Option<(Vec<Id>, f32)> {
     let shown = !typing.is_empty();
-    let opacity = value_from(
-        key(&("chat-typing-fade", channel)),
-        0.,
-        if shown { 1. } else { 0. },
-        FADE,
-    );
+    // The row lies in the form, which the main view draws: no region reads its fade.
+    let opacity = over_regions(|| {
+        value_from(
+            key(&("chat-typing-fade", channel)),
+            0.,
+            if shown { 1. } else { 0. },
+            FADE,
+        )
+    });
     LAST.with(|last| {
         let mut last = last.borrow_mut();
         if shown {

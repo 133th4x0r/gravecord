@@ -1368,4 +1368,26 @@ mod window_tests {
             only(&[regions::Kind::Header], take(&counts), "a tooltip closes");
         });
     }
+
+    /// The row that says who is typing fades in over half a second in the form, which the main view draws alone.
+    #[test]
+    fn the_typing_row_fades_without_the_regions() {
+        in_a_chat(|root, cx, counts| {
+            root.update(cx, |root, cx| {
+                // Straight to the stores: a window without focus holds the notices of the gateway back.
+                root.stores.dispatch(
+                    "TYPING_START",
+                    &json!({"channel_id": "41", "user_id": "4"}),
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            frame(cx, 20);
+            take(&counts);
+            for _ in 0..3 {
+                frame(cx, 30);
+                only(&[], take(&counts), "a frame of the fade");
+            }
+        });
+    }
 }
