@@ -2,12 +2,12 @@
 //! edge and one row of controls under that. The full screen is the same row under a larger player.
 
 use super::session::{Clock, Line, Look};
-use super::{LINE, MenuKind, ROW, Video, WIDTH, card_key, poster_height};
+use super::menu::Page;
+use super::{LINE, ROW, Video, WIDTH, card_key, poster_height};
 use crate::parity::Parity;
 use crate::ui::audio_menu::{slider_to_volume, volume_to_slider};
-use crate::ui::keyboard::{self, hollow_ring, tab_stop};
-use crate::ui::motion::{self, Css, Ease, PopKind, PopSide, Popout as _};
-use crate::ui::plugin_hooks::media_playback_speed::format_rate;
+use crate::ui::keyboard::{hollow_ring, tab_stop};
+use crate::ui::motion::{self, Css, Ease};
 use crate::ui::provider_player::ANCHOR;
 use crate::ui::spotify_card::{NEUTRAL, cover_tint, glyph, opaque, white};
 use crate::ui::tooltip::{Side, Tip};
@@ -17,7 +17,7 @@ use dc_state::Id;
 use gpui::{
     AnyElement, Context, DispatchPhase, Div, FontWeight, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Rgba, SharedString, Stateful, Window,
-    canvas, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgba,
+    canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgba,
 };
 use std::time::Instant;
 
@@ -42,8 +42,6 @@ const LOW: f32 = 180.;
 const SHORTEST_TITLE: f32 = 60.;
 /// The width of a character of the row's 12px text, rounded up.
 const CHARACTER: f32 = 7.;
-pub(super) const MENU_ROW: f32 = 32.;
-const MENU_MOST: f32 = 272.;
 /// The key the volume slider's hover is kept under among the voice messages' (`voice_message::Pill`).
 const VOLUME: &str = "youtube-volume";
 
@@ -84,21 +82,19 @@ fn clock_text(clock: Clock) -> String {
 /// Which of the row's parts have room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Fit {
-    speed: bool,
     captions: bool,
     title: bool,
     clock: bool,
 }
 
-/// What a row `width` wide shows of its parts, `clock` and `speed` being the widths of the two texts. The title gives
-/// way first as far as it still says something, then the speed goes, then the captions, then the title. An open volume
-/// slider takes its room from the title and the time, so that no button moves.
-fn fit(width: f32, clock: f32, speed: Option<f32>, captions: bool, slider: bool) -> Fit {
+/// What a row `width` wide shows of its parts, `clock` being the width of the time. The title gives way first, then the
+/// captions, which the menu has as well, then the time. An open volume slider takes its room from the title and the
+/// time, so that no button moves.
+fn fit(width: f32, clock: f32, captions: bool, slider: bool) -> Fit {
     let needed = |fit: Fit, slider: bool| {
-        // Play, volume and full screen are always there.
-        let mut parts = vec![BUTTON; 3];
+        // Play, volume, the settings and full screen are always there.
+        let mut parts = vec![BUTTON; 4];
         parts.extend(fit.clock.then_some(clock));
-        parts.extend(speed.filter(|_| fit.speed));
         parts.extend(fit.captions.then_some(BUTTON));
         parts.extend(slider.then_some(SLIDER));
         // The title's place keeps its gap when it is empty.
@@ -106,15 +102,13 @@ fn fit(width: f32, clock: f32, speed: Option<f32>, captions: bool, slider: bool)
         parts.iter().sum::<f32>() + title + parts.len() as f32 * GAP + 2. * PADDING
     };
     let mut shown = Fit {
-        speed: speed.is_some(),
         captions,
         title: true,
         clock: true,
     };
-    let give_up: [fn(&mut Fit); 4] = [
-        |fit| fit.speed = false,
-        |fit| fit.captions = false,
+    let give_up: [fn(&mut Fit); 3] = [
         |fit| fit.title = false,
+        |fit| fit.captions = false,
         |fit| fit.clock = false,
     ];
     for part in give_up {
@@ -136,7 +130,7 @@ fn knob_left(played: f64, width: f32) -> f32 {
 }
 
 /// The top of a menu `height` tall of a button spanning `above..below`: under it, where no video is, else over it.
-fn menu_top(above: f32, below: f32, height: f32, window: f32) -> f32 {
+pub(super) fn menu_top(above: f32, below: f32, height: f32, window: f32) -> f32 {
     const AWAY: f32 = 8.;
     if below + AWAY + height + AWAY <= window {
         below + AWAY
@@ -729,16 +723,9 @@ impl Root {
     fn youtube_bar(&self, row: &Row<'_>, cx: &mut Context<Self>) -> Div {
         let look = &row.look;
         let clock = clock_text(look.clock);
-        let speed = look.speed.map(|rate| format_rate(rate as f32));
-        let wide = |text: &str| text.chars().count() as f32 * CHARACTER;
+        let wide = clock.chars().count() as f32 * CHARACTER;
         let slider = self.youtube_slider_open(row, cx);
-        let fit = fit(
-            row.width,
-            wide(&clock),
-            speed.as_deref().map(|speed| wide(speed) + 16.),
-            look.captions.is_some(),
-            slider,
-        );
+        let fit = fit(row.width, wide, look.captions.is_some(), slider);
         let toggle = IconButton {
             name: "toggle",
             parity: "youtube-toggle",
@@ -763,30 +750,6 @@ impl Root {
                     cx,
                 ))
         });
-        let speed = speed.filter(|_| fit.speed).map(|speed| {
-            let part = row.part("speed");
-            let pill = div()
-                .id(part.clone())
-                .parity("youtube-speed")
-                .flex_none()
-                .h(px(22.))
-                .px(px(8.))
-                .rounded(px(11.))
-                .bg(white(0.14))
-                .flex()
-                .items_center()
-                .child(speed);
-            let pill = self
-                .card_stop(pill, &part, 11., cx)
-                .cursor_pointer()
-                .hover(|style| style.bg(white(0.24)))
-                .active(|style| style.bg(white(0.34)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.youtube_open_menu(MenuKind::Speed, cx);
-                    cx.stop_propagation();
-                }));
-            self.youtube_tipped(row, part, "Playback Speed", pill, cx)
-        });
         let captions = look.captions.filter(|_| fit.captions).map(|on| {
             let button = IconButton {
                 name: "captions",
@@ -796,6 +759,18 @@ impl Root {
             };
             self.youtube_icon(row, button, |this, _, cx| this.youtube_press_captions(cx), cx)
         });
+        let settings = IconButton {
+            name: "settings",
+            parity: "youtube-settings",
+            icon: "voice_view_gear",
+            tip: dc_intl::tr("Settings"),
+        };
+        let settings = self.youtube_icon(
+            row,
+            settings,
+            |this, _, cx| this.youtube_open_menu("settings", Page::Main, cx),
+            cx,
+        );
         let screen = IconButton {
             name: "full",
             parity: "youtube-full",
@@ -831,9 +806,9 @@ impl Root {
             .when(fit.clock, |bar| {
                 bar.child(div().parity("youtube-time").flex_none().child(clock))
             })
-            .children(speed)
             .child(self.youtube_volume(row, slider, cx))
             .children(captions)
+            .child(settings)
             .child(screen)
     }
 
@@ -1046,12 +1021,6 @@ impl Root {
         self.youtube_do(|_, _| {}, cx);
     }
 
-    pub(super) fn youtube_open_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
-        self.tip = None;
-        self.youtube_cards.borrow_mut().menu = Some(kind);
-        cx.notify();
-    }
-
     /// One language is only on or off; more of them open a menu.
     pub(super) fn youtube_press_captions(&mut self, cx: &mut Context<Self>) {
         let several = self
@@ -1061,7 +1030,7 @@ impl Root {
             .as_ref()
             .is_some_and(|playing| playing.session.tracks().len() > 1);
         if several {
-            self.youtube_open_menu(MenuKind::Captions, cx);
+            self.youtube_open_menu("captions", Page::Subtitles, cx);
             return;
         }
         self.youtube_do(
@@ -1071,139 +1040,6 @@ impl Root {
             },
             cx,
         );
-    }
-
-    /// The speeds the player offers, or the languages of the video's captions.
-    pub(in crate::ui) fn youtube_menu_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (kind, part, rows) = {
-            let cards = self.youtube_cards.borrow();
-            let kind = cards.menu?;
-            let playing = cards.playing.as_ref()?;
-            let session = &playing.session;
-            let look = session.look(Instant::now());
-            let id = if cards.full.is_some() {
-                "full".to_owned()
-            } else {
-                playing.key.strip_prefix("embed:")?.replace(':', "-")
-            };
-            let (part, rows): (_, Vec<(String, bool)>) = match kind {
-                MenuKind::Speed => {
-                    look.speed?;
-                    let rows = session
-                        .rates()
-                        .iter()
-                        .map(|rate| (format_rate(*rate as f32), *rate == session.rate()))
-                        .collect();
-                    ("speed", rows)
-                }
-                MenuKind::Captions => {
-                    look.captions?;
-                    let off = (dc_intl::tr("Off").to_owned(), session.track().is_none());
-                    let tracks = session.tracks().iter().enumerate();
-                    let named =
-                        tracks.map(|(at, track)| (track.name.clone(), session.track() == Some(at)));
-                    ("captions", std::iter::once(off).chain(named).collect())
-                }
-            };
-            (kind, format!("youtube-{id}-{part}"), rows)
-        };
-        let button = self
-            .tip_anchors
-            .borrow()
-            .get(&SharedString::from(part))
-            .copied()?;
-        let width = match kind {
-            MenuKind::Speed => 88.,
-            MenuKind::Captions => 208.,
-        };
-        let height = (rows.len() as f32 * MENU_ROW + 10.).min(MENU_MOST);
-        let (above, below) = (f32::from(button.top()), f32::from(button.bottom()));
-        let top = menu_top(above, below, height, self.viewport.1);
-        let right = f32::from(button.right()).min(self.viewport.0 - 8.);
-        let focused = color("--interactive-background-hover");
-        let rows: Vec<_> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(at, (name, picked))| {
-                let id = format!("youtube-menu-{at}");
-                let row = div()
-                    .id(SharedString::from(id.clone()))
-                    .parity("youtube-menu-row")
-                    .flex_none()
-                    .h(px(MENU_ROW))
-                    .px(px(8.))
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .when(picked, |row| row.bg(color("--background-mod-normal")))
-                    .hover(move |style| style.bg(focused))
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .font_weight(FontWeight(500.))
-                    .text_color(color("--text-strong"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.youtube_pick(kind, at, cx);
-                        cx.stop_propagation();
-                    }))
-                    .child(div().min_w(px(0.)).truncate().child(name));
-                self.menu_stop(row, &id, focused, cx)
-            })
-            .collect();
-        let from = if top > above {
-            PopSide::Top
-        } else {
-            PopSide::Bottom
-        };
-        let panel = div()
-            .id("youtube-menu")
-            .parity("youtube-menu")
-            .popout("youtube-menu", PopKind::Translate, from)
-            .occlude()
-            .absolute()
-            .top(px(top))
-            .left(px((right - width).max(8.)))
-            .w(px(width))
-            .max_h(px(height))
-            .overflow_y_scroll()
-            .p(px(4.))
-            .flex()
-            .flex_col()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(color("--border-subtle"))
-            .bg(color("--background-surface-higher"))
-            .shadow(vec![crate::ui::shadow_high()])
-            .children(rows);
-        Some(
-            deferred(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .child(keyboard::outside(panel, keyboard::Layer::YoutubeMenu, cx)),
-            )
-            .with_priority(4)
-            .into_any_element(),
-        )
-    }
-
-    /// Row `at` of the open menu was chosen.
-    pub(super) fn youtube_pick(&mut self, kind: MenuKind, at: usize, cx: &mut Context<Self>) {
-        self.youtube_menu_close();
-        self.youtube_do(
-            |session, _| match kind {
-                MenuKind::Speed => {
-                    if let Some(rate) = session.rates().get(at).copied() {
-                        session.set_rate(rate);
-                    }
-                }
-                MenuKind::Captions => session.set_track(at.checked_sub(1)),
-            },
-            cx,
-        );
-        cx.notify();
     }
 
     /// The video over the whole window with its row under it. Not deferred: the frame's record of the web views' boxes
@@ -1265,18 +1101,16 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_row_drops_the_speed_then_the_captions_then_the_title() {
+    fn a_narrow_row_drops_the_title_then_the_captions_then_the_time() {
         let mut expected = Fit {
-            speed: true,
             captions: true,
             title: true,
             clock: true,
         };
         let mut order = vec![expected];
-        let parts: [fn(&mut Fit); 4] = [
-            |fit| fit.speed = false,
-            |fit| fit.captions = false,
+        let parts: [fn(&mut Fit); 3] = [
             |fit| fit.title = false,
+            |fit| fit.captions = false,
             |fit| fit.clock = false,
         ];
         for part in parts {
@@ -1285,7 +1119,7 @@ mod tests {
         }
         let mut seen: Vec<Fit> = (100..=WIDTH as u32)
             .rev()
-            .map(|width| fit(width as f32, 77., Some(30.), true, false))
+            .map(|width| fit(width as f32, 77., true, false))
             .collect();
         seen.dedup();
         assert_eq!(seen, order);
@@ -1294,13 +1128,12 @@ mod tests {
     #[test]
     fn the_slider_takes_its_room_from_the_title_and_the_time_and_moves_no_button() {
         for width in [432., 360., 300., 260., 220.] {
-            let closed = fit(width, 77., Some(30.), true, false);
-            let open = fit(width, 77., Some(30.), true, true);
-            let buttons = |fit: Fit| (fit.speed, fit.captions);
-            assert_eq!(buttons(closed), buttons(open), "{width}");
+            let closed = fit(width, 77., true, false);
+            let open = fit(width, 77., true, true);
+            assert_eq!(closed.captions, open.captions, "{width}");
         }
-        assert!(fit(WIDTH, 77., Some(30.), true, true).clock);
-        assert!(!fit(230., 77., Some(30.), true, true).clock);
+        assert!(fit(WIDTH, 77., true, true).clock);
+        assert!(!fit(260., 77., true, true).clock);
     }
 
     #[test]

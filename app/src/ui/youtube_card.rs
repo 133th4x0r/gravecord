@@ -7,7 +7,7 @@
 //! row under it is the app's: it speaks to the player by the messages of its iframe API
 //! (`dc_webhost::youtube_player`) and shows what the player answers (`session.rs`). `play.rs` carries the messages,
 //! keeps one thing playing at a time and holds the volume the app's media share; `view.rs` draws the card and its full
-//! screen.
+//! screen, `menu.rs` what the player can be set to.
 //!
 //! The player is a window of its own above everything the app draws, so nothing here lies over the video: the row, its
 //! line and the menus are under it. The one thing over it, the picture of the moment under the pointer, is drawn by the
@@ -15,6 +15,7 @@
 
 #[cfg(feature = "capture")]
 mod demo;
+mod menu;
 mod play;
 mod preview;
 #[cfg(all(test, windows, feature = "capture"))]
@@ -102,12 +103,6 @@ struct Playing {
     session: Session,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MenuKind {
-    Speed,
-    Captions,
-}
-
 /// The full screen of the card that plays.
 #[derive(Clone, Copy, Debug)]
 struct Full {
@@ -138,7 +133,7 @@ pub(super) struct Cards {
     /// The cards whose video played to its end, and those YouTube did not let play here.
     over: HashSet<String>,
     refused: HashSet<String>,
-    menu: Option<MenuKind>,
+    menu: Option<menu::Menu>,
     full: Option<Full>,
     /// Escape was pressed in the player's page.
     leave_full: bool,

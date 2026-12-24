@@ -3043,8 +3043,12 @@ pub async fn run(
                 part,
                 at @ ..,
             ] => {
+                let row = part.strip_prefix('@').map(|words| {
+                    root.read_with(cx, |root, _| root.youtube_menu_spot(words))
+                });
                 let spot = |share: Option<&&str>| {
-                    crate::ui::youtube_spot(part, share.and_then(|share| share.parse().ok()))
+                    let share = share.and_then(|share| share.parse().ok());
+                    row.unwrap_or_else(|| crate::ui::youtube_spot(part, share))
                 };
                 let (Some(from), Some(to)) = (spot(at.first()), spot(at.last())) else {
                     let _ = writeln!(output, "youtube: no {part} is drawn");

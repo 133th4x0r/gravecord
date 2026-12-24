@@ -210,6 +210,11 @@ impl Root {
         }
         let changed = cards.shown.as_ref() != Some(&look);
         cards.shown = Some(look);
+        let offers = cards.session().is_some_and(Session::take_offers);
+        // The menu shows what the player offers now.
+        if (changed || offers) && cards.menu.is_some() {
+            cx.notify();
+        }
         drop(cards);
         match end {
             Some(end) => {

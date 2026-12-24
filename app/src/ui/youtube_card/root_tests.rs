@@ -1,6 +1,7 @@
 //! The card in the app's own view: what its controls ask of the player, and what it takes from the player's messages.
 
-use super::{Cards, Dress, MenuKind, PLAYING_EXTRA, Video, card_key, estimate};
+use super::menu::{Act, Page};
+use super::{Cards, Dress, PLAYING_EXTRA, Video, card_key, estimate};
 use crate::net::request_channel;
 use crate::ui::Root;
 use crate::ui::keyboard::Layer;
@@ -194,9 +195,10 @@ fn the_rows_controls_stand_side_by_side_in_the_card(cx: &mut TestAppContext) {
     root.update(cx, playing);
     let (_, cx) = cx.add_window_view(|_, _| Alone(root.clone()));
     for (width, names) in [
-        (432., &["toggle", "speed", "volume", "captions", "full"][..]),
-        (340., &["toggle", "volume", "captions", "full"]),
-        (230., &["toggle", "volume", "full"]),
+        (432., &["toggle", "volume", "captions", "settings", "full"][..]),
+        (340., &["toggle", "volume", "captions", "settings", "full"]),
+        (230., &["toggle", "volume", "settings", "full"]),
+        (180., &["toggle", "volume", "settings", "full"]),
     ] {
         root.update(cx, |root, cx| {
             root.media_width_override.set(Some(width));
@@ -248,28 +250,130 @@ fn a_press_on_a_control_reaches_the_player(cx: &mut TestAppContext) {
         assert_eq!(sent(root), ["Seek(100.0)"]);
     });
 
-    let speed = middle("speed", cx);
-    click(speed, cx);
+    let settings = middle("settings", cx);
+    click(settings, cx);
     root.update(cx, |root, cx| {
-        assert_eq!(root.youtube_cards.borrow().menu, Some(MenuKind::Speed));
+        assert_eq!(pages(root), [Page::Main]);
         assert_eq!(root.open_layers(), [Layer::YoutubeMenu]);
-        root.youtube_pick(MenuKind::Speed, 2, cx);
+        assert_eq!(sent(root), ["Tell"], "the player says again what it offers");
+        root.youtube_act(Act::Speed(2.), cx);
         assert_eq!(sent(root), ["Rate(2.0)"]);
         assert!(root.open_layers().is_empty());
     });
     let captions = middle("captions", cx);
     click(captions, cx);
     root.update(cx, |root, cx| {
-        assert_eq!(root.youtube_cards.borrow().menu, Some(MenuKind::Captions));
-        root.youtube_pick(MenuKind::Captions, 2, cx);
-        assert!(sent(root)[0].contains("\"de\""));
-        root.youtube_open_menu(MenuKind::Captions, cx);
-        root.youtube_pick(MenuKind::Captions, 0, cx);
-        assert_eq!(sent(root), ["Captions(None)"]);
-        root.youtube_open_menu(MenuKind::Captions, cx);
+        assert_eq!(pages(root), [Page::Subtitles]);
+        root.youtube_act(Act::Captions(Some(1)), cx);
+        assert!(sent(root)[1].contains("\"de\""));
+        root.youtube_open_menu("captions", Page::Subtitles, cx);
+        root.youtube_act(Act::Captions(None), cx);
+        assert_eq!(sent(root), ["Tell", "Captions(None)"]);
+        root.youtube_open_menu("captions", Page::Subtitles, cx);
         root.close_layer(Layer::YoutubeMenu, cx);
         assert!(!root.youtube_menu_open());
     });
+}
+
+/// The pages of the open menu's panels.
+fn pages(root: &Root) -> Vec<Page> {
+    let cards = root.youtube_cards.borrow();
+    let panels = cards.menu.iter().flat_map(|menu| &menu.panels);
+    panels.map(|panel| panel.page).collect()
+}
+
+/// The card with its menu over it, in a window of 1280 by 720.
+struct WithMenu(Entity<Root>);
+
+impl Render for WithMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(self.0.update(cx, |root, cx| {
+            let size = window.viewport_size();
+            root.viewport = (size.width.into(), size.height.into());
+            let card = card(root, false, cx).into_any_element();
+            [Some(card), root.youtube_menu_layer(cx)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        }))
+    }
+}
+
+#[gpui::test]
+fn the_menu_opens_its_submenus_and_does_what_its_rows_say(cx: &mut TestAppContext) {
+    let (root, cx) = root(cx);
+    let offers = json!({"gravecord": 1, "details": {
+        "qualities": [["hd1080", "1080p60"], ["hd720", "720p60"]], "wish": "auto", "quality": "hd720",
+        "languages": [["tr", "Turkish"]], "text": 0, "stable": true, "loop": false, "stats": false
+    }});
+    root.update(cx, |root, cx| {
+        playing(root, cx);
+        say(root, &[offers], cx);
+        root.youtube_open_menu("settings", Page::Main, cx);
+        sent(root);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| WithMenu(root.clone()));
+    let drawn = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    };
+    let spot = |words: &str, cx: &mut VisualTestContext| {
+        let at = root.read_with(cx, |root, _| root.youtube_menu_spot(words));
+        at.unwrap_or_else(|| panic!("{words} is drawn"))
+    };
+    drawn(cx);
+    // The pointer on a row opens its submenu beside it, and another row closes it again.
+    let quality = spot("Quality", cx);
+    cx.simulate_mouse_move(quality, None, Modifiers::default());
+    drawn(cx);
+    assert_eq!(root.read_with(cx, |root, _| pages(root)), [Page::Main, Page::Quality]);
+    let full = spot("1080p60", cx);
+    assert!(full.x > quality.x + px(200.) && full.y > quality.y, "{full:?} {quality:?}");
+    let looped = spot("Loop", cx);
+    cx.simulate_mouse_move(looped, None, Modifiers::default());
+    drawn(cx);
+    assert_eq!(root.read_with(cx, |root, _| pages(root)), [Page::Main]);
+    // What is turned on leaves the menu open.
+    click(looped, cx);
+    drawn(cx);
+    root.read_with(cx, |root, _| {
+        assert_eq!(sent(root), ["Loop(true)"]);
+        assert_eq!(pages(root), [Page::Main]);
+    });
+    // What is chosen in a submenu closes all of it.
+    let quality = spot("Quality", cx);
+    cx.simulate_mouse_move(quality, None, Modifiers::default());
+    drawn(cx);
+    let full = spot("1080p60", cx);
+    click(full, cx);
+    root.read_with(cx, |root, _| {
+        assert_eq!(sent(root), ["Quality(\"hd1080\")"]);
+        assert!(!root.youtube_menu_open());
+    });
+    // A press beside every panel closes the menu and does nothing else.
+    root.update(cx, |root, cx| root.youtube_open_menu("settings", Page::Main, cx));
+    drawn(cx);
+    cx.update(|_, cx| root.update(cx, |root, _| root.keys.outside_closed_this_press = false));
+    click(point(px(20.), px(700.)), cx);
+    root.read_with(cx, |root, _| {
+        assert_eq!(sent(root), ["Tell"]);
+        assert!(!root.youtube_menu_open());
+    });
+}
+
+#[gpui::test]
+fn a_link_to_the_video_is_copied(cx: &mut TestAppContext) {
+    let (root, cx) = root(cx);
+    root.update(cx, |root, cx| {
+        playing(root, cx);
+        root.youtube_open_menu("settings", Page::Main, cx);
+        root.youtube_act(Act::CopyLink(Some(52)), cx);
+        assert!(!root.youtube_menu_open());
+    });
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("https://youtu.be/dQw4w9WgXcQ?t=52"));
 }
 
 #[gpui::test]
@@ -457,7 +561,8 @@ fn the_full_screen_keeps_the_player_and_ends_with_it(cx: &mut TestAppContext) {
             assert_eq!(asked[0], "Pause");
             assert!(asked[1].starts_with("Seek(5"), "{asked:?}");
             // Escape closes an open menu first.
-            root.youtube_open_menu(MenuKind::Speed, cx);
+            root.youtube_open_menu("settings", Page::Main, cx);
+            sent(root);
             assert!(root.youtube_key(&key("escape"), window, cx));
             assert!(root.youtube_full_open() && !root.youtube_menu_open());
             assert!(root.youtube_key(&key("escape"), window, cx));
@@ -489,15 +594,15 @@ fn the_menu_keeps_the_focus_while_it_is_open_and_gives_it_back_to_its_button(cx:
                 root.keys.stops.begin_frame(focused.as_ref(), 0);
                 root.sync_focus(window, cx);
                 if root.youtube_menu_open() {
-                    let _ = root.menu_stop(div(), "youtube-menu-0", gpui::rgb(0), cx);
+                    let _ = root.menu_stop(div(), "youtube-menu-0-0", gpui::rgb(0), cx);
                 }
             };
-            let button = root.stop("youtube-1-0-speed", cx);
+            let button = root.stop("youtube-1-0-settings", cx);
             window.focus(&button, cx);
             frame(root, window, cx);
-            root.youtube_open_menu(MenuKind::Speed, cx);
+            root.youtube_open_menu("settings", Page::Main, cx);
             frame(root, window, cx);
-            let row = root.stop("youtube-menu-0", cx);
+            let row = root.stop("youtube-menu-0-0", cx);
             window.focus(&row, cx);
             for _ in 0..2 {
                 frame(root, window, cx);

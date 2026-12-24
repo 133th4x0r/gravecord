@@ -55,7 +55,7 @@ pub(in crate::ui) enum Layer {
     /// Not in the pinned client: PermissionsViewer's member popout (`plugin_hooks/permissions_viewer.rs`).
     PluginPermissions,
     FileMenu,
-    /// The speeds or the caption languages of a YouTube card (`youtube_card.rs`).
+    /// The menu of a YouTube card with its submenus (`youtube_card/menu.rs`).
     YoutubeMenu,
     AudioMenu,
     FriendMenu,
