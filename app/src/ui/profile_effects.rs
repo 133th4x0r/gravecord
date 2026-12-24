@@ -165,6 +165,22 @@ pub(super) fn mode(
     }
 }
 
+/// The image a persistent effect rests on after its one pass in the DM sidebar: the still that an unfocused window
+/// shows as well. `staticFrameSrc` is only the fallback. For several products it is a leftover of the animation: the
+/// last sliver of the window light of "All Nighter", or an almost empty picture for "Spider-Man" and "Dark Roses".
+fn resting_src(effect: &ProfileEffect) -> Option<&str> {
+    if effect.animation_type != AnimationType::Persistent {
+        return None;
+    }
+    [
+        Some(effect.reduced_motion_src.as_str()),
+        effect.static_frame_src.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|src| !src.is_empty())
+}
+
 /// Whether a live profile effect should keep its clock (`live_since`), current `shown` frames, and decoded clips warm
 /// without scheduling a wake timer while `AlwaysAnimate` is paused solely because the window is hidden.
 pub(super) fn should_preserve_live_while_hidden(
@@ -951,13 +967,10 @@ impl Root {
                     dm.completed.extend(0..effect.layers.len());
                 }
                 if dm.completed.len() == effect.layers.len() && !reduced {
-                    // Only a persistent product with an explicit final
-                    // image leaves anything on the card after playback.
-                    wanted_mode = if effect.animation_type == AnimationType::Persistent
-                        && let Some(still) =
-                            effect.static_frame_src.as_ref().filter(|s| !s.is_empty())
-                    {
-                        effect.reduced_motion_src.clone_from(still);
+                    // Only a persistent product with a still image leaves
+                    // anything on the card after playback.
+                    wanted_mode = if let Some(still) = resting_src(&effect).map(str::to_owned) {
+                        effect.reduced_motion_src = still;
                         Mode::Still { thumbnail: false }
                     } else {
                         Mode::Hidden
@@ -1097,13 +1110,9 @@ impl Root {
             instance.stream_urls.clear();
             let resting = if single_pass
                 && wanted_mode == Mode::Live
-                && effect.animation_type == AnimationType::Persistent
-                && let Some(url) = effect
-                    .static_frame_src
-                    .as_ref()
-                    .filter(|url| !url.is_empty())
+                && let Some(url) = resting_src(&effect)
             {
-                let key = (url.clone(), pixel_width);
+                let key = (url.to_owned(), pixel_width);
                 instance.clips.push(key.clone());
                 cache.preload_resting_frame(key, &mut needs_art, &mut decode_jobs)
             } else {
@@ -2009,6 +2018,24 @@ mod tests {
             ..once
         };
         assert!(layer_needed(&looped, 1e9));
+    }
+
+    #[test]
+    fn a_finished_effect_rests_on_the_still_and_not_on_a_leftover_frame() {
+        let mut effect = ProfileEffect {
+            animation_type: AnimationType::Persistent,
+            reduced_motion_src: "still".into(),
+            static_frame_src: Some("leftover".into()),
+            ..ProfileEffect::default()
+        };
+        assert_eq!(resting_src(&effect), Some("still"));
+        effect.reduced_motion_src.clear();
+        assert_eq!(resting_src(&effect), Some("leftover"));
+        effect.static_frame_src = Some(String::new());
+        assert_eq!(resting_src(&effect), None);
+        effect.reduced_motion_src = "still".into();
+        effect.animation_type = AnimationType::Intermittent;
+        assert_eq!(resting_src(&effect), None);
     }
 
     #[test]
