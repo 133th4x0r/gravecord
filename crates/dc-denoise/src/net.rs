@@ -176,7 +176,7 @@ fn down<const F: bool>(
     let wide = &mut wide[..y.len()];
     layer.0.apply::<F>(x, wide, stride, 0, 1);
     layer.1.map::<F>(wide, y);
-    relu(y);
+    relu::<F>(y);
 }
 
 /// A growing step of the gain decoder: `N` rows for every row, in place at the front of `up`.
@@ -195,7 +195,7 @@ fn grow<const F: bool, const N: usize>(
     }
     let above = &mut up[..N * skip.len()];
     layer.2.map::<F>(wide, above);
-    relu(above);
+    relu::<F>(above);
 }
 
 /// The nine values around a bin in the last three hops, silence past either end.
@@ -232,7 +232,7 @@ impl Net {
         for (bin, out) in s.e0.as_chunks_mut::<CH>().0.iter_mut().enumerate() {
             self.erb_in.apply::<F>(&around(hops, bin), out);
         }
-        relu(&mut s.e0);
+        relu::<F>(&mut s.e0);
         down::<F>(&self.erb_down[0], &s.e0, &mut s.e1, &mut s.wide, 3);
         down::<F>(&self.erb_down[1], &s.e1, &mut s.e2, &mut s.wide, 2);
         down::<F>(&self.erb_down[2], &s.e2, &mut s.e3, &mut s.wide, 2);
@@ -255,7 +255,7 @@ impl Net {
             }
         }
         self.df_mix.map::<F>(wide, &mut s.lows[TAPS - 1]);
-        relu(&mut s.lows[TAPS - 1]);
+        relu::<F>(&mut s.lows[TAPS - 1]);
         down::<F>(&self.df_down, &s.lows[TAPS - 1], &mut s.d1, &mut s.wide, 2);
         for (path, state) in self.df_paths.iter().zip(&mut s.df_time) {
             path.apply::<F>(&mut s.d1, state, &mut s.both, &mut s.scratch);
@@ -266,28 +266,28 @@ impl Net {
         let (from_levels, from_shapes) = embedded.split_at_mut(512);
         self.erb_embed.apply::<F>(deep, from_levels);
         self.df_embed.apply::<F>(&s.d1, from_shapes);
-        relu(&mut embedded);
+        relu::<F>(&mut embedded);
         let mut narrow = [0.0; 256];
         self.embed_in.apply::<F>(&embedded, &mut narrow);
-        relu(&mut narrow);
+        relu::<F>(&mut narrow);
         self.embed_gru
             .step::<F>(&narrow, &mut s.embed, &mut s.scratch);
         let mut embedding = [0.0; 512];
         self.embed_out.apply::<F>(&s.embed, &mut embedding);
-        relu(&mut embedding);
+        relu::<F>(&mut embedding);
 
         // A gain for each bin.
         self.gain_in.apply::<F>(&embedding, &mut narrow);
-        relu(&mut narrow);
+        relu::<F>(&mut narrow);
         let [first, second] = &mut s.gain;
         self.gain_grus[0].step::<F>(&narrow, first, &mut s.scratch);
         self.gain_grus[1].step::<F>(first, second, &mut s.scratch);
         let mut spread = [0.0; 512];
         self.gain_out.apply::<F>(second, &mut spread);
-        relu(&mut spread);
+        relu::<F>(&mut spread);
         let rows = &mut s.up[..40 * CH];
         self.gain_spread.apply::<F>(&spread, rows);
-        relu(rows);
+        relu::<F>(rows);
         grow::<F, 2>(&self.gain_up3, &s.e3, &mut s.up, &mut s.wide);
         grow::<F, 2>(&self.gain_up2, &s.e2, &mut s.up, &mut s.wide);
         grow::<F, 3>(&self.gain_up1, &s.e1, &mut s.up, &mut s.wide);
@@ -299,10 +299,7 @@ impl Net {
             let after = rows.get(bin + 1).unwrap_or(&silence);
             let here = &rows[bin];
             let kernel = &self.gain_last;
-            let terms: [f32; CH] = std::array::from_fn(|c| {
-                kernel[0][c] * before[c] + kernel[1][c] * here[c] + kernel[2][c] * after[c]
-            });
-            sigmoid::<F>(lanes(&terms) + self.gain_bias)
+            sigmoid::<F>(convolve_all::<F>(kernel, [before, here, after]) + self.gain_bias)
         };
         // The gains belong to the hop two before this one.
         s.noisy.rotate_left(1);
@@ -321,7 +318,7 @@ impl Net {
 
         // A filter over five hops for each of the lowest bins.
         self.filter_in.apply::<F>(&embedding, &mut narrow);
-        relu(&mut narrow);
+        relu::<F>(&mut narrow);
         let [first, second] = &mut s.filter;
         self.filter_grus[0].step::<F>(&narrow, first, &mut s.scratch);
         self.filter_grus[1].step::<F>(first, second, &mut s.scratch);
