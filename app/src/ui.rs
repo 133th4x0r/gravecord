@@ -88,6 +88,7 @@ pub(crate) mod checkpoint;
 mod checkpoint_data;
 mod clips;
 mod code_copy;
+mod color_memo;
 mod command_feedback;
 mod compact_header;
 mod components;
@@ -1326,6 +1327,32 @@ pub(crate) fn color(name: &str) -> Rgba {
     }
     // Not in the pinned client: a plugin's colour scope (MessageLogger's deleted text, `plugin_hooks/message_logger.rs`).
     let name = plugin_hooks::scoped_token(name).unwrap_or(name);
+    // While a fetched stylesheet waits for the next compile, the next lookup is what compiles it.
+    let Some(css) = crate::themes::look() else {
+        return resolve_color(name);
+    };
+    let palette = theme();
+    let look = color_memo::Look {
+        css,
+        colour_theme: settings::client_theme::look(),
+        plugins: crate::plugins::revision(),
+        palette,
+        high_contrast: settings::client_theme::high_contrast_enabled(),
+        saturation: saturation().to_bits(),
+    };
+    let (colour, uncounted) = color_memo::get(look, name, |name| palette.known_name(name), || {
+        let acted = crate::plugins::acted();
+        let colour = resolve_color(name);
+        (colour, crate::plugins::acted() != acted)
+    });
+    if uncounted {
+        plugin_hooks::client_theme::count_overlay();
+    }
+    colour
+}
+
+/// [`color`] worked out from the themes, the contrast and the palette.
+fn resolve_color(name: &str) -> Rgba {
     let colour = crate::themes::color_override(name, theme())
         .or_else(|| settings::client_theme::overlay(name))
         .or_else(|| plugin_hooks::client_theme::overlay(name, theme()))

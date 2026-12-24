@@ -39,6 +39,8 @@ pub const BETTERDISCORD_STORE_URL: &str = "https://api.betterdiscord.app/v3/stor
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HAS_BACKDROP: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+/// [`ThemeRuntime::fetched_since_compile`], for a reader without the lock.
+static FETCHED_SINCE_COMPILE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -338,6 +340,13 @@ impl Default for ThemeRuntime {
     }
 }
 
+impl ThemeRuntime {
+    fn set_fetched(&mut self, fetched: bool) {
+        self.fetched_since_compile = fetched;
+        FETCHED_SINCE_COMPILE.store(fetched, Ordering::Relaxed);
+    }
+}
+
 fn runtime() -> &'static Mutex<ThemeRuntime> {
     static RT: OnceLock<Mutex<ThemeRuntime>> = OnceLock::new();
     RT.get_or_init(|| Mutex::new(ThemeRuntime::default()))
@@ -433,7 +442,7 @@ fn persist_locked(rt: &ThemeRuntime) {
 fn bump_generation_locked(rt: &mut ThemeRuntime) {
     rt.compiled = None;
     rt.backdrop_cache = None;
-    rt.fetched_since_compile = false;
+    rt.set_fetched(false);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     sync_flags_locked(rt);
 }
@@ -448,6 +457,13 @@ fn sync_flags_locked(rt: &ThemeRuntime) {
 
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
+}
+
+/// Changes with every colour [`color_override`] gives: the generation, and whether a theme is active here. `None` while
+/// the next lookup starts a new generation.
+pub(crate) fn look() -> Option<(u64, bool)> {
+    let active = is_active();
+    (!active || !FETCHED_SINCE_COMPILE.load(Ordering::Relaxed)).then(|| (generation(), active))
 }
 
 pub fn is_active() -> bool {
@@ -1793,7 +1809,7 @@ pub fn handle_fetched_bytes(key: &str, bytes: Option<&[u8]>, err: Option<&str>) 
 /// the next compile queues them.
 fn css_fetch_failed_locked(rt: &mut ThemeRuntime) {
     if rt.compiled.as_ref().is_some_and(|c| c.imports_held_back) {
-        rt.fetched_since_compile = true;
+        rt.set_fetched(true);
     }
 }
 
@@ -1828,7 +1844,7 @@ fn handle_fetched_bytes_locked(rt: &mut ThemeRuntime, key: &str, bytes: Option<&
                 && write_atomic(&path, text.as_bytes()).is_ok()
             {
                 rt.failed_urls.remove(url);
-                rt.fetched_since_compile = true;
+                rt.set_fetched(true);
             } else {
                 rt.failed_urls
                     .insert(url.to_owned(), "CSS file invalid or too large".to_owned());
@@ -1843,7 +1859,7 @@ fn handle_fetched_bytes_locked(rt: &mut ThemeRuntime, key: &str, bytes: Option<&
                     && write_atomic(&path, &font_bytes).is_ok()
                 {
                     rt.failed_urls.remove(url);
-                    rt.fetched_since_compile = true;
+                    rt.set_fetched(true);
                 } else {
                     rt.failed_urls
                         .insert(url.to_owned(), "Font decode failed".to_owned());
@@ -1860,7 +1876,7 @@ fn handle_fetched_bytes_locked(rt: &mut ThemeRuntime, key: &str, bytes: Option<&
             {
                 rt.failed_urls.remove(url);
                 rt.backdrop_cache = None;
-                rt.fetched_since_compile = true;
+                rt.set_fetched(true);
             } else {
                 rt.failed_urls
                     .insert(url.to_owned(), "Background image too large".to_owned());

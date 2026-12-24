@@ -140,6 +140,11 @@ pub(in crate::ui) fn generation() -> usize {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// What [`overlay`] reads besides the name: changes with the colour theme and with every edit of the custom one.
+pub(in crate::ui) fn look() -> (usize, usize) {
+    (ACTIVE.load(Ordering::Relaxed), generation())
+}
+
 /// Width of the panel on the right of the preview modes.
 pub(in crate::ui) fn panel_width() -> f32 {
     if editing() {
@@ -191,6 +196,7 @@ pub(in crate::ui) fn reset_for_login() {
     EDITING.store(false, Ordering::Relaxed);
     set_high_contrast(false);
     CUSTOM.with(|slot| *slot.borrow_mut() = None);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
 pub(in crate::ui) fn previewing() -> bool {

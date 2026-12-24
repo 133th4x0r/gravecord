@@ -39,6 +39,13 @@ impl Theme {
         Some(table[index].1)
     }
 
+    /// The palette's own copy of a token's name, if it has the token.
+    pub fn known_name(self, name: &str) -> Option<&'static str> {
+        let table = self.table();
+        let index = table.binary_search_by(|(key, _)| (*key).cmp(name)).ok()?;
+        Some(table[index].0)
+    }
+
     /// The official declaration of a colour token that reads other variables (module 952007): `var(--blurple-36)` for
     /// `--icon-brand` on Darker. A theme that sets what it reads changes the token on official.
     pub fn derivation(self, name: &str) -> Option<&'static str> {
