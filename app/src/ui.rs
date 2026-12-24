@@ -248,8 +248,8 @@ mod vad_permission;
 mod voice_message;
 mod web_frames;
 mod youtube_card;
-#[cfg(feature = "capture")]
 pub(crate) use voice_message::fetch as fetch_sound;
+#[cfg(feature = "capture")]
 pub(crate) use youtube_card::spot as youtube_spot;
 pub use logout::RootEvent;
 mod account_switcher;
