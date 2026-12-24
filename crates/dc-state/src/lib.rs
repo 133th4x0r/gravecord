@@ -463,10 +463,6 @@ pub const GUILD_APP_CHANNEL_TYPE: u64 = 21;
 /// its own guild action row and page (module 930417), never as this channel.
 pub const GUILD_SPACE_CHANNEL_TYPE: u64 = 20;
 
-/// `ChannelTypes.GUILD_SPACE`: what a server's Server Hub page hangs on. The channel lists leave it out (as the
-/// official guild channel store does) and it takes no messages, so it is never one of a guild's `channels`.
-const GUILD_SPACE_CHANNEL_TYPE: u64 = 20;
-
 impl ChannelKind {
     fn from_u64(value: u64) -> Self {
         match value {
