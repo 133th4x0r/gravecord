@@ -517,6 +517,7 @@ impl Runtime {
                 let mut cached_lists = Arc::new(Detectables::default());
                 let mut cached_index = dc_detect::Index::default();
                 let mut seen_windowed = std::collections::HashSet::new();
+                let mut processes = dc_detect::ProcessList::default();
                 loop {
                     let seq = wake.0.lock().map_or(0, |s| *s);
                     if let Ok(guard) = shared.lock()
@@ -527,7 +528,12 @@ impl Runtime {
                         drop(guard);
                         cached_index = dc_detect::Index::build(&cached_lists, CURRENT_OS);
                     }
-                    let scan = scan_with(&cached_lists, &cached_index, &mut seen_windowed);
+                    let scan = scan_with(
+                        &cached_lists,
+                        &cached_index,
+                        &mut processes,
+                        &mut seen_windowed,
+                    );
                     if updates
                         .send(crate::net::Update::Games(Box::new(scan)))
                         .is_err()
@@ -977,12 +983,13 @@ fn scan_with_inputs(
 fn scan_with(
     lists: &Detectables,
     index: &dc_detect::Index,
+    processes: &mut dc_detect::ProcessList,
     seen_windowed: &mut std::collections::HashSet<u32>,
 ) -> GameScan {
-    let Ok(processes) = dc_detect::running_processes() else {
+    let Ok(processes) = processes.refresh() else {
         return GameScan::default();
     };
-    let windows = dc_detect::visible_window_pids();
+    let (windows, window_titles) = dc_detect::windowed_programs();
     let steam_running = processes
         .iter()
         .any(|process| process.name.eq_ignore_ascii_case("steam.exe"));
@@ -991,9 +998,8 @@ fn scan_with(
     } else {
         Vec::new()
     };
-    let window_titles = dc_detect::window_titles_by_pid();
     let snapshot = ScanSnapshot {
-        processes: &processes,
+        processes,
         windows: &windows,
         steam_app_ids: &steam_app_ids,
         window_titles: &window_titles,
