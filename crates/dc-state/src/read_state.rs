@@ -103,7 +103,24 @@ pub fn days_since_epoch(unix_ms: u64) -> u64 {
     unix_ms.saturating_sub(EPOCH_MS) / 86_400_000
 }
 
+/// Puts what was read apart over what is known; into an empty map it goes whole.
+fn absorb<K: Eq + std::hash::Hash, V>(known: &mut HashMap<K, V>, read: &mut HashMap<K, V>) {
+    if known.is_empty() {
+        std::mem::swap(known, read);
+    } else {
+        known.extend(read.drain());
+    }
+}
+
 impl ReadStates {
+    /// Takes the states that `load` read into `read`, and the newest messages there.
+    pub(crate) fn absorb(&mut self, read: &mut Self) {
+        absorb(&mut self.states, &mut read.states);
+        absorb(&mut self.latest, &mut read.latest);
+        absorb(&mut self.typed, &mut read.typed);
+        self.opened.extend(read.opened.drain());
+    }
+
     pub fn load(&mut self, read_state: &Value) {
         for entry in read_state["entries"].as_array().into_iter().flatten() {
             fields!(entry =>

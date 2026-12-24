@@ -60,6 +60,7 @@ pub mod quests;
 pub mod read_state;
 #[cfg(test)]
 mod reader_judge;
+pub mod ready;
 pub mod regional_features;
 pub mod running_games;
 pub mod scheduled_events;
@@ -3293,6 +3294,9 @@ pub struct Stores {
     /// Channel or thread id to the guild that holds it. Lookups check the answer against the guild, so a guild
     /// changed directly (not through `dispatch`) still resolves, by the slow way.
     channel_guilds: HashMap<Id, Id>,
+    /// The READY that comes next, read ahead (`prepare`); after it, what it took the place of (`take_spent`).
+    prepared: Option<Box<ready::Ready>>,
+    spent: Option<Box<ready::Ready>>,
     /// Guilds the account only lurks in: their `joined_at` is null (260509 `DG`, 857071 `isLurking`).
     pub lurking_guilds: HashSet<Id>,
     /// Guilds in an outage that no GUILD_CREATE has filled in since: READY listed them as `{id, unavailable: true}`,
@@ -3327,6 +3331,16 @@ impl Stores {
     /// Whether `SilenceUsers` suppresses `@mention` pings and mention badge counts from `author`.
     pub fn is_silenced_author(&self, author: Id) -> bool {
         self.silenced_author.is_some_and(|check| check(author))
+    }
+
+    /// Takes a READY read ahead: the `dispatch` of that READY, which must follow, uses it instead of reading its data.
+    pub fn prepare(&mut self, ready: Box<ready::Ready>) {
+        self.prepared = Some(ready);
+    }
+
+    /// What the last READY replaced: thousands of channels and roles, for the caller to drop where nothing waits.
+    pub fn take_spent(&mut self) -> Option<Box<ready::Ready>> {
+        self.spent.take()
     }
 
     pub fn dispatch(&mut self, name: &str, data: &Value) {
@@ -3376,7 +3390,9 @@ impl Stores {
         self.thread_members.dispatch(name, data, me);
         self.thread_previews.dispatch(name, data);
         self.thread_messages.dispatch(name, data);
-        self.pin_states.dispatch(name, data);
+        if name != "READY" {
+            self.pin_states.dispatch(name, data);
+        }
         match name {
             "STATE_UPDATE" => {
                 if data["apex_experiments"].is_object()
@@ -3389,7 +3405,13 @@ impl Stores {
             "READY" => {
                 // 963307 `CONNECTION_OPEN`: a new session starts with no member list.
                 self.member_lists.reset();
-                self.on_ready(data)
+                let mut ready = self
+                    .prepared
+                    .take()
+                    .filter(|ready| ready.is_of(data))
+                    .unwrap_or_else(|| Box::new(ready::Ready::read(data)));
+                self.on_ready(data, &mut ready);
+                self.spent = Some(ready);
             }
             "READY_SUPPLEMENTAL" => {
                 // Who is in voice comes here for a user account, not in READY: without it, people already in a
@@ -4181,7 +4203,6 @@ impl Stores {
         self.thread_member_list_dispatch(name, data);
         self.account_events_dispatch(name, data);
         match name {
-            "READY" => self.rebuild_channel_index(),
             "GUILD_CREATE" => {
                 if let Some(guild) = id(&data["id"]) {
                     self.index_guild(guild);
@@ -4261,14 +4282,6 @@ impl Stores {
             for thread in &known.threads {
                 self.channel_guilds.insert(thread.id, guild);
             }
-        }
-    }
-
-    fn rebuild_channel_index(&mut self) {
-        self.channel_guilds.clear();
-        let all: Vec<Id> = self.guilds.iter().map(|guild| guild.id).collect();
-        for guild in all {
-            self.index_guild(guild);
         }
     }
 
@@ -4787,8 +4800,8 @@ impl Stores {
         }
     }
 
-    fn on_ready(&mut self, data: &Value) {
-        let incoming_user = User::from_value(&data["user"]);
+    fn on_ready(&mut self, data: &Value, ready: &mut ready::Ready) {
+        let incoming_user = ready.user.take();
         let same_account = self
             .current_user
             .as_ref()
@@ -4796,16 +4809,10 @@ impl Stores {
             .is_some_and(|(prev, next)| prev.id == next.id);
         self.current_user = incoming_user;
         // The overrides set by hand stay (they are the client's, kept in local storage by the official stores).
-        self.experiments = experiments::Assignments::from_ready(
-            &data["apex_experiments"],
-            data["user"]["id"].as_str().unwrap_or_default(),
-        )
-        .with_legacy(&data["experiments"])
-        .with_guild_experiments(&data["guilds"])
-        .keep_overrides(&self.experiments);
+        self.experiments =
+            std::mem::take(&mut ready.experiments).keep_overrides(&self.experiments);
         self.guild_experiments =
-            experiments::GuildExperiments::from_ready(&data["guild_experiments"])
-                .keep_overrides(&self.guild_experiments);
+            std::mem::take(&mut ready.guild_experiments).keep_overrides(&self.guild_experiments);
         self.mfa_enabled = data["user"]["mfa_enabled"].as_bool().unwrap_or(false);
         self.account = Account::from_value(&data["user"]);
         self.account.age_gated_features = data["regional_feature_config"]["age_gated_features"]
@@ -4844,10 +4851,8 @@ impl Stores {
             .and_then(|state| state.status)
             .filter(|status| !status.is_empty() && status != "unknown")
             .unwrap_or_else(|| "online".to_owned());
-        for user in data["users"].as_array().into_iter().flatten() {
-            if let Some(user) = User::from_value(user) {
-                self.users.insert(user.id, user);
-            }
+        for user in ready.users.drain(..) {
+            self.users.insert(user.id, user);
         }
         for entry in data["relationships"].as_array().into_iter().flatten() {
             if entry["user"].is_object() {
@@ -4859,66 +4864,16 @@ impl Stores {
                 self.merge_embedded_user(recipient);
             }
         }
-        self.relationships = data["relationships"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| Some((id(&entry["id"])?, entry["type"].as_u64()?)))
-            .collect();
-        self.relationship_nicknames = data["relationships"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| Some((id(&entry["id"])?, text(&entry["nickname"])?)))
-            .collect();
-        self.relationship_since = data["relationships"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| Some((id(&entry["id"])?, text(&entry["since"])?)))
-            .collect();
-        self.relationship_notes = data["relationships"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| Some((id(&entry["id"])?, text(&entry["note"])?)))
-            .collect();
-        self.relationship_origin_apps = data["relationships"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| Some((id(&entry["id"])?, id(&entry["origin_application_id"])?)))
-            .collect();
-        self.ignored = data["relationships"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|entry| entry["user_ignored"].as_bool() == Some(true))
-            .filter_map(|entry| id(&entry["id"]))
-            .collect();
-        self.spam_relationships = data["relationships"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|entry| entry["is_spam_request"] == true)
-            .filter_map(|entry| id(&entry["id"]))
-            .collect();
-        self.ignored_pending_relationships = data["relationships"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|entry| entry["user_ignored"] == true && entry["type"] == 3)
-            .filter_map(|entry| id(&entry["id"]))
-            .collect();
-        let incoming_private: Vec<PrivateChannel> = data["private_channels"]
-            .as_array()
-            .map(|channels| {
-                channels
-                    .iter()
-                    .filter_map(PrivateChannel::from_value)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let relationships = std::mem::take(&mut ready.relationships);
+        self.relationships = relationships.kinds;
+        self.relationship_nicknames = relationships.nicknames;
+        self.relationship_since = relationships.since;
+        self.relationship_notes = relationships.notes;
+        self.relationship_origin_apps = relationships.origin_apps;
+        self.ignored = relationships.ignored;
+        self.spam_relationships = relationships.spam;
+        self.ignored_pending_relationships = relationships.ignored_pending;
+        let incoming_private = std::mem::take(&mut ready.private_channels);
         if incoming_private.is_empty() && same_account && !self.private_channels.is_empty() {
             // Live READY omits `private_channels` for user accounts until `READY_SUPPLEMENTAL`:
             // retain prior/cached DMs in the meantime so the sidebar does not flicker empty.
@@ -4946,51 +4901,20 @@ impl Stores {
         } else {
             Vec::new()
         };
-        self.guilds = data["guilds"]
-            .as_array()
-            .map(|guilds| guilds.iter().filter_map(Guild::from_value).collect())
-            .unwrap_or_default();
+        std::mem::swap(&mut self.guilds, &mut ready.guilds);
+        std::mem::swap(&mut self.my_members_by_guild, &mut ready.my_members);
+        std::mem::swap(&mut self.channel_guilds, &mut ready.channel_guilds);
+        std::mem::swap(&mut self.pin_states, &mut ready.pins);
         for (id, roles, ts) in viewing {
             if let Some(guild) = self.guilds.iter_mut().find(|guild| guild.id == id) {
                 guild.viewing_roles = Some(roles);
                 guild.viewing_roles_timestamp = ts;
             }
         }
-        // `merged_members` lines up with `guilds`: the current user's member object in each.
-        let me = self.current_user.as_ref().map(|user| user.id);
-        let merged: Vec<Option<Value>> = data["guilds"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(index, _)| {
-                data["merged_members"][index]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|member| me.is_none() || id(&member["user_id"]) == me)
-                    .cloned()
-            })
-            .collect();
-        let guild_ids: Vec<Option<Id>> = data["guilds"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|guild| id(&guild["id"]))
-            .collect();
         self.afk_channels.clear();
         self.afk_timeouts.clear();
         for guild in data["guilds"].as_array().into_iter().flatten() {
             self.note_afk_channel(guild);
-        }
-        self.my_members_by_guild.clear();
-        for (guild_id, member) in guild_ids.into_iter().zip(merged) {
-            if let (Some(guild_id), Some(member)) = (guild_id, member) {
-                if let Some(guild) = self.guilds.iter_mut().find(|guild| guild.id == guild_id) {
-                    guild.set_my_member(&member);
-                }
-                self.my_members_by_guild.insert(guild_id, member);
-            }
         }
         self.hydrate_guild_members(data);
         self.voice_states = data["guilds"]
@@ -5006,21 +4930,15 @@ impl Stores {
                 Some((id(&guild["id"])?, states))
             })
             .collect();
-        self.read_states.load(&data["read_state"]);
-        self.guild_settings.load(&data["user_guild_settings"]);
+        self.read_states.absorb(&mut ready.read_states);
+        let settings = std::mem::take(&mut ready.guild_settings.guilds);
+        self.guild_settings.guilds.extend(settings);
         self.notification_flags = data["notification_settings"]["flags"].as_u64().unwrap_or(0);
-        let latest: Vec<(Id, Id)> = self
-            .guilds
-            .iter()
-            .flat_map(|guild| &guild.channels)
-            .filter_map(|channel| Some((channel.id, channel.last_message_id?)))
-            .chain(
-                self.private_channels
-                    .iter()
-                    .map(|channel| (channel.id, channel.last_message_id)),
-            )
-            .collect();
-        self.read_states.latest.extend(latest);
+        self.read_states.latest.extend(
+            self.private_channels
+                .iter()
+                .map(|channel| (channel.id, channel.last_message_id)),
+        );
         let threads: Vec<Thread> = self
             .guilds
             .iter()

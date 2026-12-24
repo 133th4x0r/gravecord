@@ -27,6 +27,34 @@ pub struct PinStates {
 }
 
 impl PinStates {
+    /// READY's channels, threads and read states.
+    pub(crate) fn from_ready(data: &Value) -> Self {
+        let mut read = Self::default();
+        for guild in data["guilds"].as_array().into_iter().flatten() {
+            read.note_channels(&guild["channels"]);
+            read.note_channels(&guild["threads"]);
+        }
+        read.note_channels(&data["private_channels"]);
+        for entry in data["read_state"]["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            fields!(entry =>
+                channel: b"id",
+                kind: b"read_state_type",
+                last_pin: b"last_pin_timestamp",
+            );
+            if kind.as_u64().unwrap_or(0) != 0 {
+                continue;
+            }
+            if let Some(channel) = id(channel) {
+                read.acked.insert(channel, time_ms(last_pin));
+            }
+        }
+        read
+    }
+
     /// Channel objects (`last_pin_timestamp`); an absent field is 0, as `ey(null)` is.
     fn note_channels(&mut self, channels: &Value) {
         for channel in channels.as_array().into_iter().flatten() {
@@ -65,32 +93,7 @@ impl PinStates {
 
     pub fn dispatch(&mut self, name: &str, data: &Value) {
         match name {
-            "READY" => {
-                self.last.clear();
-                self.acked.clear();
-                for guild in data["guilds"].as_array().into_iter().flatten() {
-                    self.note_channels(&guild["channels"]);
-                    self.note_channels(&guild["threads"]);
-                }
-                self.note_channels(&data["private_channels"]);
-                for entry in data["read_state"]["entries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                {
-                    fields!(entry =>
-                        channel: b"id",
-                        kind: b"read_state_type",
-                        last_pin: b"last_pin_timestamp",
-                    );
-                    if kind.as_u64().unwrap_or(0) != 0 {
-                        continue;
-                    }
-                    if let Some(channel) = id(channel) {
-                        self.acked.insert(channel, time_ms(last_pin));
-                    }
-                }
-            }
+            "READY" => *self = Self::from_ready(data),
             "GUILD_CREATE" => {
                 self.note_channels(&data["channels"]);
                 self.note_channels(&data["threads"]);
