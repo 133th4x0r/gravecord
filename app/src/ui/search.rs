@@ -234,7 +234,6 @@ const RESULT_CONTENT_WIDTH: f32 = 288.;
 
 /// "By default, searching in DMs..." (`isCrossDmSearchEnabled`, settings proto `text_and_images.is_cross_dm_search_enabled`,
 /// off by default): its second option searches across all DMs.
-
 const CROSS_DM_SEARCH: &str = "message_search_default_dm_search_behavior";
 /// `tc619d`.
 const ALL_DMS_SUBTITLE: &str = "in all Direct Messages";
