@@ -1945,6 +1945,8 @@ mod focus_tests {
         let root = made.unwrap();
         cx.run_until_parked();
         let card = cx.debug_bounds("search-result").expect("the card");
+        // The button is there while the pointer is over the card.
+        cx.simulate_mouse_move(card.center(), None, Modifiers::default());
         let jump = cx.debug_bounds("search-result-jump").expect("its button");
         assert_eq!(card.size.width, px(378.));
         assert_eq!(jump.size.height, px(24.));
