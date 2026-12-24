@@ -18,6 +18,7 @@ pub mod browser;
 pub mod sdk;
 pub mod surface;
 pub mod youtube;
+mod youtube_frame;
 pub mod youtube_player;
 
 pub use browser::BrowserCaptcha;
@@ -307,6 +308,8 @@ enum Page {
         silent: bool,
         /// The page goes on drawing while a layer of the app is over it: Chromium pauses a muted video in a hidden page.
         draws_covered: bool,
+        /// Runs in every frame before anything of the page does ([`youtube_frame`]).
+        script: Option<&'static str>,
     },
     Url {
         url: String,
@@ -1727,7 +1730,13 @@ fn run(
     let navigate_now = deferred_url.is_none();
     let builder = match page {
         Page::ActivityRelay { .. } => builder,
-        Page::Framed { .. } => builder.with_initialization_script(TRANSPARENT_STYLE_SCRIPT),
+        Page::Framed { script, .. } => {
+            let builder = builder.with_initialization_script(TRANSPARENT_STYLE_SCRIPT);
+            match script {
+                Some(script) => builder.with_initialization_script(script),
+                None => builder,
+            }
+        }
         Page::Captcha { user_agent, .. } => match user_agent {
             Some(user_agent) => builder.with_user_agent(user_agent),
             None => builder,
@@ -2037,12 +2046,14 @@ impl WebHost {
                 youtube,
                 silent: false,
                 draws_covered: false,
+                script: None,
             },
         )
     }
 
     /// YouTube's player, framed as [`WebHost::player_with_youtube`] does, with its messages passed both ways
-    /// ([`youtube_player`]) and its upper corners rounded ([`relayed_player_page`]). A `silent` one is never heard.
+    /// ([`youtube_player`]), its upper corners rounded ([`relayed_player_page`]) and nothing of YouTube's drawn over
+    /// the picture ([`youtube_frame`]). A `silent` one is never heard.
     pub fn youtube_player(
         window: &impl HasWindowHandle,
         data_dir: PathBuf,
@@ -2061,6 +2072,7 @@ impl WebHost {
                 youtube,
                 silent,
                 draws_covered: true,
+                script: Some(youtube_frame::SCRIPT),
             },
         )
     }
