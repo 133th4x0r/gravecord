@@ -307,16 +307,12 @@ impl Root {
                                             "--interactive-icon-default"
                                         },
                                     ))
-                                    .on_mouse_up(
-                                        gpui::MouseButton::Left,
-                                        move |_, _, app: &mut gpui::App| {
-                                            app.stop_propagation();
-                                            let _ = weak_remove.update(app, |this, cx| {
-                                                this.remove_member_role(guild_id, user, id, cx);
-                                            });
-                                        },
-                                    )
-                                    .on_click(|_, _, cx| cx.stop_propagation()),
+                                    .on_click(move |_, _, app| {
+                                        app.stop_propagation();
+                                        let _ = weak_remove.update(app, |this, cx| {
+                                            this.remove_member_role(guild_id, user, id, cx);
+                                        });
+                                    }),
                             )
                         })
                 }))
