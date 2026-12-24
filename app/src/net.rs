@@ -1521,7 +1521,7 @@ fn friend_cloud_png(
 ) -> Option<std::path::PathBuf> {
     let mut canvas = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
     for (avatar, bytes) in pictures {
-        let Ok(decoded) = image::load_from_memory(bytes) else {
+        let Some(decoded) = crate::pictures::load(bytes) else {
             continue;
         };
         let side = avatar.size.round().max(1.) as u32;

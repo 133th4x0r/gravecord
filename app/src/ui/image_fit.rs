@@ -22,7 +22,7 @@ pub(crate) fn fit(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     if width.max(height) <= side {
         return None;
     }
-    let decoded = image::load_from_memory_with_format(bytes, format).ok()?;
+    let decoded = crate::pictures::load(bytes)?;
     let (width, height) = target(width, height, side);
     let scaled = decoded.resize_exact(width, height, FilterType::CatmullRom);
     let mut out = Vec::new();

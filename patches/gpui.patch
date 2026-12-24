@@ -2983,7 +2983,7 @@ index 0000000..788c6db
 +    }
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..274e3bc 100644
+index b84bcc5..6feafd9 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -42,8 +42,8 @@ use crate::{
@@ -3138,7 +3138,7 @@ index b84bcc5..274e3bc 100644
          reset_backend(&mut self.backend);
      }
  }
-@@ -1876,8 +1955,54 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+@@ -1876,7 +1955,53 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
      pub fn remove(&mut self, key: &AtlasKey) {
          if let Some(tile) = self.tiles_by_key.remove(key) {
              self.backend.remove(tile);
@@ -3147,8 +3147,8 @@ index b84bcc5..274e3bc 100644
 +            {
 +                self.tiles_by_key.shrink_to_fit();
 +            }
-         }
-     }
++        }
++    }
 +
 +    /// See [`PlatformAtlas::replace`].
 +    pub fn replace(&mut self, key: &AtlasKey, size: Size<DevicePixels>, bytes: &[u8]) -> bool {
@@ -3187,12 +3187,11 @@ index b84bcc5..274e3bc 100644
 +            && self.tiles_by_key.capacity() > self.tiles_by_key.len().saturating_mul(4)
 +        {
 +            self.tiles_by_key.shrink_to_fit();
-+        }
+         }
 +        evicted
-+    }
+     }
  }
  
- /// A sprite atlas for windows without a GPU. It hands out uniquely identified
 @@ -1917,6 +2042,10 @@ impl AtlasBackend for HeadlessAtlasBackend {
          })
      }
@@ -3267,7 +3266,7 @@ index b84bcc5..274e3bc 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3360,24 +3529,65 @@ pub struct Image {
+@@ -3360,24 +3529,74 @@ pub struct Image {
      pub id: u64,
  }
  
@@ -3323,7 +3322,17 @@ index b84bcc5..274e3bc 100644
      let orientation = decoder
          .orientation()
          .context("reading decoder's orientation")?;
-     let mut image = DynamicImage::from_decoder(decoder).context("decoding image")?;
+-    let mut image = DynamicImage::from_decoder(decoder).context("decoding image")?;
++    let image = DynamicImage::from_decoder(decoder).context("decoding image")?;
++    static_frame(image, orientation, max_decode)
++}
++
++/// A decoded picture turned the way its file says, made smaller when it is larger than wanted, as the only frame.
++fn static_frame(
++    mut image: DynamicImage,
++    orientation: image::metadata::Orientation,
++    max_decode: Option<(u32, bool)>,
++) -> Result<SmallVec<[Frame; 1]>> {
      image.apply_orientation(orientation);
 +    if let Some((max_side, cover)) = max_decode
 +        && let Some((new_w, new_h)) =
@@ -3334,9 +3343,20 @@ index b84bcc5..274e3bc 100644
  
      let mut data = image.into_rgba8();
      for pixel in data.chunks_exact_mut(4) {
-@@ -3421,13 +3631,20 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+@@ -3420,14 +3639,35 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+     decode_animated_frames(decoder, "GIF")
  }
  
++static STILL_WEBP_DECODER: std::sync::OnceLock<fn(&[u8]) -> Option<image::RgbaImage>> =
++    std::sync::OnceLock::new();
++
++/// Installs, for the life of the process, a decoder that still WebP pictures are given to first. It gives RGBA as the
++/// file has it, not turned, or `None` for a file it leaves to the `image` crate. Whether it was installed (only the
++/// first call installs).
++pub fn set_still_webp_decoder(decoder: fn(&[u8]) -> Option<image::RgbaImage>) -> bool {
++    STILL_WEBP_DECODER.set(decoder).is_ok()
++}
++
  pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
 +    decode_webp_image_max_side(bytes, None)
 +}
@@ -3350,13 +3370,17 @@ index b84bcc5..274e3bc 100644
      if decoder.has_animation() {
          let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
          decode_animated_frames(decoder, "WebP")
++    } else if let Some(image) = STILL_WEBP_DECODER.get().and_then(|decode| decode(bytes)) {
++        let orientation = image::ImageDecoder::orientation(&mut decoder)
++            .context("reading decoder's orientation")?;
++        static_frame(image.into(), orientation, max_decode)
      } else {
 -        decode_static_image_from_decoder(decoder)
 +        decode_static_image_from_decoder(decoder, max_decode)
      }
  }
  
-@@ -3493,23 +3710,51 @@ impl Image {
+@@ -3493,23 +3733,51 @@ impl Image {
  
      /// Convert the clipboard image to an `ImageData` object.
      pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
@@ -3419,7 +3443,7 @@ index b84bcc5..274e3bc 100644
      }
  
      /// Get the format of the clipboard image
-@@ -3703,6 +3948,7 @@ mod atlas_tests {
+@@ -3703,6 +3971,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -3427,7 +3451,7 @@ index b84bcc5..274e3bc 100644
          })
      }
  
-@@ -3772,6 +4018,102 @@ mod atlas_tests {
+@@ -3772,6 +4041,102 @@ mod atlas_tests {
          assert_eq!(state.backend.removed_tiles, vec![tile]);
          Ok(())
      }

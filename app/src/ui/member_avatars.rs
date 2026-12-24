@@ -290,9 +290,8 @@ impl Cache {
         self.decoded
             .entry(source.id())
             .or_insert_with(|| {
-                image::load_from_memory(source.bytes())
-                    .ok()
-                    .map(|image| Arc::new(image.to_rgba8()))
+                crate::pictures::load(source.bytes())
+                    .map(|image| Arc::new(image.into_rgba8()))
             })
             .clone()
     }
@@ -1852,8 +1851,8 @@ impl Root {
                     let art = decoded.get_or_init(|| {
                         post_decoration
                             .as_ref()
-                            .and_then(|art| image::load_from_memory(art.bytes()).ok())
-                            .map(|art| art.to_rgba8())
+                            .and_then(|art| crate::pictures::load(art.bytes()))
+                            .map(|art| art.into_rgba8())
                     });
                     compose_with_hover(&frame, art.as_ref(), spec, hover_dim)
                 });

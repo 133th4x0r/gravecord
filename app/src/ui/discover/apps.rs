@@ -1067,8 +1067,8 @@ impl Root {
             let colors = self.discover.apps.banner_colors.get(&id).copied();
             colors.or_else(|| {
                 let picture = icon_image.as_ref()?;
-                let decoded = image::load_from_memory(picture.bytes()).ok()?;
-                let first = crate::palette::avatar_palette(decoded.to_rgba8().as_raw())
+                let decoded = crate::pictures::load(picture.bytes())?;
+                let first = crate::palette::avatar_palette(decoded.into_rgba8().as_raw())
                     .first()
                     .copied()?;
                 let pair = banner_gradient_colors(first);

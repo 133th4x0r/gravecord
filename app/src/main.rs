@@ -39,6 +39,7 @@ mod palette;
 mod parity;
 #[cfg(feature = "capture")]
 mod perf;
+mod pictures;
 mod plugins;
 mod power;
 mod provenance;
@@ -661,6 +662,7 @@ fn run() -> Result<()> {
             start_trace::mark("intl_loaded");
         });
     inert::init();
+    pictures::init();
     #[cfg(feature = "capture")]
     perf::start_heap_profile();
     #[cfg(feature = "capture")]

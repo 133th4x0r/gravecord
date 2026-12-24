@@ -87,8 +87,8 @@ fn cached(source: &Image, side: u32, holes: &[Rect]) -> (Option<Arc<RenderImage>
                 keep
             });
         }
-        let image = image::load_from_memory(source.bytes()).ok().map(|decoded| {
-            let mut buffer = cut(&decoded.to_rgba8(), side, holes);
+        let image = crate::pictures::load(source.bytes()).map(|decoded| {
+            let mut buffer = cut(&decoded.into_rgba8(), side, holes);
             for pixel in buffer.pixels_mut() {
                 pixel.0.swap(0, 2);
             }
