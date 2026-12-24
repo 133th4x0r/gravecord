@@ -9193,7 +9193,8 @@ impl Root {
             .is_some_and(|messages| {
                 messages
                     .iter()
-                    .any(|message| message.content.contains("</"))
+                    .flat_map(slash::mention_texts)
+                    .any(|text| text.contains("</"))
             })
         {
             self.request_command_index();

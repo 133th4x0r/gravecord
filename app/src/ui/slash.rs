@@ -1216,7 +1216,7 @@ pub(super) fn skips_option(
 }
 
 /// The texts of a message that may hold a command mention: its own, and those of its embeds.
-fn mention_texts(message: &dc_state::Message) -> Vec<&str> {
+pub(super) fn mention_texts(message: &dc_state::Message) -> Vec<&str> {
     let mut texts = vec![message.content.as_str()];
     for embed in &message.embeds {
         texts.extend(embed.title.as_deref());
@@ -3483,6 +3483,21 @@ mod tests {
     }
 
     /// Module 990474: a mention answers to the command with its id and name, and to its sub-command path.
+    #[test]
+    fn a_mention_in_an_embed_counts_as_one_of_its_message() {
+        let message = dc_state::Message::from_value(&json!({
+            "id": "5", "channel_id": "10", "content": "<@&7>",
+            "author": {"id": "2", "username": "bot"},
+            "embeds": [{"title": "Time to </bump:3>!", "description": "Write </bump:3>.",
+                "fields": [{"name": "a", "value": "b"}]}]
+        }))
+        .unwrap();
+        assert_eq!(
+            mention_texts(&message),
+            ["<@&7>", "Time to </bump:3>!", "Write </bump:3>.", "a", "b"]
+        );
+    }
+
     #[test]
     fn a_command_mention_names_the_command_and_its_sub_commands() {
         let command = json!({"id": "7", "name": "role", "type": 1, "options": [
