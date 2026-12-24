@@ -117,4 +117,4 @@ pub fn decode(file: &[u8]) -> Option<Picture> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

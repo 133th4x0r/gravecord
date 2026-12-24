@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use crate::convert::YuvBand;
-use crate::picture::BgraBand;
+use crate::picture::{BgraBand, ChromaLine};
 
 const MAX_BANDS: usize = 4;
 
@@ -66,7 +66,7 @@ impl YuvScratch {
 #[derive(Default)]
 pub(crate) struct Scratch {
     pub(crate) yuv: YuvScratch,
-    pub(crate) chroma_line: Vec<(i32, i32)>,
+    pub(crate) chroma_line: ChromaLine,
 }
 
 /// Source pixel input passed into [`dispatch`].

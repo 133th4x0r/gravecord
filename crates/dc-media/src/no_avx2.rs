@@ -1,0 +1,36 @@
+//! `avx2.rs` for processors that never have it: there is no `Avx2`, so nothing here ever runs.
+
+#[derive(Clone, Copy)]
+pub(crate) enum Avx2 {}
+
+type Columns<'a> = &'a [(usize, usize, usize)];
+
+impl Avx2 {
+    pub fn new() -> Option<Self> {
+        None
+    }
+
+    pub fn blend_pairs(self, _: &mut [i16], _: &mut [i16], _: &[u8], _: &[u8]) -> usize {
+        match self {}
+    }
+
+    pub fn blend_plane(self, _: &mut [i16], _: &[u8], _: &[u8]) -> usize {
+        match self {}
+    }
+
+    pub fn across(self, _: &[i16], _: &mut [i16], _: bool) -> usize {
+        match self {}
+    }
+
+    pub fn colours(self, _: &mut [u8], _: &[u8], _: &[i16], _: &[i16], _: [i32; 6]) -> usize {
+        match self {}
+    }
+
+    pub fn average_rows(self, _: &mut [i16], _: &[u8], _: &[i16]) -> usize {
+        match self {}
+    }
+
+    pub fn average_columns(self, _: &mut [[u8; 4]], _: &[i16], _: Columns, _: &[[i16; 2]]) {
+        match self {}
+    }
+}
