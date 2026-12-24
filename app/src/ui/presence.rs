@@ -199,9 +199,7 @@ impl Root {
         if matches!(presence.status.as_str(), "offline" | "invisible") {
             return false;
         }
-        presence.custom().is_some()
-            || !presence.visible_activities().is_empty()
-            || voice.is_some()
+        presence.activities.has_line() || voice.is_some()
     }
 
     /// Whether this person goes live in a voice channel or DM call (`applicationStream` of module 342312, which
