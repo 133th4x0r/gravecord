@@ -1539,6 +1539,13 @@ impl Drop for Popup {
     }
 }
 
+/// Whether the page of a surface draws: while it is on screen, and one that goes on under the app's own layers also
+/// while it is only `covered`, as long as it would be `in_view` without them.
+#[cfg(windows)]
+fn draws(visible: bool, covered: bool, in_view: impl FnOnce() -> bool) -> bool {
+    visible || covered && in_view()
+}
+
 /// What one surface thread keeps between turns.
 #[cfg(windows)]
 struct Surface {
@@ -1577,8 +1584,9 @@ impl Surface {
             );
             self.shown_once = on_screen;
         }
-        let drawing = visible
-            || self.draws_covered && !self.wanted && popup.target(self.placement, true).is_some();
+        let drawing = draws(visible, self.draws_covered && !self.wanted, || {
+            popup.target(self.placement, true).is_some()
+        });
         if drawing != self.view_visible {
             // A hidden view stops drawing (WebView2 suspends its rendering), so a player out of view costs nothing.
             let _ = view.set_visible(drawing);
@@ -2358,6 +2366,16 @@ mod tests {
         assert!(page.contains("allow-same-origin allow-scripts allow-fullscreen"));
         assert!(!page.contains("no-referrer"));
         assert!(!page.contains("<script"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_covered_page_goes_on_drawing_only_where_it_would_be_seen() {
+        assert!(draws(true, false, || false));
+        assert!(!draws(false, false, || true));
+        assert!(draws(false, true, || true));
+        // Scrolled out of view, or in a minimised window.
+        assert!(!draws(false, true, || false));
     }
 
     #[test]

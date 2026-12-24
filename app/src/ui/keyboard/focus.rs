@@ -566,6 +566,7 @@ impl Root {
         self.profile_menu_can_render(),
         self.remediation.is_some(),
         self.file_menu.is_some(),
+        self.youtube_menu_open(),
         self.audio_menu.is_some(),
         self.camera_error.is_some(),
         self.go_live.is_some(),
@@ -640,7 +641,7 @@ impl Root {
             composer_blocked_by_fullscreen(
                 self.vv.fullscreen,
                 self.call.is_some(),
-                self.video_hub.borrow().fullscreen.is_some(),
+                self.video_hub.borrow().fullscreen.is_some() || self.youtube_full_open(),
             ),
             self.discover_active(),
             self.nitro_open,
@@ -680,6 +681,7 @@ impl Root {
             && self.call.is_some()
             && self.voice_chat_docked()
             && self.video_hub.borrow().fullscreen.is_none()
+            && !self.youtube_full_open()
         {
             return true;
         }
@@ -690,7 +692,7 @@ impl Root {
         let occluded = composer_blocked_by_fullscreen(
             self.vv.fullscreen,
             self.call.is_some(),
-            self.video_hub.borrow().fullscreen.is_some(),
+            self.video_hub.borrow().fullscreen.is_some() || self.youtube_full_open(),
         ) || self.discover_active()
             || self.quests_active()
             || self.shop_active()
@@ -879,6 +881,7 @@ impl Root {
             self.menu.is_some()
                 || self.context.open.is_some()
                 || self.plus_menu
+                || self.youtube_menu_open()
                 || self.profile_editor_banner_menu_open(),
             self.keys.stops.menu_had_focus.get(),
         ) {
@@ -894,7 +897,8 @@ impl Root {
         }
         let now = Seen {
             layers,
-            modals: self.modal_open(),
+            // The menu of a YouTube card gives the focus back to its button, not to the text area.
+            modals: self.modal_open() - usize::from(self.youtube_menu_open()),
             editing: self.editing.is_some(),
             replying: self.replying.is_some(),
             files: self.pending_files.len(),

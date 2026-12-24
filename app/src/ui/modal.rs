@@ -768,6 +768,7 @@ impl Root {
             self.friend_menu.is_some(),
             self.profile_menu.is_some(),
             self.file_menu.is_some(),
+            self.youtube_menu_open(),
             self.audio_menu.is_some(),
             self.account_switcher_open(),
             self.search_filters.is_some(),

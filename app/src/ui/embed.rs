@@ -818,13 +818,13 @@ impl Root {
 
     /// A description of an embed that is not rich: `renderEmbedDescription` hands it over unparsed; `pre-line`
     /// keeps its line breaks.
-    fn embed_plain_text(text: &str) -> AnyElement {
+    fn embed_plain_text(text: &str, tone: gpui::Rgba) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .text_size(px(14.))
             .line_height(px(18.))
-            .text_color(color("--text-default"))
+            .text_color(tone)
             .children(
                 text.split('\n')
                     .map(|line| div().min_h(px(18.)).child(line.trim().to_owned())),
@@ -947,6 +947,143 @@ impl Root {
         })
         .child(self.embed_sensitive_toggle_button(&group, message.id, index, visible, false, cx))
         .into_any_element()
+    }
+
+    /// The card of a YouTube video (`youtube_card.rs`), under its spoiler or sensitive content cover when it has one.
+    fn youtube_embed(
+        &self,
+        message: &Message,
+        index: usize,
+        embed: &Embed,
+        video: &super::youtube_card::Video,
+        suppress: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = message.id;
+        let reason = self.embed_obscure_reason(message, index, embed, cx);
+        let visible = reason.is_none_or(|_| is_embed_revealed(id, index));
+        let poster = self
+            .dearrow_thumbnail_key(id, index, embed, cx)
+            .unwrap_or_else(|| image_key(id, index, "thumbnail"));
+        if self.images.get(&poster).is_none()
+            && let Some(url) = wanted_url_for(
+                message,
+                &poster,
+                self.pref_on("animate_gifs", true) && !super::motion::reduced(),
+            )
+        {
+            self.images.want(poster.clone(), url);
+        }
+        let dress = super::youtube_card::Dress {
+            title: self
+                .dearrow_title(id, index, embed, cx)
+                .or_else(|| embed.title.clone())
+                .unwrap_or_else(|| "YouTube".to_owned()),
+            channel: embed.author.clone(),
+            poster,
+            chip: self
+                .dearrow_toggle_chip(id, index, embed, cx)
+                .filter(|_| visible),
+            description: self
+                .video_description(id, index, embed, super::spotify_card::white(0.72), cx)
+                .filter(|_| visible)
+                .map(|text| div().px(px(12.)).pb(px(8.)).child(text).into_any_element()),
+            covered: !visible,
+        };
+        let radius = super::theme_radii().sm_or(8.);
+        let group = SharedString::from(format!("youtube-cover-{id}-{index}"));
+        let card = self
+            .youtube_card((id, index), video, dress, cx)
+            .group(group.clone())
+            .children(suppress.then(|| self.embed_suppress_button(message, &group, cx)));
+        let Some(reason) = reason else {
+            return card.into_any_element();
+        };
+        if !reason.is_sensitive() {
+            return card
+                .when(!visible, |card| {
+                    card.child(self.spoiler_overlay(&group, id, index, radius, false, cx))
+                })
+                .into_any_element();
+        }
+        // While it plays, nothing of the app's own may lie over the player's lower edge or its row.
+        let over_row = self.provider_playing(&format!("embed:{id}:{index}"));
+        card.when(!visible, |card| {
+            card.child(Self::sensitive_cover(reason, &group, radius))
+        })
+        .when(!visible || !over_row, |card| {
+            card.child(self.embed_sensitive_toggle_button(&group, id, index, visible, false, cx))
+        })
+        .into_any_element()
+    }
+
+    /// `embedSuppressButton_XyW1ZT`: 2px round a 16px cross, 2px above the card and 20px past its end, seen while
+    /// the card (`group`) is hovered.
+    fn embed_suppress_button(
+        &self,
+        message: &Message,
+        group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let clicked = message.clone();
+        div()
+            .id(SharedString::from(format!("{group}-suppress")))
+            .absolute()
+            .top(px(-1.))
+            .right(px(-19.))
+            .w(px(20.))
+            .h(px(26.))
+            .p(px(2.))
+            .cursor_pointer()
+            .opacity(0.)
+            .group_hover(group.clone(), |style| style.opacity(1.))
+            .text_color(color("--interactive-text-default"))
+            .hover(|style| style.text_color(color("--interactive-text-hover")))
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.suppress_embeds(&clicked, event.modifiers().shift, cx);
+            }))
+            .child(
+                gpui::svg()
+                    .path("icons/x_small.svg")
+                    .size(px(16.))
+                    .text_color(color("--interactive-text-default")),
+            )
+    }
+
+    /// Not in the pinned client: FixYoutubeEmbeds' `youtubeDescription` (`plugin_hooks/fix_youtube_embeds.rs`), its
+    /// whole text in `tone`.
+    fn video_description(
+        &self,
+        message_id: Id,
+        index: usize,
+        embed: &Embed,
+        tone: gpui::Rgba,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let description = embed.description.as_deref()?;
+        let shown = super::plugin_hooks::video_description(message_id, index, description)?;
+        let folded = matches!(shown, super::plugin_hooks::VideoDescription::Folded(_));
+        let inner = match shown {
+            super::plugin_hooks::VideoDescription::Whole => {
+                div().mt(px(8.)).child(Self::embed_plain_text(description, tone))
+            }
+            super::plugin_hooks::VideoDescription::Folded(text) => div().child(text),
+        };
+        Some(
+            div()
+                .id(SharedString::from(format!(
+                    "yt-description-{message_id}-{index}"
+                )))
+                .cursor_pointer()
+                .when(folded, |this| this.mt(px(8.)))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .child(inner)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    super::plugin_hooks::toggle_video_description(message_id, index);
+                    cx.notify();
+                })),
+        )
     }
 
     /// "When posted as links to chat" off: `hideMedia`, no media and no thumbnail in any embed.
@@ -1868,6 +2005,9 @@ impl Root {
             return Some(self.web_frame_box(format!("{message_id}:{index}"), url, height));
         }
         let hide_media = self.embed_media_hidden();
+        if let Some(video) = super::youtube_card::Video::of_embed(embed, hide_media) {
+            return Some(self.youtube_embed(message, index, embed, &video, suppress, cx));
+        }
         let reason = self.embed_obscure_reason(message, index, embed, cx);
         if embed_layout::is_inline(embed, hide_media) {
             return self
@@ -2061,38 +2201,15 @@ impl Root {
             let text = if embed.kind == "rich" {
                 self.embed_text(description, text_key)
             } else {
-                Self::embed_plain_text(description)
+                Self::embed_plain_text(description, color("--text-default"))
             };
             column = column.child(div().mt(px(8.)).child(text));
         } else if embed.kind == "video"
-            && let Some(description) = &embed.description
-            && let Some(shown) =
-                super::plugin_hooks::video_description(message_id, index, description)
+            && let Some(description) =
+                self.video_description(message_id, index, embed, color("--text-default"), cx)
         {
-            // Not in the pinned client: FixYoutubeEmbeds' `youtubeDescription` (`plugin_hooks/fix_youtube_embeds.rs`).
             has_content = true;
-            let folded = matches!(shown, super::plugin_hooks::VideoDescription::Folded(_));
-            let inner = match shown {
-                super::plugin_hooks::VideoDescription::Whole => {
-                    div().mt(px(8.)).child(Self::embed_plain_text(description))
-                }
-                super::plugin_hooks::VideoDescription::Folded(text) => div().child(text),
-            };
-            column = column.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "yt-description-{message_id}-{index}"
-                    )))
-                    .cursor_pointer()
-                    .when(folded, |this| this.mt(px(8.)))
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .child(inner)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        super::plugin_hooks::toggle_video_description(message_id, index);
-                        cx.notify();
-                    })),
-            );
+            column = column.child(description);
         }
         // `embedFields_XyW1ZT`: rows of up to three inline fields, 8px apart both ways.
         if !embed.fields.is_empty() {
@@ -2123,7 +2240,7 @@ impl Root {
                                     (text_key.0, text_key.1 + 50 + placed.index as u32),
                                 )
                             } else {
-                                Self::embed_plain_text(&field.value)
+                                Self::embed_plain_text(&field.value, color("--text-default"))
                             };
                             div()
                                 .flex_grow((placed.end - placed.start) as f32)
@@ -2182,33 +2299,7 @@ impl Root {
             .children(media)
             .children(footer);
         let group = SharedString::from(format!("embed-{message_id}-{index}"));
-        // `embedSuppressButton_XyW1ZT`: 2px round a 16px cross, 2px above the card and 20px past its end, seen while
-        // the card is hovered.
-        let suppress_button = suppress.then(|| {
-            let clicked = message.clone();
-            div()
-                .id(SharedString::from(format!("{group}-suppress")))
-                .absolute()
-                .top(px(-1.))
-                .right(px(-19.))
-                .w(px(20.))
-                .h(px(26.))
-                .p(px(2.))
-                .cursor_pointer()
-                .opacity(0.)
-                .group_hover(group.clone(), |style| style.opacity(1.))
-                .text_color(color("--interactive-text-default"))
-                .hover(|style| style.text_color(color("--interactive-text-hover")))
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    this.suppress_embeds(&clicked, event.modifiers().shift, cx);
-                }))
-                .child(
-                    gpui::svg()
-                        .path("icons/x_small.svg")
-                        .size(px(16.))
-                        .text_color(color("--interactive-text-default")),
-                )
-        });
+        let suppress_button = suppress.then(|| self.embed_suppress_button(message, &group, cx));
         let hidden_spoiler = reason == Some(ObscureReason::Spoiler) && !visible;
         let hidden_sensitive = reason.is_some_and(ObscureReason::is_sensitive) && !visible;
         let hide_accent = hidden_spoiler || hidden_sensitive;

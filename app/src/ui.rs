@@ -247,6 +247,9 @@ pub(crate) mod update_splash;
 mod vad_permission;
 mod voice_message;
 mod web_frames;
+mod youtube_card;
+#[cfg(feature = "capture")]
+pub(crate) use youtube_card::spot as youtube_spot;
 pub use logout::RootEvent;
 mod account_switcher;
 mod app_widget;
@@ -1994,7 +1997,11 @@ fn estimate_message_height(
             }
         })
         .sum();
-    let embeds = (message.embeds.len() as f32) * 120.;
+    let embeds: f32 = message
+        .embeds
+        .iter()
+        .map(|embed| youtube_card::estimate(embed, content_width).unwrap_or(120.))
+        .sum();
     let stickers = if message.sticker_items.is_empty() {
         0.
     } else {
@@ -2726,6 +2733,7 @@ pub struct Root {
     /// The voice message players: loaded clips, each pill's position and bars, the shared speed and volume.
     voice_hub: std::rc::Rc<std::cell::RefCell<voice_message::Hub>>,
     spotify_cards: std::cell::RefCell<spotify_card::Cards>,
+    youtube_cards: Rc<std::cell::RefCell<youtube_card::Cards>>,
     voice_rec: std::rc::Rc<std::cell::RefCell<voice_message::RecState>>,
     /// Capture only: the key and length of the message `voice demo` added.
     #[cfg(feature = "capture")]
@@ -3552,6 +3560,7 @@ impl Root {
             guild_stack_pending: std::cell::RefCell::new(HashSet::new()),
             voice_hub: std::rc::Rc::new(std::cell::RefCell::new(voice_message::Hub::new())),
             spotify_cards: std::cell::RefCell::default(),
+            youtube_cards: Rc::default(),
             voice_rec: std::rc::Rc::new(std::cell::RefCell::new(voice_message::RecState::new())),
             #[cfg(feature = "capture")]
             voice_demo_key: None,
@@ -8998,14 +9007,20 @@ impl Root {
                 .and_then(|channel| self.stores.messages.get(&channel))
                 .and_then(|messages| messages.get(*index))
                 .map_or(44., |message| {
-                    estimate_message_height(
-                        message,
-                        *head,
-                        self.compact_messages(),
-                        self.message_group_spacing(),
-                        self.chat_font_size(),
-                        self.content_width,
-                    )
+                    let playing = if self.youtube_plays_in(message.id) {
+                        youtube_card::PLAYING_EXTRA
+                    } else {
+                        0.
+                    };
+                    playing
+                        + estimate_message_height(
+                            message,
+                            *head,
+                            self.compact_messages(),
+                            self.message_group_spacing(),
+                            self.chat_font_size(),
+                            self.content_width,
+                        )
                 }),
         };
         px(height.max(20.))
@@ -22308,6 +22323,7 @@ impl Render for Root {
         self.activity_host_frame(window, cx);
         self.rest_captcha_frame(window, cx);
         self.provider_player_frame(window, cx);
+        self.youtube_frame(window, cx);
         self.web_frames_frame(window, cx);
         if self
             .picker
@@ -22612,6 +22628,10 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                if keys.key == "escape" && !event.is_held && this.youtube_key(keys, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if keys.key == "escape" && !event.is_held && this.vv.fullscreen {
                     this.toggle_call_fullscreen(window, cx);
                     cx.stop_propagation();
@@ -22747,6 +22767,10 @@ impl Render for Root {
                     return;
                 }
                 if this.video_key(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.youtube_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -24510,6 +24534,7 @@ impl Render for Root {
                     .flatten(),
             )
             .children(self.file_menu_layer(cx))
+            .children(self.youtube_menu_layer(cx))
             .children(self.file_expanded_layer(cx))
             .children(self.view_reactions_modal(cx))
             .children(self.poll_modals(cx))
@@ -24899,6 +24924,7 @@ impl Render for Root {
             })
             // Redraws the main view alone when notified (`regions::wake_main`); draws nothing.
             .child(self.regions.place_pulse())
+            .children(self.youtube_full_layer(cx))
             // Last: ends the frame's record of where the web views' boxes were painted (`web_frames.rs`).
             .child(self.web_frames.sweep(cx.entity_id()));
         // Capture only: the display name style comparison sheet (`name-sheet` step).

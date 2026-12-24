@@ -855,6 +855,12 @@ impl Root {
         TIPS.with(|tips| tips.borrow_mut().clear());
     }
 
+    /// The tooltips go at once, without their fade: a web view opens under them, which steps aside for a tooltip.
+    pub(super) fn cut_tips(&mut self) {
+        self.tip = None;
+        TIPS.with(|tips| tips.borrow_mut().clear());
+    }
+
     /// An auxiliary window is closing or going back to the game.
     pub(super) fn drop_tips_of(&mut self, window: WindowId) {
         if self
