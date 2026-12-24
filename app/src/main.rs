@@ -48,6 +48,7 @@ mod rive;
 mod rpc;
 mod send_policy;
 mod shell;
+mod sound_file;
 mod sounds;
 mod speech;
 mod spellcheck;

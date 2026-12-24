@@ -241,6 +241,10 @@ struct State {
     failed: Option<String>,
     /// Nobody reads any more: the fetches stop.
     closed: bool,
+    /// The fetch waits until the file is wanted ([`Source::hold_back`]).
+    held_back: bool,
+    /// The file is wanted, so it is not held back any more.
+    wanted: bool,
     /// When the first byte of the front came in.
     first_byte: Option<std::time::Instant>,
     /// Counts [`Source::wake`] calls, so a reader that checked its cancel flag before a wake still sees it.
@@ -557,6 +561,61 @@ impl Source {
         self.grew.notify_all();
     }
 
+    /// Fetches no more of the file until [`Self::want`]. A server that serves no ranges is let finish.
+    pub(crate) fn hold_back(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.held_back = state.ranges && !state.wanted && !state.complete;
+        }
+        self.seek_notify.notify_one();
+    }
+
+    /// The file is wanted: a fetch that was held back goes on.
+    pub(crate) fn want(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.wanted = true;
+            state.held_back = false;
+        }
+        self.seek_notify.notify_one();
+    }
+
+    async fn wait_wanted(&self) {
+        while self.state.lock().is_ok_and(|state| state.held_back && !state.closed) {
+            self.seek_notify.notified().await;
+        }
+    }
+
+    /// Whether bytes of the file are arriving.
+    pub(crate) fn is_arriving(&self) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            !state.complete && !state.closed && !state.held_back && state.failed.is_none()
+        })
+    }
+
+    /// Puts a file that is all here into one from [`Self::pending`].
+    pub(crate) fn fill(&self, bytes: Vec<u8>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.total = Some(bytes.len());
+            state.first_byte = Some(std::time::Instant::now());
+            state.front = Arc::new(bytes);
+        }
+        self.front_done(Ok(()));
+    }
+
+    /// The file's size once its first bytes are in, or `None` when the server does not tell.
+    pub(crate) fn size_when_known(
+        &self,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<usize>, ReadError> {
+        self.wait_for(cancel, |state| {
+            (state.complete || state.first_byte.is_some()).then_some(Ok(state.total))
+        })
+    }
+
+    /// Whether the first `end` bytes are in.
+    pub(crate) fn has_front(&self, end: usize) -> bool {
+        self.state.lock().is_ok_and(|state| state.prefix_len() >= end)
+    }
+
     /// Redirects a Range-capable download to `offset` when those bytes are not in yet and lie well ahead of the
     /// active download cursor, without allocating beyond the file size.
     pub(crate) fn prioritize(&self, offset: usize) {
@@ -625,7 +684,9 @@ impl Source {
     fn should_interrupt(&self) -> bool {
         self.state
             .lock()
-            .map_or(true, |state| state.closed || state.seek_target.is_some())
+            .map_or(true, |state| {
+                state.closed || state.held_back || state.seek_target.is_some()
+            })
     }
 
     async fn wait_seek_or_close(&self) {
@@ -987,6 +1048,7 @@ impl Source {
         let mut state = self.state.lock().ok()?;
         state.ranges = false;
         state.seek_target = None;
+        state.held_back = false;
         if state.closed || state.complete || state.failed.is_some() {
             return None;
         }
@@ -1100,6 +1162,7 @@ pub(crate) struct Reader {
     source: Arc<Source>,
     pos: u64,
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
+    leading: bool,
 }
 
 impl Reader {
@@ -1108,7 +1171,23 @@ impl Reader {
             source,
             pos: 0,
             cancel,
+            leading: false,
         }
+    }
+
+    /// The download goes where this reader waits for bytes.
+    pub(crate) fn leading(mut self) -> Self {
+        self.leading = true;
+        self
+    }
+}
+
+/// `error` for a reader that takes `std::io` ones.
+pub(crate) fn read_error(error: ReadError) -> std::io::Error {
+    match error {
+        // Not `Interrupted`: readers retry that kind, and a cancelled read has to end the decode.
+        ReadError::Cancelled => std::io::Error::other("video read cancelled"),
+        ReadError::Failed(reason) => std::io::Error::other(reason),
     }
 }
 
@@ -1118,16 +1197,20 @@ impl std::io::Read for Reader {
             return Ok(0);
         }
         let offset = usize::try_from(self.pos).map_err(std::io::Error::other)?;
-        let cancel = Arc::clone(&self.cancel);
-        match self.source.read_some(offset, buf, &*cancel) {
-            Ok(count) => {
-                self.pos += count as u64;
-                Ok(count)
+        // Called only while the bytes are missing.
+        let cancel = || {
+            if self.leading {
+                self.source.want();
+                self.source.prioritize_missing(offset, 1);
             }
-            // Not `Interrupted`: readers retry that kind, and a cancelled read has to end the decode.
-            Err(ReadError::Cancelled) => Err(std::io::Error::other("video read cancelled")),
-            Err(ReadError::Failed(reason)) => Err(std::io::Error::other(reason)),
-        }
+            (self.cancel)()
+        };
+        let count = self
+            .source
+            .read_some(offset, buf, &cancel)
+            .map_err(read_error)?;
+        self.pos += count as u64;
+        Ok(count)
     }
 }
 
@@ -1378,6 +1461,7 @@ async fn front(
         }
     }
     while source.asks_ranges() {
+        source.wait_wanted().await;
         let Some((from, to)) = source.next_range() else {
             return Ok(());
         };

@@ -2,11 +2,12 @@
 //!
 //! Each started [`VodPlayer`] runs decoding on its own worker thread so COM / Media Foundation (`!Send`
 //! [`dc_media::decode::VodDecoder`]) stays pinned to that thread and the UI thread never blocks on frame decode or I/O.
-//! Audio (when present) is decoded once with [`dc_voice::voice_player::Clip::from_file`] and played through the shared
-//! voice player engine so video PTS slaves tightly to the live audio playhead and honors `MediaPlayerVolume`. Videos
+//! Audio (when present) is decoded whole when it is short and while it plays when it is not (`sound_file.rs`), and
+//! played through the shared voice player engine so video PTS slaves tightly to the live audio playhead and honors `MediaPlayerVolume`. Videos
 //! without an audio stream advance cleanly on a monotonic [`Instant`] clock.
 
 use crate::media_file::{FileBytes, MAX_FILE_BYTES};
+use crate::sound_file;
 use crate::video_container::{ContainerError, Fmp4Stream, Scan, VideoTrack, VodSample, WebmStream};
 use crate::video_source::{self, Index, ReadError, Source};
 use dc_media::{
@@ -43,13 +44,19 @@ const SOUND_START_HOLD: Duration = Duration::from_millis(500);
 /// How often a growing stream's buffered-bar index is built again from the samples found so far.
 const INDEX_REBUILD: Duration = Duration::from_millis(250);
 
+/// The longest sound of a video that is decoded whole (17 MB); a longer one, and one whose length is not known, is
+/// decoded while it plays.
+const WHOLE_SOUND_SECS: f64 = 60.0;
+
 /// Whether `clip` can start playing right now at `position` without wrapping to 0 or stalling on missing samples.
 fn audio_ready_at(clip: &Clip, position: f64) -> bool {
-    if clip.is_complete() {
-        position < clip.seconds() - SEEK_END_EPSILON
-    } else {
-        clip.seconds() >= position + AUDIO_JOIN_AHEAD_SECS
-    }
+    let before_end = !clip.is_complete() || position < clip.seconds() - SEEK_END_EPSILON;
+    before_end && clip.failure().is_none() && clip.ready(position, AUDIO_JOIN_AHEAD_SECS)
+}
+
+/// Whether the sound of `clip` that plays at `position` has nothing decoded to go on with, but will have.
+fn audio_starved_at(clip: &Clip, position: f64) -> bool {
+    clip.failure().is_none() && !clip.ready(position, AUDIO_JOIN_AHEAD_SECS)
 }
 /// How long a Play waits for the audio engine to apply it before its status is believed anyway (a stuck engine). The
 /// first sound of a session opens the output device, which takes a few hundred milliseconds on some machines.
@@ -1311,6 +1318,10 @@ impl VodPlayer {
             && let Some(clip) = audio
         {
             let status = self.audio_engine().status();
+            if clip.is_streamed() {
+                // Its sound from there is decoded in a moment; the picture waits for it as at the start.
+                self.sound_hold_since = None;
+            }
             if !audio_ready_at(&clip, clamped) {
                 if self.engine_asked.take().is_some()
                     || status.key.as_deref() == Some(&self.key)
@@ -1558,8 +1569,7 @@ impl VodPlayer {
                 || (!ring_empty && buffered_end >= self.position_secs + REBUFFER_RESUME_SECS);
             let audio_rebuffered = !self.stalled_with_audio
                 || audio_clip.as_ref().is_none_or(|clip| {
-                    clip.is_complete()
-                        || clip.seconds() >= self.position_secs + REBUFFER_RESUME_SECS.min(1.0)
+                    clip.failure().is_some() || clip.ready(self.position_secs, 1.0)
                 });
             if video_rebuffered
                 && (download_complete || eof_decoded || !ring_empty)
@@ -1664,6 +1674,10 @@ impl VodPlayer {
                 }
             }
         } else if self.playing {
+            let sound_pending = sound_pending
+                || audio_clip.as_ref().is_some_and(|clip| {
+                    clip.is_streamed() && audio_starved_at(clip, self.position_secs)
+                });
             let hold_for_sound = sound_pending
                 && matches!(status, LoadStatus::Ready)
                 && self
@@ -1710,9 +1724,9 @@ impl VodPlayer {
                 });
             let audio_starved = self.audio_started
                 && self.engine_asked.is_none()
-                && audio_clip.as_ref().is_some_and(|clip| {
-                    !clip.is_complete() && self.position_secs >= clip.seconds() - AUDIO_JOIN_AHEAD_SECS
-                });
+                && audio_clip
+                    .as_ref()
+                    .is_some_and(|clip| audio_starved_at(clip, self.position_secs));
             if video_starved || audio_starved {
                 self.stalled = true;
                 self.stalled_with_audio = self.audio_started;
@@ -2096,14 +2110,46 @@ enum AudioRead {
     Fragments { header: Vec<u8>, track: u32 },
 }
 
-/// Decode the sound independently. Indexed MP4 audio can use the MP4 tail.
+/// Opens a sound too long to be held decoded, to be decoded while it plays.
+fn open_long_sound(
+    source: &Arc<Source>,
+    mode: AudioRead,
+    preferred_track: Option<u32>,
+    seconds: Option<f64>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Clip, String> {
+    let opened = match mode {
+        AudioRead::Whole => Err("needs the whole file".to_owned()),
+        AudioRead::Indexed => sound_file::open_video_sound(source, preferred_track, false),
+        AudioRead::Sequential => sound_file::open_video_sound(source, preferred_track, true),
+        AudioRead::Fragments { header, track } => {
+            sound_file::open_fragments(source, header, track, seconds)
+        }
+    };
+    opened.or_else(|error| {
+        debug!("VOD sound waits for the whole file: {error}");
+        source
+            .file_when_in(stopped)
+            .map_err(|_| "the file did not arrive".to_owned())?;
+        sound_file::open_video_sound(source, preferred_track, false)
+    })
+}
+
+/// Whether a saved clip of this app is `file`, with more than one sound track to be mixed.
+fn has_mixed_sound(file: &FileBytes) -> bool {
+    matches!(file, FileBytes::Memory(_))
+        && dc_clips::mp4::read_audio_tracks(&mut std::io::Cursor::new(&file[..]))
+            .is_ok_and(|tracks| tracks.len() > 1)
+}
+
+/// Decode the sound independently, `seconds` long when known. Indexed MP4 audio can use the MP4 tail.
 /// For WebM, read forward sequentially so opening audio never waits on the file's end; for fragmented MP4, read each
 /// fragment's sound where it lies.
 fn decode_sound(
     source: Arc<Source>,
     mode: AudioRead,
     preferred_track: Option<u32>,
-    capacity: usize,
+    seconds: Option<f64>,
     sync: Arc<SyncState>,
 ) {
     let stopped = {
@@ -2111,8 +2157,15 @@ fn decode_sound(
         move || sync.shared.lock().map_or(true, |shared| shared.shutdown)
     };
     let mut done = false;
-    if !matches!(mode, AudioRead::Whole) {
-        let capacity = capacity.min(dc_voice::sound::ATTACHMENT_MAX_SECONDS * 48_000);
+    let long = seconds.is_none_or(|seconds| seconds > WHOLE_SOUND_SECS);
+    if long && !source.file().as_ref().is_some_and(has_mixed_sound) {
+        match open_long_sound(&source, mode, preferred_track, seconds, &stopped) {
+            Ok(clip) => publish_sound(&sync, &Arc::new(clip)),
+            Err(error) => debug!("VOD sound not played: {error}"),
+        }
+        done = true;
+    } else if !matches!(mode, AudioRead::Whole) {
+        let capacity = (seconds.unwrap_or(0.0) as usize + 1) * 48_000;
         let (clip, writer) = Clip::growing(capacity);
         let clip = Arc::new(clip);
         let mut published = false;
@@ -2170,7 +2223,7 @@ fn decode_sound(
     if let Ok(mut shared) = sync.shared.lock()
         && !shared.shutdown
     {
-        // All of the sound is decoded: its length is the file's when the index has none yet.
+        // The sound's length is known: it is the file's when the index has none yet.
         if let Some(clip_secs) = shared
             .audio
             .as_ref()
@@ -2495,10 +2548,8 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
     };
     // The sound decodes on its own thread so opening the video decoder and rendering frame 0 never wait on it.
     {
-        let capacity = {
-            let (_, total_100ns, _) = track.vod_timing();
-            usize::try_from(total_100ns.max(0) / 10_000_000 + 1).unwrap_or(0) * 48_000
-        };
+        let (_, total_100ns, _) = track.vod_timing();
+        let seconds = (total_100ns > 0).then_some(total_100ns as f64 / 1e7);
         let audio_source = Arc::clone(&source);
         let audio_sync = Arc::clone(&sync);
         let spawned = if audio_expected || whole.is_some() {
@@ -2509,7 +2560,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                         audio_source,
                         audio_mode,
                         preferred_audio_track,
-                        capacity,
+                        seconds,
                         audio_sync,
                     )
                 })
@@ -4278,7 +4329,7 @@ mod tests {
             assert!(tick.duration.is_some_and(|secs| (1.4..1.7).contains(&secs)), "{name}");
             assert!(tick.has_audio, "{name}");
             player.seek(0.75);
-            let mut reached = |player: &mut VodPlayer, wanted: &dyn Fn(&TickResult) -> bool| {
+            let reached = |player: &mut VodPlayer, wanted: &dyn Fn(&TickResult) -> bool| {
                 (0..1000).any(|_| {
                     std::thread::sleep(Duration::from_millis(5));
                     wanted(&player.tick())
@@ -4297,6 +4348,81 @@ mod tests {
             }
             let _ = player.take_all_images();
         }
+    }
+
+    /// The sound the worker gives the player for `file` when its index says it lasts
+    /// `seconds`.
+    fn long_sound(file: &[u8], mode: AudioRead, seconds: f64) -> (Arc<Source>, Arc<Clip>) {
+        let source = Source::complete(Arc::new(file.to_vec()));
+        let player = VodPlayer::new("video:test-long-sound", "https://example.invalid/", None);
+        decode_sound(Arc::clone(&source), mode, None, Some(seconds), Arc::clone(&player.sync));
+        let clip = player.sync.shared.lock().unwrap().audio.clone().expect("a sound");
+        (source, clip)
+    }
+
+    /// The largest difference between the streamed `clip` and the sound of `file` decoded whole, from `at` seconds on.
+    fn largest_difference(clip: &Clip, file: &[u8], at: f64) -> f32 {
+        let whole = Clip::from_file(file.to_vec()).unwrap();
+        crate::sound_file::tests::until("the sound", || clip.ready(at, 1.));
+        clip.with_mix(|start, mix| {
+            let from = ((at * 48_000.) as usize).max(start) - start;
+            assert!(mix.len() > from, "nothing at {at}");
+            mix[from..]
+                .iter()
+                .zip(&whole.samples()[start + from..])
+                .fold(0f32, |most, (a, b)| most.max((a - b).abs()))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_sound_of_a_long_video_is_decoded_as_it_plays() {
+        let fragmented = include_bytes!("../../tests/fixtures/long_sound_fragmented.mp4");
+        let header_len = fragmented.windows(4).position(|kind| kind == b"moof").unwrap() - 4;
+        let header = fragmented[..header_len].to_vec();
+        let track = first_enabled_sound_track(&header).unwrap();
+        let files: [(&str, &[u8], AudioRead, &[f64]); 4] = [
+            ("mp4", include_bytes!("../../tests/fixtures/av1_clip.mp4"), AudioRead::Indexed, &[0., 0.8]),
+            ("webm", include_bytes!("../../tests/fixtures/av1_clip.webm"), AudioRead::Sequential, &[0., 0.8]),
+            ("fragments", fragmented, AudioRead::Fragments { header, track }, &[0., 50., 20.]),
+            ("whole", fragmented, AudioRead::Whole, &[0., 50., 20.]),
+        ];
+        for (name, file, mode, places) in files {
+            let (_source, clip) = long_sound(file, mode, 61.);
+            assert!(clip.is_streamed(), "{name}");
+            for at in places {
+                let most = largest_difference(&clip, file, *at);
+                assert!(most < 1e-3, "{name} at {at}: {most}");
+            }
+            assert_eq!(clip.failure(), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_long_fragmented_video_plays_its_sound_and_seeks_near_its_end() {
+        voice_player::set_silent(true);
+        let file = include_bytes!("../../tests/fixtures/long_sound_fragmented.mp4").to_vec();
+        let (url, _) = crate::video_source::tests::serve(file, |_, _| (206, "a", usize::MAX));
+        let mut player = VodPlayer::new("video:test-long-fragments", url, None);
+        let engine = Arc::new(voice_player::Engine::start(true));
+        player.test_engine = Some(Arc::clone(&engine));
+        player.start_load();
+        let tick = wait_ready(&mut player);
+        assert!(tick.duration.is_some_and(|secs| (61.5..62.5).contains(&secs)), "{:?}", tick.duration);
+        let clip = player.sync.shared.lock().unwrap().audio.clone().unwrap();
+        assert!(clip.is_streamed());
+        player.play(1., false);
+        for place in [0., 59.] {
+            if place > 0. {
+                player.seek(place);
+            }
+            crate::sound_file::tests::until("the sound", || {
+                let position = player.tick().position;
+                let status = engine.status();
+                position > place + 0.3 && status.playing && status.position > place + 0.3
+            });
+        }
+        let _ = player.take_all_images();
     }
 
     #[test]
