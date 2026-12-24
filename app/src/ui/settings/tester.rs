@@ -816,7 +816,7 @@ impl Root {
     }
 
     /// A button of the Report a Bug page.
-    fn report_button(
+    fn bug_report_button(
         &self,
         key: &'static str,
         text: &'static str,
@@ -883,14 +883,14 @@ impl Root {
         let mut buttons = Vec::new();
         match report {
             Report::None if !logging => {
-                buttons.push(self.report_button("report-keep", "Keep a Log", Primary, |_, cx| {
+                buttons.push(self.bug_report_button("report-keep", "Keep a Log", Primary, |_, cx| {
                     set_keep_log(true);
                     cx.notify();
                 }, cx));
-                buttons.push(self.report_button("report-save", "Save Anyway", Secondary, Self::save_report, cx));
+                buttons.push(self.bug_report_button("report-save", "Save Anyway", Secondary, Self::save_report, cx));
             }
             Report::None => {
-                buttons.push(self.report_button("report-save", "Save Report", Primary, Self::save_report, cx));
+                buttons.push(self.bug_report_button("report-save", "Save Report", Primary, Self::save_report, cx));
             }
             Report::Saving => buttons.push(
                 div()
@@ -900,11 +900,11 @@ impl Root {
             ),
             Report::Saved(saved) => {
                 let path = saved.path.clone();
-                buttons.push(self.report_button("report-show", "Show in Folder", Primary, move |_, cx| reveal(&path, cx), cx));
-                buttons.push(self.report_button("report-save", "Save a New One", Secondary, Self::save_report, cx));
+                buttons.push(self.bug_report_button("report-show", "Show in Folder", Primary, move |_, cx| reveal(&path, cx), cx));
+                buttons.push(self.bug_report_button("report-save", "Save a New One", Secondary, Self::save_report, cx));
             }
             Report::Failed(_) => {
-                buttons.push(self.report_button("report-save", "Try Again", Primary, Self::save_report, cx));
+                buttons.push(self.bug_report_button("report-save", "Try Again", Primary, Self::save_report, cx));
             }
         }
         let card = div()
@@ -932,12 +932,12 @@ impl Root {
         let help = row(
             "Post it in #help",
             "On the Gravecord server. Say what you did and what happened; a screenshot or video helps too.",
-            vec![self.report_button("report-open-help", "Open #help", Secondary, Self::open_help, cx)],
+            vec![self.bug_report_button("report-open-help", "Open #help", Secondary, Self::open_help, cx)],
         );
         let issues = row(
             "Or open an issue on GitHub",
             "Everyone can read it there. A free account is enough.",
-            vec![self.report_button("report-open-issues", "Open GitHub", Secondary, |_, cx| {
+            vec![self.bug_report_button("report-open-issues", "Open GitHub", Secondary, |_, cx| {
                 if crate::storage::is_capture_run() {
                     tracing::info!("report a bug: issues (capture no-op)");
                 } else {
@@ -964,13 +964,13 @@ impl Root {
             )
         });
         let folder = logging.then(|| {
-            self.report_button("report-open-logs", "Open Log Folder", Secondary, |_, cx| {
+            self.bug_report_button("report-open-logs", "Open Log Folder", Secondary, |_, cx| {
                 if let Some(folder) = crate::logging::tester_folder() {
                     reveal(&folder, cx);
                 }
             }, cx)
         });
-        let copy = self.report_button("report-copy-version", "Copy", Secondary, |this, cx| {
+        let copy = self.bug_report_button("report-copy-version", "Copy", Secondary, |this, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(crate::bug_report::build()));
             this.put_app_toast("Copied!".to_owned(), true, cx);
         }, cx);

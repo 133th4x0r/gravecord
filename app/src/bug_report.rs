@@ -87,7 +87,7 @@ fn read_ends(path: &Path, head: u64, tail: u64) -> io::Result<Vec<u8>> {
         file.take(head + tail).read_to_end(&mut out)?;
         return Ok(out);
     }
-    file.by_ref().take(head).read_to_end(&mut out)?;
+    Read::by_ref(&mut file).take(head).read_to_end(&mut out)?;
     out.extend_from_slice(
         format!("\n... {} bytes left out ...\n", length - head - tail).as_bytes(),
     );
@@ -109,7 +109,7 @@ struct Zip<W: Write> {
 impl<W: Write> Zip<W> {
     fn new(out: W, now: chrono::DateTime<chrono::Local>) -> Self {
         use chrono::{Datelike, Timelike};
-        let time = now.hour() << 11 | now.minute() << 5 | now.second() / 2;
+        let time = now.hour() << 11 | now.minute() << 5 | (now.second() / 2);
         let date = ((now.year() - 1980).clamp(0, 127) as u32) << 9 | now.month() << 5 | now.day();
         Self {
             out,
