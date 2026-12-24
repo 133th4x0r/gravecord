@@ -11,7 +11,7 @@ use super::{Root, color, icon, motion};
 use crate::parity::Parity;
 use crate::video_source::Source;
 use dc_state::{Attachment, Message};
-use dc_voice::voice_player::Clip;
+use dc_voice::voice_player::{Clip, Status};
 use dc_voice::voice_wave::{self, Segment};
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, FontFeatures, FontWeight, IntoElement, MouseButton,
@@ -60,6 +60,8 @@ pub(super) struct Pill {
     /// Seconds into the message while it is not the one playing (`MEDIA_PLAYBACK_POSITION_UPDATE`).
     pub(super) cached: f64,
     pub(super) want_play: bool,
+    /// The number of the last play given to the engine, until its status answers it.
+    asked: Option<u64>,
     segments: Vec<Segment>,
     pub(super) drag: Option<Drag>,
     pub(super) wave: Bounds<Pixels>,
@@ -452,7 +454,7 @@ impl Hub {
                     pill.cached
                 };
                 pill.played = true;
-                crate::sounds::voice_player().play(key, clip, from);
+                pill.asked = Some(crate::sounds::voice_player().play(key, clip, from));
             }
             Some(Load::Failed) => {
                 self.pill(key).want_play = false;
@@ -468,12 +470,27 @@ impl Hub {
         }
     }
 
+    /// Whether an audio attachment's play was pressed and its sound has not started: it still loads, or the engine
+    /// has not answered yet.
+    pub(super) fn starting(&self, key: &str, status: &Status) -> bool {
+        key.starts_with(super::audio_attachment::KEY)
+            && !key.starts_with(SPOTIFY_KEY)
+            && self.pills.get(key).is_some_and(|pill| {
+                pill.want_play || pill.asked.is_some_and(|asked| status.play_seq < asked)
+            })
+    }
+
     /// The play or pause button.
     pub(super) fn toggle(&mut self, key: &str, url: &str, duration: f64) {
         self.sync_stored_volume();
         let status = crate::sounds::voice_player().status();
-        if status.key.as_deref() == Some(key) && status.playing {
-            crate::sounds::voice_player().pause();
+        if self.starting(key, &status) || status.key.as_deref() == Some(key) && status.playing {
+            let pill = self.pill(key);
+            pill.asked = None;
+            // A play still loading is taken back; whatever the engine plays meanwhile goes on.
+            if !std::mem::take(&mut pill.want_play) {
+                crate::sounds::voice_player().pause();
+            }
             return;
         }
         if matches!(self.load(key), Some(Load::Ready(clip)) if clip.failure().is_some()) {
@@ -515,10 +532,12 @@ impl Hub {
 
     pub(super) fn drag_start(&mut self, key: &str) {
         let status = crate::sounds::voice_player().status();
-        let resume = status.key.as_deref() == Some(key) && status.playing;
-        if resume {
+        let playing = status.key.as_deref() == Some(key) && status.playing;
+        if playing {
             crate::sounds::voice_player().pause();
         }
+        let waited = std::mem::take(&mut self.pill(key).want_play);
+        let resume = playing || waited;
         self.pill(key).drag = Some(Drag { resume });
     }
 
@@ -2750,6 +2769,27 @@ mod tests {
         });
         // The one that was let go of while it opened does not come back.
         assert!(hub.load("audio:7:2").is_none());
+    }
+
+    #[test]
+    fn a_press_of_play_shows_at_once_and_a_file_that_cannot_be_played_gives_the_button_back() {
+        let mut hub = Hub::new();
+        let shown = |hub: &mut Hub| hub.audio_view("audio:10:1").playing;
+        let (broken, _) =
+            crate::video_source::tests::serve(vec![7; 100_000], |_, _| (206, "a", usize::MAX));
+        assert!(!shown(&mut hub));
+        hub.toggle("audio:10:1", &broken, 0.);
+        assert!(hub.pill("audio:10:1").want_play || matches!(hub.load("audio:10:1"), Some(Load::Failed)));
+        crate::sound_file::tests::until("the failure", || !shown(&mut hub));
+        assert!(matches!(hub.load("audio:10:1"), Some(Load::Failed)));
+        // The next press asks again, and one while it loads takes the play back.
+        hub.toggle("audio:10:1", &endless_audio(), 0.);
+        assert!(hub.starting("audio:10:1", &Status::default()));
+        hub.toggle("audio:10:1", "", 0.);
+        assert!(!hub.starting("audio:10:1", &Status::default()));
+        assert!(matches!(wait_load(&hub, "audio:10:1"), Some(Load::Ready(_))));
+        assert!(!shown(&mut hub));
+        hub.close_files();
     }
 
     #[test]

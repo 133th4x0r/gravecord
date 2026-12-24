@@ -7,9 +7,10 @@
 //!
 //! The player keeps the official states: the metadata (the length) loads the first time the pointer is over the card
 //! (`preload: "none"` then `"metadata"`), the time reads "-:-- / -:--" until then, the play button turns into pause
-//! while playing and into the replay arrow when the end is reached, a click or drag on the bar seeks (a drag pauses
-//! and resumes at its end), and the volume button toggles the mute with the vertical slider over it. The sound goes
-//! through the same engine as the voice messages (the silent one in capture runs).
+//! from the press on (`renderPlayIcon` shows the player's own `playing`, not the element's) and into the replay arrow
+//! when the end is reached, a click or drag on the bar seeks (a drag pauses and resumes at its end), and the volume
+//! button toggles the mute with the vertical slider over it. The sound goes through the same engine as the voice
+//! messages (the silent one in capture runs).
 
 use super::tooltip::{Side, Tip};
 use super::voice_message::{Hub, Load, fraction_of};
@@ -66,11 +67,12 @@ pub(super) const BUFFER_DELAY_MS: f64 = 400.;
 pub(super) const BUFFER_MIN_SECONDS: f64 = 1.;
 
 /// What one frame shows of a card.
-struct View {
+pub(super) struct View {
     /// The length, once the metadata is in.
     duration: Option<f64>,
     current: f64,
-    playing: bool,
+    /// Playing, or about to once enough of the file is in.
+    pub(super) playing: bool,
     /// The end was reached: the button offers a replay.
     ended: bool,
     /// The parts of the file that are in, as `(start, width)` shares of the rail.
@@ -79,7 +81,7 @@ struct View {
 }
 
 impl Hub {
-    fn audio_view(&mut self, key: &str) -> View {
+    pub(super) fn audio_view(&mut self, key: &str) -> View {
         let load = self.load(key);
         let seconds = self.clip_seconds(key);
         if seconds.is_some() {
@@ -92,19 +94,21 @@ impl Hub {
         let me = status.key.as_deref() == Some(key);
         let now = super::motion::now();
         let slider_drag = self.volume_drag.as_deref() == Some(key);
-        let wants = self.pills.get(key).is_some_and(|pill| pill.want_play);
+        // A file that cannot be played shows nothing but the play button again (the `<audio>` of `eh` in module
+        // 153440 has no error handler); the reason is in the log, and the next press tries again.
+        let starting = self.starting(key, &status);
         let pill = self.pill(key);
         if me && pill.drag.is_none() {
             pill.cached = status.position.min(span);
         }
-        let playing = me && status.playing;
+        let playing = me && status.playing || starting;
         let ended = duration.is_some_and(|whole| {
             pill.cached > 0.
                 && clock(pill.cached) == clock(whole)
                 && !playing
                 && pill.drag.is_none()
         });
-        let loading = matches!(load, Some(Load::Loading)) || wants;
+        let loading = matches!(load, Some(Load::Loading));
         if seconds.is_some() && pill.ready_at.is_none() {
             pill.ready_at = Some(now);
         }
@@ -976,7 +980,8 @@ impl Root {
                         _ => 0.,
                     };
                     let status = crate::sounds::voice_player().status();
-                    let playing = status.key.as_deref() == Some(key.as_str()) && status.playing;
+                    let playing = status.key.as_deref() == Some(key.as_str()) && status.playing
+                        || hub.borrow().starting(&key, &status);
                     if (*verb == "play") != playing {
                         hub.borrow_mut().toggle(&key, &attachment.url, span);
                     }
