@@ -1495,6 +1495,10 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_mfa(rest, cx));
                 let _ = writeln!(output, "mfa: {line}");
             }
+            ["mfa-step", rest @ ..] => {
+                let line = root.update(cx, |root, cx| root.script_mfa_step(rest, cx));
+                let _ = writeln!(output, "mfa-step: {line}");
+            }
             // Fixture inspection, channel and message creation, and injected dispatches (`ui::ch_fixture`).
             ["ch", rest @ ..] => {
                 let line = root.update(cx, |root, cx| {

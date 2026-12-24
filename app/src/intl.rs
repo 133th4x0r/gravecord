@@ -381,6 +381,7 @@ mod guard {
         "ui/friends.rs",
         "ui/quickswitcher.rs",
         "ui/destructive.rs",
+        "ui/mfa_step.rs",
         "ui/modal.rs",
         "ui/settings.rs",
         "ui/settings/account_dialogs.rs",

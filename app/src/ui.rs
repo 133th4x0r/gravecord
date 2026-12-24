@@ -304,6 +304,7 @@ pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
 mod menu;
 mod menu_slider;
+mod mfa_step;
 mod mod_view;
 mod modal;
 mod mosaic;
@@ -2795,6 +2796,8 @@ pub struct Root {
     leave_guild: Option<Id>,
     /// A destructive request waiting for its confirmation (`destructive.rs`).
     destructive: Option<destructive::Pending>,
+    /// The password / 2FA dialogs requests wait for (`mfa_step.rs`).
+    mfa_steps: mfa_step::MfaSteps,
     /// "Trying to reorder channels?" (module 354643): whether its "Don't show again" box is ticked.
     reorder_hint: Option<bool>,
     /// The tutorial tips (`tutorial_tips`, module 179913).
@@ -3606,6 +3609,7 @@ impl Root {
             click_at: gpui::Point::default(),
             leave_guild: None,
             destructive: None,
+            mfa_steps: Default::default(),
             reorder_hint: None,
             tutorial_tips: tutorial_tips::TutorialTips::default(),
             logout_confirm: false,
@@ -5189,6 +5193,7 @@ impl Root {
             // The shell, which owns the login, takes this one before it reaches the view.
             Update::AuthFailed | Update::TokenRenewed(_) => {}
             Update::LimitedAccess => self.limited_access_alert(cx),
+            Update::MfaStep(ask) => self.open_mfa_step(ask, cx),
             Update::SettingsWritten(answer) => {
                 // The last write was answered: what the server holds now, the changes of other sessions that were
                 // left out in between included. Merged, since everything this app wrote is in it already.
@@ -10675,6 +10680,7 @@ impl Root {
                 .map(|game| game.search.clone()),
         );
         list.extend(self.inventory_reply_editor());
+        list.extend(self.mfa_steps.editor());
         list.extend(settings::client_theme::editor_fields());
         list.extend(self.themes_field());
         if self.channel_browser_open {
@@ -22542,6 +22548,11 @@ impl Render for Root {
                 if keys.key_char.is_some() {
                     this.note_input(cx);
                 }
+                // The password / 2FA dialog is over everything else.
+                if keys.key == "escape" && this.mfa_step_escape(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 this.confirm_chat_input(window, cx);
                 this.keyboard_sounds_on_key(keys, event.is_held);
                 this.fast_delete_key_down(keys, cx);
@@ -24808,6 +24819,7 @@ impl Render for Root {
             .children(self.plus_menu_layer(window, cx))
             .children(self.leave_modal(cx))
             .children(self.destructive_modal(cx))
+            .children(self.mfa_step_modal(window, cx))
             .children(self.reorder_hint_modal(cx))
             .children(self.tutorial_layer(cx))
             .children(self.logout_modal(cx))

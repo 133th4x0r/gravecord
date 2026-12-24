@@ -508,6 +508,7 @@ impl Root {
         self.leaving.is_some(),
         self.leave_guild.is_some(),
         self.destructive.is_some(),
+        self.mfa_steps.is_open(),
         self.logout_confirm,
         self.rail_folders.settings.is_some(),
         self.account_switcher_open(),
