@@ -6,7 +6,7 @@ use crate::inline::{BoxStyle, Direction, Inline, Piece, SharedSelection, inline}
 use crate::net::{Request, Requests, Update};
 use crate::parity::Parity;
 use chrono::Datelike;
-use dc_markdown::highlight::highlight;
+use dc_markdown::highlight::highlight_kept;
 use dc_markdown::{Block, Kind, Span, parse, parse_with};
 use dc_state::grouping::starts_group;
 use dc_state::member_list::Row as MemberRow;
@@ -21766,7 +21766,7 @@ impl Root {
         code_font.features = kerning();
         code_font.letter_spacing = ui_letter_spacing();
         let shiki = plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
-        let highlighted = highlight(language, text);
+        let highlighted = highlight_kept(language, text);
         let mut pieces: Vec<Piece> = Vec::new();
         for (line_ix, line) in text.lines().enumerate() {
             if line_ix > 0 {
