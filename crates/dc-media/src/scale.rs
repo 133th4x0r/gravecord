@@ -51,6 +51,14 @@ impl Filter {
 
 /// Multiplies the colours of RGBA pixels by their alpha. Returns whether any pixel was not opaque.
 pub fn premultiply(pixels: &mut [u8]) -> bool {
+    let (eights, rest) = pixels.as_chunks_mut::<32>();
+    match Avx2::new() {
+        Some(fast) => fast.premultiply(eights) | premultiply_each(rest),
+        None => premultiply_each(pixels),
+    }
+}
+
+fn premultiply_each(pixels: &mut [u8]) -> bool {
     let mut clear = false;
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = u32::from(pixel[3]);
@@ -97,6 +105,17 @@ pub fn scale_down(src: &[u8], from: (u32, u32), to: (u32, u32), clear: bool) -> 
 
 /// Undoes [`premultiply`], as far as the bytes still tell.
 pub fn straighten(pixels: &mut [u8]) {
+    let (eights, rest) = pixels.as_chunks_mut::<32>();
+    match Avx2::new() {
+        Some(fast) => {
+            fast.straighten(eights);
+            straighten_each(rest);
+        }
+        None => straighten_each(pixels),
+    }
+}
+
+fn straighten_each(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = u32::from(pixel[3]);
         if alpha > 0 && alpha < 255 {
@@ -197,6 +216,25 @@ mod tests {
             assert_eq!(resize(&src, (4, 4), (4, 0), filter), None);
             assert_eq!(resize(&src, (3, 4), (4, 4), filter), None);
             assert_eq!(resize(&src, (u32::MAX, u32::MAX), (4, 4), filter), None);
+        }
+    }
+
+    #[test]
+    fn alpha_goes_in_and_out_as_pixel_by_pixel() {
+        let mut every: Vec<u8> = (0..=u16::MAX)
+            .map(u16::to_le_bytes)
+            .flat_map(|[colour, alpha]| [colour, 255 - colour, colour ^ alpha, alpha])
+            .collect();
+        // Not a whole number of eights, and the last ones are opaque.
+        every.extend([[9, 200, 31, 77], [255, 0, 1, 255], [1, 2, 3, 0]].as_flattened());
+        for src in [&every[..], &every[every.len() - 4 * 40..every.len() - 12], &every[..20], &[]] {
+            let (mut ours, mut wanted) = (src.to_vec(), src.to_vec());
+            assert_eq!(premultiply(&mut ours), premultiply_each(&mut wanted));
+            assert!(ours == wanted);
+            let (mut ours, mut wanted) = (src.to_vec(), src.to_vec());
+            straighten(&mut ours);
+            straighten_each(&mut wanted);
+            assert!(ours == wanted);
         }
     }
 

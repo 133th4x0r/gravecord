@@ -78,6 +78,14 @@ impl Avx2 {
         match self {}
     }
 
+    pub fn premultiply(self, _: &mut [[u8; 32]]) -> bool {
+        match self {}
+    }
+
+    pub fn straighten(self, _: &mut [[u8; 32]]) {
+        match self {}
+    }
+
     pub fn means(self, _: &mut [i32], _: &[u32], _: [&[u32]; 2], _: &[f32], _: f32) -> usize {
         match self {}
     }

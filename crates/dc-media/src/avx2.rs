@@ -142,6 +142,18 @@ impl Avx2 {
         unsafe { sums_before(numbers) }
     }
 
+    /// Multiplies the colours of RGBA pixels by their alpha. Returns whether one of them was not opaque.
+    pub fn premultiply(self, pixels: &mut [[u8; 32]]) -> bool {
+        // SAFETY: as above.
+        unsafe { premultiply(pixels) }
+    }
+
+    /// Divides the colours of RGBA pixels by their alpha, unless that is 0.
+    pub fn straighten(self, pixels: &mut [[u8; 32]]) {
+        // SAFETY: as above.
+        unsafe { straighten(pixels) }
+    }
+
     /// `(sums[to] - sums[from]) / (count * rows)`, rounded down. The differences are less than 2^23. Returns how many
     /// are done.
     pub fn means(self, out: &mut [i32], sums: &[u32], [from, to]: [&[u32]; 2], count: &[f32], rows: f32) -> usize {
@@ -585,6 +597,71 @@ fn sums_before(numbers: &mut [u32]) -> (usize, u32) {
         done += 8;
     }
     (done, _mm256_cvtsi256_si32(before) as u32)
+}
+
+#[target_feature(enable = "avx2")]
+fn premultiply(pixels: &mut [[u8; 32]]) -> bool {
+    let none = _mm256_setzero_si256();
+    let alphas = _mm256_set1_epi32(0xff << 24);
+    // The alpha of each of two pixels for its colours, and 255 for itself.
+    let spread = _mm_setr_epi8(6, -1, 6, -1, 6, -1, -1, -1, 14, -1, 14, -1, 14, -1, -1, -1);
+    let spread = _mm256_broadcastsi128_si256(spread);
+    let own = _mm256_set1_epi64x(0xff << 48);
+    let (half, rest) = (_mm256_set1_epi16(127), _mm256_set1_epi16(128));
+    let mut clear = false;
+    for eight in pixels {
+        // SAFETY: 32 bytes are read and written, unaligned.
+        let old = unsafe { _mm256_loadu_si256(eight.as_ptr().cast()) };
+        if _mm256_testc_si256(old, alphas) != 0 {
+            continue;
+        }
+        clear = true;
+        let (low, high) = (_mm256_unpacklo_epi8(old, none), _mm256_unpackhi_epi8(old, none));
+        let low = _mm256_mullo_epi16(low, _mm256_or_si256(_mm256_shuffle_epi8(low, spread), own));
+        let high = _mm256_mullo_epi16(high, _mm256_or_si256(_mm256_shuffle_epi8(high, spread), own));
+        // (x + 127) / 255 for every product of two bytes is (x + 128 + (x + 127) / 256) / 256.
+        let low_part = _mm256_srli_epi16::<8>(_mm256_add_epi16(low, half));
+        let high_part = _mm256_srli_epi16::<8>(_mm256_add_epi16(high, half));
+        let low = _mm256_srli_epi16::<8>(_mm256_add_epi16(_mm256_add_epi16(low, rest), low_part));
+        let high = _mm256_srli_epi16::<8>(_mm256_add_epi16(_mm256_add_epi16(high, rest), high_part));
+        // SAFETY: as above.
+        unsafe { _mm256_storeu_si256(eight.as_mut_ptr().cast(), _mm256_packus_epi16(low, high)) }
+    }
+    clear
+}
+
+#[target_feature(enable = "avx2")]
+fn straighten(pixels: &mut [[u8; 32]]) {
+    let alphas = _mm256_set1_epi32(0xff << 24);
+    let most = _mm256_set1_epi32(255);
+    for eight in pixels {
+        // SAFETY: 32 bytes are read and written, unaligned.
+        let old = unsafe { _mm256_loadu_si256(eight.as_ptr().cast()) };
+        if _mm256_testc_si256(old, alphas) != 0 {
+            continue;
+        }
+        let alpha = _mm256_srli_epi32::<24>(old);
+        let half = _mm256_srli_epi32::<1>(alpha);
+        let by = _mm256_cvtepi32_ps(alpha);
+        let red = divide(_mm256_and_si256(old, most), half, by);
+        let green = divide(_mm256_and_si256(_mm256_srli_epi32::<8>(old), most), half, by);
+        let blue = divide(_mm256_and_si256(_mm256_srli_epi32::<16>(old), most), half, by);
+        let red_green = _mm256_or_si256(red, _mm256_slli_epi32::<8>(green));
+        let blue_alpha = _mm256_or_si256(_mm256_slli_epi32::<16>(blue), _mm256_and_si256(old, alphas));
+        let new = _mm256_or_si256(red_green, blue_alpha);
+        let unseen = _mm256_cmpeq_epi32(alpha, _mm256_setzero_si256());
+        // SAFETY: as above.
+        unsafe { _mm256_storeu_si256(eight.as_mut_ptr().cast(), _mm256_blendv_epi8(new, old, unseen)) }
+    }
+}
+
+/// `(colour * 255 + half) / by`, rounded down, at most 255. A quotient below that never rounds up to a whole number.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn divide(colour: __m256i, half: __m256i, by: __m256) -> __m256i {
+    let product = _mm256_sub_epi32(_mm256_slli_epi32::<8>(colour), colour);
+    let quotient = _mm256_div_ps(_mm256_cvtepi32_ps(_mm256_add_epi32(product, half)), by);
+    _mm256_min_epi32(_mm256_cvttps_epi32(quotient), _mm256_set1_epi32(255))
 }
 
 #[target_feature(enable = "avx2")]
