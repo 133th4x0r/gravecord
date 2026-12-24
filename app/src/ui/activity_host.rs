@@ -1050,10 +1050,12 @@ impl Root {
                     HostEvent::Loaded => "#loaded",
                     HostEvent::Message { .. } => "#message",
                     HostEvent::Failed(_) => "#failed",
+                    HostEvent::Escape => "#escape",
                 }
                 .to_owned(),
             );
             match event {
+                HostEvent::Escape => {}
                 HostEvent::Failed(why) => {
                     tracing::warn!("activity page failed: {why}");
                     failure = Some(why);
