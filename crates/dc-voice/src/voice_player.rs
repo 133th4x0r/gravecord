@@ -155,7 +155,10 @@ impl Clip {
     }
 
     /// Zero-copy variant of [`Self::from_file`] for an already-shared attachment buffer.
-    pub fn from_shared_file(bytes: Arc<Vec<u8>>) -> Result<Self, &'static str> {
+    pub fn from_shared_file<B>(bytes: B) -> Result<Self, &'static str>
+    where
+        B: AsRef<[u8]> + Send + Sync + 'static,
+    {
         crate::sound::decode_attachment_shared(bytes).map(|sound| Self::from_decoded(&sound))
     }
 

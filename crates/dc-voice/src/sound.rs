@@ -77,18 +77,12 @@ pub fn decode_attachment(bytes: Vec<u8>) -> Result<Decoded, &'static str> {
     decode_with(bytes, &Hint::new(), ATTACHMENT_MAX_SECONDS)
 }
 
-/// Zero-copy wrapper around `Arc<Vec<u8>>` so `Cursor<SharedBytes>` satisfies `symphonia`'s `MediaSource`.
-struct SharedBytes(Arc<Vec<u8>>);
-
-impl AsRef<[u8]> for SharedBytes {
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
-
-/// Like [`decode_attachment`], without cloning an already-shared file buffer (e.g. a downloaded video attachment).
-pub fn decode_attachment_shared(bytes: Arc<Vec<u8>>) -> Result<Decoded, &'static str> {
-    decode_with(SharedBytes(bytes), &Hint::new(), ATTACHMENT_MAX_SECONDS)
+/// Like [`decode_attachment`], without cloning a file that is held elsewhere (e.g. a downloaded video attachment).
+pub fn decode_attachment_shared<B>(bytes: B) -> Result<Decoded, &'static str>
+where
+    B: AsRef<[u8]> + Send + Sync + 'static,
+{
+    decode_with(bytes, &Hint::new(), ATTACHMENT_MAX_SECONDS)
 }
 
 /// Ogg Opus: symphonia reads the container but has no Opus decoder, so the packets go to libopus at 48 kHz.

@@ -187,6 +187,7 @@ Everything below is in `%LOCALAPPDATA%\gravecord` and is never uploaded unless t
 | `storage.json` | Your client settings, plugin settings, the Switch Accounts list (names and avatars, no tokens), your last five message searches in each server and conversation (the bin next to History in the search box empties them, logging out removes them) and the installation id Discord handed out |
 | Start cache | What the first screen needs, so it draws before Discord answers: your servers, channels, friends, settings, the recent messages of the last channel you had open, and the top of its member list |
 | Picture, font, sound and language caches | Files downloaded from Discord |
+| Playing media | An audio or video attachment over 16 MB, in a temporary file while it plays. It is deleted when the player lets go of it |
 | Web view data | Cookies of the captcha, Activities and video players, kept as a browser would keep them |
 | Debug logs | Only while Debug Logging is on (Voice & Video > Advanced), or always in a nightly tester build. The newest five files are kept. They leave your PC only if you click Upload Logs, which sends them to Discord, or attach them to a report yourself. |
 | `panic.log` | The error message and code location of a crash. It is never sent anywhere. |

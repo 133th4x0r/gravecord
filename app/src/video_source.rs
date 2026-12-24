@@ -3,14 +3,15 @@
 //! One streamed `GET` fills the file from its first byte (with `Range: bytes=0-`, so the answer says whether the server
 //! serves byte ranges). An MP4 whose `moov` box (its sample index) comes after its media data has that box fetched by a
 //! second, ranged `GET` of the file's end as soon as the head shows where the media data ends. Readers wait for the
-//! bytes they need; the store never holds more than the file (at most [`crate::video_vod::MAX_VIDEO_BYTES`]) and the
-//! end piece (at most [`MAX_TAIL`]).
+//! bytes they need. A file over [`MEMORY_MAX`] is kept in a temporary file ([`TempFile`]); in memory there is never
+//! more than a file up to that size and the end piece (at most [`MAX_TAIL`]).
 //!
 //! A request that breaks is sent again for what is still missing ([`Attempts`]), and a signed address that expired is
 //! replaced. Pieces go together only when their answers name the same length and `ETag`.
 
+use crate::media_file::{FileBytes, MAX_FILE_BYTES, MEMORY_MAX, TempFile};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 /// The largest end piece fetched apart: a `moov` box past this waits for the front to reach it.
@@ -155,7 +156,7 @@ pub(crate) enum Index {
     /// Metadata before WebM/Matroska's first cluster. Frames follow in file order.
     Webm { header: Vec<u8>, total: Option<usize> },
     /// The whole file, including containers that need a complete index.
-    Whole(Arc<Vec<u8>>),
+    Whole(FileBytes),
 }
 
 fn insert_interval(have: &mut Vec<(usize, usize)>, start: usize, end: usize) {
@@ -206,12 +207,21 @@ fn next_gap(have: &[(usize, usize)], from: usize, total: usize) -> Option<(usize
     find_from(from).or_else(|| (from > 0).then(|| find_from(0)).flatten())
 }
 
+/// A file on disk, as [`State::front`] is one in memory.
+struct Disk {
+    file: Arc<TempFile>,
+    /// Up to where the file is in; its whole length once it is written out of order.
+    len: usize,
+}
+
 #[derive(Default)]
 struct State {
     /// The file bytes. Grown sequentially while no forward range-seek has occurred; replaced by a zeroed buffer of
     /// `total` bytes on the first forward range-seek so disjoint ranges write in place without exceeding the file's
     /// size. Shared only once complete.
     front: Arc<Vec<u8>>,
+    /// The bytes of a file too large for `front`, which is then empty.
+    disk: Option<Disk>,
     /// Sorted, merged `[start, end)` intervals of `front` that have actually been downloaded.
     have: Vec<(usize, usize)>,
     /// True once `front` was resized to `total` for a disjoint forward range-seek.
@@ -249,13 +259,49 @@ impl State {
             })
     }
 
+    /// The file as far as it is in, wherever it is kept; with gaps (see `have`) once `sparse`.
+    fn bytes(&self) -> &[u8] {
+        match &self.disk {
+            Some(disk) => disk.file.bytes(disk.len),
+            None => &self.front,
+        }
+    }
+
+    fn file(&self) -> FileBytes {
+        match &self.disk {
+            Some(disk) => FileBytes::Disk(Arc::clone(&disk.file), disk.len),
+            None => FileBytes::Memory(Arc::clone(&self.front)),
+        }
+    }
+
+    /// Moves what is in of the file from memory to a temporary file with room for all of it.
+    fn move_to_disk(&mut self, room: usize) -> std::io::Result<()> {
+        let file = TempFile::create(room)?;
+        file.write_at(0, &self.front)?;
+        self.disk = Some(Disk {
+            file: Arc::new(file),
+            len: self.front.len(),
+        });
+        self.front = Arc::default();
+        Ok(())
+    }
+
+    /// Ends the download for `reason` and lets go of what is in of the file.
+    fn give_up(&mut self, reason: String) {
+        self.failed = Some(reason);
+        self.front = Arc::default();
+        self.disk = None;
+        self.have.clear();
+        self.sparse = false;
+    }
+
     /// Length of the contiguous prefix starting at byte 0.
     fn prefix_len(&self) -> usize {
         if self.complete {
-            return self.front.len();
+            return self.bytes().len();
         }
         if !self.sparse {
-            return self.front.len();
+            return self.bytes().len();
         }
         self.have
             .first()
@@ -265,10 +311,10 @@ impl State {
 
     fn total_received(&self) -> usize {
         if self.complete {
-            return self.front.len();
+            return self.bytes().len();
         }
         if !self.sparse {
-            return self.front.len();
+            return self.bytes().len();
         }
         self.have.iter().map(|(s, e)| e - s).sum()
     }
@@ -280,7 +326,7 @@ impl State {
         match self.total {
             Some(total) => {
                 if !self.sparse {
-                    self.front.len() >= total
+                    self.bytes().len() >= total
                 } else {
                     total == 0 || self.have.as_slice() == [(0, total)]
                 }
@@ -293,10 +339,10 @@ impl State {
     fn has(&self, offset: usize, len: usize) -> bool {
         let end = offset.saturating_add(len);
         if self.complete {
-            return end <= self.front.len();
+            return end <= self.bytes().len();
         }
         if !self.sparse {
-            if end <= self.front.len() {
+            if end <= self.bytes().len() {
                 return true;
             }
         } else if self.have.iter().any(|&(s, e)| s <= offset && end <= e) {
@@ -310,11 +356,11 @@ impl State {
     fn slice(&self, offset: usize, len: usize) -> Option<&[u8]> {
         let end = offset.checked_add(len)?;
         if self.complete || !self.sparse {
-            if let Some(bytes) = self.front.get(offset..end) {
+            if let Some(bytes) = self.bytes().get(offset..end) {
                 return Some(bytes);
             }
         } else if self.have.iter().any(|&(s, e)| s <= offset && end <= e)
-            && let Some(bytes) = self.front.get(offset..end)
+            && let Some(bytes) = self.bytes().get(offset..end)
         {
             return Some(bytes);
         }
@@ -325,13 +371,13 @@ impl State {
     /// The bytes in from `offset` on, up to the next gap.
     fn run_from(&self, offset: usize) -> &[u8] {
         if self.complete || !self.sparse {
-            if let Some(bytes) = self.front.get(offset..)
+            if let Some(bytes) = self.bytes().get(offset..)
                 && !bytes.is_empty()
             {
                 return bytes;
             }
         } else if let Some(&(_, end)) = self.have.iter().find(|&&(s, e)| s <= offset && offset < e)
-            && let Some(bytes) = self.front.get(offset..end)
+            && let Some(bytes) = self.bytes().get(offset..end)
             && !bytes.is_empty()
         {
             return bytes;
@@ -345,13 +391,13 @@ impl State {
     fn past_end(&self, offset: usize) -> bool {
         match self.total {
             Some(total) => offset >= total,
-            None => self.complete && offset >= self.front.len(),
+            None => self.complete && offset >= self.bytes().len(),
         }
     }
 
     /// The head file of [`Index::Moov`] for the `moov` box at `offset..offset + len`.
     fn header(&self, offset: usize, len: usize, media_first: bool) -> Option<Vec<u8>> {
-        let prefix = &self.front[..self.prefix_len()];
+        let prefix = &self.bytes()[..self.prefix_len()];
         let ftyp = top_boxes(prefix, 0, self.total)
             .into_iter()
             .next()
@@ -371,13 +417,13 @@ impl State {
     fn index(&self) -> Option<Result<Index, String>> {
         let whole = || {
             self.complete
-                .then(|| Ok(Index::Whole(Arc::clone(&self.front))))
+                .then(|| Ok(Index::Whole(self.file())))
         };
         if self.complete {
             // All of it is here: the track reads straight from the file.
             return whole();
         }
-        let prefix = &self.front[..self.prefix_len()];
+        let prefix = &self.bytes()[..self.prefix_len()];
         if let Some(end) = crate::video_container::webm_header_end(prefix) {
             return Some(Ok(Index::Webm {
                 header: prefix[..end].to_vec(),
@@ -434,7 +480,7 @@ pub(crate) struct Source {
     received: AtomicUsize,
     expected: AtomicUsize,
     sparse_flag: AtomicBool,
-    completed: OnceLock<(std::time::Instant, Arc<Vec<u8>>)>,
+    completed: OnceLock<(std::time::Instant, FileBytes)>,
 }
 
 /// Why a read gave up.
@@ -450,7 +496,7 @@ impl Source {
     fn with_state(state: State) -> Arc<Self> {
         let completed = OnceLock::new();
         if state.complete {
-            let _ = completed.set((std::time::Instant::now(), Arc::clone(&state.front)));
+            let _ = completed.set((std::time::Instant::now(), state.file()));
         }
         Arc::new(Self {
             received: AtomicUsize::new(state.total_received()),
@@ -464,11 +510,22 @@ impl Source {
     }
 
     /// A file already in memory.
+    #[cfg(test)]
     pub(crate) fn complete(bytes: Arc<Vec<u8>>) -> Arc<Self> {
-        let total = bytes.len();
+        Self::of_file(bytes.into())
+    }
+
+    /// A file that is all here.
+    pub(crate) fn of_file(file: FileBytes) -> Arc<Self> {
+        let total = file.len();
         let have = if total > 0 { vec![(0, total)] } else { Vec::new() };
+        let (front, disk) = match file {
+            FileBytes::Memory(bytes) => (bytes, None),
+            FileBytes::Disk(file, len) => (Arc::default(), Some(Disk { file, len })),
+        };
         Self::with_state(State {
-            front: bytes,
+            front,
+            disk,
             have,
             total: Some(total),
             complete: true,
@@ -554,7 +611,7 @@ impl Source {
             return Vec::new();
         };
         if state.complete || !state.sparse {
-            let len = state.front.len();
+            let len = state.bytes().len();
             if len == 0 {
                 Vec::new()
             } else {
@@ -605,15 +662,24 @@ impl Source {
     }
 
     /// The whole file, once it is in.
+    pub(crate) fn file(&self) -> Option<FileBytes> {
+        self.completed.get().map(|(_, file)| file.clone())
+    }
+
+    /// The whole file, once it is in, when it is kept in memory.
+    #[cfg(test)]
     pub(crate) fn whole(&self) -> Option<Arc<Vec<u8>>> {
-        self.completed.get().map(|(_, bytes)| Arc::clone(bytes))
+        match self.file()? {
+            FileBytes::Memory(bytes) => Some(bytes),
+            FileBytes::Disk(..) => None,
+        }
     }
 
     /// How much of the file the sound's demuxer scans for top-level boxes: through the index when the index comes
     /// before the media data (so opening the sound never waits for the media data's end), else the whole file.
     pub(crate) fn demux_len(&self) -> Option<usize> {
         let state = self.state.lock().ok()?;
-        let prefix = &state.front[..state.prefix_len()];
+        let prefix = &state.bytes()[..state.prefix_len()];
         if !state.complete
             && let MoovPlace::At { offset, len } = moov_place(prefix, state.total)
         {
@@ -633,9 +699,16 @@ impl Source {
     }
 
     /// The whole file, waiting for the rest of it to arrive.
+    pub(crate) fn file_when_in(&self, cancel: &dyn Fn() -> bool) -> Result<FileBytes, ReadError> {
+        self.wait_for(cancel, |state| state.complete.then(|| Ok(state.file())))
+    }
+
+    /// [`Self::file_when_in`] of a file that is kept in memory.
+    #[cfg(test)]
     pub(crate) fn whole_when_in(&self, cancel: &dyn Fn() -> bool) -> Result<Arc<Vec<u8>>, ReadError> {
-        self.wait_for(cancel, |state| {
-            state.complete.then(|| Ok(Arc::clone(&state.front)))
+        self.file_when_in(cancel).map(|file| match file {
+            FileBytes::Memory(bytes) => bytes,
+            FileBytes::Disk(..) => panic!("the file is on disk"),
         })
     }
 
@@ -700,7 +773,7 @@ impl Source {
         mut inspect: impl FnMut(&[u8], bool) -> Option<T>,
     ) -> Result<T, ReadError> {
         self.wait_for(cancel, |state| {
-            let prefix = &state.front[..state.prefix_len()];
+            let prefix = &state.bytes()[..state.prefix_len()];
             inspect(prefix, state.complete).map(Ok)
         })
     }
@@ -709,7 +782,7 @@ impl Source {
     /// while the decode ring is full without waiting on the network).
     pub(crate) fn scan_front_now<T>(&self, inspect: impl FnOnce(&[u8], bool) -> T) -> Option<T> {
         let state = self.state.lock().ok()?;
-        let prefix = &state.front[..state.prefix_len()];
+        let prefix = &state.bytes()[..state.prefix_len()];
         Some(inspect(prefix, state.complete))
     }
 
@@ -772,10 +845,85 @@ impl Source {
         state.etag.clone_from(&head.etag);
         self.expected.store(total.unwrap_or(0), Ordering::Relaxed);
         state.ranges = head.partial;
-        if let Some(front) = Arc::get_mut(&mut state.front) {
-            front.reserve_exact(total.unwrap_or(0).min(max));
+        let room = total.unwrap_or(0).min(max);
+        if room <= MEMORY_MAX
+            && let Some(front) = Arc::get_mut(&mut state.front)
+        {
+            front.reserve_exact(room);
         }
         true
+    }
+
+    /// Puts `piece` at `offset` of the file: into memory, or into the temporary file of a large one, which is written
+    /// without the lock. `None` when that failed or the source closed meanwhile.
+    fn store<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        offset: usize,
+        piece: &[u8],
+    ) -> Option<MutexGuard<'a, State>> {
+        let end = offset.checked_add(piece.len())?;
+        let refused = |mut state: MutexGuard<'_, State>, error: std::io::Error| {
+            state.give_up(format!("file not written to disk: {error}"));
+            drop(state);
+            self.grew.notify_all();
+        };
+        if state.disk.is_none()
+            && state.total.unwrap_or(0).max(end) > MEMORY_MAX
+            && let Err(error) = {
+                let room = state.total.unwrap_or(MAX_FILE_BYTES).max(end);
+                state.move_to_disk(room)
+            }
+        {
+            refused(state, error);
+            return None;
+        }
+        // In order, or with a gap before it: then the length is the whole file's, and `have` tells what is in.
+        let whole = state.total.unwrap_or(end);
+        if let Some(disk) = &state.disk {
+            let file = Arc::clone(&disk.file);
+            drop(state);
+            let written = file.write_at(offset, piece);
+            state = self.state.lock().ok()?;
+            if let Err(error) = written {
+                refused(state, error);
+                return None;
+            }
+            if state.closed {
+                return None;
+            }
+            let held = &mut *state;
+            let disk = held.disk.as_mut()?;
+            if !held.sparse {
+                held.sparse = offset != disk.len;
+                disk.len = if held.sparse { whole } else { end };
+            }
+        } else {
+            let held = &mut *state;
+            let Some(front) = Arc::get_mut(&mut held.front) else {
+                held.failed = Some("video buffer shared while it is fetched".to_owned());
+                return None;
+            };
+            if !held.sparse && offset == front.len() {
+                front.extend_from_slice(piece);
+            } else {
+                if !held.sparse {
+                    // A zeroed allocation leaves the pages not written yet uncommitted, where filling the reserved
+                    // room with zeros would touch the whole file's size at once.
+                    let mut room = vec![0u8; whole];
+                    let kept = front.len().min(whole);
+                    room[..kept].copy_from_slice(&front[..kept]);
+                    *front = room;
+                    held.sparse = true;
+                }
+                front[offset..end].copy_from_slice(piece);
+            }
+        }
+        self.sparse_flag.store(state.sparse, Ordering::Release);
+        insert_interval(&mut state.have, offset, end);
+        state.active_cursor = end;
+        self.received.store(state.total_received(), Ordering::Relaxed);
+        Some(state)
     }
 
     /// A piece of the front arrived. Returns whether the body goes on, and the end piece to fetch apart when this piece
@@ -790,19 +938,13 @@ impl Source {
         if state.first_byte.is_none() {
             state.first_byte = Some(std::time::Instant::now());
         }
-        let Some(front) = Arc::get_mut(&mut state.front) else {
-            state.failed = Some("video buffer shared while it is fetched".to_owned());
+        let start = state.bytes().len();
+        let Some(mut state) = self.store(state, start, piece) else {
             return (false, None);
         };
-        let start = front.len();
-        front.extend_from_slice(piece);
-        let end = front.len();
-        insert_interval(&mut state.have, start, end);
-        state.active_cursor = end;
-        self.received.store(state.total_received(), Ordering::Relaxed);
         let mut tail = None;
         if !state.tail_asked && state.ranges {
-            let prefix = &state.front[..state.prefix_len()];
+            let prefix = &state.bytes()[..state.prefix_len()];
             let place = moov_place(prefix, state.total);
             if place != MoovPlace::Unknown {
                 state.tail_asked = true;
@@ -865,62 +1007,25 @@ impl Source {
     }
 
     fn range_piece(&self, offset: usize, piece: &[u8]) -> bool {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(state) = self.state.lock() else {
             return false;
         };
-        if state.closed || state.complete {
+        let fits = state.total.zip(offset.checked_add(piece.len()));
+        if state.closed || state.complete || fits.is_none_or(|(total, end)| end > total) {
             return false;
         }
-        let Some(total) = state.total else {
-            return false;
-        };
-        let Some(end) = offset.checked_add(piece.len()) else {
-            return false;
-        };
-        if end > total {
-            return false;
-        }
-        let became_sparse = {
-            let was_sparse = state.sparse;
-            let Some(front) = Arc::get_mut(&mut state.front) else {
-                state.failed = Some("video buffer shared while it is fetched".to_owned());
-                return false;
-            };
-            if !was_sparse && offset == front.len() {
-                front.extend_from_slice(piece);
-                false
-            } else {
-                if !was_sparse {
-                    // A zeroed allocation leaves the pages not written yet uncommitted, where filling the reserved
-                    // room with zeros would touch the whole file's size at once.
-                    let mut whole = vec![0u8; total];
-                    let kept = front.len().min(total);
-                    whole[..kept].copy_from_slice(&front[..kept]);
-                    *front = whole;
-                }
-                front[offset..end].copy_from_slice(piece);
-                !was_sparse
-            }
-        };
-        if became_sparse {
-            state.sparse = true;
-            self.sparse_flag.store(true, Ordering::Release);
-        }
-        insert_interval(&mut state.have, offset, end);
-        state.active_cursor = end;
-        self.received.store(state.total_received(), Ordering::Relaxed);
-        drop(state);
+        let stored = self.store(state, offset, piece).is_some();
         self.grew.notify_all();
-        true
+        stored
     }
 
     fn front_done(&self, result: Result<(), String>) {
         if let Ok(mut state) = self.state.lock() {
             match result {
-                Ok(()) if state.closed => {}
+                Ok(()) if state.closed || state.failed.is_some() => {}
                 Ok(()) => {
                     if state.is_fully_covered() {
-                        let len = state.front.len();
+                        let len = state.bytes().len();
                         state.total = Some(len);
                         state.complete = true;
                         state.sparse = false;
@@ -932,7 +1037,7 @@ impl Source {
                         self.expected.store(len, Ordering::Relaxed);
                         let _ = self
                             .completed
-                            .set((std::time::Instant::now(), Arc::clone(&state.front)));
+                            .set((std::time::Instant::now(), state.file()));
                         // The end piece is in the front now.
                         state.tail = None;
                     } else {
@@ -1064,7 +1169,9 @@ fn runtime() -> Option<&'static tokio::runtime::Runtime> {
 fn failure_text(failure: dc_http::download::Failure) -> String {
     match failure {
         dc_http::download::Failure::Status(code) => format!("HTTP {code}"),
-        dc_http::download::Failure::TooLarge => "video exceeds 100 MiB size limit".to_owned(),
+        dc_http::download::Failure::TooLarge => {
+            format!("file exceeds {} MiB size limit", MAX_FILE_BYTES / (1024 * 1024))
+        }
         other => other.to_string(),
     }
 }
@@ -1379,7 +1486,7 @@ async fn end_piece(mut attempts: Attempts, from: usize, to: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1753,7 +1860,7 @@ mod tests {
 
     /// `AV1_AAC` laid out with its index last, after `pad` more bytes of media data: `ftyp`, `mdat`, `moov`, with the
     /// sample offsets moved to match.
-    fn index_last(pad: usize) -> Vec<u8> {
+    pub(crate) fn index_last(pad: usize) -> Vec<u8> {
         let boxes = top_boxes(AV1_AAC, 0, Some(AV1_AAC.len()));
         let part = |kind: &[u8; 4]| {
             let top = boxes.iter().find(|top| &top.kind == kind).unwrap();
@@ -1906,11 +2013,11 @@ mod tests {
         assert_eq!(source.whole().as_deref(), Some(&bytes));
     }
 
-    type Asked = Arc<Mutex<Vec<(String, usize)>>>;
+    pub(crate) type Asked = Arc<Mutex<Vec<(String, usize)>>>;
 
     /// A file server: `answer(request number, path)` gives each answer's status, its `ETag` and how many bytes of the
     /// body go out before the connection closes. Returns its address, and the path and first byte of every request.
-    fn serve(
+    pub(crate) fn serve(
         file: Vec<u8>,
         answer: impl Fn(usize, &str) -> (u16, &'static str, usize) + Send + 'static,
     ) -> (String, Asked) {
@@ -1967,6 +2074,121 @@ mod tests {
 
     fn numbered(len: usize) -> Vec<u8> {
         (0..len).map(|at| (at / 7 + at / 256) as u8).collect()
+    }
+
+    /// Where a source keeps its file on disk, and that it keeps nothing of it in memory.
+    fn on_disk(source: &Source) -> std::path::PathBuf {
+        let state = source.state.lock().unwrap();
+        assert_eq!(state.front.capacity(), 0);
+        state.disk.as_ref().expect("the file is on disk").file.path.clone()
+    }
+
+    fn whole_file(source: &Source) -> Result<FileBytes, ReadError> {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        source.file_when_in(&|| std::time::Instant::now() > until)
+    }
+
+    #[test]
+    fn a_large_file_is_kept_on_disk_and_deleted_with_its_last_reader() {
+        let file = numbered(MEMORY_MAX + 3_000_000);
+        // The connection breaks on the way, with ranges and without.
+        for status in [206, 200] {
+            let (url, _) = serve(file.clone(), move |number, _| {
+                (status, "a", if number == 0 { 9_000_000 } else { usize::MAX })
+            });
+            let source = Source::pending();
+            fetch_signed(&url, &source, MAX_FILE_BYTES, new_address).unwrap();
+            let whole = whole_file(&source).unwrap();
+            assert!(whole[..] == file[..], "the file differs ({status})");
+            let path = on_disk(&source);
+            assert_eq!(path.exists(), cfg!(windows));
+            // Another player takes the file over from the first.
+            let second = Source::of_file(whole);
+            drop(source);
+            let read = second.read(file.len() - 100, 100, &|| false, <[u8]>::to_vec);
+            assert_eq!(read, Ok(file[file.len() - 100..].to_vec()));
+            drop(second);
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while path.exists() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn closing_a_large_file_while_it_downloads_deletes_it() {
+        let file = numbered(MEMORY_MAX + 1_000_000);
+        // Every answer stops short, so the download never ends.
+        let (url, _) = serve(file, |number, _| (206, "a", if number == 0 { 5_000_000 } else { 0 }));
+        let source = Source::pending();
+        fetch_signed(&url, &source, MAX_FILE_BYTES, new_address).unwrap();
+        source.read(4_000_000, 1, &|| false, |_| ()).unwrap();
+        let path = on_disk(&source);
+        source.close();
+        let gone = Arc::downgrade(&source);
+        drop(source);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while (gone.strong_count() > 0 || path.exists()) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(gone.upgrade().is_none() && !path.exists());
+    }
+
+    #[test]
+    fn a_seek_in_a_large_file_reads_ahead_of_the_gap_before_it() {
+        let bytes = numbered(MEMORY_MAX + 2_000_000);
+        let source = Source::pending();
+        assert!(source.front_head(&ranged_head(bytes.len()), MAX_FILE_BYTES));
+        source.front_piece(&bytes[..100_000]);
+        source.prioritize(15_000_000);
+        assert_eq!(source.next_range(), Some((15_000_000, bytes.len() - 1)));
+        assert!(source.range_piece(15_000_000, &bytes[15_000_000..15_200_000]));
+        assert!(source.is_sparse());
+        assert_eq!(source.downloaded_ranges(), vec![(0, 100_000), (15_000_000, 15_200_000)]);
+        let read = source.read(15_100_000, 32, &|| false, <[u8]>::to_vec);
+        assert_eq!(read, Ok(bytes[15_100_000..15_100_032].to_vec()));
+        // The gap is waited for, not read as the zeros the file holds there.
+        assert_eq!(source.read(200_000, 32, &|| true, |_| ()), Err(ReadError::Cancelled));
+        assert!(source.range_piece(15_200_000, &bytes[15_200_000..]));
+        assert!(source.range_piece(100_000, &bytes[100_000..15_000_000]));
+        source.front_done(Ok(()));
+        on_disk(&source);
+        assert!(whole_file(&source).unwrap()[..] == bytes[..]);
+    }
+
+    #[test]
+    fn a_file_of_unknown_length_moves_to_disk_when_it_grows_large() {
+        let bytes = numbered(MEMORY_MAX + 500_000);
+        let source = Source::pending();
+        assert!(source.front_head(&dc_http::download::Head::default(), MAX_FILE_BYTES));
+        source.front_piece(&bytes[..MEMORY_MAX]);
+        assert!(source.state.lock().unwrap().disk.is_none());
+        source.front_piece(&bytes[MEMORY_MAX..]);
+        source.front_done(Ok(()));
+        on_disk(&source);
+        let whole = whole_file(&source).unwrap();
+        assert_eq!(whole.len(), bytes.len());
+        assert!(whole[..] == bytes[..]);
+    }
+
+    #[test]
+    fn a_disk_that_takes_no_more_fails_the_file() {
+        let bytes = numbered(MEMORY_MAX + 1);
+        let source = Source::pending();
+        assert!(source.front_head(&ranged_head(bytes.len()), MAX_FILE_BYTES));
+        source.front_piece(&bytes[..1000]);
+        // A file with no room for the next piece answers as a full disk does.
+        source.state.lock().unwrap().disk.as_mut().unwrap().file =
+            Arc::new(TempFile::create(1000).unwrap());
+        assert!(!source.front_piece(&bytes[1000..2000]).0);
+        source.front_done(Ok(()));
+        assert!(source.failure().unwrap().starts_with("file not written to disk"));
+        assert!(source.file().is_none());
+        assert!(matches!(
+            source.read(0, 10, &|| false, |_| ()),
+            Err(ReadError::Failed(_))
+        ));
     }
 
     #[test]

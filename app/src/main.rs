@@ -28,6 +28,7 @@ mod logging;
 mod login_art;
 mod lottie;
 mod markup_preview;
+mod media_file;
 mod mem_report;
 mod mem_size;
 mod memory_pressure;
@@ -1010,6 +1011,7 @@ fn run() -> Result<()> {
                     .name("post-start".to_owned())
                     .spawn(|| {
                         autostart::refresh_at_launch();
+                        media_file::sweep();
                     });
                 // Capture runs only: `GRAVECORD_START_FRAMES=<folder>` saves the window at fixed moments after the
                 // process started (`start-<ms>.png`), to see what the first seconds show.

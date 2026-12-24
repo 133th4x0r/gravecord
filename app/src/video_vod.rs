@@ -6,6 +6,7 @@
 //! voice player engine so video PTS slaves tightly to the live audio playhead and honors `MediaPlayerVolume`. Videos
 //! without an audio stream advance cleanly on a monotonic [`Instant`] clock.
 
+use crate::media_file::{FileBytes, MAX_FILE_BYTES};
 use crate::video_container::{ContainerError, Fmp4Stream, Scan, VideoTrack, VodSample, WebmStream};
 use crate::video_source::{self, Index, ReadError, Source};
 use dc_media::{
@@ -25,8 +26,6 @@ pub(crate) const RING_CAPACITY: usize = 6;
 /// How far past the first picture a seek's target must be for that picture to show while the rest is decoded: a
 /// tenth of a second, so a seek near its keyframe shows only the exact picture.
 const PREVIEW_AHEAD_100NS: i64 = 1_000_000;
-/// Maximum downloadable VOD MP4 size (100 MiB).
-pub(crate) const MAX_VIDEO_BYTES: usize = 100 * 1024 * 1024;
 const DEFAULT_FRAME_SECS: f64 = 1.0 / 30.0;
 /// How much of a downloading video's sound is decoded before it starts playing (48 kHz samples): half a second, so the
 /// sound runs ahead of what is heard.
@@ -507,10 +506,7 @@ struct WorkerShared {
     growing_index: bool,
     /// Prefix bytes scanned into `buffer_index` so far for a growing stream.
     scanned_bytes: usize,
-    preloaded: Option<Arc<Vec<u8>>>,
-    /// Weak reference to the worker's downloaded file buffer so another player for the same URL (e.g. Lightbox)
-    /// can reuse the bytes without re-downloading or extending their lifetime.
-    live_bytes: std::sync::Weak<Vec<u8>>,
+    preloaded: Option<FileBytes>,
     adapter_luid: Option<u64>,
     #[cfg(windows)]
     nv12_surface: Option<u64>,
@@ -545,7 +541,7 @@ struct WorkerShared {
 }
 
 impl WorkerShared {
-    fn new(preloaded: Option<Arc<Vec<u8>>>) -> Self {
+    fn new(preloaded: Option<FileBytes>) -> Self {
         Self {
             status: LoadStatus::Idle,
             timeline: LoadTimeline::default(),
@@ -555,7 +551,6 @@ impl WorkerShared {
             growing_index: false,
             scanned_bytes: 0,
             preloaded,
-            live_bytes: std::sync::Weak::new(),
             adapter_luid: None,
             #[cfg(windows)]
             nv12_surface: None,
@@ -692,10 +687,20 @@ pub(crate) struct VodPlayer {
 }
 
 impl VodPlayer {
+    #[cfg(test)]
     pub(crate) fn new(
         key: impl Into<String>,
         url: impl Into<String>,
         preloaded: Option<Arc<Vec<u8>>>,
+    ) -> Self {
+        Self::with_file(key, url, preloaded.map(FileBytes::from))
+    }
+
+    /// A player of `url`, or of the whole file when another player has it already.
+    pub(crate) fn with_file(
+        key: impl Into<String>,
+        url: impl Into<String>,
+        preloaded: Option<FileBytes>,
     ) -> Self {
         Self {
             key: key.into(),
@@ -775,7 +780,7 @@ impl VodPlayer {
     #[cfg(any(test, feature = "capture"))]
     pub(crate) fn preload_bytes(&mut self, bytes: Arc<Vec<u8>>) {
         if let Ok(mut shared) = self.sync.shared.lock() {
-            shared.preloaded = Some(bytes);
+            shared.preloaded = Some(bytes.into());
             if matches!(shared.status, LoadStatus::Failed(_)) {
                 shared.status = LoadStatus::Idle;
                 self.started = false;
@@ -902,17 +907,10 @@ impl VodPlayer {
         self.ended
     }
 
-    pub(crate) fn live_bytes(&self) -> Option<Arc<Vec<u8>>> {
-        self.sync
-            .shared
-            .lock()
-            .ok()
-            .and_then(|shared| {
-                shared
-                    .live_bytes
-                    .upgrade()
-                    .or_else(|| shared.source.as_ref()?.whole())
-            })
+    /// The whole file once it is in, for another player of the same address (the lightbox) to share.
+    pub(crate) fn live_file(&self) -> Option<FileBytes> {
+        let shared = self.sync.shared.lock().ok()?;
+        shared.source.as_ref()?.file()
     }
 
     /// Shuts down an idle paused `dc-video-vod` worker, its decoder, decoded lookahead ring, and decoded audio clip
@@ -953,7 +951,6 @@ impl VodPlayer {
                     growing_index: false,
                     scanned_bytes: 0,
                     preloaded: shared.preloaded.clone(),
-                    live_bytes: std::sync::Weak::new(),
                     adapter_luid: shared.adapter_luid,
                     #[cfg(windows)]
                     nv12_surface: shared.nv12_surface,
@@ -2021,8 +2018,8 @@ fn open_source(url: &str, sync: &SyncState) -> Result<Arc<Source>, String> {
         .lock()
         .ok()
         .and_then(|shared| shared.preloaded.clone());
-    if let Some(bytes) = preloaded {
-        return Ok(Source::complete(bytes));
+    if let Some(file) = preloaded {
+        return Ok(Source::of_file(file));
     }
     #[cfg(any(test, feature = "capture"))]
     if (cfg!(test) || crate::storage::is_capture_run())
@@ -2030,11 +2027,11 @@ fn open_source(url: &str, sync: &SyncState) -> Result<Arc<Source>, String> {
     {
         let local = path.trim_start_matches("//");
         return std::fs::read(local)
-            .map(|bytes| Source::complete(Arc::new(bytes)))
+            .map(|bytes| Source::of_file(Arc::new(bytes).into()))
             .map_err(|error| format!("file read failed: {error}"));
     }
     let source = Source::pending();
-    video_source::fetch(url, &source, MAX_VIDEO_BYTES)?;
+    video_source::fetch(url, &source, MAX_FILE_BYTES)?;
     Ok(source)
 }
 
@@ -2155,10 +2152,12 @@ fn decode_sound(
         }
     }
     if !done
-        && let Ok(bytes) = source.whole_when_in(&stopped)
+        && let Ok(bytes) = source.file_when_in(&stopped)
     {
-        let audio = dc_clips::mp4::read_clip(&mut std::io::Cursor::new(bytes.as_slice()))
-            .ok()
+        // The reader of saved clips copies the sound's packets, which a large file has too many of.
+        let audio = matches!(bytes, FileBytes::Memory(_))
+            .then(|| dc_clips::mp4::read_clip(&mut std::io::Cursor::new(&bytes[..])).ok())
+            .flatten()
             .filter(|clip| !clip.audio.is_empty())
             .map(|clip| clip.decode_mixed_stereo())
             .filter(|samples| !samples.is_empty())
@@ -2321,7 +2320,7 @@ fn read_stream(
             Scan::Whole => {
                 // A complete index also covers unusual ordering and layouts
                 // which cannot safely be interpreted while the file grows.
-                let whole = source.whole_when_in(cancel)?;
+                let whole = source.file_when_in(cancel)?;
                 *track = VideoTrack::read(&whole)
                     .map_err(|e| ReadError::Failed(e.to_string()))?
                     .into_index();
@@ -2392,7 +2391,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     false,
                 )
             } else {
-                let whole = match source.whole_when_in(&shutdown) {
+                let whole = match source.file_when_in(&shutdown) {
                     Ok(bytes) => bytes,
                     Err(ReadError::Cancelled) => return,
                     Err(ReadError::Failed(reason)) => {
@@ -2405,7 +2404,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             }
         }
     };
-    let info_bytes: &[u8] = whole.as_deref().map_or(&header, Vec::as_slice);
+    let info_bytes: &[u8] = whole.as_deref().unwrap_or(&header);
     let mut codec = crate::mp4_info::read(info_bytes);
     let preferred_audio_track = if whole.is_none() && (growing.is_none() || is_fmp4) {
         first_enabled_sound_track(&header)
@@ -2457,9 +2456,6 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         }
         shared.media = Some(Arc::new(MediaInfo { codec, file_size }));
         shared.audio_expected = audio_expected;
-        if let Some(bytes) = &whole {
-            shared.live_bytes = Arc::downgrade(bytes);
-        }
         if shared.shutdown {
             return;
         }
@@ -2738,7 +2734,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                         waited.set(true);
                         waiting_cancel(&sync, active_gen)
                     };
-                    let whole = source.whole_when_in(&cancel);
+                    let whole = source.file_when_in(&cancel);
                     if waited.get() {
                         done_waiting(&sync);
                     }
@@ -4246,6 +4242,59 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(seek_frame, "{name} seek should yield a decoded frame");
+            let _ = player.take_all_images();
+        }
+    }
+
+    /// `av1_clip.webm` with `pad` bytes that mean nothing at the end of its segment.
+    fn padded_webm(pad: usize) -> Vec<u8> {
+        let mut file = include_bytes!("../../tests/fixtures/av1_clip.webm").to_vec();
+        let id = [0x18, 0x53, 0x80, 0x67];
+        let size = file.windows(4).position(|bytes| bytes == id).unwrap() + 4;
+        let sized = |len: u64| (len | 1 << 56).to_be_bytes();
+        let old = u64::from_be_bytes(file[size..size + 8].try_into().unwrap()) & !(1 << 56);
+        file[size..size + 8].copy_from_slice(&sized(old + 9 + pad as u64));
+        file.push(0xec);
+        file.extend_from_slice(&sized(pad as u64));
+        file.resize(file.len() + pad, 0);
+        file
+    }
+
+    #[test]
+    fn a_video_over_100_mb_opens_seeks_and_plays_from_a_file_on_disk() {
+        voice_player::set_silent(true);
+        const PAD: usize = 110 * 1024 * 1024;
+        // One with its index after the media data, and one without an index at its start.
+        for (name, file) in [
+            ("mp4", crate::video_source::tests::index_last(PAD)),
+            ("webm", padded_webm(PAD)),
+        ] {
+            let size = file.len();
+            let (url, _) = crate::video_source::tests::serve(file, |_, _| (206, "a", usize::MAX));
+            let mut player = VodPlayer::new(format!("video:test-large-{name}"), url, None);
+            player.test_engine = Some(Arc::new(voice_player::Engine::start(true)));
+            player.start_load();
+            let tick = wait_ready(&mut player);
+            assert!(tick.duration.is_some_and(|secs| (1.4..1.7).contains(&secs)), "{name}");
+            assert!(tick.has_audio, "{name}");
+            player.seek(0.75);
+            let mut reached = |player: &mut VodPlayer, wanted: &dyn Fn(&TickResult) -> bool| {
+                (0..1000).any(|_| {
+                    std::thread::sleep(Duration::from_millis(5));
+                    wanted(&player.tick())
+                })
+            };
+            let sought = |tick: &TickResult| {
+                tick.frame.is_some() && (tick.position - 0.75).abs() < 0.05
+            };
+            assert!(reached(&mut player, &sought), "{name} seeks");
+            player.play(1., false);
+            assert!(reached(&mut player, &|tick| tick.position > 1.2), "{name} plays");
+            let source = player.sync.shared.lock().unwrap().source.clone().unwrap();
+            match source.file_when_in(&|| false) {
+                Ok(FileBytes::Disk(_, len)) => assert_eq!(len, size, "{name}"),
+                _ => panic!("{name} is not on disk"),
+            }
             let _ = player.take_all_images();
         }
     }
