@@ -179,6 +179,25 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.openh264]
 opt-level = 3
+# Every picture in sight goes through these.
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package."png@0.18.1"]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package."miniz_oxide@0.8.9"]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+[profile.release.package.gif]
+opt-level = 3
+[profile.release.package.weezl]
+opt-level = 3
 
 # Same revisions as vendor/zed/Cargo.toml: gpui is built and tested against these forks.
 [patch.crates-io]
