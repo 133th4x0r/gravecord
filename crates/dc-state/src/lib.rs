@@ -43,6 +43,7 @@ pub mod users;
 pub mod message_kinds;
 pub mod message_requests;
 pub mod message_window;
+pub mod names;
 pub mod notes;
 pub mod notification_center;
 pub mod notifications;

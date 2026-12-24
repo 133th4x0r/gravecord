@@ -788,6 +788,7 @@ impl Root {
         let now = picker::now_ms();
         let scores = self.emoji_frecency().scores(now);
         let tone = self.skin_tone();
+        let wanted = ac::EmojiQuery::new(query);
         let mut found: Vec<(f64, String, Entry)> = Vec::new();
         for (index, emoji) in EMOJIS.iter().enumerate() {
             // Skin tone variants are the picker's; the list offers the base.
@@ -803,8 +804,8 @@ impl Root {
             let Some(score) = emoji
                 .names
                 .iter()
-                .filter(|name| ac::emoji_matches(name, query))
-                .map(|name| ac::emoji_score(name, query, scores.get(emoji.names[0]).copied()))
+                .filter(|name| wanted.matches(name))
+                .map(|name| wanted.score(name, scores.get(emoji.names[0]).copied()))
                 .reduce(f64::max)
             else {
                 continue;
@@ -845,14 +846,10 @@ impl Root {
                 if emoji.animated && !can_animated {
                     continue;
                 }
-                if !ac::emoji_matches(&emoji.name, query) {
+                if !wanted.matches(&emoji.name) {
                     continue;
                 }
-                let score = ac::emoji_score(
-                    &emoji.name,
-                    query,
-                    scores.get(&emoji.id.to_string()).copied(),
-                );
+                let score = wanted.score(&emoji.name, scores.get(&emoji.id.to_string()).copied());
                 found.push((
                     score,
                     emoji.name.clone(),
