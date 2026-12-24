@@ -104,12 +104,7 @@ fn decode_frames<F>(
 ) -> Option<Arc<Clip<F>>> {
     let mut frames: Box<dyn Iterator<Item = image::ImageResult<image::Frame>> + '_> =
         if bytes.starts_with(b"RIFF") {
-            let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
-            if !decoder.has_animation() {
-                return None;
-            }
-            let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-            Box::new(decoder.into_frames())
+            Box::new(crate::pictures::webp_frames(bytes)?)
         } else if bytes.starts_with(b"GIF8") {
             let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
             Box::new(decoder.into_frames())

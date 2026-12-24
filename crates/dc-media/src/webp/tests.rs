@@ -278,3 +278,88 @@ fn a_small_file_cannot_claim_a_huge_picture() {
     let vp8 = &file[start - 6..];
     assert!(vp8::Header::read(vp8).is_none());
 }
+
+fn numbers(values: &[usize]) -> Vec<u8> {
+    values.iter().flat_map(|value| (*value as u32).to_le_bytes().into_iter().take(3)).collect()
+}
+
+/// A file of up to six frames in any place, with and without alpha, drawn over the last ones or in their place.
+fn animated_file(random: &mut Random) -> Vec<u8> {
+    let (width, height) = (2 + random.below(50), 2 + random.below(50));
+    let mut body = b"WEBP".to_vec();
+    let mut header = vec![2 | (random.below(2) << 4) as u8, 0, 0, 0];
+    header.extend(numbers(&[width - 1, height - 1]));
+    chunk(&mut body, b"VP8X", &header);
+    chunk(&mut body, b"ANIM", &[1, 2, 3, 4, 0, 0]);
+    for _ in 0..1 + random.below(6) {
+        let (mut x, mut y, mut wide, mut high) = (0, 0, width, height);
+        if random.below(3) > 0 {
+            (x, y) = (random.below(width / 2), random.below(height / 2));
+            (wide, high) = (1 + random.below(width - 2 * x), 1 + random.below(height - 2 * y));
+        }
+        let mut one = numbers(&[x, y, wide - 1, high - 1, 10 + random.below(300)]);
+        one.push(random.below(4) as u8);
+        if random.below(2) == 0 {
+            chunk(&mut one, b"ALPH", &alpha(random, wide, high));
+        }
+        chunk(&mut one, b"VP8 ", &frame(random, wide, high));
+        chunk(&mut body, b"ANMF", &one);
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend((body.len() as u32).to_le_bytes());
+    out.extend(body);
+    out
+}
+
+/// How many frames were taken. The `image` crate has to give the same ones, and as many when all were taken.
+fn compare_frames(file: &[u8]) -> usize {
+    use image::{AnimationDecoder as _, codecs::webp::WebPDecoder};
+    let Some(mut ours) = Animation::new(file) else {
+        return 0;
+    };
+    let mut theirs = WebPDecoder::new(std::io::Cursor::new(file)).expect("the image crate takes it too");
+    theirs.set_background_color(image::Rgba([0; 4])).unwrap();
+    let mut theirs = theirs.into_frames();
+    let mut count = 0;
+    loop {
+        match ours.advance() {
+            Next::Frame { rgba, delay } => {
+                let other = theirs.next().unwrap().expect("the image crate reads this frame too");
+                assert_eq!(other.delay().numer_denom_ms(), (delay, 1));
+                assert_eq!(other.buffer().dimensions(), ours.size());
+                assert!(other.into_buffer().into_raw() == rgba, "frame {count}");
+                count += 1;
+            }
+            Next::End => {
+                assert!(theirs.next().is_none());
+                return count;
+            }
+            Next::Unknown => return count,
+        }
+    }
+}
+
+#[test]
+fn made_up_animations_give_the_same_frames_as_the_image_crate() {
+    let mut random = Random(21);
+    let count: usize = (0..500).map(|_| compare_frames(&animated_file(&mut random))).sum();
+    assert!(count > 700, "{count}");
+}
+
+#[test]
+fn broken_animations_give_nothing_or_the_same_frames() {
+    let mut random = Random(22);
+    for _ in 0..80 {
+        let whole = animated_file(&mut random);
+        for _ in 0..12 {
+            let mut broken = whole.clone();
+            let end = [90, broken.len()][random.below(2)];
+            let place = random.below(end);
+            broken[place] ^= 1 << random.below(8);
+            compare_frames(&broken);
+            broken.truncate(random.below(broken.len()));
+            compare_frames(&broken);
+        }
+    }
+    assert!(Animation::new(&[][..]).is_none());
+}

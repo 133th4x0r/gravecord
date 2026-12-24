@@ -1,11 +1,12 @@
-//! Decodes still lossy WebP pictures (VP8, with or without an alpha chunk) to the same RGBA bytes as the `image` crate
-//! (0.25.10 with image-webp 0.2.4), in less than half the time.
+//! Decodes lossy WebP pictures (VP8, with or without an alpha chunk) to the same RGBA bytes as the `image` crate
+//! (0.25.10 with image-webp 0.2.4), in less than half the time: still ones with [`decode`], animated ones with
+//! [`Animation`].
 //!
-//! [`decode`] gives `None` for everything it does not take: lossless and animated files, alpha that is not a plain
-//! palette, broken files, and values no encoder writes. The caller then uses the `image` crate. Where this gives a
-//! picture, that crate gives the same one.
+//! Both leave everything else to the caller, who then uses the `image` crate: lossless pictures, alpha that is not a
+//! plain palette, broken files, and values no encoder writes. Where this gives a picture, that crate gives the same one.
 
 mod alpha;
+mod animation;
 mod bits;
 mod blocks;
 #[cfg(any(test, not(target_arch = "x86_64")))]
@@ -14,6 +15,8 @@ mod plain;
 mod sse2;
 mod tables;
 mod vp8;
+
+pub use animation::{Animation, Next};
 
 /// What the `image` crate lets a picture take.
 const MOST_BYTES: usize = 512 << 20;
@@ -108,12 +111,16 @@ pub fn decode(file: &[u8]) -> Option<Picture> {
         Some(chunk) => Some(alpha::decode(chunk, width, height)?),
         None => None,
     };
+    let rgba = picture(header, alpha.as_deref())?;
+    Some(Picture { width: width as u32, height: height as u32, rgba })
+}
+
+fn picture(header: vp8::Header, alpha: Option<&[u8]>) -> Option<Vec<u8>> {
     let decoder = vp8::Decoder::new(header);
     #[cfg(target_arch = "x86_64")]
-    let rgba = sse2::picture(decoder, alpha.as_deref())?;
+    return sse2::picture(decoder, alpha);
     #[cfg(not(target_arch = "x86_64"))]
-    let rgba = decoder.picture(alpha.as_deref())?;
-    Some(Picture { width: width as u32, height: height as u32, rgba })
+    decoder.picture(alpha)
 }
 
 #[cfg(test)]

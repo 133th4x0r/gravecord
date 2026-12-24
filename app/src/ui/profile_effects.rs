@@ -466,18 +466,9 @@ fn decode_budgeted(bytes: &[u8], wanted: u32, budget: usize) -> Option<Clip> {
                 .push(render_image(scale(picture, width, height)));
             clip.ends_ms.push(0.);
         }
-    } else if bytes.starts_with(b"RIFF") {
-        let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
-        if decoder.has_animation() {
-            let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-            for frame in decoder.into_frames() {
-                push_animated_frame(&mut clip, frame.ok()?, width, height);
-            }
-        } else {
-            let picture = image::DynamicImage::from_decoder(decoder).ok()?.to_rgba8();
-            clip.frames
-                .push(render_image(scale(picture, width, height)));
-            clip.ends_ms.push(0.);
+    } else if let Some(frames) = crate::pictures::webp_frames(bytes) {
+        for frame in frames {
+            push_animated_frame(&mut clip, frame.ok()?, width, height);
         }
     } else if bytes.starts_with(b"GIF8") {
         let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
@@ -485,7 +476,7 @@ fn decode_budgeted(bytes: &[u8], wanted: u32, budget: usize) -> Option<Clip> {
             push_animated_frame(&mut clip, frame.ok()?, width, height);
         }
     } else {
-        let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let picture = crate::pictures::load(bytes)?.into_rgba8();
         clip.frames
             .push(render_image(scale(picture, width, height)));
         clip.ends_ms.push(0.);

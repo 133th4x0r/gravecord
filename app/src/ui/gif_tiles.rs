@@ -1576,6 +1576,7 @@ type Frames = Box<dyn Iterator<Item = image::ImageResult<image::Frame>>>;
 
 /// Zero-copy `AsRef<[u8]>` adapter over a shared `gpui::Image` so animated decoders read compressed bytes directly
 /// without cloning the entire buffer on poster decode or loop wraparound.
+#[derive(Clone)]
 struct ImageBytes(Arc<gpui::Image>);
 
 impl AsRef<[u8]> for ImageBytes {
@@ -1610,12 +1611,7 @@ fn frames_of(image: &Arc<gpui::Image>) -> Option<Frames> {
         let decoder = image::codecs::gif::GifDecoder::new(cursor).ok()?;
         Some(Box::new(past_damaged(decoder.into_frames())))
     } else if bytes.starts_with(b"RIFF") {
-        let mut decoder = image::codecs::webp::WebPDecoder::new(cursor).ok()?;
-        if !decoder.has_animation() {
-            return None;
-        }
-        let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
-        Some(Box::new(decoder.into_frames()))
+        Some(Box::new(crate::pictures::webp_frames(ImageBytes(Arc::clone(image)))?))
     } else {
         let decoder = image::codecs::png::PngDecoder::new(cursor).ok()?;
         if !decoder.is_apng().ok()? {
