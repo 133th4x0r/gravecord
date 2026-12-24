@@ -377,7 +377,8 @@ mod native {
                 .iter()
                 .find_map(|(letter, device)| {
                     let rest = nt_path.strip_prefix(device.as_str())?;
-                    Some(format!("{letter}:{rest}"))
+                    // `HarddiskVolume1` is also how `HarddiskVolume12` begins.
+                    rest.starts_with('\\').then(|| format!("{letter}:{rest}"))
                 })
                 .unwrap_or_else(|| nt_path.to_owned())
         }
