@@ -34,6 +34,30 @@ impl Avx2 {
         match self {}
     }
 
+    pub fn scale_across(self, _: &mut [[u16; 4]], _: &[[u8; 4]], _: &[(usize, usize, u16, u16)]) {
+        match self {}
+    }
+
+    pub fn blend_rows(self, _: &mut [[u8; 4]], _: &[[u16; 4]], _: &[[u16; 4]], _: [u32; 2]) -> usize {
+        match self {}
+    }
+
+    pub fn add_row(self, _: &mut [[u32; 4]], _: &[[u16; 4]], _: u32) -> usize {
+        match self {}
+    }
+
+    pub fn round_sums(self, _: &mut [[u8; 4]], _: &[[u32; 4]]) -> usize {
+        match self {}
+    }
+
+    pub fn luma(self, _: &mut [u8], _: &[[u8; 4]], _: [i32; 3]) -> usize {
+        match self {}
+    }
+
+    pub fn chroma(self, _: &mut [u8], _: &[[u8; 4]], _: &[[u8; 4]], _: [i32; 3], _: [i32; 3]) -> usize {
+        match self {}
+    }
+
     pub fn average_rows(self, _: &mut [i16], _: &[u8], _: &[i16]) -> usize {
         match self {}
     }

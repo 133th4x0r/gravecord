@@ -86,6 +86,43 @@ impl Avx2 {
         // SAFETY: as above.
         unsafe { average_columns(out, kept, columns, pairs) }
     }
+
+    /// Each pixel of `out` is a sum of two pixels of `line`, given by their places and weights in 256ths.
+    pub fn scale_across(self, out: &mut [[u16; 4]], line: &[[u8; 4]], pairs: &[(usize, usize, u16, u16)]) {
+        // SAFETY: as above.
+        unsafe { scale_across(out, line, pairs) }
+    }
+
+    /// Blends two rows by weights in 256ths, rounded. Returns how many pixels are done.
+    pub fn blend_rows(self, out: &mut [[u8; 4]], near: &[[u16; 4]], far: &[[u16; 4]], weights: [u32; 2]) -> usize {
+        // SAFETY: as above.
+        unsafe { blend_rows(out, near, far, weights) }
+    }
+
+    /// Adds `row` times `weight`. Returns how many pixels are done.
+    pub fn add_row(self, sums: &mut [[u32; 4]], row: &[[u16; 4]], weight: u32) -> usize {
+        // SAFETY: as above.
+        unsafe { add_row(sums, row, weight) }
+    }
+
+    /// The upper halves of `sums`, rounded. Returns how many pixels are done.
+    pub fn round_sums(self, out: &mut [[u8; 4]], sums: &[[u32; 4]]) -> usize {
+        // SAFETY: as above.
+        unsafe { round_sums(out, sums) }
+    }
+
+    /// Luma of pixels by the weights of their first three bytes. Returns how many are done.
+    pub fn luma(self, out: &mut [u8], row: &[[u8; 4]], weights: [i32; 3]) -> usize {
+        // SAFETY: as above.
+        unsafe { luma(out, row, weights) }
+    }
+
+    /// U and V of the averages of two by two pixels, by the weights of their first three bytes. Returns how many pairs
+    /// are done.
+    pub fn chroma(self, out: &mut [u8], top: &[[u8; 4]], bottom: &[[u8; 4]], u: [i32; 3], v: [i32; 3]) -> usize {
+        // SAFETY: as above.
+        unsafe { chroma(out, top, bottom, u, v) }
+    }
 }
 
 #[inline]
@@ -312,4 +349,150 @@ fn average_columns(out: &mut [[u8; 4]], kept: &[i16], columns: &[(usize, usize, 
         }
         *out = pack(_mm_srai_epi32::<20>(sum));
     }
+}
+
+#[target_feature(enable = "avx2")]
+fn scale_across(out: &mut [[u16; 4]], line: &[[u8; 4]], pairs: &[(usize, usize, u16, u16)]) {
+    for (out, (first, second, first_weight, second_weight)) in out.iter_mut().zip(pairs) {
+        let [near, far] = [first, second].map(|at| i32::from_le_bytes(line[*at]));
+        let both = _mm_cvtepu8_epi16(_mm_set_epi32(0, 0, far, near));
+        let weights = [first_weight, second_weight].map(|weight| _mm_set1_epi16(*weight as i16));
+        let parts = _mm_mullo_epi16(both, _mm_unpacklo_epi64(weights[0], weights[1]));
+        let sum = _mm_add_epi16(parts, _mm_unpackhi_epi64(parts, parts));
+        // SAFETY: the reference is good for writing eight bytes, and this store needs no alignment.
+        unsafe { _mm_storel_epi64(out.as_mut_ptr().cast(), sum) }
+    }
+}
+
+/// The upper halves of 32-bit sums, in the order that unpacking two halves of a register leaves them in, as bytes.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn round(low: __m256i, high: __m256i) -> __m256i {
+    let half = _mm256_set1_epi32(32_768);
+    let [low, high] = [low, high].map(|sum| _mm256_srli_epi32::<16>(_mm256_add_epi32(sum, half)));
+    _mm256_packus_epi32(low, high)
+}
+
+#[target_feature(enable = "avx2")]
+fn blend_rows(out: &mut [[u8; 4]], near: &[[u16; 4]], far: &[[u16; 4]], weights: [u32; 2]) -> usize {
+    let [near_weight, far_weight] = weights.map(|weight| _mm256_set1_epi16(weight as i16));
+    let mut done = 0;
+    let rows = near.as_flattened().as_chunks::<16>().0.iter().zip(far.as_flattened().as_chunks::<16>().0);
+    for (out, (near, far)) in out.as_flattened_mut().as_chunks_mut::<16>().0.iter_mut().zip(rows) {
+        // SAFETY: the references are good for reading 32 bytes, and these loads need no alignment.
+        let [near, far] = [near, far].map(|row| unsafe { _mm256_loadu_si256(row.as_ptr().cast()) });
+        let times = |row: __m256i, weight: __m256i| {
+            let (low, high) = (_mm256_mullo_epi16(row, weight), _mm256_mulhi_epu16(row, weight));
+            [_mm256_unpacklo_epi16(low, high), _mm256_unpackhi_epi16(low, high)]
+        };
+        let (near, far) = (times(near, near_weight), times(far, far_weight));
+        let words = round(_mm256_add_epi32(near[0], far[0]), _mm256_add_epi32(near[1], far[1]));
+        let bytes = _mm_packus_epi16(_mm256_castsi256_si128(words), _mm256_extracti128_si256::<1>(words));
+        // SAFETY: the reference is good for writing 16 bytes, and this store needs no alignment.
+        unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), bytes) }
+        done += 4;
+    }
+    done
+}
+
+#[target_feature(enable = "avx2")]
+fn add_row(sums: &mut [[u32; 4]], row: &[[u16; 4]], weight: u32) -> usize {
+    let weight = _mm256_set1_epi32(weight as i32);
+    let mut done = 0;
+    for (sums, pixels) in sums.as_chunks_mut::<2>().0.iter_mut().zip(row.as_chunks::<2>().0) {
+        // SAFETY: the references are good for 16 and for 32 bytes, and nothing here needs alignment.
+        unsafe {
+            let pixels = _mm256_cvtepu16_epi32(_mm_loadu_si128(pixels.as_ptr().cast()));
+            let before = _mm256_loadu_si256(sums.as_ptr().cast());
+            let after = _mm256_add_epi32(before, _mm256_mullo_epi32(pixels, weight));
+            _mm256_storeu_si256(sums.as_mut_ptr().cast(), after);
+        }
+        done += 2;
+    }
+    done
+}
+
+#[target_feature(enable = "avx2")]
+fn round_sums(out: &mut [[u8; 4]], sums: &[[u32; 4]]) -> usize {
+    let mut done = 0;
+    for (out, sums) in out.as_flattened_mut().as_chunks_mut::<16>().0.iter_mut().zip(sums.as_chunks::<4>().0) {
+        let (first, second) = sums.split_at(2);
+        // SAFETY: both halves are good for reading 32 bytes, and these loads need no alignment.
+        let [first, second] = [first, second].map(|half| unsafe { _mm256_loadu_si256(half.as_ptr().cast()) });
+        let words = _mm256_permute4x64_epi64::<0b11_01_10_00>(round(first, second));
+        let bytes = _mm_packus_epi16(_mm256_castsi256_si128(words), _mm256_extracti128_si256::<1>(words));
+        // SAFETY: the reference is good for writing 16 bytes, and this store needs no alignment.
+        unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), bytes) }
+        done += 4;
+    }
+    done
+}
+
+/// The first and third bytes of eight pixels as pairs of numbers, and the second ones.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn colours_of(pixels: &[[u8; 4]; 8]) -> [__m256i; 2] {
+    // SAFETY: the reference is good for reading 32 bytes, and this load needs no alignment.
+    let pixels = unsafe { _mm256_loadu_si256(pixels.as_ptr().cast()) };
+    let outer = _mm256_and_si256(pixels, _mm256_set1_epi32(0x00ff_00ff));
+    [outer, _mm256_and_si256(_mm256_srli_epi32::<8>(pixels), _mm256_set1_epi32(0xff))]
+}
+
+#[target_feature(enable = "avx2")]
+fn luma(out: &mut [u8], row: &[[u8; 4]], [first, second, third]: [i32; 3]) -> usize {
+    let (outer, middle) = (pairs_of(first, third), pairs_of(second, 0));
+    // A half, and the 16 that black is.
+    let more = _mm256_set1_epi32(128 + (16 << 8));
+    let eight = |pixels: &[[u8; 4]; 8]| {
+        let [a, b] = colours_of(pixels);
+        let sum = _mm256_add_epi32(_mm256_madd_epi16(a, outer), _mm256_madd_epi16(b, middle));
+        _mm256_srli_epi32::<8>(_mm256_add_epi32(sum, more))
+    };
+    let mut done = 0;
+    for (out, pixels) in out.as_chunks_mut::<32>().0.iter_mut().zip(row.as_chunks::<32>().0) {
+        let ([a, b, c, d], _) = pixels.as_chunks::<8>() else { break };
+        let (low, high) = (_mm256_packs_epi32(eight(a), eight(b)), _mm256_packs_epi32(eight(c), eight(d)));
+        let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+        let bytes = _mm256_permutevar8x32_epi32(_mm256_packus_epi16(low, high), order);
+        // SAFETY: the reference is good for writing 32 bytes, and this store needs no alignment.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast(), bytes) }
+        done += 32;
+    }
+    done
+}
+
+#[target_feature(enable = "avx2")]
+fn chroma(out: &mut [u8], top: &[[u8; 4]], bottom: &[[u8; 4]], u: [i32; 3], v: [i32; 3]) -> usize {
+    let weights = [u, v].map(|[first, second, third]| [pairs_of(first, third), pairs_of(second, 0)]);
+    let (two, half) = (_mm256_set1_epi16(2), _mm256_set1_epi32(128 + (128 << 8)));
+    // Sums of two by two pixels, in every other number.
+    let sums = |top: &[[u8; 4]; 8], bottom: &[[u8; 4]; 8]| {
+        let (top, bottom) = (colours_of(top), colours_of(bottom));
+        [0, 1].map(|at| {
+            let both = _mm256_add_epi16(top[at], bottom[at]);
+            _mm256_add_epi16(both, _mm256_srli_epi64::<32>(both))
+        })
+    };
+    let mut done = 0;
+    let rows = top.as_chunks::<16>().0.iter().zip(bottom.as_chunks::<16>().0);
+    for (out, (top, bottom)) in out.as_chunks_mut::<16>().0.iter_mut().zip(rows) {
+        let (([a, b], _), ([c, d], _)) = (top.as_chunks::<8>(), bottom.as_chunks::<8>()) else { break };
+        let (left, right) = (sums(a, c), sums(b, d));
+        let average = [0, 1].map(|at| {
+            let (left, right) = (_mm256_castsi256_ps(left[at]), _mm256_castsi256_ps(right[at]));
+            let sum = _mm256_castps_si256(_mm256_shuffle_ps::<0b10_00_10_00>(left, right));
+            _mm256_srli_epi16::<2>(_mm256_add_epi16(sum, two))
+        });
+        let [u, v] = weights.map(|[outer, middle]| {
+            let sum = _mm256_add_epi32(_mm256_madd_epi16(average[0], outer), _mm256_madd_epi16(average[1], middle));
+            _mm256_srai_epi32::<8>(_mm256_add_epi32(sum, half))
+        });
+        let words = _mm256_blend_epi16::<0b1010_1010>(u, _mm256_slli_epi32::<16>(v));
+        let words = _mm256_permute4x64_epi64::<0b11_01_10_00>(words);
+        let bytes = _mm_packus_epi16(_mm256_castsi256_si128(words), _mm256_extracti128_si256::<1>(words));
+        // SAFETY: the reference is good for writing 16 bytes, and this store needs no alignment.
+        unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), bytes) }
+        done += 8;
+    }
+    done
 }
