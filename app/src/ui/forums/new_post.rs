@@ -246,14 +246,14 @@ impl Root {
             cx.notify();
             return false;
         }
-        let (mut built, videos) = self.build_pending_batch(paths);
+        let (mut built, unfinished) = self.build_pending_batch(paths);
         for file in &mut built {
             file.thumbnail = thumbnail;
         }
         if let Some(form) = self.post_form_mut(forum) {
             form.files.extend(built);
         }
-        self.spawn_video_previews(videos, Some(forum), cx);
+        self.spawn_previews(unfinished, Some(forum), cx);
         cx.notify();
         true
     }

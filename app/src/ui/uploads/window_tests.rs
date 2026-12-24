@@ -49,7 +49,7 @@ fn the_action_bar_does_not_open_the_picture_under_it() {
                 kind: "image",
                 preview: Some(Arc::new(Image::from_bytes(ImageFormat::Png, vec![]))),
                 picture: Some((400, 400)),
-                blurred: None,
+                blurred: Default::default(),
                 description: None,
                 anonymise: None,
                 thumbnail: false,

@@ -11,7 +11,7 @@ use gpui::{
     hsla, img, point, prelude::*, px, rgb, size,
 };
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// `h` in module 453771, in order: the first rule that matches decides. Type rules test the MIME type, name rules
 /// the lower-cased file name.
@@ -165,6 +165,15 @@ fn mime_of(path: &std::path::Path) -> Option<&'static str> {
     })
 }
 
+type Cover = Arc<OnceLock<Option<Arc<Image>>>>;
+
+/// A card that is there before all of its picture is ([`Root::spawn_previews`]).
+pub(super) struct Unfinished {
+    path: PathBuf,
+    /// The picture and where its cover goes. `None` for a video, which has no picture yet.
+    picture: Option<(Arc<Image>, Cover)>,
+}
+
 pub(crate) struct Pending {
     pub path: PathBuf,
     pub name: String,
@@ -172,8 +181,9 @@ pub(crate) struct Pending {
     pub(super) preview: Option<Arc<Image>>,
     /// The picture's own size, for fitting it into the card.
     pub(super) picture: Option<(u32, u32)>,
-    /// The picture as a card shows it under the spoiler mark: blurred, over the spoiler background.
-    blurred: Option<Arc<Image>>,
+    /// The picture as a card shows it under the spoiler mark: blurred, over the spoiler background. Made off the UI
+    /// thread once the card is there, or when it is first asked for.
+    blurred: Cover,
     /// The alt text set in Modify Attachment.
     pub description: Option<String>,
     /// Not in the pinned client: the card's AnonymiseFileNames switch, `None` until pressed (`plugin_hooks.rs`).
@@ -219,14 +229,12 @@ impl Pending {
         let name = path.file_name()?.to_string_lossy().into_owned();
         let mime = mime_of(&path);
         let kind = file_kind(&name, mime);
-        let mut blurred = None;
         let (preview, picture) = if kind == "image" {
             let bytes = std::fs::read(&path).ok()?;
-            let decoded = image::load_from_memory(&bytes).ok();
-            let size = decoded
-                .as_ref()
-                .map(|decoded| (decoded.width(), decoded.height()));
-            blurred = decoded.as_ref().and_then(spoiler_bake);
+            let size = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|reader| reader.into_dimensions().ok());
             let format = match mime {
                 Some("image/jpeg") => ImageFormat::Jpeg,
                 Some("image/gif") => ImageFormat::Gif,
@@ -244,16 +252,22 @@ impl Pending {
             kind,
             preview,
             picture,
-            blurred,
+            blurred: Cover::default(),
             description: None,
             anonymise: None,
             thumbnail: false,
         })
     }
 
+    /// What hides the picture under the spoiler mark. `None` without that mark, or without a picture that can be read.
+    fn cover(&self) -> Option<Arc<Image>> {
+        let preview = self.preview.as_ref().filter(|_| self.is_spoiler())?;
+        self.blurred.get_or_init(|| spoiler_cover(preview)).clone()
+    }
+
     /// The picture as a small card or tile shows it (blurred under the spoiler mark) and its own size.
     pub(super) fn tile_picture(&self) -> Option<(Arc<Image>, (u32, u32))> {
-        let cover = self.is_spoiler().then(|| self.blurred.clone()).flatten();
+        let cover = self.cover();
         Some((cover.or_else(|| self.preview.clone())?, self.picture?))
     }
 
@@ -305,20 +319,25 @@ impl Pending {
     }
 }
 
+/// [`spoiler_bake`] of a file.
+fn spoiler_cover(picture: &Image) -> Option<Arc<Image>> {
+    spoiler_bake(crate::pictures::load(picture.bytes())?)
+}
+
 /// The spoiler cover of a picture: the picture fitted to the card's media box, blurred with a 28px radius and laid at
 /// 28% over `--__spoiler-background-color--hidden` (oklab 0.516 0.0027 -0.0139, rgb 102 103 112). The radius and the
 /// share are fitted to the pixels of `design/golden/windows/upload/row-image-spoiler` (mean error under 2 levels).
-fn spoiler_bake(decoded: &image::DynamicImage) -> Option<Arc<Image>> {
+fn spoiler_bake(decoded: image::DynamicImage) -> Option<Arc<Image>> {
     const COVER: [f32; 3] = [102., 103., 112.];
     const SHARE: f32 = 0.28;
     let (width, height) = fitted((decoded.width(), decoded.height()));
-    let small = decoded
-        .resize_exact(
-            width.round().max(1.) as u32,
-            height.round().max(1.) as u32,
-            image::imageops::FilterType::Triangle,
-        )
-        .to_rgba8();
+    let small = crate::pictures::resize_read(
+        decoded,
+        width.round().max(1.) as u32,
+        height.round().max(1.) as u32,
+        dc_media::scale::Filter::Triangle,
+    )
+    .into_rgba8();
     let mut blurred = image::imageops::blur(&small, 28.);
     for pixel in blurred.pixels_mut() {
         for (channel, cover) in pixel.0.iter_mut().zip(COVER) {
@@ -481,14 +500,14 @@ fn decode_video_preview(path: &std::path::Path) -> Option<VideoPreview> {
     let bytes = std::fs::read(path).ok()?;
     let rgba = crate::video_clip::mp4_first_frame_rgba(&bytes)?;
     let size = (rgba.width(), rgba.height());
-    let decoded = image::DynamicImage::ImageRgba8(rgba);
-    let blurred = spoiler_bake(&decoded);
     let (fw, fh) = fitted(size);
-    let thumb = decoded.resize_exact(
+    let thumb = crate::pictures::resize(
+        &rgba,
         (fw.round().max(1.) as u32).saturating_mul(2),
         (fh.round().max(1.) as u32).saturating_mul(2),
-        image::imageops::FilterType::Triangle,
+        dc_media::scale::Filter::Triangle,
     );
+    let blurred = spoiler_bake(rgba.into());
     let mut png = Vec::new();
     thumb
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -513,46 +532,65 @@ impl Root {
     pub(super) fn build_pending_batch(
         &mut self,
         paths: Vec<PathBuf>,
-    ) -> (Vec<Pending>, Vec<PathBuf>) {
+    ) -> (Vec<Pending>, Vec<Unfinished>) {
         let mut built = Vec::new();
-        let mut video_paths = Vec::new();
+        let mut unfinished = Vec::new();
         for path in paths {
             if let Some(pending) = Pending::new(path) {
                 // The art of the kind also draws the card of the message that sends this file.
                 self.request_image(kind_icon_key(pending.kind), kind_icon_url(pending.kind));
-                if pending.kind == "video" && pending.preview.is_none() {
-                    video_paths.push(pending.path.clone());
+                let picture = pending.preview.clone();
+                if pending.kind == "video" || picture.is_some() {
+                    unfinished.push(Unfinished {
+                        path: pending.path.clone(),
+                        picture: picture.map(|picture| (picture, pending.blurred.clone())),
+                    });
                 }
                 built.push(pending);
             }
         }
-        (built, video_paths)
+        (built, unfinished)
     }
 
-    pub(super) fn spawn_video_previews(
+    /// Reads the pictures of new cards: a video's first one, and what a picture looks like under the spoiler mark.
+    pub(super) fn spawn_previews(
         &self,
-        video_paths: Vec<PathBuf>,
+        unfinished: Vec<Unfinished>,
         target_channel: Option<dc_state::Id>,
         cx: &mut Context<Self>,
     ) {
-        for path in video_paths {
+        for Unfinished { path, picture } in unfinished {
             cx.spawn(async move |this, cx| {
                 let worker_path = path.clone();
-                let decoded = cx
+                // `None` when the card can stay as it is, `Some(None)` when its picture cannot be read.
+                let change = cx
                     .background_executor()
-                    .spawn(async move { decode_video_preview(&worker_path) })
+                    .spawn(async move {
+                        let Some((picture, cover)) = picture else {
+                            return decode_video_preview(&worker_path).map(Some);
+                        };
+                        let cover = cover.get_or_init(|| spoiler_cover(&picture));
+                        cover.is_none().then_some(None)
+                    })
                     .await;
-                if let Some(decoded) = decoded {
+                if let Some(decoded) = change {
                     let _ = this.update(cx, |root, cx| {
                         root.sync_channel_attachments();
                         let apply = |list: &mut Vec<Pending>| -> bool {
                             let mut changed = false;
                             for item in list {
-                                if item.path == path && item.preview.is_none() {
-                                    item.preview = Some(decoded.preview.clone());
-                                    item.picture = Some(decoded.size);
-                                    item.blurred = decoded.blurred.clone();
-                                    changed = true;
+                                if item.path != path {
+                                    continue;
+                                }
+                                if let Some(decoded) = &decoded {
+                                    if item.preview.is_none() {
+                                        item.preview = Some(decoded.preview.clone());
+                                        item.picture = Some(decoded.size);
+                                        item.blurred = Arc::new(decoded.blurred.clone().into());
+                                        changed = true;
+                                    }
+                                } else {
+                                    changed |= item.picture.take().is_some();
                                 }
                             }
                             changed
@@ -595,11 +633,11 @@ impl Root {
             cx.notify();
             return;
         }
-        let (built, video_paths) = self.build_pending_batch(paths);
+        let (built, unfinished) = self.build_pending_batch(paths);
         self.composer_draft
             .pending_files_entry(channel)
             .extend(built);
-        self.spawn_video_previews(video_paths, Some(channel), cx);
+        self.spawn_previews(unfinished, Some(channel), cx);
         cx.notify();
     }
 
@@ -647,9 +685,9 @@ impl Root {
             cx.notify();
             return;
         }
-        let (built, video_paths) = self.build_pending_batch(paths);
+        let (built, unfinished) = self.build_pending_batch(paths);
         self.pending_files.extend(built);
-        self.spawn_video_previews(video_paths, self.channel, cx);
+        self.spawn_previews(unfinished, self.channel, cx);
         cx.notify();
     }
 
@@ -790,10 +828,7 @@ impl Root {
         let media = match (&pending.preview, pending.picture) {
             (Some(preview), Some(picture)) => {
                 let (width, height) = fitted(picture);
-                let cover = pending
-                    .is_spoiler()
-                    .then(|| pending.blurred.clone())
-                    .flatten();
+                let cover = pending.cover();
                 let shown = cover.clone().unwrap_or_else(|| preview.clone());
                 let preview_for_lightbox = preview.clone();
                 let filename_for_lightbox = pending.name.clone();
@@ -1357,7 +1392,7 @@ pub(super) fn validate_slash_attachment_ext(
 #[cfg(test)]
 mod tests {
     use super::{
-        file_kind, slash_attachment_help_text, toggle_spoiler, validate_slash_attachment_ext,
+        Pending, file_kind, spoiler_bake, slash_attachment_help_text, toggle_spoiler, validate_slash_attachment_ext,
     };
 
     #[test]
@@ -1376,6 +1411,30 @@ mod tests {
         ] {
             assert!(dc_intl::has_key(k), "missing 102077 key {k}");
         }
+    }
+
+    #[test]
+    fn a_picture_is_covered_only_under_the_spoiler_mark() {
+        let folder = std::env::temp_dir().join(format!("gravecord-cover-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let picture = image::RgbaImage::from_fn(300, 90, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
+        let path = folder.join("cat.png");
+        picture.save(&path).unwrap();
+        let mut card = Pending::new(path.clone()).unwrap();
+        assert_eq!(card.picture, Some((300, 90)));
+        assert!(card.cover().is_none());
+        card.name = toggle_spoiler(&card.name);
+        let cover = card.cover().unwrap();
+        assert_eq!(cover.bytes(), spoiler_bake(picture.into()).unwrap().bytes());
+        assert!(std::sync::Arc::ptr_eq(&cover, &card.cover().unwrap()));
+
+        // The header is whole, the rest is not.
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..60]).unwrap();
+        card = Pending::new(path).unwrap();
+        card.name = toggle_spoiler(&card.name);
+        assert!(card.picture.is_some() && card.cover().is_none());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
