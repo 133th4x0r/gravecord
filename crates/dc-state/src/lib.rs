@@ -1903,6 +1903,8 @@ pub struct Embed {
     pub flags: u64,
     /// `content_scan_version` (`contentScanVersion` in module 659674), for sensitive-media scan gating.
     pub content_scan_version: Option<i64>,
+    /// `components` of a "components" embed: a page can describe its link card with message components.
+    pub components: Vec<components::Component>,
 }
 
 impl Embed {
@@ -1912,6 +1914,11 @@ impl Embed {
 
     /// `fK` in module 659674 for an embed of the message `message` (its id decides the pre-2017 video rule).
     pub fn from_value_in(value: &Value, message: Option<Id>) -> Self {
+        Self::numbered(value, message, 0)
+    }
+
+    /// The embed at place `index` of its message.
+    fn numbered(value: &Value, message: Option<Id>, index: usize) -> Self {
         let kind = text(&value["type"]).unwrap_or_else(|| "rich".to_owned());
         let mut embed = Self {
             url: text(&value["url"]),
@@ -1935,6 +1942,7 @@ impl Embed {
                 .map(|time| time.with_timezone(&Utc)),
             flags: value.get("flags").and_then(Value::as_u64).unwrap_or(0),
             content_scan_version: value.get("content_scan_version").and_then(Value::as_i64),
+            components: components::parse_embed(&value["components"], index),
             ..Self::default()
         };
         // Articles and images show their thumbnail as the image; every other type keeps it as the thumbnail
@@ -2162,7 +2170,8 @@ impl Embed {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|embed| Self::from_value_in(embed, message))
+                .enumerate()
+                .map(|(index, embed)| Self::numbered(embed, message, index))
                 .collect(),
         )
     }
