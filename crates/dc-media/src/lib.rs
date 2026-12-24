@@ -24,6 +24,7 @@ pub mod screen;
 pub mod sim;
 pub mod synthetic;
 pub mod throttle;
+pub mod triangle;
 
 mod band_pool;
 #[cfg(all(test, windows))]

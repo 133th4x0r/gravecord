@@ -18,7 +18,7 @@ use gpui::{
     AnyElement, Context, Corners, EntityId, IntoElement, RenderImage, Window, canvas, div,
     prelude::*, px,
 };
-use image::{AnimationDecoder, RgbaImage, imageops::FilterType};
+use image::{AnimationDecoder, RgbaImage};
 use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
@@ -1762,34 +1762,10 @@ async fn decode(job: StreamJob) {
 /// Scales straight-alpha RGBA frames in premultiplied space so translucent edges (profile effects,
 /// stickers, decorations) never darken or wash out when downscaled.
 fn scale_premultiplied(mut image: RgbaImage, width: u32, height: u32) -> RgbaImage {
-    let mut has_partial_alpha = false;
-    for pixel in image.pixels_mut() {
-        let alpha = u32::from(pixel.0[3]);
-        if alpha < 255 {
-            has_partial_alpha = true;
-            if alpha == 0 {
-                pixel.0[0] = 0;
-                pixel.0[1] = 0;
-                pixel.0[2] = 0;
-            } else {
-                for channel in &mut pixel.0[..3] {
-                    *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
-                }
-            }
-        }
-    }
-    let mut scaled = image::imageops::resize(&image, width, height, FilterType::Triangle);
-    if has_partial_alpha {
-        for pixel in scaled.pixels_mut() {
-            let alpha = u32::from(pixel.0[3]);
-            if alpha > 0 && alpha < 255 {
-                for channel in &mut pixel.0[..3] {
-                    *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-                }
-            }
-        }
-    }
-    scaled
+    let clear = dc_media::triangle::premultiply(&mut image);
+    dc_media::triangle::scale_down(&image, image.dimensions(), (width, height), clear)
+        .and_then(|pixels| RgbaImage::from_raw(width, height, pixels))
+        .unwrap_or(image)
 }
 
 /// `image` scaled (never up) to fill `size` without cropping.
@@ -3341,6 +3317,38 @@ mod tests {
         assert!(!cache.has_frame("avatar"));
         assert!(cache.warm("avatar", &img3, (40, 40), true));
         assert!(!cache.warm("avatar", &img3, (40, 40), true));
+    }
+
+    #[test]
+    fn scaled_frames_have_the_bytes_of_the_image_crates_resize() {
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 20) % u64::from(below)) as u32
+        };
+        for round in 0..150 {
+            let (width, height) = (next(200) + 1, next(200) + 1);
+            let (to_width, to_height) = (next(width) + 1, next(height) + 1);
+            let mut image = RgbaImage::from_fn(width, height, |_, _| {
+                let alpha = if round % 2 == 0 { 255 } else { next(256) as u8 };
+                image::Rgba([next(256) as u8, next(256) as u8, next(256) as u8, alpha])
+            });
+            let ours = scale_premultiplied(image.clone(), to_width, to_height);
+            dc_media::triangle::premultiply(&mut image);
+            let mut theirs =
+                image::imageops::resize(&image, to_width, to_height, image::imageops::FilterType::Triangle);
+            for pixel in theirs.pixels_mut() {
+                let alpha = u32::from(pixel.0[3]);
+                if alpha > 0 && alpha < 255 {
+                    for channel in &mut pixel.0[..3] {
+                        *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
+                }
+            }
+            assert!(ours == theirs, "{width}x{height} to {to_width}x{to_height}");
+        }
     }
 
     #[test]
