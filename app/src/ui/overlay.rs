@@ -1333,7 +1333,8 @@ impl Root {
     }
 
     /// Whether the overlay window should be left out of captures now (`dc_overlay::decision::capture_excluded`): our
-    /// own stream of a window, or Streamer Mode's content protection. A harness run never changes the real window.
+    /// own stream of a window, a clip recording of an exclusive fullscreen game, whose picture comes from the monitor,
+    /// or Streamer Mode's content protection. A harness run never changes the real window.
     fn overlay_capture_wanted(&self) -> bool {
         if crate::storage::is_capture_run() {
             return false;
@@ -1341,7 +1342,15 @@ impl Root {
         let window_stream = self.own_started().is_some_and(|started| {
             matches!(started.screen_id(), Some(dc_media::screen::SourceId::Window(_)))
         });
-        decision::capture_excluded(window_stream, self.streamer_content_protection())
+        #[cfg(windows)]
+        let recorded = self.clips.engine.capture.is_some()
+            && self
+                .overlay
+                .focused
+                .is_some_and(|focused| focused.fullscreen == decision::FullscreenType::Fullscreen);
+        #[cfg(not(windows))]
+        let recorded = false;
+        decision::capture_excluded(window_stream || recorded, self.streamer_content_protection())
     }
 
     /// Sets the window's capture affinity when it differs from what was last set.
@@ -1391,7 +1400,7 @@ impl Root {
         }
         let target = possible.then(|| self.overlay_target()).flatten();
         match target {
-            Some((_, rect)) => {
+            Some((method, rect)) => {
                 if self.overlay.window.is_none() {
                     self.overlay_open_window(cx);
                     return;
@@ -1405,8 +1414,9 @@ impl Root {
                 self.overlay.through = None;
                 #[cfg(windows)]
                 if let Some(hwnd) = self.overlay.hwnd {
+                    let limited = method == OverlayMethod::OutOfProcessLimitedInteraction;
                     Self::overlay_window_op(cx, move || {
-                        dc_overlay::platform::style(hwnd, locked);
+                        dc_overlay::platform::style(hwnd, locked, limited);
                         if !dc_overlay::platform::place_checked(hwnd, rect) {
                             tracing::warn!(
                                 "overlay: the window does not cover the game after three placements"
@@ -1419,7 +1429,7 @@ impl Root {
                     });
                 }
                 tracing::info!(
-                    "overlay shown {}x{} at {},{} locked={locked} first={first}",
+                    "overlay shown {}x{} at {},{} locked={locked} first={first} {method:?}",
                     rect.width,
                     rect.height,
                     rect.x,
@@ -1628,9 +1638,12 @@ impl Root {
             });
         self.overlay_schedule_tick(cx);
         self.overlay_sync(cx);
-        // Unlocked, the overlay takes the keyboard; locked, the game gets it back.
+        // Unlocked, the overlay takes the keyboard; locked, the game gets it back. In Limited Interaction the game
+        // keeps it all along.
         #[cfg(windows)]
-        if !crate::storage::is_capture_run() {
+        if !crate::storage::is_capture_run()
+            && self.overlay_current_method() != Some(OverlayMethod::OutOfProcessLimitedInteraction)
+        {
             let to = if self.overlay.locked {
                 self.overlay.focused.map(|focused| focused.hwnd)
             } else {
