@@ -1014,6 +1014,13 @@ impl Root {
         self.youtube_do(|_, _| {}, cx);
     }
 
+    /// Moves the volume by one step of the slider, up or down.
+    pub(super) fn youtube_step_volume(&mut self, by: f32, cx: &mut Context<Self>) {
+        let (volume, muted) = stored_volume();
+        let from = if muted { 0. } else { volume_to_slider(volume * 100.) / 100. };
+        self.youtube_set_volume(from + by * KEY_VOLUME, cx);
+    }
+
     /// Puts the volume slider at `position`, 0 to 1.
     fn youtube_set_volume(&mut self, position: f32, cx: &mut Context<Self>) {
         let volume = slider_to_volume(position.clamp(0., 1.) * 100.) / 100.;

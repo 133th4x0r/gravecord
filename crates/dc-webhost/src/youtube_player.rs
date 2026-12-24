@@ -30,6 +30,12 @@ pub const EVENTS: [&str; 6] = [
     "onAutoplayBlocked",
 ];
 
+/// The keys of the player's page that our script tells of.
+pub const KEYS: [&str; 23] = [
+    "space", "left", "right", "up", "down", "k", "j", "l", "m", "c", "f", "<", ">", "0", "1", "2", "3", "4", "5",
+    "6", "7", "8", "9",
+];
+
 /// A caption track the player offers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
@@ -128,6 +134,8 @@ pub enum Report {
     /// The caption tracks of what plays: none while an advertisement does.
     Captions(Vec<Track>),
     Details(Box<Details>),
+    /// A key was pressed in the player's page: one of [`KEYS`].
+    Key(&'static str),
     /// The browser did not let the video start by itself.
     AutoplayBlocked,
     /// 2, 5, 100, 101, 150 or 153: it cannot play here.
@@ -260,6 +268,9 @@ pub fn report(origin: &str, data: &Value) -> Option<Report> {
         other => other,
     };
     if message["gravecord"] == 1 {
+        if let Some(key) = message["key"].as_str() {
+            return KEYS.into_iter().find(|known| *known == key).map(Report::Key);
+        }
         let said = &message["details"];
         return said
             .is_object()
@@ -466,6 +477,18 @@ mod tests {
             let starts: Vec<_> = said.chapters.iter().map(|chapter| chapter.at).collect();
             assert_eq!(starts, [0, 67000]);
         }
+    }
+
+    #[test]
+    fn only_the_cards_own_keys_are_heard() {
+        let key = |key: &str| said(json!({"gravecord": 1, "key": key}));
+        assert_eq!(key("k"), Some(Report::Key("k")));
+        assert_eq!(key("<"), Some(Report::Key("<")));
+        for other in ["", "a", "K", "escape", "ctrl-k", "spacebar"] {
+            assert_eq!(key(other), None, "{other}");
+        }
+        let elsewhere = json!({"gravecord": 1, "key": "k"});
+        assert_eq!(report("https://discord.com", &elsewhere), None);
     }
 
     #[test]

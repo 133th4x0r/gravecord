@@ -275,6 +275,35 @@ fn a_press_on_a_control_reaches_the_player(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn a_key_of_the_players_page_asks_for_a_frame_while_the_video_is_paused(cx: &mut TestAppContext) {
+    let (root, cx) = root(cx);
+    root.update(cx, |root, cx| {
+        playing(root, cx);
+        say(root, &[state(2)], cx);
+    });
+    cx.run_until_parked();
+    let frames = std::rc::Rc::new(std::cell::Cell::new(0));
+    let asked = frames.clone();
+    let _watch = cx.update(|_, cx| cx.observe(&root, move |_, _| asked.set(asked.get() + 1)));
+    let mut after = |act: &dyn Fn(&mut Root, &mut Context<Root>)| {
+        root.update(cx, |root, cx| act(root, cx));
+        cx.run_until_parked();
+        frames.replace(0)
+    };
+    assert_eq!(after(&|root, cx| say(root, &[], cx)), 0);
+    let key = json!({"gravecord": 1, "key": "k"});
+    assert!(after(&|root, cx| say(root, std::slice::from_ref(&key), cx)) > 0);
+    let escape = |root: &mut Root, cx: &mut Context<Root>| {
+        let mut cards = root.youtube_cards.borrow_mut();
+        cards.keys.clear();
+        cards.leave_full = true;
+        drop(cards);
+        root.youtube_tick(Instant::now(), cx);
+    };
+    assert!(after(&escape) > 0);
+}
+
 /// The pages of the open menu's panels.
 fn pages(root: &Root) -> Vec<Page> {
     let cards = root.youtube_cards.borrow();
@@ -560,6 +589,25 @@ fn the_full_screen_keeps_the_player_and_ends_with_it(cx: &mut TestAppContext) {
             let asked = sent(root);
             assert_eq!(asked[0], "Pause");
             assert!(asked[1].starts_with("Seek(5"), "{asked:?}");
+            for (name, asks) in [
+                ("l", "Seek("),
+                ("j", "Seek("),
+                ("5", "Seek(100.0)"),
+                ("0", "Seek(0.0)"),
+                ("c", "Captions(Some("),
+            ] {
+                assert!(root.youtube_key(&key(name), window, cx), "{name}");
+                let asked = sent(root);
+                assert!(asked.len() == 1 && asked[0].starts_with(asks), "{name} {asked:?}");
+            }
+            let faster = gpui::Keystroke {
+                key_char: Some(">".to_owned()),
+                ..key("shift-.")
+            };
+            assert!(root.youtube_key(&faster, window, cx));
+            assert_eq!(sent(root), ["Rate(2.0)"]);
+            assert!(!root.youtube_key(&key("x"), window, cx));
+            assert!(!root.youtube_key(&key("ctrl-k"), window, cx));
             // Escape closes an open menu first.
             root.youtube_open_menu("settings", Page::Main, cx);
             sent(root);

@@ -137,6 +137,8 @@ pub(super) struct Cards {
     full: Option<Full>,
     /// Escape was pressed in the player's page.
     leave_full: bool,
+    /// The card's keys pressed there, which wait for the window.
+    keys: Vec<&'static str>,
     /// Where the line was drawn last, and whether the pointer is over it.
     line: Bounds<Pixels>,
     line_over: bool,
@@ -190,6 +192,7 @@ impl Cards {
         self.line_over = false;
         self.peek = Peek::default();
         self.sounded = false;
+        self.keys.clear();
         self.leave_full = self.full.is_some();
     }
 }

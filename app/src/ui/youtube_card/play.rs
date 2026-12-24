@@ -186,6 +186,14 @@ impl Root {
         }
         let events = self.provider_player_events();
         self.youtube_heard(events, now);
+        let pressed = {
+            let cards = self.youtube_cards.borrow();
+            cards.leave_full || !cards.keys.is_empty()
+        };
+        if pressed {
+            // A key waits for a frame (`Root::youtube_frame`), and nothing else asks for one while the video is paused.
+            cx.notify();
+        }
         let others = self.others_play();
         if self.youtube_cards.borrow_mut().turn(others) {
             self.youtube_quiet_others();
@@ -243,8 +251,13 @@ impl Root {
                     };
                     #[cfg(feature = "capture")]
                     cards.note(&report);
-                    if let Some(session) = cards.session() {
-                        session.hear(site, report, now);
+                    match report {
+                        youtube_player::Report::Key(key) => cards.keys.push(key),
+                        report => {
+                            if let Some(session) = cards.session() {
+                                session.hear(site, report, now);
+                            }
+                        }
                     }
                 }
                 HostEvent::Escape => cards.leave_full = cards.full.is_some(),
@@ -467,18 +480,33 @@ impl Root {
         true
     }
 
-    /// Called every frame: a full screen whose video ended, or that Escape was pressed in, ends outside the frame.
+    /// Called every frame: a full screen whose video ended, or that Escape was pressed in, ends outside the frame, and
+    /// the keys pressed in the player's page do what they do there.
     pub(in crate::ui) fn youtube_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.youtube_cards.borrow_mut().leave_full) {
+        let (leaves, keys) = {
+            let mut cards = self.youtube_cards.borrow_mut();
+            (
+                std::mem::take(&mut cards.leave_full),
+                std::mem::take(&mut cards.keys),
+            )
+        };
+        if !leaves && keys.is_empty() {
             return;
         }
-        cx.on_next_frame(window, |this, window, cx| {
-            this.youtube_full_leave(window, cx);
+        cx.on_next_frame(window, move |this, window, cx| {
+            if leaves {
+                this.youtube_full_leave(window, cx);
+            }
+            for key in keys {
+                this.youtube_press(key, window, cx);
+            }
         });
         regions::wake_main(cx);
     }
 
-    /// The keys of a video that is full screen, those of the app's own videos.
+    /// The keys of a video that is full screen, those of the app's own videos and YouTube's. A card in the chat has them
+    /// only while the keyboard is in the player's page ([`Root::youtube_frame`]): everywhere else in the app a letter
+    /// goes to the message box.
     pub(in crate::ui) fn youtube_key(
         &mut self,
         keystroke: &gpui::Keystroke,
@@ -505,14 +533,49 @@ impl Root {
             // Enter and Space press the control the keyboard is on, the arrows move in an open menu.
             _ if self.youtube_menu_open() => return false,
             "space" if self.keyboard_mode() => return false,
+            key => {
+                // Which key makes these two depends on the keyboard's layout.
+                let typed = keystroke.key_char.as_deref();
+                let key = typed.filter(|typed| matches!(*typed, "<" | ">")).unwrap_or(key);
+                return self.youtube_press(key, window, cx);
+            }
+        }
+        true
+    }
+
+    /// Does what `key` does to the video. False when it does nothing.
+    pub(super) fn youtube_press(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match key {
             "space" | "k" => self.youtube_toggle(cx),
+            "f" => self.youtube_full_toggle(window, cx),
             "m" => {
                 self.voice_hub.borrow_mut().toggle_mute();
                 self.youtube_do(|_, _| {}, cx);
             }
-            "left" | "right" => {
-                let by = if keystroke.key == "left" { -5. } else { 5. };
-                self.youtube_step(by, cx);
+            "left" => self.youtube_step(-5., cx),
+            "right" => self.youtube_step(5., cx),
+            "j" => self.youtube_step(-10., cx),
+            "l" => self.youtube_step(10., cx),
+            "up" => self.youtube_step_volume(1., cx),
+            "down" => self.youtube_step_volume(-1., cx),
+            "c" => self.youtube_do(|session, _| session.toggle_captions(), cx),
+            "<" => self.youtube_do(|session, _| session.step_rate(false), cx),
+            ">" => self.youtube_do(|session, _| session.step_rate(true), cx),
+            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                let share = f64::from(digit.as_bytes()[0] - b'0') / 10.;
+                self.youtube_do(
+                    |session, now| {
+                        if let Some(length) = session.length() {
+                            session.seek(share * length, now);
+                        }
+                    },
+                    cx,
+                );
             }
             _ => return false,
         }

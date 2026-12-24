@@ -150,9 +150,11 @@ fn main_page(session: &Session, now: Instant) -> Vec<Entry> {
             let note = chosen.map(|track| track.name.clone()).unwrap_or_default();
             rows.push(Entry::opens("Audio track", note, Page::Audio));
         }
+        // A live stream has no end to start again from.
+        let looped = details.looped.filter(|_| !matches!(look.clock, Clock::Live));
         for (label, on, act) in [
             ("Stable volume", details.stable, Act::Stable as fn(bool) -> Act),
-            ("Loop", details.looped, Act::Loop),
+            ("Loop", looped, Act::Loop),
         ] {
             rows.extend(on.map(|on| Entry::new(label, Kind::Turns(on, act(!on)))));
         }
@@ -976,7 +978,9 @@ mod tests {
         session.hear(ORIGINS[0], Report::Info(Box::new(live)), now);
         let main = told(&contents(Page::Main, &session, now));
         assert!(main[0].starts_with("Quality") && main[1].starts_with("Subtitles"));
-        assert!(!main.contains(&"Copy link at current time".to_owned()));
+        for row in ["Copy link at current time", "[ ] Loop"] {
+            assert!(!main.contains(&row.to_owned()), "{row}");
+        }
     }
 
     #[test]

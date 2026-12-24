@@ -102,6 +102,8 @@ pub(super) struct Session {
     rates: Vec<f64>,
     tracks: Vec<Track>,
     track: Option<Track>,
+    /// The place of the track that showed last.
+    last_track: usize,
     /// The language the captions are translated to.
     translation: Option<Language>,
     /// Something the menu shows is not as it was.
@@ -162,6 +164,7 @@ impl Session {
             rates: Vec::new(),
             tracks: Vec::new(),
             track: None,
+            last_track: 0,
             translation: None,
             offers: false,
             details: Details::default(),
@@ -203,7 +206,7 @@ impl Session {
             self.out.splice(0..0, events);
         }
         match report {
-            Report::Asks | Report::Details(_) => {}
+            Report::Asks | Report::Details(_) | Report::Key(_) => {}
             Report::Ready => self.ready = true,
             Report::Info(info) => {
                 self.ready = true;
@@ -429,6 +432,22 @@ impl Session {
         &self.rates
     }
 
+    /// The next speed the player offers, or the one before.
+    pub(super) fn step_rate(&mut self, faster: bool) {
+        let now = self.rate;
+        let rates = self.rates.iter().copied();
+        let next = if faster {
+            rates.filter(|rate| *rate > now).reduce(f64::min)
+        } else {
+            rates.filter(|rate| *rate < now).reduce(f64::max)
+        };
+        // The player says its own speed a moment later: two presses go two steps.
+        if let Some(rate) = next.filter(|_| self.ad.is_none() && !self.live) {
+            self.set_rate(rate);
+            self.rate = rate;
+        }
+    }
+
     pub(super) fn set_rate(&mut self, rate: f64) {
         if self.rates.contains(&rate) {
             self.out.push(Command::Rate(rate));
@@ -447,8 +466,21 @@ impl Session {
 
     pub(super) fn set_track(&mut self, index: Option<usize>) {
         self.track = index.and_then(|index| self.tracks.get(index).cloned());
+        self.last_track = index.unwrap_or(self.last_track);
         self.translation = None;
         self.out.push(Command::Captions(self.caption()));
+    }
+
+    /// Shows the captions that showed last, or the first there are, or none again.
+    pub(super) fn toggle_captions(&mut self) {
+        if self.tracks.is_empty() {
+            return;
+        }
+        let next = match self.track {
+            Some(_) => None,
+            None => Some(self.last_track.min(self.tracks.len() - 1)),
+        };
+        self.set_track(next);
     }
 
     /// The captions as the player takes them: the track with the language it is translated to, or none.
@@ -551,6 +583,10 @@ impl Session {
                 Command::Text(size)
             }
             Act::Audio(id) => {
+                // The player loads the video again for the track it plays already.
+                if details.audio.iter().any(|track| track.chosen && track.id == id) {
+                    return;
+                }
                 for track in &mut details.audio {
                     track.chosen = track.id == id;
                 }
@@ -999,6 +1035,30 @@ mod tests {
             player.session.act(Act::Translate(Some(turkish.clone())));
             assert_eq!(player.session.track(), Some(at), "{heard}");
         }
+        player.commands();
+        player.session.act(Act::Audio("fr.3".to_owned()));
+        assert_eq!(player.commands(), [], "it plays already");
+        player.session.act(Act::Audio("en-GB.4".to_owned()));
+        assert_eq!(player.commands(), [Command::Audio("en-GB.4".to_owned())]);
+    }
+
+    #[test]
+    fn the_keys_step_the_speed_and_turn_the_captions() {
+        let mut player = Player::playing();
+        for (faster, sent) in [(true, 2.), (false, 1.), (false, 0.5)] {
+            player.session.step_rate(faster);
+            assert_eq!(player.commands(), [Command::Rate(sent)]);
+        }
+        player.session.step_rate(false);
+        assert_eq!(player.commands(), [], "there is none slower");
+        player.session.toggle_captions();
+        assert_eq!(player.commands(), [], "there are no captions");
+        player.hear(Report::Captions(vec![track("en"), track("de")]));
+        player.session.set_track(Some(1));
+        player.session.toggle_captions();
+        assert_eq!(player.session.track(), None);
+        player.session.toggle_captions();
+        assert_eq!(player.session.track(), Some(1), "the one that showed last");
     }
 
     #[test]

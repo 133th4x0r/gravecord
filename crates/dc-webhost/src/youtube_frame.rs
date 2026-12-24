@@ -10,6 +10,10 @@
 //! `gravecord: 1` ([`crate::youtube_player::Report::Details`]). Every piece is asked for by itself: one the page no
 //! longer has is left out, and the rest goes on.
 //!
+//! After a click on the video the keyboard is the page's, and the app hears nothing of it. YouTube's own keys are off
+//! (`disablekb`), as some of them change what no message tells: the script says which of them was pressed, and the card
+//! does it.
+//!
 //! The picture of a moment under the pointer lies over the video, where only a web page can draw: it is an element of
 //! the page around the frame, drawn from what the app says (`window.peek`).
 
@@ -22,6 +26,8 @@
 /// away. Where a part of the rule is not known, or the page has no video, the frame looks as YouTube made it. The
 /// player's error text stays as well: a refusal it reports closes the player, and one it does not report is said there
 /// alone. "Stats for nerds" (`info-panel`) is there only when it was asked for.
+///
+/// A key is only taken where the page does nothing with it itself: not on a link or a button of an advertisement.
 ///
 /// Nothing here runs by the clock: the details go out when a video loads, starts or changes its size, and when they
 /// are asked for.
@@ -98,6 +104,14 @@ told=said;
 window.parent.postMessage({gravecord:1,details:JSON.parse(said)},ours);
 };
 for(const event of['loadedmetadata','resize','playing'])document.addEventListener(event,()=>tell(),true);
+const keys={' ':'space',ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down'};
+window.addEventListener('keydown',e=>{
+const key=keys[e.key]||(/^[kjlmcf0-9<>]$/i.test(e.key)?e.key.toLowerCase():'');
+if(!key||!e.isTrusted||e.ctrlKey||e.altKey||e.metaKey||e.target.closest?.('a,button,input,textarea,select'))return;
+e.preventDefault();
+e.stopImmediatePropagation();
+if(!e.repeat||/^(left|right|up|down|j|l)$/.test(key))window.parent.postMessage({gravecord:1,key},ours);
+},true);
 const acts={
 tell(){},
 quality:(p,to)=>p.setPlaybackQualityRange(to,to),
@@ -140,8 +154,9 @@ mod tests {
         let script = script(OURS);
         assert!(script.contains("const ours=\"https://media.discordapp.com\";"));
         assert!(!script.contains("__OURS__"));
-        assert_eq!(script.matches("postMessage(").count(), 1);
+        assert_eq!(script.matches("postMessage(").count(), 2);
         assert!(script.contains("details:JSON.parse(said)},ours);"));
+        assert!(script.contains("window.parent.postMessage({gravecord:1,key},ours);"));
         assert_eq!(script.matches("addEventListener('message'").count(), 1);
         let hears = &script[script.find("'message'").expect("a listener")..];
         let guard = hears.find("if(e.source!==window.parent||e.origin!==ours)return;");
