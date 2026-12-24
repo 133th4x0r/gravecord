@@ -715,8 +715,8 @@ impl Root {
         self.after_voice_toggle(before, cx);
     }
 
-    /// `before`/after: (effectively muted, deafened). Deafen and undeafen always sound; mute and unmute only inside a
-    /// call (`inVoiceChannel` in `Sa`).
+    /// `before`/after: (effectively muted, deafened). Each change sounds, in a call or not: `Sa` asks for a call only as
+    /// long as the microphone's permission is not known (`audioPermissionReady`), which it is here from the start.
     fn after_voice_toggle(&mut self, before: (bool, bool), cx: &mut Context<Self>) {
         super::local_audio::save_self_voice(self.self_mute, self.self_deaf);
         self.clips_sync_mic_muted();
@@ -727,8 +727,7 @@ impl Root {
         if let Some(sound) = super::voice_sounds::toggle_sound(
             before,
             (self.self_mute || self.self_deaf, self.self_deaf),
-        ) && (self.call.is_some() || sound.ends_with("deafen"))
-        {
+        ) {
             crate::sounds::play_event(sound);
         }
         if let Some(call) = &self.call {
