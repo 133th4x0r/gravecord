@@ -255,6 +255,17 @@ pub(crate) fn shared_custom_theme_message_request(
     }
 }
 
+/// Module 99266: a song or an artist of a Server Hub, sent as its Spotify link.
+#[derive(Clone, Debug)]
+pub(crate) struct ShareMusic {
+    pub url: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub picture: Option<String>,
+    /// An artist's picture is round.
+    pub artist: bool,
+}
+
 /// Module 323692 (`iC`): Checkpoint 2026 share card payload wrapped in `ForwardModal`.
 #[derive(Clone, Debug)]
 pub(crate) struct ShareCheckpoint {
@@ -277,6 +288,8 @@ pub(crate) struct Forward {
     pub(super) activity: Option<ShareActivity>,
     /// Module 714892: Share in-game item (`SOCIAL_LAYER_STOREFRONT`, up to 6 SKUs).
     pub(super) storefront: Option<ShareStorefront>,
+    /// Module 99266: a Server Hub's song or artist.
+    pub(super) music: Option<ShareMusic>,
     /// Module 190930: Activity Share Moment (`OPEN_SHARE_MOMENT_DIALOG`, up to 10 destinations).
     pub(super) moment: Option<ShareMoment>,
     /// Module 213453: Custom Themes Share Modal (`CustomThemesShareModalWrapper`, up to 5 destinations).
@@ -420,6 +433,7 @@ impl Root {
             clips: Vec::new(),
             activity: Some(share),
             storefront: None,
+            music: None,
             moment: None,
             custom_theme: None,
             checkpoint: None,
@@ -490,6 +504,7 @@ impl Root {
             clips: Vec::new(),
             activity: None,
             storefront: None,
+            music: None,
             moment: Some(moment),
             custom_theme: None,
             checkpoint: None,
@@ -554,6 +569,7 @@ impl Root {
             clips: Vec::new(),
             activity: None,
             storefront: None,
+            music: None,
             moment: None,
             custom_theme: Some(theme),
             checkpoint: None,
@@ -657,6 +673,7 @@ impl Root {
             clips: Vec::new(),
             activity: None,
             storefront: None,
+            music: None,
             moment: None,
             custom_theme: None,
             checkpoint: None,
@@ -986,9 +1003,14 @@ impl Root {
             self.show_success_toast(dc_intl::t("kwmYkt").to_owned(), cx);
             return;
         }
-        if let Some(sf) = forward.storefront.as_ref() {
+        let shared = forward
+            .storefront
+            .as_ref()
+            .map(ShareStorefront::share_url)
+            .or_else(|| forward.music.as_ref().map(|music| music.url.clone()));
+        if let Some(link) = shared {
             // Module 763375 / 714892 (`871123.Q6`): send single-SKU or multi-SKU storefront link + optional note.
-            let link = sf.share_url();
+            // Module 99266 sends a song's or an artist's link the same way.
             let content = if note.is_empty() {
                 link
             } else {
@@ -1405,6 +1427,89 @@ impl Root {
         cx.notify();
     }
 
+    /// Module 99266: the same modal for a song or an artist of a Server Hub.
+    pub(super) fn open_share_music(
+        &mut self,
+        music: ShareMusic,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_forward_with(None, None, window, cx);
+        if let Some(open) = self.forward.as_mut() {
+            open.music = Some(music);
+        }
+        cx.notify();
+    }
+
+    /// `g` of module 99266 (stylesheet 555414): the name over the artist, beside the picture.
+    fn music_share_preview(&self, music: &ShareMusic) -> AnyElement {
+        const PICTURE: f32 = 68.;
+        let radius = px(if music.artist { PICTURE / 2. } else { 8. });
+        let picture = music
+            .picture
+            .as_ref()
+            .and_then(|url| self.images.get(url).cloned());
+        let art = div()
+            .size(px(PICTURE))
+            .flex_none()
+            .rounded(radius)
+            .overflow_hidden()
+            .map(|art| match picture {
+                Some(picture) => art.child(
+                    img(picture)
+                        .size_full()
+                        .rounded(radius)
+                        .object_fit(gpui::ObjectFit::Cover),
+                ),
+                None => art
+                    .bg(color("--background-mod-subtle"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(super::icon(
+                        if music.artist {
+                            "music_artist"
+                        } else {
+                            "music_album"
+                        },
+                        24.,
+                        "--icon-muted",
+                    )),
+            });
+        let line = |size: f32, height: f32, tint: &str, words: &str| {
+            div()
+                .truncate()
+                .text_size(px(size))
+                .line_height(px(height))
+                .font_weight(FontWeight(500.))
+                .text_color(color(tint))
+                .child(words.to_owned())
+        };
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(line(16., 20., "--text-default", &music.title))
+                    .children(
+                        music
+                            .subtitle
+                            .as_ref()
+                            .map(|artist| line(14., 18., "--text-muted", artist)),
+                    ),
+            )
+            .child(art)
+            .into_any_element()
+    }
+
     /// Module 714892 (`.forwardPreview_IHYJU0`) / Module 763375 (`.forwardPreview_0g0qmy`):
     /// in-game item share preview with 4px vertical `--border-subtle` bar, SKU title (`j7Go5A`
     /// "{count} Items" when > 1), `CqpEC+` "{applicationName} - In-game item" subtitle with link
@@ -1797,6 +1902,8 @@ impl Root {
                     self.custom_theme_share_preview(theme)
                 } else if let Some(sf) = &forward.storefront {
                     self.storefront_share_preview(sf)
+                } else if let Some(music) = &forward.music {
+                    self.music_share_preview(music)
                 } else if let Some(cp_share) = &forward.checkpoint {
                     self.checkpoint_share_preview(cp_share)
                 } else {
@@ -1819,7 +1926,8 @@ impl Root {
             .as_ref()
             .map(|act| act.share_url.clone())
             .filter(|u| !u.is_empty())
-            .or_else(|| forward.storefront.as_ref().map(ShareStorefront::share_url));
+            .or_else(|| forward.storefront.as_ref().map(ShareStorefront::share_url))
+            .or_else(|| forward.music.as_ref().map(|music| music.url.clone()));
         let send_label = if count <= 1 {
             "Send".to_owned()
         } else {
@@ -2085,6 +2193,7 @@ impl Root {
                                     || forward.moment.is_some()
                                     || forward.custom_theme.is_some()
                                     || forward.storefront.is_some()
+                                    || forward.music.is_some()
                                     || forward.checkpoint.is_some()
                                 {
                                     div().child(preview)

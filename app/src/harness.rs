@@ -2135,10 +2135,10 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_premium_announcement(&arg, cx));
                 let _ = writeln!(output, "{line}");
             }
-            // `guild-space [open|edit|close]`: Guild Space Server Hub page & widget editor (930417).
-            ["guild-space", rest @ ..] => {
+            // `server-hub <case>`: the open server's Server Hub (930417) in one of its states.
+            ["server-hub", rest @ ..] => {
                 let arg = rest.join(" ");
-                let line = root.update(cx, |root, cx| root.script_guild_space(&arg, cx));
+                let line = root.update(cx, |root, cx| root.script_server_hub(&arg, cx));
                 let _ = writeln!(output, "{line}");
             }
             // `checkpoint-2026 [home|summary|squad|close]`: Checkpoint 2026 full-screen layer (925433).
@@ -2530,12 +2530,6 @@ pub async fn run(
             ["evolving-tenure", rest @ ..] => {
                 let arg = rest.join(" ");
                 let line = root.update(cx, |root, cx| root.script_evolving_tenure(&arg, cx));
-                let _ = writeln!(output, "{line}");
-            }
-            // `guild-space-nux [published|draft|close]`: Welcome to your Server Hub NUX modal (725041).
-            ["guild-space-nux", rest @ ..] => {
-                let arg = rest.join(" ");
-                let line = root.update(cx, |root, cx| root.script_guild_space_nux(&arg, cx));
                 let _ = writeln!(output, "{line}");
             }
             // `tenure-level-up [tier_idx|close]`: Tiered Nitro Tenure Badge Level-Up Popout (748579).

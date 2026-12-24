@@ -31,6 +31,7 @@ pub mod guild_integrations;
 pub mod guild_join_requests;
 pub mod guild_member_counts;
 pub mod guild_settings;
+pub mod guild_space;
 pub mod guild_subscriptions;
 pub mod interactions;
 pub mod local_activity;
@@ -459,7 +460,7 @@ pub enum ChannelKind {
 pub const GUILD_APP_CHANNEL_TYPE: u64 = 21;
 
 /// `ChannelTypes.GUILD_SPACE`: what a server's Server Hub page hangs on. The channel lists leave it out (as the
-/// official guild channel store does) and it takes no messages, so it is never kept as a channel.
+/// official guild channel store does) and it takes no messages, so it is never one of a guild's `channels`.
 const GUILD_SPACE_CHANNEL_TYPE: u64 = 20;
 
 impl ChannelKind {
@@ -724,9 +725,20 @@ impl Channel {
     }
 
     fn from_value(value: &Value) -> Option<Self> {
-        let kind = value["type"]
-            .as_u64()
-            .filter(|kind| *kind != GUILD_SPACE_CHANNEL_TYPE)?;
+        (value["type"] != GUILD_SPACE_CHANNEL_TYPE)
+            .then(|| Self::of_any_type(value))
+            .flatten()
+    }
+
+    /// The Server Hub's channel, when `value` is one.
+    fn guild_space(value: &Value) -> Option<Box<Self>> {
+        (value["type"] == GUILD_SPACE_CHANNEL_TYPE)
+            .then(|| Self::of_any_type(value).map(Box::new))
+            .flatten()
+    }
+
+    fn of_any_type(value: &Value) -> Option<Self> {
+        let kind = value["type"].as_u64()?;
         Some(Self {
             id: id(&value["id"])?,
             name: text(&value["name"]).unwrap_or_default(),
@@ -841,6 +853,10 @@ pub struct Guild {
     pub tag: Option<String>,
     /// `profile.badge` / `clan.badge`: clan badge hash for the guild's server tag.
     pub tag_badge: Option<String>,
+    /// `guild_space_settings`: whether the Server Hub is on and published (module 537975).
+    pub guild_space_settings: Option<guild_space::GuildSpaceSettings>,
+    /// The hub's own channel, kept beside `channels` for its permissions: no list shows it.
+    pub guild_space_channel: Option<Box<Channel>>,
 }
 
 fn is_lurking_guild_json(data: &Value) -> bool {
@@ -1212,6 +1228,7 @@ impl Guild {
             nsfw_level: properties["nsfw_level"].as_u64().unwrap_or(0),
             joined_at: text(&value["joined_at"]).unwrap_or_default(),
             channels: exact(channels.iter().filter_map(Channel::from_value)),
+            guild_space_channel: channels.iter().find_map(Channel::guild_space),
             roles: value["roles"]
                 .as_array()
                 .into_iter()
@@ -1286,6 +1303,12 @@ impl Guild {
             emojis: GuildEmoji::list(&value["emojis"]),
             tag,
             tag_badge,
+            guild_space_settings: guild_space::GuildSpaceSettings::from_value(
+                &properties["guild_space_settings"],
+            )
+            .or_else(|| {
+                guild_space::GuildSpaceSettings::from_value(&value["guild_space_settings"])
+            }),
         })
     }
 
@@ -1376,6 +1399,9 @@ impl Guild {
         }
         if value["emojis"].is_array() {
             self.emojis = GuildEmoji::list(&value["emojis"]);
+        }
+        if let Some(settings) = value.get("guild_space_settings") {
+            self.guild_space_settings = guild_space::GuildSpaceSettings::from_value(settings);
         }
         if value.get("profile").is_some() || value.get("clan").is_some() {
             let (tag, badge) = guild_tag_pair(value);
@@ -3697,6 +3723,10 @@ impl Stores {
                     ) {
                         guild.channels.retain(|known| known.id != channel.id);
                         guild.channels.push(channel);
+                    } else if let Some(channel) = Channel::guild_space(data)
+                        && let Some(guild) = self.guilds.iter_mut().find(|known| known.id == guild)
+                    {
+                        guild.guild_space_channel = Some(channel);
                     }
                 }
                 None => self.add_private_channel(data),
@@ -3706,6 +3736,9 @@ impl Stores {
                     self.private_channels.retain(|known| known.id != channel);
                     for guild in &mut self.guilds {
                         guild.channels.retain(|known| known.id != channel);
+                        guild
+                            .guild_space_channel
+                            .take_if(|known| known.id == channel);
                     }
                     // ThreadManager (444261 `handleChannelDelete`): each thread of the channel is deleted with it.
                     let threads: Vec<(Id, Id, u64)> = self
@@ -7026,6 +7059,8 @@ mod tests {
             threads: Vec::new(),
             tag: None,
             tag_badge: None,
+            guild_space_settings: None,
+            guild_space_channel: None,
         };
         assert_eq!(guild(&[]).badge(), Badge::None);
         assert_eq!(guild(&["COMMUNITY"]).badge(), Badge::Community);
@@ -7544,6 +7579,11 @@ mod tests {
         }
         let ids: Vec<Id> = stores.guilds[0].channels.iter().map(|channel| channel.id).collect();
         assert_eq!(ids, [50]);
+        // Its permissions are still known.
+        let kept = |stores: &Stores| stores.guilds[0].guild_space_channel.as_ref().map(|hub| hub.id);
+        assert_eq!(kept(&stores), Some(51));
+        stores.dispatch("CHANNEL_DELETE", &hub);
+        assert_eq!(kept(&stores), None);
     }
 
     #[test]

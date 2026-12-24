@@ -49,6 +49,7 @@ mod soundboard;
 pub(super) mod streamer;
 mod streamer_cover;
 mod tester;
+pub(in crate::ui) use actions::{CONSENT_KEY, CONSENT_ROUTE};
 pub(in crate::ui) use render::plain_switch_with;
 pub(crate) use render::radio_dot;
 mod high_contrast_tokens;

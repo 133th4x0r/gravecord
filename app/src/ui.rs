@@ -435,6 +435,7 @@ mod server_discovery_form;
 mod server_emoji;
 mod server_engagement;
 mod server_games;
+mod server_hub;
 mod server_insights;
 mod server_landing;
 mod server_welcome;
@@ -458,7 +459,6 @@ mod forum_post_perms;
 mod forum_tag_editor;
 mod game_leaderboard;
 mod grant_channel_access;
-mod guild_space_nux;
 mod guild_theme_nux;
 mod icymi;
 mod incoming_call;
@@ -2415,10 +2415,9 @@ pub struct Root {
     evolving_tenure_modal: Option<badge_modal::EvolvingTenureBadgeModal>,
     /// Tiered Nitro Tenure Badge Level-Up Popout (module 748579).
     tenure_level_up: Option<badge_modal::TenureLevelUpPopout>,
-    /// Welcome to your Server Hub NUX modal (module 725041).
-    guild_space_nux: Option<guild_space_nux::GuildSpaceNuxModal>,
-    /// Guild Space ("Server Hub") page and 2-column widget editor (module 930417).
-    guild_space: Option<guild_space::GuildSpaceState>,
+    /// The open server's Server Hub fills the page in place of a channel (module 930417).
+    guild_space_open: bool,
+    server_hub: server_hub::ServerHubs,
     /// Primary Age Verification Get Started modal (module 929180).
     age_verification_modal: Option<age_verification_modal::AgeVerificationModalState>,
     incode_age_verify: Option<age_verification_modal::IncodeAgeVerificationState>,
@@ -3336,8 +3335,8 @@ impl Root {
             shop_product_embed_preview: None,
             evolving_tenure_modal: None,
             tenure_level_up: None,
-            guild_space_nux: None,
-            guild_space: None,
+            guild_space_open: false,
+            server_hub: server_hub::ServerHubs::default(),
             age_verification_modal: None,
             incode_age_verify: None,
             age_verify_aux: None,
@@ -5734,6 +5733,9 @@ impl Root {
                 if self.connection_authorize_answered(&key, &body, cx) {
                     return;
                 }
+                if self.server_hub_answered(&key, &body, cx) {
+                    return;
+                }
                 if self.gift_code_answered(&key, &body, cx) {
                     return;
                 }
@@ -6910,6 +6912,7 @@ impl Root {
                 favorites: false,
                 nitro: false,
                 guild_guide: false,
+                guild_space: false,
                 channel_browser: false,
                 discover: None,
                 quests: false,
@@ -6922,6 +6925,7 @@ impl Root {
         self.discover.open = false;
         self.nitro_open = false;
         self.guild_guide_open = false;
+        self.guild_space_open = false;
         self.channel_browser_open = false;
         if self
             .onboarding_flow
@@ -7126,8 +7130,7 @@ impl Root {
         self.shop_product_embed_preview.is_some(),
         self.evolving_tenure_modal.is_some(),
         self.tenure_level_up.is_some(),
-        self.guild_space_nux.is_some(),
-        self.guild_space.is_some(),
+        self.server_hub.modal.is_some(),
         self.age_verification_modal.is_some(),
         self.premium_announcement_modal.is_some(),
         self.checkpoint_2026.is_some(),
@@ -7347,8 +7350,11 @@ impl Root {
             self.close_premium_announcement_modal();
             return true;
         }
-        if self.guild_space.is_some() {
-            self.close_guild_space();
+        if self.close_server_hub_players() {
+            return true;
+        }
+        if self.server_hub.modal.is_some() && self.full_profile.is_none() {
+            self.close_server_hub_modal();
             return true;
         }
         if self.forward.is_some() && self.checkpoint_2026.is_some() {
@@ -7494,7 +7500,6 @@ impl Root {
             || self.forum_default_reaction_modal.take().is_some()
             || self.evolving_tenure_modal.take().is_some()
             || self.tenure_level_up.take().is_some()
-            || self.guild_space_nux.take().is_some()
             || self.stream_privacy_code_modal.take().is_some()
             || self.lurker_popout.take().is_some()
     }
@@ -12017,7 +12022,8 @@ impl Root {
         }
         let selected = self.channel == Some(channel.id)
             && self.member_view.is_none()
-            && !self.channel_browser_open;
+            && !self.channel_browser_open
+            && !self.guild_space_open;
         // The voice channel this client is in reads like a selected one, with a green speaker and a status line.
         let in_call = channel.kind == ChannelKind::Voice
             && self
@@ -12885,6 +12891,7 @@ impl Root {
         let guide_rows = self.guild_guide_rows(cx);
         let hub_rows = self.hub_sidebar_action_rows(cx);
         let boost_row = self.boost_progress_row(cx);
+        let server_hub_row = self.server_hub_row(cx);
         let has_events = self.sidebar_has_events();
         let browser_row = self.channel_browser_row(cx);
         let safety_row = self.member_safety_row(cx);
@@ -12915,6 +12922,9 @@ impl Root {
         top_content_height += channel_row_h * (hub_rows.len() as f32);
         if boost_row.is_some() {
             top_content_height += 57.;
+        }
+        if server_hub_row.is_some() {
+            top_content_height += channel_row_h;
         }
         if has_events {
             top_content_height += channel_row_h;
@@ -12991,6 +13001,7 @@ impl Root {
             0.
         };
         let boost_bar_closes_top = boost_row.is_some()
+            && server_hub_row.is_none()
             && !has_events
             && browser_row.is_none()
             && safety_row.is_none()
@@ -13598,6 +13609,7 @@ impl Root {
                                         .children(guide_rows)
                                         .children(hub_rows)
                                         .children(boost_row)
+                                        .children(server_hub_row)
                                         .when(has_events, |content| {
                                             content.child(self.guild_events_row(cx))
                                         })
@@ -22180,6 +22192,7 @@ impl Render for Root {
         self.prepare_guild_guide();
         self.prepare_sidebar_events();
         self.prepare_channel_browser(cx);
+        self.prepare_server_hub(cx);
         if self.spotify_actions.has_pending() {
             self.spotify_render_lifecycle();
         }
@@ -23902,6 +23915,7 @@ impl Render for Root {
                         } else if self.onboarding_flow_active() {
                             self.onboarding_flow_page(window, cx)
                         } else if !self.guild_guide_open
+                            && !self.guild_space_open
                             && !self.channel_browser_open
                             && self.onboarding_blocked()
                         {
@@ -23916,6 +23930,9 @@ impl Render for Root {
                         } else if self.guild_guide_open && self.guild.is_some() {
                             chat_page = layout.is_some();
                             self.guild_guide_view(cx)
+                        } else if self.guild_space_open && self.guild.is_some() {
+                            chat_page = layout.is_some() && self.server_hub_loaded();
+                            self.server_hub_view(window, cx)
                         } else if self.channel_browser_open && self.guild.is_some() {
                             chat_page = layout.is_some();
                             self.channel_browser_view(window, cx, rows.into_any_element())
@@ -24448,6 +24465,7 @@ impl Render for Root {
                                 content
                             } else {
                                 theme_panel("panel-frame-page", layout, content)
+                                    .parity("page-panel")
                                     .flex()
                                     .flex_1()
                                     .min_w(px(0.))
@@ -24737,7 +24755,6 @@ impl Render for Root {
             .children(self.shop_product_embed_layer(cx))
             .children(self.evolving_tenure_badge_layer(cx))
             .children(self.tenure_level_up_popout_layer(cx))
-            .children(self.guild_space_nux_layer(cx))
             .children(self.stream_privacy_code_layer(cx))
             .children(self.voice_invite_suggestions_layer(cx))
             .children(self.quest_bar_bounty_layer(cx))
@@ -24776,6 +24793,8 @@ impl Render for Root {
             .children(self.notify_mute_submenu(window, cx))
             .children(self.unpin_modal(cx))
             .children(self.forward_modal(window, cx))
+            .children(self.server_hub_modal_layer(window, cx))
+            .children(self.server_hub_players_layer(cx))
             .children(self.full_profile_modal(window, cx))
             .children(self.profile_menu_layer(cx))
             .children(self.profile_submenu_layer(window, cx))
@@ -24859,7 +24878,6 @@ impl Render for Root {
             .children(self.gift_coachmark_layer(cx))
             .children(self.how_boosting_works_overlay(cx))
             .children(self.premium_announcement_modal_layer(cx))
-            .children(self.guild_space_layer(cx))
             .children(self.guild_room_selector_modal(cx))
             .children(self.game_org_error_modal_layer(cx))
             .children(self.app_channel_preview_layer(cx))
@@ -26763,7 +26781,7 @@ mod tests {
                 let window = cx.window_handle();
                 cx.simulate_window_resize(window, size(px(1400.), px(800.)));
 
-                for page in ["shop", "browser", "guide"] {
+                for page in ["shop", "browser", "guide", "hub"] {
                     root.update(cx, |root, cx| {
                         if page == "shop" {
                             root.set_shop_open(cx);
@@ -26772,6 +26790,9 @@ mod tests {
                             root.channel = None;
                             root.channel_browser_open = page == "browser";
                             root.guild_guide_open = page == "guide";
+                            if page == "hub" {
+                                root.script_server_hub("all", cx);
+                            }
                         }
                         cx.notify();
                     });
@@ -26891,6 +26912,8 @@ mod tests {
                         ("quests", true),
                         ("requests", true),
                         ("onboarding", false),
+                        ("hub", true),
+                        ("hub loading", false),
                     ] {
                         root.update(cx, |root, cx| {
                             match page {
@@ -26912,6 +26935,8 @@ mod tests {
                                 "nitro" => root.open_nitro(cx),
                                 "forum" => root.select(500, Some(503)),
                                 "quests" => root.set_quests_open(cx),
+                                "hub" => drop(root.script_server_hub("all", cx)),
+                                "hub loading" => drop(root.script_server_hub("loading", cx)),
                                 _ => root.set_message_requests_open(cx),
                             }
                             cx.notify();
@@ -26935,6 +26960,10 @@ mod tests {
                         }
                         assert_eq!(probe("titlebar")[3], 12., "{page}");
                         assert_eq!(over, !docked, "{page}");
+                        if page == "hub loading" {
+                            let panel = probe("page-panel");
+                            assert_eq!([panel[1], panel[1] + panel[3]], [12., 788.], "{panel:?}");
+                        }
                         // The page starts under the 12px gap, its header 52px tall.
                         let place = if page == "chat" {
                             let header = probe("chat-header");

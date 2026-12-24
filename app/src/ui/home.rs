@@ -200,6 +200,7 @@ impl Root {
                 favorites: false,
                 nitro: false,
                 guild_guide: false,
+                guild_space: false,
                 channel_browser: false,
                 discover: None,
                 quests: false,
@@ -221,6 +222,7 @@ impl Root {
         self.library.open = false;
         self.nitro_open = false;
         self.guild_guide_open = false;
+        self.guild_space_open = false;
         self.channel_browser_open = false;
         let channel_changed = channel != self.channel;
         if channel_changed {

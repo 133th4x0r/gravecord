@@ -274,7 +274,7 @@ fn rail_upper_badge(
         )
 }
 
-fn can_in_guild_channel(
+pub(super) fn can_in_guild_channel(
     stores: &Stores,
     guild: &Guild,
     channel: &dc_state::Channel,

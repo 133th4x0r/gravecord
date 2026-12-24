@@ -647,7 +647,7 @@ impl Root {
             self.nitro_open,
             self.quests_active(),
             self.shop_active(),
-            self.guild_guide_open,
+            self.guild_guide_open || self.guild_space_open,
             self.channel_browser_open,
             self.screening_pending(),
             self.is_lurking_current_guild(),
@@ -700,13 +700,15 @@ impl Root {
             || self.library_active()
             || member_view_active
             || self.onboarding_flow_active();
-        let onboarding_blocked =
-            !self.guild_guide_open && !self.channel_browser_open && self.onboarding_blocked();
+        let onboarding_blocked = !self.guild_guide_open
+            && !self.guild_space_open
+            && !self.channel_browser_open
+            && self.onboarding_blocked();
         side_composer_drawn(
             occluded,
             self.guild,
             self.current_channel().map(|channel| channel.id),
-            self.guild_guide_open,
+            self.guild_guide_open || self.guild_space_open,
             self.channel_browser_open,
             self.screening_pending(),
             self.voice_view_open(),
@@ -772,11 +774,8 @@ impl Root {
             self.distributor_menu = None;
             self.distributor_menu_hover_owner = None;
         }
-        if let Some(state) = self.guild_space_nux
-            && self.guild.is_some()
-            && self.guild != Some(state.guild_id)
-        {
-            self.guild_space_nux = None;
+        if self.server_hub.modal.is_some() && !self.guild_space_open {
+            self.close_server_hub_modal();
         }
         if self
             .library
