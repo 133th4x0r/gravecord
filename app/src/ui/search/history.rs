@@ -181,7 +181,7 @@ impl Root {
         shown
     }
 
-    fn search_piece(&self, piece: Piece) -> AnyElement {
+    fn search_piece(&self, piece: Piece, last: bool) -> AnyElement {
         let pill = || {
             div()
                 .flex_none()
@@ -193,8 +193,11 @@ impl Root {
         let (filter, answer) = match piece {
             Piece::Text(text) => {
                 return div()
-                    .flex_none()
-                    .mr(px(8.))
+                    .map(|text| match last {
+                        // The end of a query wider than the row gives way.
+                        true => text.flex_1().min_w(px(0.)).truncate(),
+                        false => text.flex_none().mr(px(8.)),
+                    })
                     .child(text.to_owned())
                     .into_any_element();
             }
@@ -313,9 +316,12 @@ impl Root {
         ];
         rows.extend(past.into_iter().enumerate().map(|(index, query)| {
             let spans = self.search_tokens(&query);
-            let label: Vec<AnyElement> = pieces(&query, &spans)
+            let pieces = pieces(&query, &spans);
+            let last = pieces.len().saturating_sub(1);
+            let label: Vec<AnyElement> = pieces
                 .into_iter()
-                .map(|piece| self.search_piece(piece))
+                .enumerate()
+                .map(|(at, piece)| self.search_piece(piece, at == last))
                 .collect();
             div()
                 .id(("search-history", index))
@@ -346,7 +352,12 @@ impl Root {
                     }
                     this.run_search(query.clone(), cx);
                 }))
-                .child(div().mr(px(8.)).child(icon("search", 20., "--text-muted")))
+                .child(
+                    div()
+                        .flex_none()
+                        .mr(px(8.))
+                        .child(icon("search", 20., "--text-muted")),
+                )
                 .children(label)
                 .into_any_element()
         }));
