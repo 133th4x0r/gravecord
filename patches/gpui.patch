@@ -2788,18 +2788,19 @@ index 176072f..a976679 100644
                          .paint_svg(bounds, path.clone(), None, transformation, color, cx)
                          .log_err();
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index 5b31a35..3526102 100644
+index 5b31a35..456198c 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
-@@ -43,6 +43,7 @@ mod inspector;
+@@ -43,6 +43,8 @@ mod inspector;
  mod interactive;
  mod key_dispatch;
  mod keymap;
++mod layout_tree;
 +mod nv12;
  mod path_builder;
  mod platform;
  mod platform_scheduler;
-@@ -117,6 +118,7 @@ pub use anyhow::Result;
+@@ -117,6 +119,7 @@ pub use anyhow::Result;
  pub use app::*;
  pub use asset_cache::*;
  pub use assets::*;
@@ -2870,6 +2871,992 @@ index e4bce61..9c87d6d 100644
 +        assert_eq!(tree.nodes[child.0].parent, Some(root));
 +    }
  }
+diff --git a/crates/gpui/src/layout_tree.rs b/crates/gpui/src/layout_tree.rs
+new file mode 100644
+index 0000000..c070b32
+--- /dev/null
++++ b/crates/gpui/src/layout_tree.rs
+@@ -0,0 +1,980 @@
++//! The layout tree of a frame, and the memory of what the last frames laid out.
++//!
++//! Every frame builds its tree anew, mostly the same as the frame before. Taffy's algorithms see nothing of a tree but
++//! its styles, the space it gets and the sizes its measured leaves answer with. So a tree is hashed while it is built;
++//! when one with the same hash was laid out in the same space, its leaves are asked the same questions in the same
++//! order, and if all answers are the same too, the boxes are the ones of that time. The first other answer lets the
++//! algorithms run, with the answers already given.
++
++use collections::FxHashMap;
++use std::rc::Rc;
++use taffy::{
++    AvailableSpace, BlockContext, Cache, CacheTree, DetailedGridInfo, DetailedLayoutInfo, Display,
++    Layout, LayoutBlockContainer, LayoutContainingBlock, LayoutFlexboxContainer,
++    LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, RunMode, Size,
++    Style, TraversePartialTree, compute_block_layout, compute_cached_layout,
++    compute_flexbox_layout, compute_grid_layout, compute_hidden_layout, compute_leaf_layout,
++    compute_oof_layout, compute_root_layout,
++};
++
++/// Where a node was put in its parent, and how large it is.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub(crate) struct NodeBox {
++    pub x: f32,
++    pub y: f32,
++    pub width: f32,
++    pub height: f32,
++}
++
++/// 128 bits over everything that was added, in order.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub(crate) struct LayoutHash(u64, u64);
++
++impl LayoutHash {
++    pub fn new() -> Self {
++        LayoutHash(0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344)
++    }
++
++    #[inline]
++    pub fn add(&mut self, word: u64) {
++        let one = u128::from(self.0 ^ word) * 0x9e37_79b9_7f4a_7c15;
++        self.0 = one as u64 ^ (one >> 64) as u64 ^ word.rotate_left(32);
++        let two = u128::from(self.1 ^ word) * 0xa076_1d64_78bd_642f;
++        self.1 = two as u64 ^ (two >> 64) as u64 ^ self.1.rotate_left(23);
++    }
++
++    #[inline]
++    fn add_hash(&mut self, other: LayoutHash) {
++        self.add(other.0);
++        self.add(other.1);
++    }
++
++    fn add_space(&mut self, space: Size<AvailableSpace>) {
++        self.add(u64::from(packed_space(space.width)) << 32 | u64::from(packed_space(space.height)));
++    }
++}
++
++const UNKNOWN: u32 = 0xffff_0001;
++const MIN_CONTENT: u32 = 0xffff_0002;
++const MAX_CONTENT: u32 = 0xffff_0003;
++
++/// The bits of the number, or one of the values above, which no calculation gives.
++#[inline]
++fn packed_space(space: AvailableSpace) -> u32 {
++    match space {
++        AvailableSpace::Definite(length) => length.to_bits(),
++        AvailableSpace::MinContent => MIN_CONTENT,
++        AvailableSpace::MaxContent => MAX_CONTENT,
++    }
++}
++
++#[inline]
++fn unpacked_space(bits: u32) -> AvailableSpace {
++    match bits {
++        MIN_CONTENT => AvailableSpace::MinContent,
++        MAX_CONTENT => AvailableSpace::MaxContent,
++        bits => AvailableSpace::Definite(f32::from_bits(bits)),
++    }
++}
++
++/// What a leaf was asked and what it answered.
++#[derive(Clone, Copy)]
++struct Measured {
++    /// How many nodes before the root the leaf was added.
++    before_root: u32,
++    known: [u32; 2],
++    space: [u32; 2],
++    answer: [f32; 2],
++}
++
++impl Measured {
++    fn new(
++        before_root: usize,
++        known: Size<Option<f32>>,
++        space: Size<AvailableSpace>,
++        answer: Size<f32>,
++    ) -> Self {
++        let bits = |known: Option<f32>| known.map_or(UNKNOWN, f32::to_bits);
++        Measured {
++            before_root: before_root as u32,
++            known: [bits(known.width), bits(known.height)],
++            space: [packed_space(space.width), packed_space(space.height)],
++            answer: [answer.width, answer.height],
++        }
++    }
++
++    fn known(&self) -> Size<Option<f32>> {
++        let known = self
++            .known
++            .map(|bits| (bits != UNKNOWN).then(|| f32::from_bits(bits)));
++        Size {
++            width: known[0],
++            height: known[1],
++        }
++    }
++
++    fn space(&self) -> Size<AvailableSpace> {
++        Size {
++            width: unpacked_space(self.space[0]),
++            height: unpacked_space(self.space[1]),
++        }
++    }
++
++    fn answer(&self) -> Size<f32> {
++        Size {
++            width: self.answer[0],
++            height: self.answer[1],
++        }
++    }
++}
++
++struct Node<M> {
++    style: Style,
++    hash: LayoutHash,
++    /// Where its children start in `LayoutTree::children`, and how many there are.
++    first_child: u32,
++    child_count: u32,
++    /// The first node added for the tree under this one, and how many nodes that tree has with this one.
++    first: u32,
++    count: u32,
++    measured: Option<M>,
++}
++
++/// What the algorithms keep of a node while they run.
++struct Work {
++    cache: Cache,
++    layout: Layout,
++    grid: DetailedLayoutInfo,
++}
++
++const NO_WORK: Work = Work {
++    cache: Cache::new(),
++    layout: Layout::new(),
++    grid: DetailedLayoutInfo::None,
++};
++
++/// A root laid out in this frame.
++struct Run {
++    root: usize,
++    first: usize,
++    space: Size<AvailableSpace>,
++    key: LayoutHash,
++    measured: Rc<[Measured]>,
++}
++
++struct Known {
++    boxes: Box<[NodeBox]>,
++    measured: Rc<[Measured]>,
++}
++
++/// The nodes kept in one half of the memory: more than all trees of a busy window have together.
++const KEPT_NODES: usize = 4096;
++
++/// The layouts of the last trees: those used since the last turn, and those used in the turn before.
++struct Memory {
++    now: FxHashMap<LayoutHash, Known>,
++    before: FxHashMap<LayoutHash, Known>,
++    nodes: usize,
++}
++
++impl Memory {
++    fn take(&mut self, key: &LayoutHash) -> Option<Known> {
++        if let Some(known) = self.now.remove(key) {
++            self.nodes -= known.boxes.len();
++            return Some(known);
++        }
++        self.before.remove(key)
++    }
++
++    fn put(&mut self, key: LayoutHash, known: Known) {
++        if self.nodes + known.boxes.len() > KEPT_NODES {
++            self.before = std::mem::take(&mut self.now);
++            self.nodes = 0;
++        }
++        self.nodes += known.boxes.len();
++        self.now.insert(key, known);
++    }
++}
++
++/// The nodes of a frame, children before their parents. `M` is what measures a leaf.
++pub(crate) struct LayoutTree<M> {
++    nodes: Vec<Node<M>>,
++    children: Vec<NodeId>,
++    parents: Vec<u32>,
++    boxes: Vec<NodeBox>,
++    work: Vec<Work>,
++    runs: Vec<Run>,
++    memory: Memory,
++    /// Kept for its memory.
++    measured: Vec<Measured>,
++    #[cfg(test)]
++    pub remembered: usize,
++}
++
++const NO_PARENT: u32 = u32::MAX;
++
++impl<M> LayoutTree<M> {
++    pub fn new() -> Self {
++        LayoutTree {
++            nodes: Vec::new(),
++            children: Vec::new(),
++            parents: Vec::new(),
++            boxes: Vec::new(),
++            work: Vec::new(),
++            runs: Vec::new(),
++            memory: Memory {
++                now: FxHashMap::default(),
++                before: FxHashMap::default(),
++                nodes: 0,
++            },
++            measured: Vec::new(),
++            #[cfg(test)]
++            remembered: 0,
++        }
++    }
++
++    /// Drops the nodes. The memory stays.
++    pub fn clear(&mut self) {
++        self.nodes.clear();
++        self.children.clear();
++        self.parents.clear();
++        self.boxes.clear();
++        self.runs.clear();
++    }
++
++    pub fn len(&self) -> usize {
++        self.nodes.len()
++    }
++
++    /// Adds a node over nodes added before. `hash` covers the style.
++    pub fn add(
++        &mut self,
++        style: Style,
++        mut hash: LayoutHash,
++        children: &[NodeId],
++        measured: Option<M>,
++    ) -> NodeId {
++        let id = self.nodes.len();
++        let (mut first, mut count) = (id as u32, 1);
++        hash.add((children.len() as u64) << 1 | u64::from(measured.is_some()));
++        for child in children {
++            let child = usize::from(*child);
++            self.parents[child] = id as u32;
++            let child_node = &self.nodes[child];
++            hash.add((id - child) as u64);
++            hash.add_hash(child_node.hash);
++            first = first.min(child_node.first);
++            count += child_node.count;
++        }
++        if self.nodes.len() == self.nodes.capacity() {
++            // A node is large: grow by a quarter instead of twice over.
++            self.nodes.reserve_exact((self.nodes.len() / 4).max(256));
++        }
++        self.nodes.push(Node {
++            style,
++            hash,
++            first_child: self.children.len() as u32,
++            child_count: children.len() as u32,
++            first,
++            count,
++            measured,
++        });
++        self.children.extend_from_slice(children);
++        self.parents.push(NO_PARENT);
++        self.boxes.push(NodeBox::default());
++        NodeId::from(id)
++    }
++
++    pub fn style(&self, id: NodeId) -> &Style {
++        &self.nodes[usize::from(id)].style
++    }
++
++    /// Changes the style of a node without a parent that was not laid out yet. `size` is hashed for the change.
++    pub fn set_size(&mut self, id: NodeId, size: Size<taffy::Dimension>) {
++        let node = &mut self.nodes[usize::from(id)];
++        node.style.size = size;
++        for length in [size.width, size.height] {
++            let raw = length.into_raw();
++            node.hash
++                .add(raw.tag() as u64 | u64::from(raw.value().to_bits()) << 32);
++        }
++    }
++
++    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
++        let parent = self.parents[usize::from(id)];
++        (parent != NO_PARENT).then(|| NodeId::from(parent as usize))
++    }
++
++    pub fn node_box(&self, id: NodeId) -> NodeBox {
++        self.boxes[usize::from(id)]
++    }
++
++    pub fn children(&self, id: NodeId) -> &[NodeId] {
++        children_of(&self.nodes, &self.children, id)
++    }
++
++    /// Lays out the tree under `root` in `space`. `measure` asks a leaf for its size.
++    pub fn compute(
++        &mut self,
++        root: NodeId,
++        space: Size<AvailableSpace>,
++        mut measure: impl FnMut(&mut M, Size<Option<f32>>, Size<AvailableSpace>) -> Size<f32>,
++    ) {
++        let root = usize::from(root);
++        let node = &self.nodes[root];
++        let first = node.first as usize;
++        // Nodes of other trees lie between those of this one.
++        let scattered = node.count as usize != root - first + 1;
++        let mut key = node.hash;
++        key.add_space(space);
++        // What was laid out before in this frame and shares nodes with this tree decides what is cached, and so do the
++        // answers of its leaves: they are not asked for again.
++        for run in &self.runs {
++            if run.first <= root && first <= run.root {
++                key.add((root as u64).wrapping_sub(run.root as u64));
++                key.add_hash(run.key);
++                for asked in run.measured.iter() {
++                    let [width, height] = asked.answer.map(f32::to_bits);
++                    key.add(u64::from(width) << 32 | u64::from(height));
++                }
++            }
++        }
++
++        let mut answers: Vec<Measured> = std::mem::take(&mut self.measured);
++        answers.clear();
++        if !scattered && let Some(known) = self.memory.take(&key) {
++            let mut same = true;
++            for (at, asked) in known.measured.iter().enumerate() {
++                let leaf = &mut self.nodes[root - asked.before_root as usize];
++                let Some(leaf) = leaf.measured.as_mut() else {
++                    same = false;
++                    break;
++                };
++                let answer = measure(leaf, asked.known(), asked.space());
++                if [answer.width, answer.height].map(f32::to_bits) != asked.answer.map(f32::to_bits)
++                {
++                    answers.extend_from_slice(&known.measured[..at]);
++                    answers.push(Measured {
++                        answer: [answer.width, answer.height],
++                        ..*asked
++                    });
++                    same = false;
++                    break;
++                }
++            }
++            if same {
++                self.boxes[first..=root].copy_from_slice(&known.boxes);
++                self.runs.push(Run {
++                    root,
++                    first,
++                    space,
++                    key,
++                    measured: known.measured.clone(),
++                });
++                self.memory.put(key, known);
++                self.measured = answers;
++                #[cfg(test)]
++                {
++                    self.remembered += 1;
++                }
++                return;
++            }
++        }
++
++        // Those runs again, and the ones that decided what was cached for them.
++        let mut lowest = first;
++        let mut highest = root;
++        let mut earlier = Vec::new();
++        for (at, run) in self.runs.iter().enumerate().rev() {
++            if run.first <= highest && lowest <= run.root {
++                lowest = lowest.min(run.first);
++                highest = highest.max(run.root);
++                earlier.push(at);
++            }
++        }
++        self.work.clear();
++        self.work.resize_with(highest - lowest + 1, || NO_WORK);
++        for at in earlier.into_iter().rev() {
++            let run = &self.runs[at];
++            let mut given = run.measured.iter();
++            let mut layout = Layouter {
++                nodes: &mut self.nodes,
++                children: &self.children,
++                work: &mut self.work,
++                lowest,
++                measure: |_: usize, _: &mut M, _, _| {
++                    given.next().map_or(Size::ZERO, Measured::answer)
++                },
++            };
++            compute_root_layout(&mut layout, NodeId::from(run.root), run.space);
++        }
++
++        let mut asked = 0;
++        let mut layout = Layouter {
++            nodes: &mut self.nodes,
++            children: &self.children,
++            work: &mut self.work,
++            lowest,
++            measure: |leaf: usize, measured: &mut M, known, space| {
++                asked += 1;
++                if let Some(given) = answers.get(asked - 1) {
++                    return given.answer();
++                }
++                let answer = measure(measured, known, space);
++                answers.push(Measured::new(root - leaf, known, space, answer));
++                answer
++            },
++        };
++        compute_root_layout(&mut layout, NodeId::from(root), space);
++
++        let measured: Rc<[Measured]> = Rc::from(answers.as_slice());
++        self.measured = answers;
++        if scattered {
++            let mut rest = vec![NodeId::from(root)];
++            while let Some(id) = rest.pop() {
++                let at = usize::from(id);
++                self.boxes[at] = self.work[at - lowest].node_box();
++                rest.extend_from_slice(children_of(&self.nodes, &self.children, id));
++            }
++        } else {
++            let work = &self.work[first - lowest..=root - lowest];
++            for (node_box, work) in self.boxes[first..=root].iter_mut().zip(work) {
++                *node_box = work.node_box();
++            }
++            let known = Known {
++                boxes: self.boxes[first..=root].into(),
++                measured: measured.clone(),
++            };
++            self.memory.put(key, known);
++        }
++        self.work.clear();
++        self.runs.push(Run {
++            root,
++            first,
++            space,
++            key,
++            measured,
++        });
++    }
++}
++
++impl Work {
++    #[inline]
++    fn node_box(&self) -> NodeBox {
++        NodeBox {
++            x: self.layout.location.x,
++            y: self.layout.location.y,
++            width: self.layout.size.width,
++            height: self.layout.size.height,
++        }
++    }
++}
++
++#[inline]
++fn children_of<'a, M>(nodes: &[Node<M>], children: &'a [NodeId], id: NodeId) -> &'a [NodeId] {
++    let node = &nodes[usize::from(id)];
++    &children[node.first_child as usize..][..node.child_count as usize]
++}
++
++/// The tree as Taffy's algorithms see it.
++struct Layouter<'t, M, F> {
++    nodes: &'t mut [Node<M>],
++    children: &'t [NodeId],
++    work: &'t mut [Work],
++    /// The node the first of `work` belongs to.
++    lowest: usize,
++    measure: F,
++}
++
++/// Asks a leaf, given its place, for its size.
++trait Ask<M>: FnMut(usize, &mut M, Size<Option<f32>>, Size<AvailableSpace>) -> Size<f32> {}
++impl<M, F: FnMut(usize, &mut M, Size<Option<f32>>, Size<AvailableSpace>) -> Size<f32>> Ask<M> for F {}
++
++impl<M, F> Layouter<'_, M, F> {
++    #[inline(always)]
++    fn style(&self, id: NodeId) -> &Style {
++        &self.nodes[usize::from(id)].style
++    }
++
++    #[inline(always)]
++    fn work(&mut self, id: NodeId) -> &mut Work {
++        &mut self.work[usize::from(id) - self.lowest]
++    }
++}
++
++impl<M, F: Ask<M>> Layouter<'_, M, F> {
++    #[inline(always)]
++    fn lay_out(
++        &mut self,
++        id: NodeId,
++        input: LayoutInput,
++        block: Option<&mut BlockContext<'_>>,
++    ) -> LayoutOutput {
++        if input.run_mode == RunMode::PerformHiddenLayout {
++            return compute_hidden_layout(self, id);
++        }
++        compute_cached_layout(self, id, input, |tree, id, input| {
++            let at = usize::from(id);
++            let node = &mut tree.nodes[at];
++            let mut output = match (node.style.display, node.child_count > 0) {
++                (Display::None, _) => compute_hidden_layout(tree, id),
++                (Display::Block, true) => compute_block_layout(tree, id, input, block),
++                (Display::FlowRoot, true) => compute_block_layout(tree, id, input, None),
++                (Display::Flex, true) => compute_flexbox_layout(tree, id, input),
++                (Display::Grid, true) => compute_grid_layout(tree, id, input),
++                (_, false) => {
++                    let measure = &mut tree.measure;
++                    let measured = &mut node.measured;
++                    compute_leaf_layout(
++                        input,
++                        &node.style,
++                        |_, _| 0.,
++                        |known, space| match measured {
++                            Some(measured) => measure(at, measured, known, space),
++                            None => Size::ZERO,
++                        },
++                    )
++                }
++            };
++            if input.run_mode == RunMode::PerformLayout {
++                compute_oof_layout(tree, id, &mut output);
++            }
++            output
++        })
++    }
++}
++
++impl<M, F> TraversePartialTree for Layouter<'_, M, F> {
++    type ChildIter<'a>
++        = std::iter::Copied<std::slice::Iter<'a, NodeId>>
++    where
++        Self: 'a;
++
++    #[inline(always)]
++    fn child_ids(&self, id: NodeId) -> Self::ChildIter<'_> {
++        children_of(self.nodes, self.children, id).iter().copied()
++    }
++
++    #[inline(always)]
++    fn child_count(&self, id: NodeId) -> usize {
++        self.nodes[usize::from(id)].child_count as usize
++    }
++
++    #[inline(always)]
++    fn get_child_id(&self, id: NodeId, index: usize) -> NodeId {
++        children_of(self.nodes, self.children, id)[index]
++    }
++}
++
++impl<M, F: Ask<M>> LayoutPartialTree for Layouter<'_, M, F> {
++    type CoreContainerStyle<'a>
++        = &'a Style
++    where
++        Self: 'a;
++    type CustomIdent = String;
++
++    #[inline(always)]
++    fn get_core_container_style(&self, id: NodeId) -> &Style {
++        self.style(id)
++    }
++
++    #[inline(always)]
++    fn set_unrounded_layout(&mut self, id: NodeId, layout: &Layout) {
++        self.work(id).layout = *layout;
++    }
++
++    #[inline(always)]
++    fn compute_child_layout(&mut self, id: NodeId, input: LayoutInput) -> LayoutOutput {
++        self.lay_out(id, input, None)
++    }
++}
++
++impl<M, F: Ask<M>> LayoutContainingBlock for Layouter<'_, M, F> {
++    type OofItemStyle<'a>
++        = &'a Style
++    where
++        Self: 'a;
++
++    #[inline(always)]
++    fn get_oof_item_style(&self, id: NodeId) -> &Style {
++        self.style(id)
++    }
++
++    // Only Taffy's own rounding reads the list of the boxes a node holds out of flow.
++    fn clear_hoisted_children(&mut self, _: NodeId) {}
++
++    fn add_hoisted_children(&mut self, _: NodeId, _: &[NodeId]) {}
++
++    #[inline(always)]
++    fn get_detailed_layout_info(&self, id: NodeId) -> &DetailedLayoutInfo {
++        &self.work[usize::from(id) - self.lowest].grid
++    }
++}
++
++impl<M, F> CacheTree for Layouter<'_, M, F> {
++    #[inline(always)]
++    fn cache_get(&mut self, id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
++        self.work(id).cache.get(input)
++    }
++
++    #[inline(always)]
++    fn cache_store(&mut self, id: NodeId, input: &LayoutInput, output: LayoutOutput) {
++        self.work(id).cache.store(input, output);
++    }
++
++    #[inline(always)]
++    fn cache_clear(&mut self, id: NodeId) {
++        self.work(id).cache.clear();
++    }
++}
++
++impl<M, F: Ask<M>> LayoutBlockContainer for Layouter<'_, M, F> {
++    type BlockContainerStyle<'a>
++        = &'a Style
++    where
++        Self: 'a;
++    type BlockItemStyle<'a>
++        = &'a Style
++    where
++        Self: 'a;
++
++    #[inline(always)]
++    fn get_block_container_style(&self, id: NodeId) -> &Style {
++        self.style(id)
++    }
++
++    #[inline(always)]
++    fn get_block_child_style(&self, id: NodeId) -> &Style {
++        self.style(id)
++    }
++
++    #[inline(always)]
++    fn compute_block_child_layout(
++        &mut self,
++        id: NodeId,
++        input: LayoutInput,
++        block: Option<&mut BlockContext<'_>>,
++    ) -> LayoutOutput {
++        self.lay_out(id, input, block)
++    }
++}
++
++impl<M, F: Ask<M>> LayoutFlexboxContainer for Layouter<'_, M, F> {
++    type FlexboxContainerStyle<'a>
++        = &'a Style
++    where
++        Self: 'a;
++    type FlexboxItemStyle<'a>
++        = &'a Style
++    where
++        Self: 'a;
++
++    #[inline(always)]
++    fn get_flexbox_container_style(&self, id: NodeId) -> &Style {
++        self.style(id)
++    }
++
++    #[inline(always)]
++    fn get_flexbox_child_style(&self, id: NodeId) -> &Style {
++        self.style(id)
++    }
++}
++
++impl<M, F: Ask<M>> LayoutGridContainer for Layouter<'_, M, F> {
++    type GridContainerStyle<'a>
++        = &'a Style
++    where
++        Self: 'a;
++    type GridItemStyle<'a>
++        = &'a Style
++    where
++        Self: 'a;
++
++    #[inline(always)]
++    fn get_grid_container_style(&self, id: NodeId) -> &Style {
++        self.style(id)
++    }
++
++    #[inline(always)]
++    fn get_grid_child_style(&self, id: NodeId) -> &Style {
++        self.style(id)
++    }
++
++    fn set_detailed_grid_info(&mut self, id: NodeId, info: DetailedGridInfo) {
++        self.work(id).grid = DetailedLayoutInfo::Grid(Box::new(info));
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use rand::{Rng, SeedableRng, rngs::StdRng};
++    use std::cell::RefCell;
++    use taffy::{TaffyTree, prelude::*};
++
++    type Ask = (Size<Option<f32>>, Size<AvailableSpace>);
++    /// A text by its number and length.
++    type Text = (usize, f32);
++
++    thread_local! {
++        static ASKED: RefCell<Vec<(usize, Ask)>> = const { RefCell::new(Vec::new()) };
++    }
++
++    /// The size of a text that breaks anywhere; every question is written down.
++    fn measure(text: &mut Text, known: Size<Option<f32>>, space: Size<AvailableSpace>) -> Size<f32> {
++        ASKED.with_borrow_mut(|asked| asked.push((text.0, (known, space))));
++        let width = known.width.unwrap_or(match space.width {
++            AvailableSpace::Definite(width) => width.min(text.1),
++            AvailableSpace::MinContent => text.1.min(40.),
++            AvailableSpace::MaxContent => text.1,
++        });
++        let lines = (text.1 / width.max(1.)).ceil().max(1.);
++        Size {
++            width: width.ceil(),
++            height: known.height.unwrap_or(lines * 18.),
++        }
++    }
++
++    #[derive(Clone)]
++    struct Plan {
++        style: Style,
++        /// The style by a number, which stands for its hash.
++        number: u64,
++        children: Vec<usize>,
++        text: Option<f32>,
++    }
++
++    fn style(rng: &mut StdRng) -> Style {
++        let mut some = |one_in: u32| rng.random_ratio(1, one_in);
++        let mut style = Style {
++            display: Display::Flex,
++            ..Default::default()
++        };
++        if some(3) {
++            style.display = Display::Block;
++        }
++        if some(8) {
++            style.display = Display::Grid;
++            style.grid_template_columns = vec![repeat(3u16, vec![minmax(length(0.), fr(1.))])];
++        }
++        if some(25) {
++            style.display = Display::None;
++        }
++        if some(3) {
++            style.flex_direction = FlexDirection::Column;
++        }
++        if some(4) {
++            style.align_items = AlignItems::CENTER;
++        }
++        if some(6) {
++            style.align_items = AlignItems::BASELINE;
++        }
++        if some(5) {
++            style.flex_wrap = FlexWrap::Wrap;
++        }
++        if some(4) {
++            style.gap = length(7.);
++        }
++        if some(3) {
++            style.padding = Rect {
++                left: length(16.),
++                right: length(5.),
++                top: length(2.),
++                bottom: length(9.),
++            };
++        }
++        if some(6) {
++            style.margin.left = auto();
++        }
++        if some(6) {
++            style.margin.top = length(-3.);
++        }
++        if some(5) {
++            style.size.width = percent(0.7);
++        }
++        if some(6) {
++            style.size.width = length(133.5);
++        }
++        if some(6) {
++            style.size.height = length(41.);
++        }
++        if some(5) {
++            style.min_size.width = length(0.);
++        }
++        if some(4) {
++            style.flex_grow = 1.;
++            style.flex_basis = percent(0.);
++        }
++        if some(5) {
++            style.flex_shrink = 0.;
++        }
++        if some(10) {
++            style.position = Position::Relative;
++        }
++        if some(10) {
++            style.position = Position::Absolute;
++            style.inset.right = length(3.);
++        }
++        style
++    }
++
++    fn plan(rng: &mut StdRng, styles: &[Style], nodes: &mut Vec<Plan>, depth: u32) -> usize {
++        let count = match rng.random_range(0..4) {
++            _ if depth == 0 => 0,
++            0 => 0,
++            1 => rng.random_range(1..6),
++            _ => rng.random_range(1..3),
++        };
++        let children: Vec<usize> = (0..count)
++            .map(|_| plan(rng, styles, nodes, depth - 1))
++            .collect();
++        let number = rng.random_range(0..styles.len());
++        nodes.push(Plan {
++            style: styles[number].clone(),
++            number: number as u64,
++            text: (count == 0 && rng.random_ratio(2, 3)).then(|| rng.random_range(1.0..700.0)),
++            children,
++        });
++        nodes.len() - 1
++    }
++
++    /// Frames of trees that mostly stay the same, added one after another or mixed, some laid out in parts or more
++    /// than once: every box, and every question to a leaf, is what `TaffyTree` gives.
++    #[test]
++    fn boxes_and_questions_are_those_of_taffy() {
++        let seed = std::env::var("SEED").map_or(1, |seed| seed.parse().unwrap());
++        let mut rng = StdRng::seed_from_u64(seed);
++        let mut tree = LayoutTree::<Text>::new();
++        let mut taffy = TaffyTree::<Text>::new();
++        taffy.disable_rounding();
++        for round in 0..300 {
++            let styles: Vec<Style> = (0..60).map(|_| style(&mut rng)).collect();
++            let mut roots: Vec<Vec<Plan>> = Vec::new();
++            for _ in 0..rng.random_range(1..5) {
++                let mut nodes = Vec::new();
++                let depth = rng.random_range(1..6);
++                plan(&mut rng, &styles, &mut nodes, depth);
++                roots.push(nodes);
++            }
++            let order: u64 = rng.random();
++            for _ in 0..4 {
++                let mut rng_of_frame = StdRng::seed_from_u64(order);
++                frame(&mut rng_of_frame, round, &roots, &mut tree, &mut taffy);
++                for nodes in &mut roots {
++                    let at = rng.random_range(0..nodes.len());
++                    if let Some(text) = &mut nodes[at].text
++                        && rng.random_ratio(1, 2)
++                    {
++                        *text += rng.random_range(1.0..200.0);
++                    } else if rng.random_ratio(1, 4) {
++                        let number = rng.random_range(0..styles.len());
++                        nodes[at].style = styles[number].clone();
++                        nodes[at].number = number as u64;
++                    }
++                }
++            }
++        }
++        assert!(tree.remembered > 500, "{} remembered", tree.remembered);
++    }
++
++    fn frame(
++        rng: &mut StdRng,
++        round: u64,
++        roots: &[Vec<Plan>],
++        tree: &mut LayoutTree<Text>,
++        taffy: &mut TaffyTree<Text>,
++    ) {
++        let mut ids: Vec<Vec<(NodeId, NodeId)>> = vec![Vec::new(); roots.len()];
++        let mixed = rng.random_ratio(1, 4);
++        while let Some(first) = (0..roots.len()).find(|at| ids[*at].len() < roots[*at].len()) {
++            let any = rng.random_range(0..roots.len());
++            let at = if mixed && ids[any].len() < roots[any].len() {
++                any
++            } else {
++                first
++            };
++            let node = &roots[at][ids[at].len()];
++            let (ours, theirs): (Vec<_>, Vec<_>) = node.children.iter().map(|c| ids[at][*c]).unzip();
++            let mut hash = LayoutHash::new();
++            hash.add(node.number + round * 1000);
++            let text = node.text.map(|length| (ids[at].len(), length));
++            let ours = tree.add(node.style.clone(), hash, &ours, text);
++            let theirs = match text {
++                Some(text) => taffy.new_leaf_with_context(node.style.clone(), text),
++                None => taffy.new_with_children(node.style.clone(), &theirs),
++            };
++            ids[at].push((ours, theirs.unwrap()));
++        }
++        for ids in &ids {
++            for _ in 0..rng.random_range(1..4) {
++                let part = rng.random_ratio(1, 4);
++                let at = if part {
++                    rng.random_range(0..ids.len())
++                } else {
++                    ids.len() - 1
++                };
++                let width = [300., 301., 520.][rng.random_range(0..3)];
++                let space = Size {
++                    width: AvailableSpace::Definite(width),
++                    height: if rng.random_ratio(1, 3) {
++                        AvailableSpace::Definite(200.)
++                    } else {
++                        AvailableSpace::MaxContent
++                    },
++                };
++                tree.compute(ids[at].0, space, measure);
++                let ours = ASKED.take();
++                let ask = |input, _: NodeId, text: Option<&mut Text>, style: &Style| {
++                    compute_leaf_layout(
++                        input,
++                        style,
++                        |_, _| 0.,
++                        |known, space| text.map_or(Size::ZERO, |text| measure(text, known, space)),
++                    )
++                };
++                taffy.compute_layout_with_measure(ids[at].1, space, ask).unwrap();
++                assert_eq!(ours, ASKED.take());
++                for (ours, theirs) in ids {
++                    let layout = taffy.layout(*theirs).unwrap();
++                    let expected = NodeBox {
++                        x: layout.location.x,
++                        y: layout.location.y,
++                        width: layout.size.width,
++                        height: layout.size.height,
++                    };
++                    assert_eq!(tree.node_box(*ours), expected);
++                }
++            }
++        }
++        tree.clear();
++        taffy.clear();
++    }
++
++    /// A tree that comes again is taken from the memory, and is laid out again when a style, the space or the size of
++    /// a leaf differs.
++    #[test]
++    fn a_tree_that_comes_again_is_not_laid_out_again() {
++        let mut tree = LayoutTree::<Text>::new();
++        let mut draw = |number: u64, width: f32, text: f32| {
++            let mut hash = LayoutHash::new();
++            hash.add(number);
++            let leaf = tree.add(Style::default(), hash, &[], Some((0, text)));
++            let root = tree.add(Style::default(), hash, &[leaf], None);
++            let space = Size {
++                width: AvailableSpace::Definite(width),
++                height: AvailableSpace::MaxContent,
++            };
++            let before = tree.remembered;
++            tree.compute(root, space, measure);
++            tree.clear();
++            tree.remembered > before
++        };
++        assert!(!draw(1, 300., 500.));
++        assert!(draw(1, 300., 500.));
++        assert!(!draw(2, 300., 500.));
++        assert!(!draw(1, 301., 500.));
++        assert!(!draw(1, 300., 900.));
++        assert!(draw(1, 300., 900.));
++        assert!(draw(2, 300., 500.));
++    }
++}
 diff --git a/crates/gpui/src/nv12.rs b/crates/gpui/src/nv12.rs
 new file mode 100644
 index 0000000..788c6db
@@ -4202,148 +5189,503 @@ index aa77a20..8ef928c 100644
      #[cfg(debug_assertions)]
      fn debug(mut self) -> Self {
 diff --git a/crates/gpui/src/taffy.rs b/crates/gpui/src/taffy.rs
-index 7c12b5c..52c5152 100644
+index 7c12b5c..63ee95e 100644
 --- a/crates/gpui/src/taffy.rs
 +++ b/crates/gpui/src/taffy.rs
-@@ -30,10 +30,17 @@ struct NodeContext {
+@@ -1,15 +1,15 @@
+ use crate::{
+     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
+-    Style, Window, size,
++    Style, Window,
++    layout_tree::{LayoutHash, LayoutTree},
++    size,
+     util::{
+         ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
+         round_to_device_pixel,
+     },
+ };
+-use collections::{FxHashMap, FxHashSet};
+ use std::{fmt::Debug, ops::Range};
+ use taffy::{
+-    TaffyTree, TraversePartialTree as _,
+     geometry::{Point as TaffyPoint, Rect as TaffyRect, Size as TaffySize},
+     prelude::{max_content, min_content},
+     style::AvailableSpace as TaffyAvailableSpace,
+@@ -25,38 +25,57 @@ type MeasureFn =
+     dyn FnMut(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>;
+ type NodeMeasureFn = StackSafe<Box<MeasureFn>>;
+ 
+-struct NodeContext {
+-    measure: NodeMeasureFn,
++/// Where a node ended up.
++#[derive(Clone, Copy)]
++struct Placed {
++    bounds: Bounds<Pixels>,
++    /// Unrounded absolute border-box top-left coordinate in device pixels.
++    outer_origin: Point<f32>,
++    /// The snapped origin of the tree the node belongs to, which its snapped bounds are relative to.
++    snap_base: Point<f32>,
  }
++
  pub struct TaffyLayoutEngine {
-     taffy: TaffyTree<NodeContext>,
-+    high_water_nodes: usize,
-     absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
-     /// Unrounded absolute border-box top-left per-node coordinate in device pixels.
-     absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
-     computed_layouts: FxHashSet<LayoutId>,
+-    taffy: TaffyTree<NodeContext>,
+-    absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
+-    /// Unrounded absolute border-box top-left per-node coordinate in device pixels.
+-    absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
+-    computed_layouts: FxHashSet<LayoutId>,
+-    layout_bounds_scratch_space: Vec<LayoutId>,
++    tree: LayoutTree<NodeMeasureFn>,
++    /// Where the nodes asked about so far are, by their ids.
++    placed: Vec<Option<Placed>>,
++    /// The nodes laid out in this frame.
++    computed_layouts: Vec<LayoutId>,
 +    /// Where a cached view sits in the layout it is placed in (unsnapped, device pixels): the origin of the view's own
 +    /// layout tree, so every box of the view snaps to the pixel it would snap to when laid out inline.
-+    root_origins: FxHashMap<LayoutId, Point<f32>>,
++    root_origins: Vec<(LayoutId, Point<f32>)>,
 +    pending_root_origin: Option<(LayoutId, Point<f32>)>,
-+    /// The snapped origin of the tree each node belongs to, which its snapped bounds are relative to.
-+    snap_bases: FxHashMap<LayoutId, Point<f32>>,
-     layout_bounds_scratch_space: Vec<LayoutId>,
  }
  
-@@ -45,18 +52,65 @@ impl TaffyLayoutEngine {
-         taffy.disable_rounding();
+-const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by construction if possible";
+-
+ impl TaffyLayoutEngine {
+     pub fn new() -> Self {
+-        let mut taffy = TaffyTree::new();
+-        taffy.disable_rounding();
          TaffyLayoutEngine {
-             taffy,
-+            high_water_nodes: 0,
-             absolute_layout_bounds: FxHashMap::default(),
-             absolute_outer_origins: FxHashMap::default(),
-             computed_layouts: FxHashSet::default(),
-+            root_origins: FxHashMap::default(),
+-            taffy,
+-            absolute_layout_bounds: FxHashMap::default(),
+-            absolute_outer_origins: FxHashMap::default(),
+-            computed_layouts: FxHashSet::default(),
+-            layout_bounds_scratch_space: Vec::new(),
++            tree: LayoutTree::new(),
++            placed: Vec::new(),
++            computed_layouts: Vec::new(),
++            root_origins: Vec::new(),
 +            pending_root_origin: None,
-+            snap_bases: FxHashMap::default(),
-             layout_bounds_scratch_space: Vec::new(),
          }
      }
  
      pub fn clear(&mut self) {
-+        self.high_water_nodes = self.high_water_nodes.max(self.taffy.total_node_count());
-         self.taffy.clear();
-         self.absolute_layout_bounds.clear();
-         self.absolute_outer_origins.clear();
+-        self.taffy.clear();
+-        self.absolute_layout_bounds.clear();
+-        self.absolute_outer_origins.clear();
++        self.tree.clear();
++        self.placed.clear();
          self.computed_layouts.clear();
 +        self.root_origins.clear();
-+        self.snap_bases.clear();
 +        self.pending_root_origin = None;
 +    }
 +
-+    /// Releases high-water backing storage once the tree is empty.
++    /// Releases the backing storage, and what is remembered of the last layouts, once the tree is empty.
 +    ///
 +    /// Invariant: `Window::draw` clears `layout_engine` at the end of every frame and all callers
 +    /// (`request_layout`, `request_measured_layout`, `compute_layout`, `layout_bounds`,
-+    /// `align_next_layout_root`) run only during `DrawPhase::Prepaint`, so `total_node_count() == 0`
++    /// `align_next_layout_root`) run only during `DrawPhase::Prepaint`, so the tree is empty
 +    /// between frames.
 +    pub fn trim(&mut self) {
-+        if self.taffy.total_node_count() != 0 {
-+            return;
++        if self.tree.len() == 0 {
++            *self = Self::new();
 +        }
-+        if self.high_water_nodes > 512 {
-+            let mut taffy = TaffyTree::new();
-+            taffy.disable_rounding();
-+            self.taffy = taffy;
-+            self.high_water_nodes = 0;
-+        }
-+        fn shrink_vec<T>(vec: &mut Vec<T>) {
-+            if vec.capacity() > 256 && vec.capacity() > vec.len().saturating_mul(4) {
-+                vec.shrink_to_fit();
-+            }
-+        }
-+        fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, V>) {
-+            if map.capacity() > 256 && map.capacity() > map.len().saturating_mul(4) {
-+                map.shrink_to_fit();
-+            }
-+        }
-+        fn shrink_set<T: Eq + std::hash::Hash>(set: &mut FxHashSet<T>) {
-+            if set.capacity() > 256 && set.capacity() > set.len().saturating_mul(4) {
-+                set.shrink_to_fit();
-+            }
-+        }
-+        shrink_map(&mut self.absolute_layout_bounds);
-+        shrink_map(&mut self.absolute_outer_origins);
-+        shrink_set(&mut self.computed_layouts);
-+        shrink_map(&mut self.root_origins);
-+        shrink_map(&mut self.snap_bases);
-+        shrink_vec(&mut self.layout_bounds_scratch_space);
      }
  
      pub fn request_layout(
-@@ -202,12 +256,18 @@ impl TaffyLayoutEngine {
-         // }
-         //
+@@ -67,19 +86,9 @@ impl TaffyLayoutEngine {
+         children: &[LayoutId],
+     ) -> LayoutId {
+         let taffy_style = style.to_taffy(rem_size, scale_factor);
+-
+-        if children.is_empty() {
+-            self.taffy
+-                .new_leaf(taffy_style)
+-                .expect(EXPECT_MESSAGE)
+-                .into()
+-        } else {
+-            self.taffy
+-                // This is safe because LayoutId is repr(transparent) to taffy::tree::NodeId.
+-                .new_with_children(taffy_style, LayoutId::to_taffy_slice(children))
+-                .expect(EXPECT_MESSAGE)
+-                .into()
+-        }
++        let hash = layout_hash(&style, &taffy_style);
++        let children = LayoutId::to_taffy_slice(children);
++        self.tree.add(taffy_style, hash, children, None).into()
+     }
  
+     pub fn request_measured_layout(
+@@ -96,14 +105,12 @@ impl TaffyLayoutEngine {
+         + 'static,
+     ) -> LayoutId {
+         let taffy_style = style.to_taffy(rem_size, scale_factor);
++        let hash = layout_hash(&style, &taffy_style);
+         let measure = Box::new(measure) as Box<MeasureFn>;
+         #[cfg(feature = "stacker")]
+         let measure = StackSafe::new(measure);
+ 
+-        self.taffy
+-            .new_leaf_with_context(taffy_style, NodeContext { measure })
+-            .expect(EXPECT_MESSAGE)
+-            .into()
++        self.tree.add(taffy_style, hash, &[], Some(measure)).into()
+     }
+ 
+     /// Treats any `auto` dimension of the given node's style as filling `size`.
+@@ -118,69 +125,21 @@ impl TaffyLayoutEngine {
+         size: Size<Pixels>,
+         scale_factor: f32,
+     ) {
+-        let style = self.taffy.style(id.0).expect(EXPECT_MESSAGE);
+-        let stretch_width = style.size.width.is_auto();
+-        let stretch_height = style.size.height.is_auto();
++        let mut wanted = self.tree.style(id.0).size;
++        let stretch_width = wanted.width.is_auto();
++        let stretch_height = wanted.height.is_auto();
+         if !stretch_width && !stretch_height {
+             return;
+         }
+-        let mut style = style.clone();
+         if stretch_width {
+-            style.size.width =
++            wanted.width =
+                 taffy::style::Dimension::length(round_to_device_pixel(size.width.0, scale_factor));
+         }
+         if stretch_height {
+-            style.size.height =
++            wanted.height =
+                 taffy::style::Dimension::length(round_to_device_pixel(size.height.0, scale_factor));
+         }
+-        self.taffy.set_style(id.0, style).expect(EXPECT_MESSAGE);
+-    }
+-
+-    // Used to understand performance
+-    #[allow(dead_code)]
+-    fn count_all_children(&self, parent: LayoutId) -> anyhow::Result<u32> {
+-        let mut count = 0;
+-
+-        for child in self.taffy.children(parent.0)? {
+-            // Count this child.
+-            count += 1;
+-
+-            // Count all of this child's children.
+-            count += self.count_all_children(LayoutId(child))?
+-        }
+-
+-        Ok(count)
+-    }
+-
+-    // Used to understand performance
+-    #[allow(dead_code)]
+-    fn max_depth(&self, depth: u32, parent: LayoutId) -> anyhow::Result<u32> {
+-        println!(
+-            "{parent:?} at depth {depth} has {} children",
+-            self.taffy.child_count(parent.0)
+-        );
+-
+-        let mut max_child_depth = 0;
+-
+-        for child in self.taffy.children(parent.0)? {
+-            max_child_depth = std::cmp::max(max_child_depth, self.max_depth(0, LayoutId(child))?);
+-        }
+-
+-        Ok(depth + 1 + max_child_depth)
+-    }
+-
+-    // Used to understand performance
+-    #[allow(dead_code)]
+-    fn get_edges(&self, parent: LayoutId) -> anyhow::Result<Vec<(LayoutId, LayoutId)>> {
+-        let mut edges = Vec::new();
+-
+-        for child in self.taffy.children(parent.0)? {
+-            edges.push((parent, LayoutId(child)));
+-
+-            edges.extend(self.get_edges(LayoutId(child))?);
+-        }
+-
+-        Ok(edges)
++        self.tree.set_size(id.0, wanted);
+     }
+ 
+     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
+@@ -191,31 +150,21 @@ impl TaffyLayoutEngine {
+         window: &mut Window,
+         cx: &mut App,
+     ) {
+-        // Leaving this here until we have a better instrumentation approach.
+-        // println!("Laying out {} children", self.count_all_children(id)?);
+-        // println!("Max layout depth: {}", self.max_depth(0, id)?);
+-
+-        // Output the edges (branches) of the tree in Mermaid format for visualization.
+-        // println!("Edges:");
+-        // for (a, b) in self.get_edges(id)? {
+-        //     println!("N{} --> N{}", u64::from(a), u64::from(b));
+-        // }
+-        //
+-
+-        if !self.computed_layouts.insert(id) {
+-            let stack = &mut self.layout_bounds_scratch_space;
+-            stack.push(id);
 +        if self.pending_root_origin.is_some_and(|(root, _)| root == id)
-+            && let Some((_, origin)) = self.pending_root_origin.take()
++            && let Some(origin) = self.pending_root_origin.take()
 +        {
-+            self.root_origins.insert(id, origin);
++            self.root_origins.push(origin);
 +        }
-         if !self.computed_layouts.insert(id) {
-             let stack = &mut self.layout_bounds_scratch_space;
-             stack.push(id);
++        if self.computed_layouts.contains(&id) {
++            let mut stack = vec![id.0];
              while let Some(id) = stack.pop() {
-                 self.absolute_layout_bounds.remove(&id);
-                 self.absolute_outer_origins.remove(&id);
-+                self.snap_bases.remove(&id);
-                 stack.extend(
-                     self.taffy
-                         .children(id.into())
-@@ -373,15 +433,31 @@ impl TaffyLayoutEngine {
-                     .expect("parent absolute outer origin should be cached");
-                 parent_origin + Point::from(layout_location)
+-                self.absolute_layout_bounds.remove(&id);
+-                self.absolute_outer_origins.remove(&id);
+-                stack.extend(
+-                    self.taffy
+-                        .children(id.into())
+-                        .expect(EXPECT_MESSAGE)
+-                        .into_iter()
+-                        .map(LayoutId::from),
+-                );
++                if let Some(placed) = self.placed.get_mut(usize::from(id)) {
++                    *placed = None;
++                }
++                stack.extend_from_slice(self.tree.children(id));
+             }
++        } else {
++            self.computed_layouts.push(id);
+         }
+ 
+         let scale_factor = window.scale_factor();
+@@ -232,50 +181,33 @@ impl TaffyLayoutEngine {
+             transform(available_space.height),
+         );
+ 
+-        self.taffy
+-            .compute_layout_with_measure(
+-                id.into(),
+-                available_space.into(),
+-                |input, _id, node_context, style| {
+-                    taffy::compute_leaf_layout(
+-                        input,
+-                        style,
+-                        |_, _| 0.0,
+-                        |known_dimensions, available_space| {
+-                            let Some(node_context) = node_context else {
+-                                return taffy::geometry::Size::default();
+-                            };
+-
+-                            let known_dimensions = Size {
+-                                width: known_dimensions.width.map(|e| Pixels(e / scale_factor)),
+-                                height: known_dimensions.height.map(|e| Pixels(e / scale_factor)),
+-                            };
+-
+-                            let available_space: Size<AvailableSpace> = available_space.into();
+-                            let untransform = |ev: AvailableSpace| match ev {
+-                                AvailableSpace::Definite(pixels) => {
+-                                    AvailableSpace::Definite(Pixels(pixels.0 / scale_factor))
+-                                }
+-                                AvailableSpace::MinContent => AvailableSpace::MinContent,
+-                                AvailableSpace::MaxContent => AvailableSpace::MaxContent,
+-                            };
+-                            let available_space = size(
+-                                untransform(available_space.width),
+-                                untransform(available_space.height),
+-                            );
+-
+-                            let measured_size: Size<Pixels> = (node_context.measure)(
+-                                known_dimensions,
+-                                available_space,
+-                                window,
+-                                cx,
+-                            );
+-                            snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
+-                        },
+-                    )
+-                },
+-            )
+-            .expect(EXPECT_MESSAGE);
++        self.tree.compute(
++            id.0,
++            available_space.into(),
++            |measure, known_dimensions, available_space| {
++                let known_dimensions = Size {
++                    width: known_dimensions.width.map(|e| Pixels(e / scale_factor)),
++                    height: known_dimensions.height.map(|e| Pixels(e / scale_factor)),
++                };
++
++                let available_space: Size<AvailableSpace> = available_space.into();
++                let untransform = |ev: AvailableSpace| match ev {
++                    AvailableSpace::Definite(pixels) => {
++                        AvailableSpace::Definite(Pixels(pixels.0 / scale_factor))
++                    }
++                    AvailableSpace::MinContent => AvailableSpace::MinContent,
++                    AvailableSpace::MaxContent => AvailableSpace::MaxContent,
++                };
++                let available_space = size(
++                    untransform(available_space.width),
++                    untransform(available_space.height),
++                );
++
++                let measured_size: Size<Pixels> =
++                    measure(known_dimensions, available_space, window, cx);
++                snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
++            },
++        );
+     }
+ 
+     // Pixel snapping
+@@ -354,40 +286,131 @@ impl TaffyLayoutEngine {
+     // 1dp residual into descendants.
+ 
+     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
+-        if let Some(layout) = self.absolute_layout_bounds.get(&id).cloned() {
+-            return layout;
++        self.place(id, scale_factor).bounds
++    }
++
++    fn place(&mut self, id: LayoutId, scale_factor: f32) -> Placed {
++        let index = usize::from(id.0);
++        if let Some(Some(placed)) = self.placed.get(index) {
++            return *placed;
+         }
+ 
+-        let layout = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE);
+-        let layout_location = layout.location;
+-        let layout_size = layout.size;
+-        let parent = self.taffy.parent(id.0);
+-
+-        let absolute_outer_origin = match parent {
+-            Some(parent_id) => {
+-                let parent_id = LayoutId::from(parent_id);
+-                self.layout_bounds(parent_id, scale_factor);
+-                let parent_origin = *self
+-                    .absolute_outer_origins
+-                    .get(&parent_id)
+-                    .expect("parent absolute outer origin should be cached");
+-                parent_origin + Point::from(layout_location)
++        let layout = self.tree.node_box(id.0);
++        let location = Point {
++            x: layout.x,
++            y: layout.y,
++        };
++        let (outer_origin, snap_base) = match self.tree.parent(id.0) {
++            Some(parent) => {
++                let parent = self.place(LayoutId(parent), scale_factor);
++                (parent.outer_origin + location, parent.snap_base)
++            }
++            None => {
++                let origin = self.root_origins.iter().rev().find(|(root, _)| *root == id);
++                let origin = origin.map(|(_, origin)| *origin).unwrap_or_default();
++                (location + origin, origin.map(round_half_toward_zero))
              }
 -            None => Point::from(layout_location),
-+            None => {
-+                Point::from(layout_location)
-+                    + self.root_origins.get(&id).copied().unwrap_or_default()
-+            }
          };
-+        let base = match parent {
-+            Some(parent_id) => self
-+                .snap_bases
-+                .get(&LayoutId::from(parent_id))
-+                .copied()
-+                .unwrap_or_default(),
-+            None => self
-+                .root_origins
-+                .get(&id)
-+                .map(|origin| origin.map(round_half_toward_zero))
-+                .unwrap_or_default(),
-+        };
-+        self.snap_bases.insert(id, base);
-         self.absolute_outer_origins
-             .insert(id, absolute_outer_origin);
+-        self.absolute_outer_origins
+-            .insert(id, absolute_outer_origin);
  
-         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
+-        let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
++        let far = outer_origin
++            + Point {
++                x: layout.width,
++                y: layout.height,
++            };
          let snapped_bounds = Bounds::from_corners(
 -            absolute_outer_origin.map(round_half_toward_zero),
 -            absolute_far.map(round_half_toward_zero),
-+            absolute_outer_origin.map(round_half_toward_zero) - base,
-+            absolute_far.map(round_half_toward_zero) - base,
++            outer_origin.map(round_half_toward_zero) - snap_base,
++            far.map(round_half_toward_zero) - snap_base,
          );
++        let placed = Placed {
++            bounds: (snapped_bounds / scale_factor).map(Pixels),
++            outer_origin,
++            snap_base,
++        };
++        if self.placed.len() <= index {
++            self.placed.resize(self.tree.len(), None);
++        }
++        self.placed[index] = Some(placed);
++        placed
++    }
++}
++
++/// Covers everything of a style that `to_taffy` sets.
++fn layout_hash(style: &Style, taffy: &taffy::style::Style) -> LayoutHash {
++    use taffy::style::{AlignContent, AlignItems, CompactLength};
++
++    fn length(length: CompactLength) -> u64 {
++        length.tag() as u64 | u64::from(length.value().to_bits()) << 32
++    }
++    fn numbers(one: f32, two: f32) -> u64 {
++        u64::from(one.to_bits()) | u64::from(two.to_bits()) << 32
++    }
++    fn items(align: AlignItems) -> u64 {
++        align.keyword as u64 | (align.safety as u64) << 4
++    }
++    fn content(align: AlignContent) -> u64 {
++        align.keyword as u64 | (align.safety as u64) << 4
++    }
++
++    let mut hash = LayoutHash::new();
++    hash.add(
++        taffy.display as u64
++            | (taffy.overflow.x as u64) << 8
++            | (taffy.overflow.y as u64) << 16
++            | (taffy.position as u64) << 24
++            | (taffy.flex_direction as u64) << 32
++            | (taffy.flex_wrap as u64) << 40
++            | u64::from(taffy.aspect_ratio.is_some()) << 48,
++    );
++    hash.add(
++        items(taffy.align_items)
++            | taffy.align_self.map_or(0xff, items) << 8
++            | content(taffy.align_content) << 16
++            | content(taffy.justify_content) << 24,
++    );
++    hash.add(numbers(
++        taffy.scrollbar_width,
++        taffy.aspect_ratio.unwrap_or_default(),
++    ));
++    hash.add(numbers(taffy.flex_grow, taffy.flex_shrink));
++    hash.add(length(taffy.flex_basis.into_raw()));
++    for edges in [&taffy.inset, &taffy.margin] {
++        for edge in [edges.top, edges.right, edges.bottom, edges.left] {
++            hash.add(length(edge.into_raw()));
++        }
++    }
++    for edges in [&taffy.padding, &taffy.border] {
++        for edge in [edges.top, edges.right, edges.bottom, edges.left] {
++            hash.add(length(edge.into_raw()));
++        }
++    }
++    hash.add(length(taffy.size.width.into_raw()));
++    hash.add(length(taffy.size.height.into_raw()));
++    for size in [&taffy.min_size, &taffy.max_size] {
++        hash.add(length(size.width.into_raw()));
++        hash.add(length(size.height.into_raw()));
++    }
++    hash.add(length(taffy.gap.width.into_raw()));
++    hash.add(length(taffy.gap.height.into_raw()));
  
-         let bounds = (snapped_bounds / scale_factor).map(Pixels);
-@@ -785,3 +861,24 @@ mod tests {
+-        let bounds = (snapped_bounds / scale_factor).map(Pixels);
+-        self.absolute_layout_bounds.insert(id, bounds);
+-        bounds
++    // Rare: a word for each, told apart from the others by its lowest bits.
++    for (at, template) in [&style.grid_rows, &style.grid_cols].into_iter().enumerate() {
++        if let Some(template) = template {
++            let size = template.min_size as u64;
++            hash.add((1 + at as u64) | (size << 8) | (u64::from(template.repeat) << 16));
++        }
++    }
++    if let Some(location) = &style.grid_location {
++        let (row, column) = (&location.row, &location.column);
++        let places = [row.start, row.end, column.start, column.end];
++        for place in places {
++            hash.add(match place {
++                crate::GridPlacement::Line(line) => 3 | u64::from(line as u16) << 16,
++                crate::GridPlacement::Span(span) => 4 | u64::from(span) << 16,
++                crate::GridPlacement::Auto => 5,
++            });
++        }
+     }
++    hash
+ }
+ 
+ /// A unique identifier for a layout node, generated when requesting a layout from Taffy
+@@ -785,3 +808,23 @@ mod tests {
          );
      }
  }
@@ -4351,8 +5693,7 @@ index 7c12b5c..52c5152 100644
 +impl TaffyLayoutEngine {
 +    /// The node's unsnapped origin in device pixels.
 +    pub(crate) fn raw_origin(&mut self, id: LayoutId, scale_factor: f32) -> Point<f32> {
-+        self.layout_bounds(id, scale_factor);
-+        self.absolute_outer_origins[&id]
++        self.place(id, scale_factor).outer_origin
 +    }
 +
 +    /// The origin the next computed layout root starts from.
@@ -4364,8 +5705,8 @@ index 7c12b5c..52c5152 100644
 +impl TaffyLayoutEngine {
 +    /// The node's unsnapped size in device pixels.
 +    pub(crate) fn raw_size(&self, id: LayoutId) -> Size<f32> {
-+        let size = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE).size;
-+        Size::from(size)
++        let layout = self.tree.node_box(id.0);
++        size(layout.width, layout.height)
 +    }
 +}
 diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
