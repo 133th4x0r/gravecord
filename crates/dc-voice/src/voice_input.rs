@@ -4,12 +4,12 @@
 //! recording with those same three settings and no gate.
 //!
 //! This is a child of `audio` so it can use the device opening and the rings that module keeps private.
-use super::{Frame, Gate, open_input, prefs};
+use super::{Frame, Gate, InputStream, open_input, prefs};
 use crate::process::Processor;
 use std::sync::{Arc, atomic::Ordering};
 
 pub(crate) struct Microphone {
-    _stream: cpal::Stream,
+    _stream: InputStream,
     ring: rtrb::Consumer<Frame>,
     gate: Arc<Gate>,
     processor: Processor,

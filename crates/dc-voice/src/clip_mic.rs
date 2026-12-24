@@ -5,7 +5,7 @@
 //! or push-to-talk) as calls and Mic Test, and forwards open frames and speaking transitions to
 //! `dc_clips::Recorder`. Never opens an output device.
 
-use super::{Frame, Gate, RING, open_input, prefs, process_frame_inner, sanitize};
+use super::{Frame, Gate, InputStream, RING, open_input, prefs, process_frame_inner, sanitize};
 use crate::process::ProcessingPrefs;
 use std::sync::{
     Arc, Mutex,
@@ -294,7 +294,7 @@ fn run_clip_mic(
     let host = cpal::default_host();
     let waiter = dc_media::throttle::Waiter::new();
     let _audio_prio = dc_media::throttle::AudioPriority::acquire();
-    let mut input_stream: Option<cpal::Stream> = None;
+    let mut input_stream: Option<InputStream> = None;
     let mut input_ring: rtrb::Consumer<Frame> = rtrb::RingBuffer::new(RING).1;
     let mut devices = prefs().input_generation.load(Ordering::Acquire);
     let mut retry = RetryState::new(Instant::now());

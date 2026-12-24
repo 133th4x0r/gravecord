@@ -35,6 +35,8 @@ pub struct Prefs {
     pub(crate) input_generation: AtomicU64,
     /// Echo cancellation, Reduce Room Echo and Noise Suppression, read by the worker before every frame.
     pub processing: crate::process::ProcessingPrefs,
+    /// `bypassSystemInputProcessing`: open the microphone without the processing of Windows and its driver.
+    bypass_processing: AtomicBool,
     /// `qos`: mark the voice UDP packets high priority.
     qos: AtomicBool,
     /// `inputDetected` of the call's microphone: 0 unknown, 1 input, 2 silence.
@@ -51,25 +53,29 @@ pub struct Prefs {
 
 pub fn prefs() -> &'static Prefs {
     static PREFS: OnceLock<Prefs> = OnceLock::new();
-    PREFS.get_or_init(|| Prefs {
-        input: Mutex::new(None),
-        output: Mutex::new(None),
-        input_gain: AtomicU32::new(1.0f32.to_bits()),
-        output_gain: AtomicU32::new(1.0f32.to_bits()),
-        generation: AtomicU64::new(0),
-        input_generation: AtomicU64::new(0),
-        processing: crate::process::ProcessingPrefs::new(),
-        qos: AtomicBool::new(false),
-        input_detected: AtomicU8::new(0),
-        input_detected_this_connection: AtomicBool::new(false),
-        recording: Mutex::new(None),
-        recording_generation: AtomicU64::new(0),
-        recorder_alive: AtomicBool::new(false),
-        attenuation: Mutex::new((0, false, false)),
-    })
+    PREFS.get_or_init(Prefs::new)
 }
 
 impl Prefs {
+    fn new() -> Self {
+        Self {
+            input: Mutex::new(None),
+            output: Mutex::new(None),
+            input_gain: AtomicU32::new(1.0f32.to_bits()),
+            output_gain: AtomicU32::new(1.0f32.to_bits()),
+            generation: AtomicU64::new(0),
+            input_generation: AtomicU64::new(0),
+            processing: crate::process::ProcessingPrefs::new(),
+            bypass_processing: AtomicBool::new(true),
+            qos: AtomicBool::new(false),
+            input_detected: AtomicU8::new(0),
+            input_detected_this_connection: AtomicBool::new(false),
+            recording: Mutex::new(None),
+            recording_generation: AtomicU64::new(0),
+            recorder_alive: AtomicBool::new(false),
+            attenuation: Mutex::new((0, false, false)),
+        }
+    }
     pub fn input_device(&self) -> Option<String> {
         self.input.lock().ok().and_then(|device| device.clone())
     }
@@ -82,6 +88,17 @@ impl Prefs {
         }
         self.input_generation.fetch_add(1, Ordering::AcqRel);
         self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+    pub fn bypass_processing(&self) -> bool {
+        self.bypass_processing.load(Ordering::Acquire)
+    }
+    /// "Bypass System Audio Input Processing" (`setAudioInputBypassSystemProcessing`): an open microphone is opened
+    /// again when it changes. Windows only; elsewhere it does nothing.
+    pub fn set_bypass_processing(&self, on: bool) {
+        if self.bypass_processing.swap(on, Ordering::AcqRel) != on && cfg!(windows) {
+            self.input_generation.fetch_add(1, Ordering::AcqRel);
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
     }
     pub fn set_output_device(&self, device: Option<String>) {
         if let Ok(mut slot) = self.output.lock() {
@@ -287,7 +304,8 @@ fn report_opened(
     what: &'static str,
     wanted: Option<String>,
     device: &cpal::Device,
-    config: &cpal::SupportedStreamConfig,
+    rate: u32,
+    channels: usize,
 ) {
     let (kind, interface) = device
         .description()
@@ -299,8 +317,8 @@ fn report_opened(
         })
         .unwrap_or_default();
     debug!(
-        rate = config.sample_rate(),
-        channels = config.channels(),
+        rate,
+        channels,
         picked = picked_as(wanted.as_deref(), &device.to_string()),
         kind,
         interface,
@@ -868,9 +886,18 @@ pub(crate) fn process_frame_inner(
     open
 }
 
+/// The open microphone; dropping it closes it.
+#[allow(dead_code, reason = "held for its drop")]
+enum InputStream {
+    Cpal(cpal::Stream),
+    /// Without the system's processing (`bypassSystemInputProcessing`).
+    #[cfg(windows)]
+    Raw(dc_winaudio::RawMicrophone),
+}
+
 struct Streams {
     host: cpal::Host,
-    input_stream: Option<cpal::Stream>,
+    input_stream: Option<InputStream>,
     _output_stream: cpal::Stream,
     input: rtrb::Consumer<Frame>,
     output: Option<rtrb::Producer<Stereo>>,
@@ -886,7 +913,8 @@ impl Streams {
             "voice speaker opened",
             prefs().output_device(),
             &device,
-            &config,
+            config.sample_rate(),
+            config.channels().into(),
         );
         let render = Playback::new_call(config.sample_rate(), reader);
         Self::open_with(host, device, config, gate, render, None)
@@ -902,7 +930,8 @@ impl Streams {
             "voice speaker opened",
             prefs().output_device(),
             &device,
-            &config,
+            config.sample_rate(),
+            config.channels().into(),
         );
         let (output, output_read) = rtrb::RingBuffer::new(RING);
         let render = Playback::new(config.sample_rate(), output_read);
@@ -949,16 +978,28 @@ impl Streams {
 fn open_input(
     host: &cpal::Host,
     gate: &Arc<Gate>,
-) -> Result<(cpal::Stream, rtrb::Consumer<Frame>), &'static str> {
-    let device = pick(host.input_devices().ok(), prefs().input_device())
+) -> Result<(InputStream, rtrb::Consumer<Frame>), &'static str> {
+    let chosen = pick(host.input_devices().ok(), prefs().input_device());
+    #[cfg(windows)]
+    let follow_default = chosen.is_none();
+    let device = chosen
         .or_else(|| host.default_input_device())
         .ok_or("No default microphone is available")?;
+    #[cfg(windows)]
+    if prefs().bypass_processing() {
+        match open_raw_input(&device, follow_default, gate) {
+            Ok(opened) => return Ok(opened),
+            // As Discord does, a device that refuses is opened with its processing on.
+            Err(error) => debug!("microphone keeps the system's processing: {error}"),
+        }
+    }
     let config = input_config(&device)?;
     report_opened(
         "voice microphone opened",
         prefs().input_device(),
         &device,
-        &config,
+        config.sample_rate(),
+        config.channels().into(),
     );
     let (ring, read) = rtrb::RingBuffer::new(RING);
     let capture = Capture::new(config.sample_rate(), ring);
@@ -973,7 +1014,44 @@ fn open_input(
     stream
         .play()
         .map_err(|_| "Could not start microphone; check system microphone permission")?;
-    Ok((stream, read))
+    Ok((InputStream::Cpal(stream), read))
+}
+
+/// `device`, or with `follow_default` the default microphone and whichever replaces it, without the system's processing.
+#[cfg(windows)]
+fn open_raw_input(
+    device: &cpal::Device,
+    follow_default: bool,
+    gate: &Arc<Gate>,
+) -> Result<(InputStream, rtrb::Consumer<Frame>), String> {
+    let endpoint = if follow_default {
+        None
+    } else {
+        Some(device.id().map_err(|error| error.to_string())?.id().to_owned())
+    };
+    let (ring, read) = rtrb::RingBuffer::new(RING);
+    let mut capture = Capture::new(dc_winaudio::RAW_MICROPHONE_RATE, ring);
+    let (callback_gate, failure) = (gate.clone(), gate.clone());
+    let stream = dc_winaudio::RawMicrophone::open(
+        endpoint,
+        move |data, channels| {
+            thread_local! {
+                static INPUT_PRIO: dc_media::throttle::AudioPriority =
+                    dc_media::throttle::AudioPriority::acquire();
+            }
+            INPUT_PRIO.with(|_| {});
+            capture.process(data, channels, &callback_gate);
+        },
+        move || failure.input_failed.store(true, Ordering::Release),
+    )?;
+    report_opened(
+        "voice microphone opened without the system's processing",
+        prefs().input_device(),
+        device,
+        dc_winaudio::RAW_MICROPHONE_RATE,
+        stream.channels(),
+    );
+    Ok((InputStream::Raw(stream), read))
 }
 
 fn supported_format(format: cpal::SampleFormat) -> bool {
@@ -1809,6 +1887,20 @@ mod tests {
         let gate = Gate::default();
         gate.ready.store(true, Ordering::Release);
         gate
+    }
+
+    /// Turning the bypass on or off opens the microphone again; saving the same value (every commit of the page) does
+    /// not, or each slider step would cut the call's sound.
+    #[test]
+    fn the_bypass_reopens_the_microphone_only_when_it_changes() {
+        let prefs = Prefs::new();
+        let opened = || prefs.input_generation.load(Ordering::Acquire);
+        assert!(prefs.bypass_processing(), "on by default, as Discord's");
+        prefs.set_bypass_processing(true);
+        assert_eq!(opened(), 0);
+        prefs.set_bypass_processing(false);
+        assert!(!prefs.bypass_processing());
+        assert_eq!(opened(), u64::from(cfg!(windows)));
     }
 
     #[test]
