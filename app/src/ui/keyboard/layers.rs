@@ -481,7 +481,7 @@ impl Root {
             self.dismiss_route_layers(cx);
             self.trim_offscreen_on_route_change(cx);
         }
-        if self.profile.is_none() && self.role_picker.is_some() {
+        if self.profile.is_none() && self.full_profile.is_none() && self.role_picker.is_some() {
             self.close_layer(Layer::RolePicker, cx);
         }
     }
