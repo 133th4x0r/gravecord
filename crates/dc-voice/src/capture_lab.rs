@@ -664,6 +664,62 @@ fn deepfilternet_takes_typing_out_before_anyone_has_talked() {
     assert!(deep.1 < 0.5, "{deep:?}");
 }
 
+/// With a manual threshold, keys over it neither light the ring nor go out while the network takes them out of the
+/// microphone, and speech over it goes out as it does without the network.
+#[test]
+fn a_manual_threshold_opens_on_speech_and_not_on_keys_the_network_takes_out() {
+    let run = |mic: &[f32], suppression: Suppression| -> Vec<bool> {
+        let prefs = Chain {
+            suppression,
+            ..Chain::DEFAULTS
+        }
+        .prefs();
+        prefs.set_auto_threshold(false);
+        prefs.set_threshold_db(-65.0);
+        let mut processor = ready_processor(&prefs);
+        processor.reset();
+        let mut gate = Gate::new();
+        mic.as_chunks::<FRAME>()
+            .0
+            .iter()
+            .map(|chunk| {
+                let mut frame: Frame = *chunk;
+                crate::audio::process_frame(&mut frame, &mut processor, &mut gate, &prefs)
+            })
+            .collect()
+    };
+    let share = |open: &[bool]| open.iter().filter(|open| **open).count() as f64 / open.len() as f64;
+    let (keys, _) = typing(8.0);
+    let (loud, taken) = (
+        share(&run(&keys, Suppression::None)),
+        share(&run(&keys, Suppression::Dpdfnet)),
+    );
+    println!("keys: open {loud:.3}, with the network {taken:.3}");
+    assert!(loud > 0.5 && taken < 0.02, "{loud} {taken}");
+    for level in [-40.0, -26.0, -12.0] {
+        let scene = scene(level, true, Some(-60.0), false, Far::Nobody, 20.0);
+        let raw = run(&scene.mic, Suppression::None);
+        let sent = run(&scene.mic, Suppression::Dpdfnet);
+        let loudest = scene
+            .clean
+            .as_chunks::<FRAME>()
+            .0
+            .iter()
+            .map(|frame| db(power(frame)))
+            .fold(f64::MIN, f64::max);
+        // The network's sound is a frame and a half late: a frame of speech goes out with the second one after it.
+        let voiced: Vec<usize> = (WARMUP_FRAMES..raw.len() - 2)
+            .filter(|f| {
+                raw[*f] && db(power(&scene.clean[f * FRAME..(f + 1) * FRAME])) > loudest - VOICED_DB
+            })
+            .collect();
+        let lost = voiced.iter().filter(|f| !sent[**f + 2]).count();
+        println!("speech {level} dBFS: {lost} of {} voiced frames lost", voiced.len());
+        assert!(voiced.len() > 100, "{}", voiced.len());
+        assert!(lost * 50 <= voiced.len(), "{lost} of {}", voiced.len());
+    }
+}
+
 /// The full matrix: every suppression choice, gain control and echo cancellation on and off, three microphone
 /// levels, quiet and noisy rooms.
 #[test]

@@ -350,9 +350,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manual_threshold_tracks_the_same_microphone_under_both_filters() {
+    fn manual_threshold_tracks_the_same_microphone_under_every_filter() {
         let (speech, _) = talker(2.0, 115.0, 0.01, 3);
-        for suppression in [Suppression::Standard, Suppression::Dpdfnet] {
+        for suppression in [Suppression::None, Suppression::Standard, Suppression::Dpdfnet] {
             let prefs = ProcessingPrefs::new();
             prefs.set_auto_threshold(false);
             prefs.set_threshold_db(-62.0);
@@ -366,9 +366,11 @@ mod tests {
                 let mut mic = frame_at(&speech, index);
                 let expected = reference.update(&mic, &prefs, None);
                 let sent = crate::audio::process_frame(&mut mic, &mut processor, &mut gate, &prefs);
-                assert_eq!(prefs.meter(), expected);
-                assert_eq!(sent, expected.1);
-                opened |= sent;
+                // The meter shows the microphone, whatever the filter.
+                assert_eq!(prefs.meter().0, expected.0);
+                // The network takes this made-up voice for noise and leaves silence, which must not go out.
+                assert_eq!(sent, expected.1 && suppression != Suppression::Dpdfnet);
+                opened |= expected.1;
             }
             assert!(opened);
         }

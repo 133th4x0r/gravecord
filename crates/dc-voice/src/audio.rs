@@ -822,10 +822,9 @@ pub(crate) fn process_frame_inner(
 ) -> bool {
     // A manual threshold is calibrated against the microphone. If it listens after noise
     // suppression, changing filters can close it on a quiet syllable at the very same input level.
-    let manual = (!processing.auto_threshold() && !processing.push_to_talk())
-        .then(|| voice.update(frame, processing, None));
+    let manual = (!processing.auto_threshold() && !processing.push_to_talk()).then_some(*frame);
     let speech = processor.capture_gated(frame, processing);
-    let (level, open) = manual.unwrap_or_else(|| voice.update(frame, processing, speech));
+    let (level, open) = voice.update(manual.as_ref().unwrap_or(frame), processing, speech);
     if update_meter {
         processing.set_meter(level, open);
     }
