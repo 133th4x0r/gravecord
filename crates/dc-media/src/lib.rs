@@ -19,12 +19,12 @@ pub mod decode;
 pub mod gpu;
 pub mod h264;
 pub mod hevc;
+pub mod scale;
 pub mod screen;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod synthetic;
 pub mod throttle;
-pub mod triangle;
 pub mod webp;
 
 #[cfg_attr(not(target_arch = "x86_64"), path = "no_avx2.rs")]

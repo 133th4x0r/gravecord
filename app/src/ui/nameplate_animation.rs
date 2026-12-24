@@ -1,5 +1,6 @@
 //! Timed PNG frames for the source's nameplate play/pause/loop behavior (214881/373054).
-use image::{AnimationDecoder, RgbaImage, imageops::FilterType};
+use dc_media::scale::Filter;
+use image::{AnimationDecoder, RgbaImage};
 use std::{io::Cursor, sync::Arc, time::Duration};
 
 pub(super) struct Clip<F = RgbaImage> {
@@ -75,7 +76,7 @@ pub(super) fn scale_to_height(source: &RgbaImage, height: u32) -> RgbaImage {
     let width = ((source.width() as f32 * height as f32 / source.height().max(1) as f32).round()
         as u32)
         .max(1);
-    image::imageops::resize(source, width, height, FilterType::Triangle)
+    crate::pictures::resize(source, width, height, Filter::Triangle)
 }
 
 pub(super) use crate::stored_frame::StoredFrame;

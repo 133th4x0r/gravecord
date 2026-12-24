@@ -30,7 +30,8 @@ use gpui::{
     AnyElement, Context, EntityId, IntoElement, ObjectFit, RenderImage, Window, div, img,
     prelude::*, px,
 };
-use image::{AnimationDecoder, Rgba, RgbaImage, imageops};
+use dc_media::scale::Filter;
+use image::{AnimationDecoder, RgbaImage};
 use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
@@ -407,20 +408,10 @@ pub(super) fn scale(image: RgbaImage, width: u32, height: u32) -> RgbaImage {
         return image;
     }
     let mut image = image;
-    for pixel in image.pixels_mut() {
-        let alpha = u32::from(pixel.0[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
-        }
-    }
-    let mut scaled = imageops::resize(&image, width, height, imageops::FilterType::CatmullRom);
-    for Rgba(pixel) in scaled.pixels_mut() {
-        let alpha = u32::from(pixel[3]);
-        if alpha > 0 && alpha < 255 {
-            for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
-        }
+    let clear = dc_media::scale::premultiply(&mut image);
+    let mut scaled = crate::pictures::resize(&image, width, height, Filter::CatmullRom);
+    if clear {
+        dc_media::scale::straighten(&mut scaled);
     }
     scaled
 }
@@ -1916,6 +1907,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgba;
 
     fn clip(ends: &[f64], plays: u32) -> Clip {
         let frame = Arc::new(RenderImage::new(vec![image::Frame::new(RgbaImage::new(

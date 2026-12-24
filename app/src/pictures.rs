@@ -1,7 +1,12 @@
-//! Reads picture files, still lossy WebP ones with the decoder of `dc_media::webp`. It gives the same pixels as the
-//! `image` crate in less than half the time, and leaves everything else to that crate.
+//! Reads picture files, still lossy WebP ones with the decoder of `dc_media::webp`, and scales pictures with
+//! `dc_media::scale`. Both give the same pixels as the `image` crate in less than half the time. Everything else is left
+//! to that crate.
 
-use image::{DynamicImage, RgbaImage};
+use dc_media::scale::{self, Filter};
+use image::{
+    DynamicImage, RgbaImage,
+    imageops::{self, FilterType},
+};
 
 /// The pixels of a WebP file, or `None` when the `image` crate has to read it.
 fn still_webp(bytes: &[u8]) -> Option<RgbaImage> {
@@ -26,6 +31,31 @@ pub(crate) fn load(bytes: &[u8]) -> Option<DynamicImage> {
     }
 }
 
+/// `picture` scaled to `width` by `height`.
+pub(crate) fn resize(picture: &RgbaImage, width: u32, height: u32, filter: Filter) -> RgbaImage {
+    scale::resize(picture, picture.dimensions(), (width, height), filter)
+        .and_then(|pixels| RgbaImage::from_raw(width, height, pixels))
+        .unwrap_or_else(|| imageops::resize(picture, width, height, theirs(filter)))
+}
+
+/// [`resize`] for a picture as it was read. The result has alpha, unless the file has one channel or more than eight
+/// bits.
+pub(crate) fn resize_read(picture: DynamicImage, width: u32, height: u32, filter: Filter) -> DynamicImage {
+    match picture {
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => {
+            resize(&picture.into_rgba8(), width, height, filter).into()
+        }
+        _ => picture.resize_exact(width, height, theirs(filter)),
+    }
+}
+
+fn theirs(filter: Filter) -> FilterType {
+    match filter {
+        Filter::Triangle => FilterType::Triangle,
+        Filter::CatmullRom => FilterType::CatmullRom,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,6 +75,21 @@ mod tests {
         }
         assert!(load(&STILL[..40]).is_none());
         assert!(load(b"").is_none());
+    }
+
+    #[test]
+    fn pictures_scale_to_the_same_pixels_as_with_the_image_crate() {
+        let picture = image::load_from_memory(STILL).unwrap();
+        for filter in [Filter::Triangle, Filter::CatmullRom] {
+            for (width, height) in [(7, 9), (40, 40), (90, 31)] {
+                let wanted = picture.resize_exact(width, height, theirs(filter)).into_rgba8();
+                assert!(resize(&picture.to_rgba8(), width, height, filter) == wanted);
+                for kind in [picture.clone(), picture.to_rgb8().into(), picture.to_luma8().into()] {
+                    let wanted = kind.resize_exact(width, height, theirs(filter)).into_rgba8();
+                    assert!(resize_read(kind, width, height, filter).into_rgba8() == wanted);
+                }
+            }
+        }
     }
 
     #[test]

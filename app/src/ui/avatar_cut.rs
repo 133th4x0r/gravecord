@@ -2,8 +2,9 @@
 //! status dot. The official client masks the picture (`svg-mask-*`), so whatever is behind the row shows in the gap. A
 //! disc in the row's colour looks the same only on a flat, opaque row, not under a colour theme or on a dimmed row.
 use super::typing_avatar::Rect;
+use dc_media::scale::Filter;
 use gpui::{Corners, Image, IntoElement, RenderImage, canvas, prelude::*, px};
-use image::{Rgba, RgbaImage, imageops::FilterType};
+use image::{Rgba, RgbaImage};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -44,7 +45,7 @@ fn cut(source: &RgbaImage, side: u32, holes: &[Rect]) -> RgbaImage {
     let cropped =
         image::imageops::crop_imm(source, (w - square.min(w)) / 2, (h - square.min(h)) / 2, square, square)
             .to_image();
-    let mut disc = image::imageops::resize(&cropped, side, side, FilterType::Triangle);
+    let mut disc = crate::pictures::resize(&cropped, side, side, Filter::Triangle);
     let whole = side as f32;
     let round = Rect { x: 0., y: 0., w: whole, h: whole, radius: whole / 2. };
     for (x, y, pixel) in disc.enumerate_pixels_mut() {

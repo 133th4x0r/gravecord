@@ -1,7 +1,8 @@
 //! Cuts a downloaded picture down to the longest side the window can show, so what the decoded copy holds (four bytes a
 //! pixel, in memory and in the sprite atlas) follows the screen and not the size of the artwork the server keeps.
 
-use image::{DynamicImage, ImageFormat, imageops::FilterType};
+use dc_media::scale::Filter;
+use image::{DynamicImage, ImageFormat};
 use std::io::Cursor;
 
 /// `bytes` scaled so its longest side is `side` pixels, in the same format (a JPEG stays a JPEG, everything else
@@ -24,7 +25,7 @@ pub(crate) fn fit(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     }
     let decoded = crate::pictures::load(bytes)?;
     let (width, height) = target(width, height, side);
-    let scaled = decoded.resize_exact(width, height, FilterType::CatmullRom);
+    let scaled = crate::pictures::resize_read(decoded, width, height, Filter::CatmullRom);
     let mut out = Vec::new();
     match (format, &scaled) {
         (ImageFormat::Jpeg, _) => {

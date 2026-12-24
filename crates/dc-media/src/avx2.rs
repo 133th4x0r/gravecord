@@ -1,4 +1,4 @@
-//! The inner loops of colour conversion and shrinking with AVX2. They are written out because the compiler makes no use of
+//! The inner loops of scaling and colour conversion with AVX2. They are written out because the compiler makes no use of
 //! such instructions in a build whose last crate is compiled for size. Each gives exactly what the plain loop beside its
 //! caller gives, which is also what runs on processors without AVX2.
 #![allow(unsafe_code)]
@@ -12,6 +12,34 @@ pub(crate) struct Avx2(());
 impl Avx2 {
     pub fn new() -> Option<Self> {
         is_x86_feature_detected!("avx2").then_some(Self(()))
+    }
+
+    /// `total[i]` is the sum of `rows[_][i] * weight`, over `weights.len()` rows of `line` bytes that follow each other
+    /// in `rows`.
+    pub fn add_rows(self, total: &mut [f32], rows: &[u8], weights: &[f32]) {
+        let line = total.len();
+        assert_eq!(rows.len(), line * weights.len());
+        // SAFETY: `self` shows that there is AVX2.
+        unsafe { add_rows(total, rows, weights) }
+        let done = line & !15;
+        for (at, total) in total.iter_mut().enumerate().skip(done) {
+            *total = weights
+                .iter()
+                .enumerate()
+                .fold(0., |sum, (row, weight)| sum + f32::from(rows[row * line + at]) * weight);
+        }
+    }
+
+    /// Each pixel of `out` is the sum of the pixels of `line` from its first one on, by its weights, rounded.
+    pub fn add_columns(
+        self,
+        out: &mut [[u8; 4]],
+        line: &[[f32; 4]],
+        columns: &[(usize, usize, usize)],
+        weights: &[f32],
+    ) {
+        // SAFETY: as above.
+        unsafe { add_columns(out, line, columns, weights) }
     }
 
     /// Blends two rows of Cb and Cr pairs 3:1. Returns how many pairs are done.
@@ -87,6 +115,48 @@ fn widen(bytes: &[u8; 16]) -> __m256i {
 #[target_feature(enable = "avx2")]
 fn pairs_of(first: i32, second: i32) -> __m256i {
     _mm256_set1_epi32(second << 16 | first & 0xffff)
+}
+
+#[target_feature(enable = "avx2")]
+fn add_rows(total: &mut [f32], rows: &[u8], weights: &[f32]) {
+    let line = total.len();
+    for (block, total) in total.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let mut low = _mm256_setzero_ps();
+        let mut high = _mm256_setzero_ps();
+        for (row, weight) in weights.iter().enumerate() {
+            let Some(bytes) = rows[row * line + block * 16..].first_chunk::<16>() else { return };
+            // SAFETY: the reference is good for reading 16 bytes, and this load needs no alignment.
+            let bytes = unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) };
+            let weight = _mm256_set1_ps(*weight);
+            let first = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(bytes));
+            let second = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(bytes)));
+            low = _mm256_add_ps(low, _mm256_mul_ps(first, weight));
+            high = _mm256_add_ps(high, _mm256_mul_ps(second, weight));
+        }
+        // SAFETY: the array has sixteen numbers, and these stores need no alignment.
+        unsafe {
+            _mm256_storeu_ps(total.as_mut_ptr(), low);
+            _mm256_storeu_ps(total.as_mut_ptr().add(8), high);
+        }
+    }
+}
+
+#[target_feature(enable = "avx2")]
+fn add_columns(out: &mut [[u8; 4]], line: &[[f32; 4]], columns: &[(usize, usize, usize)], weights: &[f32]) {
+    let half = _mm_set1_ps(0.5);
+    for (out, (first, start, end)) in out.iter_mut().zip(columns) {
+        let mut sum = _mm_setzero_ps();
+        for (pixel, weight) in line[*first..].iter().zip(&weights[*start..*end]) {
+            // SAFETY: the reference is good for reading four numbers, and this load needs no alignment.
+            let pixel = unsafe { _mm_loadu_ps(pixel.as_ptr()) };
+            sum = _mm_add_ps(sum, _mm_mul_ps(pixel, _mm_set1_ps(*weight)));
+        }
+        let sum = _mm_min_ps(_mm_max_ps(sum, _mm_setzero_ps()), _mm_set1_ps(255.));
+        let whole = _mm_cvttps_epi32(sum);
+        let up = _mm_cmpge_ps(_mm_sub_ps(sum, _mm_cvtepi32_ps(whole)), half);
+        let whole = _mm_sub_epi32(whole, _mm_castps_si128(up));
+        *out = pack(whole);
+    }
 }
 
 /// Four numbers as bytes.

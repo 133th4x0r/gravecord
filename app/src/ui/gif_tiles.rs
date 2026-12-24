@@ -1762,8 +1762,8 @@ async fn decode(job: StreamJob) {
 /// Scales straight-alpha RGBA frames in premultiplied space so translucent edges (profile effects,
 /// stickers, decorations) never darken or wash out when downscaled.
 fn scale_premultiplied(mut image: RgbaImage, width: u32, height: u32) -> RgbaImage {
-    let clear = dc_media::triangle::premultiply(&mut image);
-    dc_media::triangle::scale_down(&image, image.dimensions(), (width, height), clear)
+    let clear = dc_media::scale::premultiply(&mut image);
+    dc_media::scale::scale_down(&image, image.dimensions(), (width, height), clear)
         .and_then(|pixels| RgbaImage::from_raw(width, height, pixels))
         .unwrap_or(image)
 }
@@ -3336,7 +3336,7 @@ mod tests {
                 image::Rgba([next(256) as u8, next(256) as u8, next(256) as u8, alpha])
             });
             let ours = scale_premultiplied(image.clone(), to_width, to_height);
-            dc_media::triangle::premultiply(&mut image);
+            dc_media::scale::premultiply(&mut image);
             let mut theirs =
                 image::imageops::resize(&image, to_width, to_height, image::imageops::FilterType::Triangle);
             for pixel in theirs.pixels_mut() {
