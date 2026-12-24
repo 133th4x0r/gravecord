@@ -466,7 +466,7 @@ mod window_tests {
             let seen = self.seen.clone();
             div()
                 .size_full()
-                .on_scroll_wheel(move |event, _, _| {
+                .on_scroll(move |event, _, _| {
                     if let ScrollDelta::Pixels(delta) = event.delta {
                         seen.borrow_mut().push(f32::from(delta.y));
                     }
