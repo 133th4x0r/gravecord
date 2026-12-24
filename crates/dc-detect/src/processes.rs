@@ -779,69 +779,122 @@ mod native {
 #[cfg(target_os = "linux")]
 mod native {
     use super::{MAX_PROCESSES, Process};
+    use crate::linux;
     use std::collections::{HashMap, HashSet};
-    use std::path::Path;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// Every process, at most [`MAX_PROCESSES`].
+    fn pids() -> std::io::Result<Vec<u32>> {
+        Ok(std::fs::read_dir("/proc")?
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .take(MAX_PROCESSES)
+            .collect())
+    }
+
+    /// The last part of a path of either system.
+    fn file_name(path: &str) -> &str {
+        path.rsplit(['/', '\\']).next().unwrap_or(path)
+    }
+
+    fn arguments_of(pid: u32) -> Vec<String> {
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .map(|bytes| linux::arguments(&bytes))
+            .unwrap_or_default()
+    }
+
+    fn parent_and_start(pid: u32) -> Option<(u32, u64)> {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        linux::parent_and_start(&String::from_utf8_lossy(&stat))
+    }
+
+    /// The path of the program `pid` runs, the one of Windows where Wine runs it. Only its name when the path is not
+    /// told, as for a process of another user.
+    fn program_of(pid: u32, arguments: &[String]) -> Option<String> {
+        let path = match std::fs::read_link(format!("/proc/{pid}/exe")) {
+            Ok(exe) => exe
+                .to_string_lossy()
+                .trim_end_matches(" (deleted)")
+                .to_owned(),
+            Err(_) => std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .ok()?
+                .trim_end()
+                .to_owned(),
+        };
+        linux::windows_program(file_name(&path), arguments).or((!path.is_empty()).then_some(path))
+    }
 
     pub fn running_processes() -> std::io::Result<Vec<Process>> {
         let mut found = Vec::new();
-        for entry in std::fs::read_dir("/proc")?.flatten() {
-            if found.len() >= MAX_PROCESSES {
-                break;
-            }
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<u32>().ok())
-            else {
+        for pid in pids()? {
+            let arguments = arguments_of(pid);
+            let Some(path) = program_of(pid, &arguments) else {
                 continue;
             };
-            let dir = entry.path();
-            let (name, path) = match std::fs::read_link(dir.join("exe")) {
-                Ok(exe) => {
-                    let path = exe
-                        .to_string_lossy()
-                        .trim_end_matches(" (deleted)")
-                        .to_owned();
-                    let name = Path::new(&path)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.clone());
-                    (name, path)
-                }
-                Err(_) => {
-                    let Ok(comm) = std::fs::read_to_string(dir.join("comm")) else {
-                        continue;
-                    };
-                    let name = comm.trim_end().to_owned();
-                    (name.clone(), name)
-                }
-            };
-            if name.is_empty() {
-                continue;
-            }
-            let parent_pid = std::fs::read_to_string(dir.join("status"))
-                .ok()
-                .and_then(|status| {
-                    status
-                        .lines()
-                        .find_map(|line| line.strip_prefix("PPid:"))
-                        .and_then(|value| value.trim().parse::<u32>().ok())
-                })
-                .unwrap_or(0);
             found.push(Process {
                 pid,
-                parent_pid,
-                name,
+                parent_pid: parent_and_start(pid).map_or(0, |(parent, _)| parent),
+                name: file_name(&path).to_owned(),
                 path,
-                cmdline: None,
+                cmdline: (!arguments.is_empty()).then(|| arguments.join(" ")),
                 elevated: false,
             });
         }
         Ok(found)
     }
 
+    /// What is known of a process: when it started, whether it draws, and when one that does not is asked again.
+    struct Seen {
+        start: u64,
+        draws: bool,
+        first: Instant,
+        next: Instant,
+    }
+
+    /// The list of a process's mapped files is long. One that draws is asked once, one that does not after a while
+    /// that grows with the time it has been known, up to two minutes.
+    static SEEN: Mutex<Option<HashMap<u32, Seen>>> = Mutex::new(None);
+
+    /// The programs of this user that draw ([`linux::draws`]), without the desktop's own.
     pub fn visible_window_pids() -> HashSet<u32> {
-        HashSet::new()
+        let pids: HashSet<u32> = pids().unwrap_or_default().into_iter().collect();
+        let mut seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let seen = seen.get_or_insert_default();
+        seen.retain(|pid, _| pids.contains(pid));
+        let now = Instant::now();
+        for pid in pids {
+            if pid == std::process::id() {
+                continue;
+            }
+            let Some((_, start)) = parent_and_start(pid) else {
+                seen.remove(&pid);
+                continue;
+            };
+            let known = seen.get(&pid).filter(|known| known.start == start);
+            if known.is_some_and(|known| known.draws || now < known.next) {
+                continue;
+            }
+            let first = known.map_or(now, |known| known.first);
+            // The files of another user's process are not told.
+            let draws = std::fs::read(format!("/proc/{pid}/maps"))
+                .is_ok_and(|maps| linux::draws(&String::from_utf8_lossy(&maps)))
+                && program_of(pid, &arguments_of(pid))
+                    .is_some_and(|path| !linux::is_desktop_part(&path));
+            seen.insert(
+                pid,
+                Seen {
+                    start,
+                    draws,
+                    first,
+                    next: now + (now - first).min(Duration::from_secs(120)),
+                },
+            );
+        }
+        seen.iter()
+            .filter(|(_, known)| known.draws)
+            .map(|(pid, _)| *pid)
+            .collect()
     }
 
     pub fn foreground_pid() -> Option<u32> {
@@ -881,8 +934,17 @@ mod native {
         Vec::new()
     }
 
+    /// No program is told the windows of another. The one title the lists need is Minecraft's ([`linux::java_title`]).
     pub fn window_titles_by_pid() -> HashMap<u32, String> {
-        HashMap::new()
+        pids()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .is_ok_and(|name| name.trim_end() == "java")
+            })
+            .filter_map(|pid| Some((pid, linux::java_title("java", &arguments_of(pid))?.to_owned())))
+            .collect()
     }
 }
 

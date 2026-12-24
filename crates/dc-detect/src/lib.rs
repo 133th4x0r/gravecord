@@ -5,12 +5,14 @@
 //! separators, an executable name matches when the path ends with it at a path boundary (`eU` in 397369, `PQ` in
 //! module 973522), the OS must be the running one, and the blocklist of `shouldBlock` (module 760751) applies.
 //!
-//! [`processes`] reads the running process list on Windows. Nothing is opened for writing and no process memory is
+//! [`processes`] reads the running process list, [`linux`] tells what Linux says about a program. Nothing is opened for writing and no process memory is
 //! read: only the image path of each process this user may query.
 
+pub mod linux;
 pub mod matcher;
 pub mod processes;
 
+pub use linux::steam_games;
 pub use matcher::{
     Blocklist, Candidate, DetectableGame, Detectables, Detected, Executable, Index, Kind, Scan,
     ThirdPartySku, normalize_path,
