@@ -3482,12 +3482,11 @@ mod tests {
         );
     }
 
-    /// Module 990474: a mention answers to the command with its id and name, and to its sub-command path.
     #[test]
     fn a_mention_in_an_embed_counts_as_one_of_its_message() {
         let message = dc_state::Message::from_value(&json!({
             "id": "5", "channel_id": "10", "content": "<@&7>",
-            "author": {"id": "2", "username": "bot"},
+            "timestamp": "2026-12-24T00:00:00Z", "author": {"id": "2", "username": "bot"},
             "embeds": [{"title": "Time to </bump:3>!", "description": "Write </bump:3>.",
                 "fields": [{"name": "a", "value": "b"}]}]
         }))
@@ -3498,6 +3497,7 @@ mod tests {
         );
     }
 
+    /// Module 990474: a mention answers to the command with its id and name, and to its sub-command path.
     #[test]
     fn a_command_mention_names_the_command_and_its_sub_commands() {
         let command = json!({"id": "7", "name": "role", "type": 1, "options": [
