@@ -75,7 +75,7 @@ pub(super) struct TransferOwner {
 /// `removeRecipient` (module 308528): `DELETE /channels/{channel}/recipients/{user}`.
 pub(super) fn remove_recipient_request(channel: Id, user: Id) -> Request {
     Request::Rest {
-        key: None,
+        key: Some(super::saved::TELL_REFUSAL.to_owned()),
         method: reqwest::Method::DELETE,
         route: format!("/channels/{channel}/recipients/{user}"),
         body: None,
@@ -85,7 +85,7 @@ pub(super) fn remove_recipient_request(channel: Id, user: Id) -> Request {
 /// `setDMOwner` (module 308528): `PATCH /channels/{channel}` with `{"owner": user_id}`.
 pub(super) fn set_owner_request(channel: Id, user: Id) -> Request {
     Request::Rest {
-        key: None,
+        key: Some(super::saved::TELL_REFUSAL.to_owned()),
         method: reqwest::Method::PATCH,
         route: format!("/channels/{channel}"),
         body: Some(json!({ "owner": user.to_string() })),

@@ -5563,6 +5563,16 @@ impl Root {
                     self.handle_app_widget_refresh_response(&body, cx);
                     return;
                 }
+                if key == saved::TELL_REFUSAL {
+                    if body["ok"] != true {
+                        self.put_app_toast(saved::refusal_message(&body), false, cx);
+                    }
+                    return;
+                }
+                if let Some(guild) = server_settings::deleted_guild(&key) {
+                    self.server_delete_answered(guild, &body, cx);
+                    return;
+                }
                 if key == forum_tag_editor::TAG_SAVE_KEY || key == forum_tag_editor::TAG_DELETE_KEY
                 {
                     self.handle_forum_tag_response(&key, &body, cx);
@@ -10785,8 +10795,9 @@ impl Root {
             );
             list.extend(
                 settings
-                    .delete_name
+                    .deleting
                     .as_ref()
+                    .and_then(|dialog| dialog.name.as_ref())
                     .map(|(field, _)| field.clone()),
             );
         }
@@ -23177,9 +23188,9 @@ impl Render for Root {
                 if this.server_settings.is_some() && keys.key == "escape" {
                     if this.close_server_settings_layer() {
                     } else if let Some(open) = this.server_settings.as_mut()
-                        && open.delete_name.is_some()
+                        && open.deleting.is_some()
                     {
-                        open.delete_name = None;
+                        open.deleting = None;
                     } else if let Some(open) = this.server_settings.as_mut()
                         && open.sticker_dialog.is_some()
                     {

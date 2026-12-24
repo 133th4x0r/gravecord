@@ -29,6 +29,8 @@ pub(super) enum Tone {
     PrimaryLoading,
     /// The same for a secondary button (Resend SMS? while the code is sent).
     SecondaryLoading,
+    /// The same for a critical button (Delete Server while the server decides).
+    CriticalLoading,
     /// Expressive Nitro/Boost gradient button (`expressive` variant, modules 291453 & 50292).
     Expressive,
 }
@@ -202,7 +204,7 @@ fn footer_button_shape(
             color("--control-connected-border-default"),
             color("--control-connected-text-default"),
         ),
-        Tone::Critical => (
+        Tone::Critical | Tone::CriticalLoading => (
             color("--control-critical-primary-background-default"),
             color("--control-critical-primary-border-default"),
             color("--white"),
@@ -225,7 +227,7 @@ fn footer_button_shape(
             "primary"
         }
         Tone::Active => "connected",
-        Tone::Critical => "critical-primary",
+        Tone::Critical | Tone::CriticalLoading => "critical-primary",
         Tone::CriticalSecondary => "critical-secondary",
     };
     let state_colors = |state: &str| {
@@ -239,7 +241,10 @@ fn footer_button_shape(
     let active = state_colors("active");
     let run = std::rc::Rc::new(spec.run);
     let keyboard_run = run.clone();
-    let loading = matches!(spec.tone, Tone::PrimaryLoading | Tone::SecondaryLoading);
+    let loading = matches!(
+        spec.tone,
+        Tone::PrimaryLoading | Tone::SecondaryLoading | Tone::CriticalLoading
+    );
     // A loading button swallows clicks and hover (`ea = disabled || loading`), but keeps full opacity.
     let disabled = spec.tone == Tone::PrimaryDisabled || loading;
     // `opacity:.5` fades the button as one layer in CSS: its label shows half over the dialog, not over its own
