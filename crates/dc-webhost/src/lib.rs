@@ -298,7 +298,8 @@ enum Page {
     },
     /// A page loaded from its address as it is, nothing injected but the IPC bridge every view has.
     Site(String),
-    /// A provider's player inside a `discord.com` frame page ([`player_page`], served at [`PLAYER_URL`]).
+    /// A provider's player inside a `discord.com` frame page ([`player_page`], served at [`PLAYER_URL`], or at
+    /// [`UNBLOCKED_PLAYER_URL`] with `youtube.fix_blocked_embeds`).
     Framed {
         html: String,
         youtube: YoutubeEmbedPolicy,
@@ -344,6 +345,20 @@ pub const CAPTCHA_URL: &str = "https://discord.com/__gravecord/captcha";
 
 /// Where a provider player's frame page is served: a path of discord.com answered by the view itself ([`player_page`]).
 pub const PLAYER_URL: &str = "https://discord.com/__gravecord/player";
+
+/// The same page where YouTube also plays the videos their owners keep from Discord: it refuses those to a page of
+/// `discord.com`, on either of its sites, and not to one of `media.discordapp.com`.
+pub const UNBLOCKED_PLAYER_URL: &str = "https://media.discordapp.com/__gravecord/player";
+
+/// Where the player's frame page is served under `policy`.
+#[cfg(any(windows, test))]
+fn player_url(policy: YoutubeEmbedPolicy) -> &'static str {
+    if policy.fix_blocked_embeds {
+        UNBLOCKED_PLAYER_URL
+    } else {
+        PLAYER_URL
+    }
+}
 
 /// Answers `target_url` with `html` in `view` and opens it. Only that exact address (`GET`) is answered locally;
 /// every other request to `discord.com` goes to the network as usual.
@@ -1672,7 +1687,9 @@ fn run(
     let discord_html = match &page {
         Page::ActivityRelay { html, .. } => Some((ACTIVITY_RELAY_URL, html.clone(), "activity relay")),
         Page::Captcha { html, .. } => Some((CAPTCHA_URL, html.clone(), "captcha")),
-        Page::Framed { html, .. } => Some((PLAYER_URL, html.clone(), "player frame")),
+        Page::Framed { html, youtube, .. } => {
+            Some((player_url(*youtube), html.clone(), "player frame"))
+        }
         _ => None,
     };
     let youtube_policy = match &page {
@@ -1689,7 +1706,9 @@ fn run(
         } if youtube.any_enabled() => Some((url.clone(), referer.clone())),
         // The frame page is answered locally; it opens once the interception is on, so the player's own request is
         // never missed.
-        Page::Framed { youtube, .. } if youtube.any_enabled() => Some((PLAYER_URL.to_owned(), None)),
+        Page::Framed { youtube, .. } if youtube.any_enabled() => {
+            Some((player_url(*youtube).to_owned(), None))
+        }
         _ => None,
     };
     let attach_frames = matches!(page, Page::ActivityRelay { .. } | Page::Framed { .. });
@@ -2358,6 +2377,12 @@ mod tests {
     fn player_page_frames_the_player_with_a_referrer_and_the_official_attributes() {
         let page = player_page("https://www.youtube.com/embed/abc?autoplay=1&auto_play=1&pageType=2");
         assert_eq!(PLAYER_URL, "https://discord.com/__gravecord/player");
+        let policy = |fix_blocked_embeds| YoutubeEmbedPolicy {
+            fix_blocked_embeds,
+            block_ads: true,
+        };
+        assert_eq!(player_url(policy(false)), PLAYER_URL);
+        assert_eq!(player_url(policy(true)), UNBLOCKED_PLAYER_URL);
         assert!(page.contains(
             "<iframe src=\"https://www.youtube.com/embed/abc?autoplay=1&amp;auto_play=1&amp;pageType=2\""
         ));
