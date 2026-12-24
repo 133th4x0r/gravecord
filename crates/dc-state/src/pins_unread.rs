@@ -49,7 +49,7 @@ impl PinStates {
                 continue;
             }
             if let Some(channel) = id(channel) {
-                read.acked.insert(channel, time_ms(last_pin));
+                Self::note(&mut read.acked, channel, time_ms(last_pin));
             }
         }
         read
@@ -62,10 +62,19 @@ impl PinStates {
         }
     }
 
+    /// A time of 0 is what an absent channel has, so it takes no entry.
+    fn note(times: &mut HashMap<Id, i64>, channel: Id, time: i64) {
+        if time == 0 {
+            times.remove(&channel);
+        } else {
+            times.insert(channel, time);
+        }
+    }
+
     fn note_channel(&mut self, channel: &Value) {
         fields!(channel => channel_id: b"id", last_pin: b"last_pin_timestamp");
         if let Some(channel_id) = id(channel_id) {
-            self.last.insert(channel_id, time_ms(last_pin));
+            Self::note(&mut self.last, channel_id, time_ms(last_pin));
         }
     }
 
