@@ -728,6 +728,7 @@ fn run() -> Result<()> {
         dc_http::chromium::keep_tls_profile_in(dir.join("tls_profile.json"));
         themes::init();
     }
+    intl::preload();
     if let Some(error) = instance_error {
         tracing::warn!(%error, "single-instance claim unavailable");
     }
