@@ -840,69 +840,758 @@ index cb8b47e..004e22f 100644
 +    }
  }
 diff --git a/crates/gpui/src/bounds_tree.rs b/crates/gpui/src/bounds_tree.rs
-index e95e324..cf613eb 100644
+index e95e324..08d0916 100644
 --- a/crates/gpui/src/bounds_tree.rs
 +++ b/crates/gpui/src/bounds_tree.rs
-@@ -113,6 +113,23 @@ where
-         self.search_stack.clear();
+@@ -1,472 +1,335 @@
+-use crate::{Bounds, Half};
+-use std::{
+-    cmp,
+-    fmt::Debug,
+-    ops::{Add, Sub},
+-    ptr::NonNull,
+-};
+-
+-/// Maximum children per internal node (R-tree style branching factor).
+-/// Higher values = shorter tree = fewer cache misses, but more work per node.
+-const MAX_CHILDREN: usize = 12;
++//! Finds the draw order of a box: one more than the highest order of the boxes painted before it that it overlaps.
++
++use crate::{Bounds, ScaledPixels};
++
++/// A grid of square cells that repeats over the plane. A box lies in the cells it touches of the finest grid whose
++/// cells are at least as large as it is, so in four at most.
++struct Grid {
++    cell: f32,
++    per_cell: f32,
++    /// Cells on a side, a power of two.
++    side: i32,
++    /// Where its cells start in `BoundsTree::cells`.
++    first: usize,
++}
+ 
+-/// A spatial tree optimized for finding maximum ordering among intersecting bounds.
+-///
+-/// This is an R-tree variant specifically designed for the use case of assigning
+-/// z-order to overlapping UI elements. Key optimizations:
+-/// - Tracks the leaf with global max ordering for O(1) fast-path queries
+-/// - Uses higher branching factor (4) for lower tree height
+-/// - Aggressive pruning during search based on max_order metadata
+-#[derive(Debug)]
+-pub(crate) struct BoundsTree<U>
+-where
+-    U: Clone + Debug + Default + PartialEq,
+-{
+-    /// All nodes stored contiguously for cache efficiency.
+-    nodes: Vec<Node<U>>,
+-    /// Index of the root node, if any.
+-    root: Option<usize>,
+-    /// Index of the leaf with the highest ordering (for fast-path lookups).
+-    max_leaf: Option<usize>,
+-    /// Reusable stack for tree traversal during insertion.
+-    insert_path: Vec<usize>,
+-    /// Reusable stack for search operations.
+-    search_stack: Vec<NonNull<Node<U>>>,
++const fn grid(cell: f32, side: i32, first: usize) -> Grid {
++    Grid {
++        cell,
++        per_cell: 1. / cell,
++        side,
++        first,
++    }
+ }
+ 
+-/// A node in the bounds tree.
+-#[derive(Debug, Clone)]
+-struct Node<U>
+-where
+-    U: Clone + Debug + Default + PartialEq,
+-{
+-    /// Bounding box containing this node and all descendants.
+-    bounds: Bounds<U>,
+-    /// Maximum ordering value in this subtree.
+-    max_order: u32,
+-    /// Node-specific data.
+-    kind: NodeKind,
++/// From fine to coarse. What is larger than the cells of the last one lies in more of its cells.
++const GRIDS: [Grid; 4] = [
++    grid(32., 64, 0),
++    grid(128., 32, 4096),
++    grid(512., 16, 4096 + 1024),
++    grid(2048., 8, 4096 + 1024 + 256),
++];
++const CELLS: usize = 4096 + 1024 + 256 + 64;
++const NONE: u32 = u32::MAX;
++
++#[derive(Clone, Copy)]
++struct Placed {
++    left: f32,
++    top: f32,
++    right: f32,
++    bottom: f32,
++    order: u32,
++    /// The box put into the same grid before this one.
++    before: u32,
+ }
+ 
+-#[derive(Debug, Clone)]
+-enum NodeKind {
+-    /// Leaf node containing actual bounds data.
+-    Leaf {
+-        /// The ordering assigned to this bounds.
+-        order: u32,
+-    },
+-    /// Internal node with children.
+-    Internal {
+-        /// Indices of child nodes (2 to MAX_CHILDREN).
+-        children: NodeChildren,
+-    },
++impl Placed {
++    #[inline]
++    fn overlaps(&self, other: &Placed) -> bool {
++        (self.left < other.right)
++            & (self.right > other.left)
++            & (self.top < other.bottom)
++            & (self.bottom > other.top)
++    }
+ }
+ 
+-/// Fixed-size array for child indices, avoiding heap allocation.
+-#[derive(Debug, Clone)]
+-struct NodeChildren {
+-    // Keeps an invariant where the max order child is always at the end
+-    indices: [usize; MAX_CHILDREN],
+-    len: u8,
++#[derive(Clone, Copy)]
++struct Cell {
++    /// The highest order in the cell.
++    highest: u32,
++    /// The link of the newest box in the cell.
++    newest: u32,
+ }
+ 
+-impl NodeChildren {
+-    fn new() -> Self {
+-        Self {
+-            indices: [0; MAX_CHILDREN],
+-            len: 0,
+-        }
+-    }
++const EMPTY: Cell = Cell {
++    highest: 0,
++    newest: NONE,
++};
+ 
+-    fn push(&mut self, index: usize) {
+-        debug_assert!((self.len as usize) < MAX_CHILDREN);
+-        self.indices[self.len as usize] = index;
+-        self.len += 1;
+-    }
++#[derive(Clone, Copy)]
++struct Link {
++    placed: u32,
++    before: u32,
++}
+ 
+-    fn len(&self) -> usize {
+-        self.len as usize
+-    }
++/// What lies in one grid.
++#[derive(Clone, Copy)]
++struct Held {
++    count: u32,
++    newest: u32,
++    highest: u32,
++}
+ 
+-    fn as_slice(&self) -> &[usize] {
+-        &self.indices[..self.len as usize]
+-    }
++const NOTHING: Held = Held {
++    count: 0,
++    newest: NONE,
++    highest: 0,
++};
++
++/// The boxes painted so far, by where they are.
++pub(crate) struct BoundsTree {
++    /// The cells of every grid; allocated for the first box.
++    cells: Vec<Cell>,
++    placed: Vec<Placed>,
++    links: Vec<Link>,
++    held: [Held; GRIDS.len()],
++    /// The box of the highest order, the newest of them.
++    top: u32,
+ }
+ 
+-impl<U> BoundsTree<U>
+-where
+-    U: Clone
+-        + Debug
+-        + PartialEq
+-        + PartialOrd
+-        + Add<U, Output = U>
+-        + Sub<Output = U>
+-        + Half
+-        + Default,
+-{
+-    /// Clears all nodes from the tree.
+-    pub fn clear(&mut self) {
+-        self.nodes.clear();
+-        self.root = None;
+-        self.max_leaf = None;
+-        self.insert_path.clear();
+-        self.search_stack.clear();
++impl Default for BoundsTree {
++    fn default() -> Self {
++        BoundsTree {
++            cells: Vec::new(),
++            placed: Vec::new(),
++            links: Vec::new(),
++            held: [NOTHING; GRIDS.len()],
++            top: NONE,
++        }
+     }
++}
+ 
+-    /// Inserts bounds into the tree and returns its assigned ordering.
+-    ///
+-    /// The ordering is one greater than the maximum ordering of any
+-    /// existing bounds that intersect with the new bounds.
+-    pub fn insert(&mut self, new_bounds: Bounds<U>) -> u32 {
+-        // Find maximum ordering among intersecting bounds
+-        let max_intersecting = self.find_max_ordering(&new_bounds);
+-        let ordering = max_intersecting + 1;
+-
+-        // Insert the new leaf
+-        let new_leaf_idx = self.insert_leaf(new_bounds, ordering);
++/// The cells of a grid between two coordinates of an axis: the first one, and how many different ones there are.
++#[inline]
++fn span(from: f32, to: f32, grid: &Grid) -> (i32, i32) {
++    let first = (from * grid.per_cell).floor() as i32;
++    let last = (to * grid.per_cell).floor() as i32;
++    (first, last.saturating_sub(first).clamp(0, grid.side - 1) + 1)
++}
+ 
+-        // Update max_leaf tracking
+-        self.max_leaf = match self.max_leaf {
+-            None => Some(new_leaf_idx),
+-            Some(old_idx) if self.nodes[old_idx].max_order < ordering => Some(new_leaf_idx),
+-            some => some,
+-        };
++/// The places in `BoundsTree::cells` of the cells `placed` touches.
++#[inline]
++fn cells(placed: &Placed, grid: &'static Grid) -> impl ExactSizeIterator<Item = usize> + use<> {
++    let (x, across) = span(placed.left, placed.right, grid);
++    let (y, down) = span(placed.top, placed.bottom, grid);
++    (0..across * down).map(move |at| {
++        let column = x.wrapping_add(at % across) & (grid.side - 1);
++        let row = y.wrapping_add(at / across) & (grid.side - 1);
++        grid.first + (row * grid.side + column) as usize
++    })
++}
+ 
+-        ordering
++impl BoundsTree {
++    pub fn clear(&mut self) {
++        if !self.placed.is_empty() {
++            self.cells.fill(EMPTY);
++        }
++        self.placed.clear();
++        self.links.clear();
++        self.held = [NOTHING; GRIDS.len()];
++        self.top = NONE;
      }
  
-+    /// Shrinks empty or oversized (`capacity > 256` and `capacity > 4 * len`) internal storage
-+    /// while preserving all stored nodes and indices verbatim.
+-    /// Finds the maximum ordering among all bounds that intersect with the query.
+-    fn find_max_ordering(&mut self, query: &Bounds<U>) -> u32 {
+-        let Some(root_idx) = self.root else {
+-            return 0;
+-        };
+-
+-        // Fast path: check if the max-ordering leaf intersects
+-        if let Some(max_idx) = self.max_leaf {
+-            let max_node = &self.nodes[max_idx];
+-            if query.intersects(&max_node.bounds) {
+-                return max_node.max_order;
 +    pub fn trim(&mut self) {
-+        fn shrink_vec<T>(vec: &mut Vec<T>) {
++        fn shrink<T>(vec: &mut Vec<T>) {
 +            if vec.capacity() > 256 && vec.capacity() > vec.len().saturating_mul(4) {
 +                vec.shrink_to_fit();
-+            }
+             }
+         }
+-
+-        // Slow path: search the tree
+-        self.search_stack.clear();
+-        self.search_stack.push(NonNull::from(&self.nodes[root_idx]));
+-
+-        let mut max_found = 0u32;
+-
+-        while let Some(node) = self.search_stack.pop() {
+-            // SAFETY: `node` is guaranteed to be valid as the `nodes` stack is unmodified in this function
+-            // and the `search_stack` only contains pointers from this function call.
+-            let node = unsafe { node.as_ref() };
+-
+-            // Pruning: skip if this subtree can't improve our result
+-            if node.max_order <= max_found {
+-                continue;
+-            }
+-
+-            // Spatial pruning: skip if bounds don't intersect
+-            if !query.intersects(&node.bounds) {
+-                continue;
+-            }
+-
+-            match &node.kind {
+-                NodeKind::Leaf { order } => {
+-                    max_found = cmp::max(max_found, *order);
+-                }
+-                NodeKind::Internal { children } => {
+-                    // Children are maintained with highest max_order at the end.
+-                    // Push in forward order to highest (last) is popped first.
+-                    self.search_stack.extend(
+-                        children
+-                            .as_slice()
+-                            .iter()
+-                            .map(|&child_idx| &self.nodes[child_idx])
+-                            .filter(|node| node.max_order > max_found)
+-                            .map(NonNull::from),
+-                    );
+-                }
+-            }
++        shrink(&mut self.placed);
++        shrink(&mut self.links);
++        if self.placed.is_empty() {
++            self.cells = Vec::new();
+         }
+-
+-        max_found
+     }
+ 
+-    /// Inserts a leaf node with the given bounds and ordering.
+-    /// Returns the index of the new leaf.
+-    fn insert_leaf(&mut self, bounds: Bounds<U>, order: u32) -> usize {
+-        let new_leaf_idx = self.nodes.len();
+-        self.nodes.push(Node {
+-            bounds: bounds.clone(),
+-            max_order: order,
+-            kind: NodeKind::Leaf { order },
+-        });
+-
+-        let Some(root_idx) = self.root else {
+-            // Tree is empty, new leaf becomes root
+-            self.root = Some(new_leaf_idx);
+-            return new_leaf_idx;
++    /// Adds a box and returns its order.
++    pub fn insert(&mut self, bounds: Bounds<ScaledPixels>) -> u32 {
++        let (width, height) = (bounds.size.width.0, bounds.size.height.0);
++        let mut new = Placed {
++            left: bounds.origin.x.0,
++            top: bounds.origin.y.0,
++            right: bounds.origin.x.0 + width,
++            bottom: bounds.origin.y.0 + height,
++            order: 0,
++            before: NONE,
+         };
++        new.order = self.highest_under(&new) + 1;
+ 
+-        // If root is a leaf, create internal node with both
+-        if matches!(self.nodes[root_idx].kind, NodeKind::Leaf { .. }) {
+-            let root_bounds = self.nodes[root_idx].bounds.clone();
+-            let root_order = self.nodes[root_idx].max_order;
+-
+-            let mut children = NodeChildren::new();
+-            // Max end invariant
+-            if order > root_order {
+-                children.push(root_idx);
+-                children.push(new_leaf_idx);
+-            } else {
+-                children.push(new_leaf_idx);
+-                children.push(root_idx);
+-            }
+-
+-            let new_root_idx = self.nodes.len();
+-            self.nodes.push(Node {
+-                bounds: root_bounds.union(&bounds),
+-                max_order: cmp::max(root_order, order),
+-                kind: NodeKind::Internal { children },
++        if self.cells.is_empty() {
++            self.cells.resize(CELLS, EMPTY);
 +        }
-+
-+        // `search_stack` is scratch storage holding `NonNull<Node<U>>` only during
-+        // `find_max_ordering`; clear before potentially reallocating `self.nodes`.
-+        self.search_stack.clear();
-+        shrink_vec(&mut self.nodes);
-+        shrink_vec(&mut self.insert_path);
-+        shrink_vec(&mut self.search_stack);
++        let index = self.placed.len() as u32;
++        let larger = width.max(height);
++        let at = GRIDS
++            .iter()
++            .position(|grid| larger <= grid.cell)
++            .unwrap_or(GRIDS.len() - 1);
++        for cell in cells(&new, &GRIDS[at]) {
++            let cell = &mut self.cells[cell];
++            self.links.push(Link {
++                placed: index,
++                before: cell.newest,
+             });
+-            self.root = Some(new_root_idx);
+-            return new_leaf_idx;
++            cell.newest = self.links.len() as u32 - 1;
++            cell.highest = cell.highest.max(new.order);
+         }
++        let held = &mut self.held[at];
++        new.before = held.newest;
++        held.newest = index;
++        held.count += 1;
++        held.highest = held.highest.max(new.order);
++        let top = self.placed.get(self.top as usize);
++        if top.is_none_or(|top| top.order < new.order) {
++            self.top = index;
++        }
++        self.placed.push(new);
++        new.order
++    }
+ 
+-        // Descend to find the best internal node to insert into
+-        self.insert_path.clear();
+-        let mut current_idx = root_idx;
+-
+-        loop {
+-            let current = &self.nodes[current_idx];
+-            let NodeKind::Internal { children } = &current.kind else {
+-                unreachable!("Should only traverse internal nodes");
+-            };
+-
+-            self.insert_path.push(current_idx);
+-
+-            // Find the best child to descend into
+-            let mut best_child_idx = children.as_slice()[0];
+-            let mut best_child_pos = 0;
+-            let mut best_cost = bounds
+-                .union(&self.nodes[best_child_idx].bounds)
+-                .half_perimeter();
+-
+-            for (pos, &child_idx) in children.as_slice().iter().enumerate().skip(1) {
+-                let cost = bounds.union(&self.nodes[child_idx].bounds).half_perimeter();
+-                if cost < best_cost {
+-                    best_cost = cost;
+-                    best_child_idx = child_idx;
+-                    best_child_pos = pos;
+-                }
++    /// The highest order of the boxes that `new` overlaps, 0 with none.
++    fn highest_under(&self, new: &Placed) -> u32 {
++        let Some(top) = self.placed.get(self.top as usize) else {
++            return 0;
++        };
++        if new.overlaps(top) {
++            return top.order;
++        }
++        let mut found = 0;
++        for (grid, held) in GRIDS.iter().zip(&self.held).rev() {
++            if held.highest <= found {
++                continue;
+             }
+-
+-            // Check if best child is a leaf or internal
+-            if matches!(self.nodes[best_child_idx].kind, NodeKind::Leaf { .. }) {
+-                // Best child is a leaf. Check if current node has room for another child.
+-                if children.len() < MAX_CHILDREN {
+-                    // Add new leaf directly to this node
+-                    let node = &mut self.nodes[current_idx];
+-
+-                    if let NodeKind::Internal { children } = &mut node.kind {
+-                        children.push(new_leaf_idx);
+-                        // Swap new leaf only if it has the highest max_order
+-                        if order <= node.max_order {
+-                            let last = children.len() - 1;
+-                            children.indices.swap(last - 1, last);
+-                        }
++            let touched = cells(new, grid);
++            // A large box over a few small ones: look at those instead of at its cells.
++            if touched.len() > held.count as usize {
++                let mut at = held.newest;
++                while let Some(placed) = self.placed.get(at as usize) {
++                    if placed.order > found && placed.overlaps(new) {
++                        found = placed.order;
+                     }
+-
+-                    node.bounds = node.bounds.union(&bounds);
+-                    node.max_order = cmp::max(node.max_order, order);
+-                    break;
+-                } else {
+-                    // Node is full, create new internal with [best_leaf, new_leaf]
+-                    let sibling_bounds = self.nodes[best_child_idx].bounds.clone();
+-                    let sibling_order = self.nodes[best_child_idx].max_order;
+-
+-                    let mut new_children = NodeChildren::new();
+-                    // Max end invariant
+-                    if order > sibling_order {
+-                        new_children.push(best_child_idx);
+-                        new_children.push(new_leaf_idx);
+-                    } else {
+-                        new_children.push(new_leaf_idx);
+-                        new_children.push(best_child_idx);
+-                    }
+-
+-                    let new_internal_idx = self.nodes.len();
+-                    let new_internal_max = cmp::max(sibling_order, order);
+-                    self.nodes.push(Node {
+-                        bounds: sibling_bounds.union(&bounds),
+-                        max_order: new_internal_max,
+-                        kind: NodeKind::Internal {
+-                            children: new_children,
+-                        },
+-                    });
+-
+-                    // Replace the leaf with the new internal in parent
+-                    let parent = &mut self.nodes[current_idx];
+-                    if let NodeKind::Internal { children } = &mut parent.kind {
+-                        let children_len = children.len();
+-
+-                        children.indices[best_child_pos] = new_internal_idx;
+-
+-                        // If new internal has highest max_order, swap it to the end
+-                        // to maintain sorting invariant
+-                        if new_internal_max > parent.max_order {
+-                            children.indices.swap(best_child_pos, children_len - 1);
+-                        }
+-                    }
+-                    break;
++                    at = placed.before;
+                 }
+-            } else {
+-                // Best child is internal, continue descent
+-                current_idx = best_child_idx;
++                continue;
+             }
+-        }
+-
+-        // Propagate bounds and max_order updates up the tree
+-        let mut updated_child_idx = None;
+-        for &node_idx in self.insert_path.iter().rev() {
+-            let node = &mut self.nodes[node_idx];
+-            node.bounds = node.bounds.union(&bounds);
+-
+-            if node.max_order < order {
+-                node.max_order = order;
+-
+-                // Swap updated child to end (skip first iteration since the invariant is already handled by previous cases)
+-                if let Some(child_idx) = updated_child_idx {
+-                    if let NodeKind::Internal { children } = &mut node.kind {
+-                        if let Some(pos) = children.as_slice().iter().position(|&c| c == child_idx)
+-                        {
+-                            let last = children.len() - 1;
+-                            if pos != last {
+-                                children.indices.swap(pos, last);
+-                            }
+-                        }
++            for cell in touched {
++                let cell = self.cells[cell];
++                let mut at = cell.newest;
++                while found < cell.highest
++                    && let Some(link) = self.links.get(at as usize)
++                {
++                    let placed = &self.placed[link.placed as usize];
++                    if placed.order > found && placed.overlaps(new) {
++                        found = placed.order;
+                     }
++                    at = link.before;
+                 }
+             }
+-
+-            updated_child_idx = Some(node_idx);
+-        }
+-
+-        new_leaf_idx
+-    }
+-}
+-
+-impl<U> Default for BoundsTree<U>
+-where
+-    U: Clone + Debug + Default + PartialEq,
+-{
+-    fn default() -> Self {
+-        BoundsTree {
+-            nodes: Vec::new(),
+-            root: None,
+-            max_leaf: None,
+-            insert_path: Vec::new(),
+-            search_stack: Vec::new(),
+         }
++        found
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::{Bounds, Point, Size};
++    use crate::{point, size};
+     use rand::{Rng, SeedableRng};
+ 
++    fn boxed(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(y)),
++            size: size(ScaledPixels(width), ScaledPixels(height)),
++        }
 +    }
 +
-     /// Inserts bounds into the tree and returns its assigned ordering.
-     ///
-     /// The ordering is one greater than the maximum ordering of any
-@@ -469,4 +486,37 @@ mod tests {
+     #[test]
+     fn test_insert() {
+-        let mut tree = BoundsTree::<f32>::default();
+-        let bounds1 = Bounds {
+-            origin: Point { x: 0.0, y: 0.0 },
+-            size: Size {
+-                width: 10.0,
+-                height: 10.0,
+-            },
+-        };
+-        let bounds2 = Bounds {
+-            origin: Point { x: 5.0, y: 5.0 },
+-            size: Size {
+-                width: 10.0,
+-                height: 10.0,
+-            },
+-        };
+-        let bounds3 = Bounds {
+-            origin: Point { x: 10.0, y: 10.0 },
+-            size: Size {
+-                width: 10.0,
+-                height: 10.0,
+-            },
+-        };
+-
+-        // Insert the bounds into the tree and verify the order is correct
+-        assert_eq!(tree.insert(bounds1), 1);
+-        assert_eq!(tree.insert(bounds2), 2);
+-        assert_eq!(tree.insert(bounds3), 3);
+-
+-        // Insert non-overlapping bounds and verify they can reuse orders
+-        let bounds4 = Bounds {
+-            origin: Point { x: 20.0, y: 20.0 },
+-            size: Size {
+-                width: 10.0,
+-                height: 10.0,
+-            },
+-        };
+-        let bounds5 = Bounds {
+-            origin: Point { x: 40.0, y: 40.0 },
+-            size: Size {
+-                width: 10.0,
+-                height: 10.0,
+-            },
+-        };
+-        let bounds6 = Bounds {
+-            origin: Point { x: 25.0, y: 25.0 },
+-            size: Size {
+-                width: 10.0,
+-                height: 10.0,
+-            },
+-        };
+-        assert_eq!(tree.insert(bounds4), 1); // bounds4 does not overlap with bounds1, bounds2, or bounds3
+-        assert_eq!(tree.insert(bounds5), 1); // bounds5 does not overlap with any other bounds
+-        assert_eq!(tree.insert(bounds6), 2); // bounds6 overlaps with bounds4, so it should have a different order
++        let mut tree = BoundsTree::default();
++        assert_eq!(tree.insert(boxed(0., 0., 10., 10.)), 1);
++        assert_eq!(tree.insert(boxed(5., 5., 10., 10.)), 2);
++        assert_eq!(tree.insert(boxed(10., 10., 10., 10.)), 3);
++        // What overlaps nothing starts again from the lowest order.
++        assert_eq!(tree.insert(boxed(20., 20., 10., 10.)), 1);
++        assert_eq!(tree.insert(boxed(40., 40., 10., 10.)), 1);
++        assert_eq!(tree.insert(boxed(25., 25., 10., 10.)), 2);
+     }
+ 
++    /// Every order is the one a look at all earlier boxes gives, for boxes of all sizes, far outside the window,
++    /// empty, endless, turned around and not a number.
+     #[test]
+     fn test_random_iterations() {
+-        let max_bounds = 100;
+-        for seed in 1..=1000 {
+-            // let seed = 44;
++        let seed = std::env::var("SEED").map_or(0, |seed| seed.parse().unwrap());
++        for seed in seed * 1000 + 1..=seed * 1000 + 1000 {
++            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+             let mut tree = BoundsTree::default();
+-            let mut rng = rand::rngs::StdRng::seed_from_u64(seed as u64);
+-            let mut expected_quads: Vec<(Bounds<f32>, u32)> = Vec::new();
+-
+-            // Insert a random number of random AABBs into the tree.
+-            let num_bounds = rng.random_range(1..=max_bounds);
+-            for _ in 0..num_bounds {
+-                let min_x: f32 = rng.random_range(-100.0..100.0);
+-                let min_y: f32 = rng.random_range(-100.0..100.0);
+-                let width: f32 = rng.random_range(0.0..50.0);
+-                let height: f32 = rng.random_range(0.0..50.0);
+-                let bounds = Bounds {
+-                    origin: Point { x: min_x, y: min_y },
+-                    size: Size { width, height },
+-                };
+-
+-                let expected_ordering = expected_quads
+-                    .iter()
+-                    .filter_map(|quad| quad.0.intersects(&bounds).then_some(quad.1))
+-                    .max()
+-                    .unwrap_or(0)
+-                    + 1;
+-                expected_quads.push((bounds, expected_ordering));
+-
+-                // Insert the AABB into the tree and collect intersections.
+-                let actual_ordering = tree.insert(bounds);
+-                assert_eq!(actual_ordering, expected_ordering);
++            // The second round runs in what the first one left behind.
++            for _ in 0..2 {
++                let world = [100., 1000., 4000., 40000.][rng.random_range(0..4)];
++                let mut expected: Vec<(Bounds<ScaledPixels>, u32)> = Vec::new();
++                for _ in 0..rng.random_range(1..=150) {
++                    let largest = [1., 20., 200., 3000.][rng.random_range(0..4)];
++                    let mut place = || rng.random_range(-0.2 * world..0.8 * world);
++                    let (x, y) = (place(), place());
++                    let mut bounds = boxed(
++                        x,
++                        y,
++                        rng.random_range(0.0..largest),
++                        rng.random_range(0.0..largest),
++                    );
++                    match rng.random_range(0..300) {
++                        0..100 => {
++                            bounds = boxed(
++                                x.round(),
++                                y.round(),
++                                bounds.size.width.0.round(),
++                                bounds.size.height.0.round(),
++                            )
++                        }
++                        100 => bounds.size.width.0 = f32::INFINITY,
++                        101 => bounds.size.height.0 = -5.,
++                        102 => bounds.origin.x.0 = f32::NAN,
++                        103 => bounds.origin.y.0 = -1e30,
++                        _ => {}
++                    }
++                    let under = expected.iter().filter(|(other, _)| other.intersects(&bounds));
++                    let order = under.map(|(_, order)| *order).max().unwrap_or(0) + 1;
++                    expected.push((bounds, order));
++                    assert_eq!(tree.insert(bounds), order, "seed {seed}: {bounds:?}");
++                }
++                tree.clear();
              }
          }
      }
 +
 +    #[test]
 +    fn test_trim_shrinks_oversized_non_empty_bounds_tree() {
-+        let mut tree: BoundsTree<f32> = BoundsTree::default();
++        let mut tree = BoundsTree::default();
 +        for i in 0..600 {
-+            let x = (i as f32) * 2.0;
-+            tree.insert(Bounds {
-+                origin: Point { x, y: 0.0 },
-+                size: Size {
-+                    width: 1.0,
-+                    height: 1.0,
-+                },
-+            });
++            tree.insert(boxed(i as f32 * 2., 0., 1., 1.));
 +        }
-+        assert!(tree.nodes.capacity() > 256);
-+
 +        tree.clear();
-+        let kept = Bounds {
-+            origin: Point { x: 10.0, y: 10.0 },
-+            size: Size {
-+                width: 20.0,
-+                height: 20.0,
-+            },
-+        };
++        let kept = boxed(10., 10., 20., 20.);
 +        assert_eq!(tree.insert(kept), 1);
 +        assert_eq!(tree.insert(kept), 2);
-+        let before_cap = tree.nodes.capacity();
-+        assert!(before_cap > 256);
++        let before = tree.placed.capacity();
++        assert!(before > 256);
 +
 +        tree.trim();
-+        assert!(tree.nodes.capacity() < before_cap);
++        assert!(tree.placed.capacity() < before);
 +        assert_eq!(tree.insert(kept), 3);
++        tree.clear();
++        tree.trim();
++        assert_eq!(tree.cells.capacity(), 0);
 +    }
  }
 diff --git a/crates/gpui/src/element.rs b/crates/gpui/src/element.rs
@@ -4596,18 +5285,157 @@ index b84bcc5..6feafd9 100644
  
  #[cfg(test)]
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index a4116aa..bc4e065 100644
+index a4116aa..3bbc81a 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
-@@ -43,6 +43,7 @@ pub struct Scene {
-     primitive_bounds: BoundsTree<ScaledPixels>,
+@@ -36,13 +36,25 @@ impl From<bool> for PaddedBool32 {
+     }
+ }
+ 
++/// One step of painting, in the order things were painted: the place of a primitive in the list of its kind, or the
++/// start or end of a layer.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum PaintStep {
++    Primitive(PrimitiveKind, u32),
++    /// The place of its bounds in `Scene::layers`.
++    StartLayer(u32),
++    EndLayer,
++}
++
+ #[derive(Default)]
+ #[expect(missing_docs)]
+ pub struct Scene {
+-    pub(crate) paint_operations: Vec<PaintOperation>,
+-    primitive_bounds: BoundsTree<ScaledPixels>,
++    steps: Vec<PaintStep>,
++    layers: Vec<Bounds<ScaledPixels>>,
++    primitive_bounds: BoundsTree,
      layer_stack: Vec<DrawOrder>,
      pub shadows: Vec<Shadow>,
 +    pub backdrop_blurs: Vec<BackdropBlur>,
      pub quads: Vec<Quad>,
      pub paths: Vec<Path<ScaledPixels>>,
      pub underlines: Vec<Underline>,
-@@ -60,6 +61,7 @@ impl Scene {
+@@ -50,116 +62,299 @@ pub struct Scene {
+     pub subpixel_sprites: Vec<SubpixelSprite>,
+     pub polychrome_sprites: Vec<PolychromeSprite>,
+     pub surfaces: Vec<PaintSurface>,
++    /// Where `finish` put the primitives of each kind: the place of each, by the place it was painted at. Empty when
++    /// they stayed where they were.
++    moved: [Vec<u32>; PrimitiveKind::COUNT],
++    /// `finish`'s keys, kept for their memory.
++    sort_keys: Vec<(u64, u32)>,
++}
++
++/// A primitive as the scene keeps it, in the list of its kind.
++pub trait ScenePrimitive: Sized {
++    /// Adds the primitive to the scene, unless its content mask hides all of it.
++    fn insert_into(self, scene: &mut Scene);
++}
++
++/// A kind of primitive with a list of its own in the scene.
++trait Listed: Sized {
++    const KIND: PrimitiveKind;
++    fn list(scene: &mut Scene) -> &mut Vec<Self>;
++    fn visible_bounds(&self) -> Bounds<ScaledPixels>;
++    /// Sets the draw order, and for a path the id, its place in the list.
++    fn place(&mut self, order: DrawOrder, index: usize);
++    /// What `finish` sorts the list by.
++    fn sort_key(&self) -> u64;
++}
++
++macro_rules! listed {
++    ($($primitive:ty, $kind:ident, $list:ident, $texture:expr;)*) => {
++        $(impl Listed for $primitive {
++            const KIND: PrimitiveKind = PrimitiveKind::$kind;
++
++            #[inline]
++            fn list(scene: &mut Scene) -> &mut Vec<Self> {
++                &mut scene.$list
++            }
++
++            #[inline]
++            fn visible_bounds(&self) -> Bounds<ScaledPixels> {
++                self.bounds.intersect(&self.content_mask.bounds)
++            }
++
++            #[inline]
++            fn place(&mut self, order: DrawOrder, index: usize) {
++                self.order = order;
++                self.set_index(index);
++            }
++
++            #[inline]
++            fn sort_key(&self) -> u64 {
++                let texture: fn(&Self) -> u32 = $texture;
++                (self.order as u64) << 32 | texture(self) as u64
++            }
++        }
++
++        impl ScenePrimitive for $primitive {
++            #[inline]
++            fn insert_into(self, scene: &mut Scene) {
++                scene.insert_listed(self);
++            }
++        })*
++    };
++}
++
++listed! {
++    Shadow, Shadow, shadows, |_| 0;
++    BackdropBlur, BackdropBlur, backdrop_blurs, |_| 0;
++    Quad, Quad, quads, |_| 0;
++    Path<ScaledPixels>, Path, paths, |_| 0;
++    Underline, Underline, underlines, |_| 0;
++    MonochromeSprite, MonochromeSprite, monochrome_sprites, |sprite| sprite.tile.texture_id.index;
++    SubpixelSprite, SubpixelSprite, subpixel_sprites, |sprite| sprite.tile.texture_id.index;
++    PolychromeSprite, PolychromeSprite, polychrome_sprites, |sprite| sprite.tile.texture_id.index;
++    PaintSurface, Surface, surfaces, |_| 0;
++}
++
++/// A primitive that may keep its place in the list of its kind.
++trait Indexed {
++    #[inline]
++    fn set_index(&mut self, _index: usize) {}
++}
++impl Indexed for Shadow {}
++impl Indexed for BackdropBlur {}
++impl Indexed for Quad {}
++impl Indexed for Underline {}
++impl Indexed for MonochromeSprite {}
++impl Indexed for SubpixelSprite {}
++impl Indexed for PolychromeSprite {}
++impl Indexed for PaintSurface {}
++impl Indexed for Path<ScaledPixels> {
++    #[inline]
++    fn set_index(&mut self, index: usize) {
++        self.id = PathId(index);
++    }
++}
++
++impl ScenePrimitive for Primitive {
++    fn insert_into(self, scene: &mut Scene) {
++        match self {
++            Primitive::Shadow(primitive) => scene.insert_listed(primitive),
++            Primitive::BackdropBlur(primitive) => scene.insert_listed(primitive),
++            Primitive::Quad(primitive) => scene.insert_listed(primitive),
++            Primitive::Path(primitive) => scene.insert_listed(primitive),
++            Primitive::Underline(primitive) => scene.insert_listed(primitive),
++            Primitive::MonochromeSprite(primitive) => scene.insert_listed(primitive),
++            Primitive::SubpixelSprite(primitive) => scene.insert_listed(primitive),
++            Primitive::PolychromeSprite(primitive) => scene.insert_listed(primitive),
++            Primitive::Surface(primitive) => scene.insert_listed(primitive),
++        }
++    }
+ }
+ 
+ #[expect(missing_docs)]
+ impl Scene {
+     pub fn clear(&mut self) {
+-        self.paint_operations.clear();
++        self.steps.clear();
++        self.layers.clear();
+         self.primitive_bounds.clear();
          self.layer_stack.clear();
          self.paths.clear();
          self.shadows.clear();
@@ -4615,10 +5443,12 @@ index a4116aa..bc4e065 100644
          self.quads.clear();
          self.underlines.clear();
          self.monochrome_sprites.clear();
-@@ -68,6 +70,27 @@ impl Scene {
+         self.subpixel_sprites.clear();
+         self.polychrome_sprites.clear();
          self.surfaces.clear();
-     }
- 
++        self.moved.iter_mut().for_each(Vec::clear);
++    }
++
 +    pub fn trim(&mut self) {
 +        fn shrink_if_bloated<T>(vec: &mut Vec<T>) {
 +            if vec.capacity() > 256 && vec.capacity() > vec.len().saturating_mul(4) {
@@ -4626,7 +5456,8 @@ index a4116aa..bc4e065 100644
 +            }
 +        }
 +
-+        shrink_if_bloated(&mut self.paint_operations);
++        shrink_if_bloated(&mut self.steps);
++        shrink_if_bloated(&mut self.layers);
 +        self.primitive_bounds.trim();
 +        shrink_if_bloated(&mut self.layer_stack);
 +        shrink_if_bloated(&mut self.paths);
@@ -4638,43 +5469,222 @@ index a4116aa..bc4e065 100644
 +        shrink_if_bloated(&mut self.subpixel_sprites);
 +        shrink_if_bloated(&mut self.polychrome_sprites);
 +        shrink_if_bloated(&mut self.surfaces);
-+    }
-+
++        self.moved.iter_mut().for_each(shrink_if_bloated);
++        self.sort_keys = Vec::new();
+     }
+ 
      pub fn len(&self) -> usize {
-         self.paint_operations.len()
-     }
-@@ -104,6 +127,10 @@ impl Scene {
-                 shadow.order = order;
-                 self.shadows.push(*shadow);
-             }
-+            Primitive::BackdropBlur(backdrop_blur) => {
-+                backdrop_blur.order = order;
-+                self.backdrop_blurs.push(*backdrop_blur);
-+            }
-             Primitive::Quad(quad) => {
-                 quad.order = order;
-                 self.quads.push(*quad);
-@@ -138,6 +165,11 @@ impl Scene {
-             .push(PaintOperation::Primitive(primitive));
+-        self.paint_operations.len()
++        self.steps.len()
      }
  
-+    /// The primitives of a range of paint operations, and their union bounds.
-+    pub(crate) fn operations(&self, range: Range<usize>) -> Vec<PaintOperation> {
-+        self.paint_operations[range].to_vec()
+     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
+         let order = self.primitive_bounds.insert(bounds);
+         self.layer_stack.push(order);
+-        self.paint_operations
+-            .push(PaintOperation::StartLayer(bounds));
++        self.steps
++            .push(PaintStep::StartLayer(self.layers.len() as u32));
++        self.layers.push(bounds);
+     }
+ 
+     pub fn pop_layer(&mut self) {
+         self.layer_stack.pop();
+-        self.paint_operations.push(PaintOperation::EndLayer);
++        self.steps.push(PaintStep::EndLayer);
+     }
+ 
+-    pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+-        let mut primitive = primitive.into();
+-        let clipped_bounds = primitive
+-            .bounds()
+-            .intersect(&primitive.content_mask().bounds);
++    #[inline]
++    pub fn insert_primitive(&mut self, primitive: impl ScenePrimitive) {
++        primitive.insert_into(self);
++    }
+ 
+-        if clipped_bounds.is_empty() {
++    #[inline]
++    fn insert_listed<T: Listed>(&mut self, mut primitive: T) {
++        let visible = primitive.visible_bounds();
++        if visible.is_empty() {
+             return;
+         }
++        let order = match self.layer_stack.last() {
++            Some(order) => *order,
++            None => self.primitive_bounds.insert(visible),
++        };
++        let list = T::list(self);
++        let index = list.len();
++        primitive.place(order, index);
++        list.push(primitive);
++        self.steps
++            .push(PaintStep::Primitive(T::KIND, index as u32));
++    }
+ 
+-        let order = self
+-            .layer_stack
+-            .last()
+-            .copied()
+-            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
+-        match &mut primitive {
+-            Primitive::Shadow(shadow) => {
+-                shadow.order = order;
+-                self.shadows.push(*shadow);
+-            }
+-            Primitive::Quad(quad) => {
+-                quad.order = order;
+-                self.quads.push(*quad);
+-            }
+-            Primitive::Path(path) => {
+-                path.order = order;
+-                path.id = PathId(self.paths.len());
+-                self.paths.push(path.clone());
+-            }
+-            Primitive::Underline(underline) => {
+-                underline.order = order;
+-                self.underlines.push(*underline);
+-            }
+-            Primitive::MonochromeSprite(sprite) => {
+-                sprite.order = order;
+-                self.monochrome_sprites.push(*sprite);
+-            }
+-            Primitive::SubpixelSprite(sprite) => {
+-                sprite.order = order;
+-                self.subpixel_sprites.push(*sprite);
+-            }
+-            Primitive::PolychromeSprite(sprite) => {
+-                sprite.order = order;
+-                self.polychrome_sprites.push(*sprite);
+-            }
+-            Primitive::Surface(surface) => {
+-                surface.order = order;
+-                self.surfaces.push(surface.clone());
++    /// Where the primitive painted as number `index` of its kind is in the list of that kind.
++    #[inline]
++    fn found(&self, kind: PrimitiveKind, index: u32) -> usize {
++        let moved = &self.moved[kind as usize];
++        moved.get(index as usize).copied().unwrap_or(index) as usize
 +    }
 +
-     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
-         for operation in &prev_scene.paint_operations[range] {
-             match operation {
-@@ -150,6 +182,7 @@ impl Scene {
++    /// The primitives and layers of a range of steps.
++    pub(crate) fn operations(&self, range: Range<usize>) -> Vec<PaintOperation> {
++        let operation = |step: &PaintStep| match *step {
++            PaintStep::Primitive(kind, index) => {
++                let at = self.found(kind, index);
++                PaintOperation::Primitive(match kind {
++                    PrimitiveKind::Shadow => self.shadows[at].into(),
++                    PrimitiveKind::BackdropBlur => self.backdrop_blurs[at].into(),
++                    PrimitiveKind::Quad => self.quads[at].into(),
++                    PrimitiveKind::Path => self.paths[at].clone().into(),
++                    PrimitiveKind::Underline => self.underlines[at].into(),
++                    PrimitiveKind::MonochromeSprite => self.monochrome_sprites[at].into(),
++                    PrimitiveKind::SubpixelSprite => self.subpixel_sprites[at].into(),
++                    PrimitiveKind::PolychromeSprite => self.polychrome_sprites[at].into(),
++                    PrimitiveKind::Surface => self.surfaces[at].clone().into(),
++                })
+             }
+-        }
+-        self.paint_operations
+-            .push(PaintOperation::Primitive(primitive));
++            PaintStep::StartLayer(index) => PaintOperation::StartLayer(self.layers[index as usize]),
++            PaintStep::EndLayer => PaintOperation::EndLayer,
++        };
++        self.steps[range].iter().map(operation).collect()
+     }
  
+     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+-        for operation in &prev_scene.paint_operations[range] {
+-            match operation {
+-                PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
+-                PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
+-                PaintOperation::EndLayer => self.pop_layer(),
++        let prev = prev_scene;
++        for step in &prev.steps[range] {
++            match *step {
++                PaintStep::Primitive(kind, index) => {
++                    let at = prev.found(kind, index);
++                    match kind {
++                        PrimitiveKind::Shadow => self.insert_listed(prev.shadows[at]),
++                        PrimitiveKind::BackdropBlur => self.insert_listed(prev.backdrop_blurs[at]),
++                        PrimitiveKind::Quad => self.insert_listed(prev.quads[at]),
++                        PrimitiveKind::Path => self.insert_listed(prev.paths[at].clone()),
++                        PrimitiveKind::Underline => self.insert_listed(prev.underlines[at]),
++                        PrimitiveKind::MonochromeSprite => {
++                            self.insert_listed(prev.monochrome_sprites[at])
++                        }
++                        PrimitiveKind::SubpixelSprite => {
++                            self.insert_listed(prev.subpixel_sprites[at])
++                        }
++                        PrimitiveKind::PolychromeSprite => {
++                            self.insert_listed(prev.polychrome_sprites[at])
++                        }
++                        PrimitiveKind::Surface => self.insert_listed(prev.surfaces[at].clone()),
++                    }
++                }
++                PaintStep::StartLayer(index) => self.push_layer(prev.layers[index as usize]),
++                PaintStep::EndLayer => self.pop_layer(),
+             }
+         }
+     }
+ 
++    /// Sorts the primitives of each kind by draw order, and sprites of one order by texture. What is equal stays in
++    /// the order it was painted in.
      pub fn finish(&mut self) {
-         self.shadows.sort_by_key(|shadow| shadow.order);
-+        self.backdrop_blurs.sort_by_key(|blur| blur.order);
-         self.quads.sort_by_key(|quad| quad.order);
-         self.paths.sort_by_key(|path| path.order);
-         self.underlines.sort_by_key(|underline| underline.order);
-@@ -173,6 +206,8 @@ impl Scene {
+-        self.shadows.sort_by_key(|shadow| shadow.order);
+-        self.quads.sort_by_key(|quad| quad.order);
+-        self.paths.sort_by_key(|path| path.order);
+-        self.underlines.sort_by_key(|underline| underline.order);
+-        self.monochrome_sprites
+-            .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
+-        self.subpixel_sprites
+-            .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
+-        self.polychrome_sprites
+-            .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
+-        self.surfaces.sort_by_key(|surface| surface.order);
++        fn sort<T: Listed>(scene: &mut Scene) {
++            let mut keys = std::mem::take(&mut scene.sort_keys);
++            let mut moved = std::mem::take(&mut scene.moved[T::KIND as usize]);
++            keys.clear();
++            moved.clear();
++            let list = T::list(scene);
++            if !list.is_sorted_by_key(T::sort_key) {
++                keys.extend((0..).zip(list.iter()).map(|(at, one)| (one.sort_key(), at)));
++                // The place is part of the key, so what is equal cannot trade places.
++                keys.sort_unstable();
++                moved.resize(keys.len(), 0);
++                for (new, (_, old)) in keys.iter().enumerate() {
++                    moved[*old as usize] = new as u32;
++                }
++                for start in 0..list.len() {
++                    let mut at = start;
++                    loop {
++                        let from = std::mem::replace(&mut keys[at].1, at as u32) as usize;
++                        if from == start {
++                            break;
++                        }
++                        list.swap(at, from);
++                        at = from;
++                    }
++                }
++            }
++            scene.sort_keys = keys;
++            scene.moved[T::KIND as usize] = moved;
++        }
++        sort::<Shadow>(self);
++        sort::<BackdropBlur>(self);
++        sort::<Quad>(self);
++        sort::<Path<ScaledPixels>>(self);
++        sort::<Underline>(self);
++        sort::<MonochromeSprite>(self);
++        sort::<SubpixelSprite>(self);
++        sort::<PolychromeSprite>(self);
++        sort::<PaintSurface>(self);
+     }
+ 
+     #[cfg_attr(
+@@ -173,6 +368,8 @@ impl Scene {
          BatchIterator {
              shadows_start: 0,
              shadows_iter: self.shadows.iter().peekable(),
@@ -4683,7 +5693,7 @@ index a4116aa..bc4e065 100644
              quads_start: 0,
              quads_iter: self.quads.iter().peekable(),
              paths_start: 0,
-@@ -201,6 +236,7 @@ impl Scene {
+@@ -201,6 +398,7 @@ impl Scene {
  )]
  pub(crate) enum PrimitiveKind {
      Shadow,
@@ -4691,10 +5701,15 @@ index a4116aa..bc4e065 100644
      #[default]
      Quad,
      Path,
-@@ -211,16 +247,139 @@ pub(crate) enum PrimitiveKind {
+@@ -211,16 +409,144 @@ pub(crate) enum PrimitiveKind {
      Surface,
  }
  
++impl PrimitiveKind {
++    const COUNT: usize = PrimitiveKind::Surface as usize + 1;
++}
++
++/// A step of painting with what it paints, as a layer's snapshot keeps it.
 +#[derive(Clone)]
  pub(crate) enum PaintOperation {
      Primitive(Primitive),
@@ -4831,7 +5846,7 @@ index a4116aa..bc4e065 100644
      Quad(Quad),
      Path(Path<ScaledPixels>),
      Underline(Underline),
-@@ -235,6 +394,7 @@ impl Primitive {
+@@ -235,6 +561,7 @@ impl Primitive {
      pub fn bounds(&self) -> &Bounds<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.bounds,
@@ -4839,7 +5854,7 @@ index a4116aa..bc4e065 100644
              Primitive::Quad(quad) => &quad.bounds,
              Primitive::Path(path) => &path.bounds,
              Primitive::Underline(underline) => &underline.bounds,
-@@ -248,6 +408,7 @@ impl Primitive {
+@@ -248,6 +575,7 @@ impl Primitive {
      pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.content_mask,
@@ -4847,7 +5862,7 @@ index a4116aa..bc4e065 100644
              Primitive::Quad(quad) => &quad.content_mask,
              Primitive::Path(path) => &path.content_mask,
              Primitive::Underline(underline) => &underline.content_mask,
-@@ -269,6 +430,8 @@ impl Primitive {
+@@ -269,6 +597,8 @@ impl Primitive {
  struct BatchIterator<'a> {
      shadows_start: usize,
      shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
@@ -4856,7 +5871,7 @@ index a4116aa..bc4e065 100644
      quads_start: usize,
      quads_iter: Peekable<slice::Iter<'a, Quad>>,
      paths_start: usize,
-@@ -294,6 +457,10 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -294,6 +624,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_iter.peek().map(|s| s.order),
                  PrimitiveKind::Shadow,
              ),
@@ -4867,7 +5882,7 @@ index a4116aa..bc4e065 100644
              (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
              (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
              (
-@@ -342,6 +509,20 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -342,6 +676,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_start = shadows_end;
                  Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
              }
@@ -4888,7 +5903,7 @@ index a4116aa..bc4e065 100644
              PrimitiveKind::Quad => {
                  let quads_start = self.quads_start;
                  let mut quads_end = quads_start + 1;
-@@ -476,6 +657,7 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -476,6 +824,7 @@ impl<'a> Iterator for BatchIterator<'a> {
  #[allow(missing_docs)]
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
@@ -4896,7 +5911,7 @@ index a4116aa..bc4e065 100644
      Quads(Range<usize>),
      Paths(Range<usize>),
      Underlines(Range<usize>),
-@@ -500,6 +682,7 @@ impl PrimitiveBatch {
+@@ -500,6 +849,7 @@ impl PrimitiveBatch {
      pub fn label(&self) -> String {
          match self {
              Self::Shadows(range) => format!("shadows ({})", range.len()),
@@ -4904,7 +5919,7 @@ index a4116aa..bc4e065 100644
              Self::Quads(range) => format!("quads ({})", range.len()),
              Self::Paths(range) => format!("paths ({})", range.len()),
              Self::Underlines(range) => format!("underlines ({})", range.len()),
-@@ -591,6 +774,25 @@ impl From<Shadow> for Primitive {
+@@ -591,6 +941,25 @@ impl From<Shadow> for Primitive {
      }
  }
  
@@ -4930,7 +5945,7 @@ index a4116aa..bc4e065 100644
  /// The style of a border.
  #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
  #[repr(C)]
-@@ -771,6 +973,15 @@ pub struct PaintSurface {
+@@ -771,6 +1140,15 @@ pub struct PaintSurface {
      pub content_mask: ContentMask<ScaledPixels>,
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
@@ -4946,7 +5961,7 @@ index a4116aa..bc4e065 100644
  }
  
  impl From<PaintSurface> for Primitive {
-@@ -817,6 +1028,19 @@ impl Path<Pixels> {
+@@ -817,6 +1195,19 @@ impl Path<Pixels> {
          }
      }
  
@@ -4966,7 +5981,7 @@ index a4116aa..bc4e065 100644
      /// Scale this path by the given factor.
      pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
          Path {
-@@ -947,3 +1171,105 @@ impl PathVertex<Pixels> {
+@@ -947,3 +1338,202 @@ impl PathVertex<Pixels> {
          }
      }
  }
@@ -4997,7 +6012,7 @@ index a4116aa..bc4e065 100644
 +            });
 +        }
 +        assert!(scene.quads.capacity() > 256);
-+        assert!(scene.paint_operations.capacity() > 256);
++        assert!(scene.steps.capacity() > 256);
 +
 +        scene.clear();
 +        for i in 0..3 {
@@ -5008,13 +6023,13 @@ index a4116aa..bc4e065 100644
 +            });
 +        }
 +        let quads_cap_before = scene.quads.capacity();
-+        let ops_cap_before = scene.paint_operations.capacity();
++        let ops_cap_before = scene.steps.capacity();
 +        let expected_bounds: Vec<_> = scene.quads.iter().map(|q| q.bounds).collect();
 +        let expected_orders: Vec<_> = scene.quads.iter().map(|q| q.order).collect();
 +
 +        scene.trim();
 +        assert!(scene.quads.capacity() < quads_cap_before);
-+        assert!(scene.paint_operations.capacity() < ops_cap_before);
++        assert!(scene.steps.capacity() < ops_cap_before);
 +        assert_eq!(scene.quads.len(), 3);
 +        assert_eq!(
 +            scene.quads.iter().map(|q| q.bounds).collect::<Vec<_>>(),
@@ -5070,6 +6085,103 @@ index a4116aa..bc4e065 100644
 +        assert!((ghost.content_mask.bounds.size.height.0 - 252.0).abs() < 1e-4);
 +        assert!((ghost.opacity - 0.4).abs() < 1e-6);
 +        assert!((ghost.corner_radius.0 - 10.8).abs() < 1e-4);
++    }
++}
++
++#[cfg(test)]
++mod list_tests {
++    use super::*;
++    use crate::{AtlasTextureKind, TileId, bounds, size};
++    use rand::{Rng, SeedableRng, rngs::StdRng};
++
++    fn random_bounds(rng: &mut StdRng) -> Bounds<ScaledPixels> {
++        let mut length = |most: f32| ScaledPixels(rng.random_range(0.0..most).round());
++        bounds(
++            point(length(300.), length(300.)),
++            size(length(80.), length(80.)),
++        )
++    }
++
++    fn sprite(rng: &mut StdRng, number: u32) -> PolychromeSprite {
++        PolychromeSprite {
++            order: 0,
++            pad: 0,
++            tile: AtlasTile {
++                texture_id: AtlasTextureId {
++                    index: rng.random_range(0..3),
++                    kind: AtlasTextureKind::Polychrome,
++                },
++                tile_id: TileId(number),
++                padding: 0,
++                bounds: Default::default(),
++            },
++            grayscale: false.into(),
++            opacity: 1.,
++            bounds: random_bounds(rng),
++            content_mask: ContentMask {
++                bounds: random_bounds(rng),
++            },
++            corner_radii: Default::default(),
++        }
++    }
++
++    /// What was painted, in the order it was painted in: the place of each layer and primitive.
++    fn painted(scene: &Scene) -> Vec<Option<Bounds<ScaledPixels>>> {
++        let operations = scene.operations(0..scene.len());
++        let place = |operation: &PaintOperation| match operation {
++            PaintOperation::Primitive(primitive) => Some(*primitive.bounds()),
++            PaintOperation::StartLayer(bounds) => Some(*bounds),
++            PaintOperation::EndLayer => None,
++        };
++        operations.iter().map(place).collect()
++    }
++
++    /// `finish` leaves each list as a stable sort by order and texture does, the scene still knows what was painted
++    /// in which order, and a scene painted from it is the same scene.
++    #[test]
++    fn a_finished_scene_is_sorted_and_can_be_painted_again() {
++        for seed in 0..200 {
++            let mut rng = StdRng::seed_from_u64(seed);
++            let mut scene = Scene::default();
++            let mut layers = 0;
++            for number in 0..rng.random_range(0..200) {
++                match rng.random_range(0..12) {
++                    0 => {
++                        scene.push_layer(random_bounds(&mut rng));
++                        layers += 1;
++                    }
++                    1 if layers > 0 => {
++                        scene.pop_layer();
++                        layers -= 1;
++                    }
++                    2..5 => scene.insert_primitive(sprite(&mut rng, number)),
++                    _ => scene.insert_primitive(Quad {
++                        bounds: random_bounds(&mut rng),
++                        content_mask: ContentMask {
++                            bounds: random_bounds(&mut rng),
++                        },
++                        ..Default::default()
++                    }),
++                }
++            }
++            let order = painted(&scene);
++            let mut quads = scene.quads.clone();
++            quads.sort_by_key(|quad| quad.order);
++            let mut sprites = scene.polychrome_sprites.clone();
++            sprites.sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
++
++            scene.finish();
++            let expected = format!("{quads:?}{sprites:?}");
++            let lists = |scene: &Scene| format!("{:?}{:?}", scene.quads, scene.polychrome_sprites);
++            assert_eq!(lists(&scene), expected, "seed {seed}");
++            assert_eq!(painted(&scene), order, "seed {seed}");
++
++            let mut again = Scene::default();
++            again.replay(0..scene.len(), &scene);
++            assert_eq!(painted(&again), order, "seed {seed}");
++            again.finish();
++            assert_eq!(lists(&again), expected, "seed {seed}");
++        }
 +    }
 +}
 diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
