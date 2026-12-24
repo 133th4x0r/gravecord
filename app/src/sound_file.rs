@@ -315,8 +315,9 @@ pub(crate) mod tests {
         // Every answer after the first brings nothing, so the download never ends.
         let (url, _) = serve(file, |number, _| (206, "a", if number == 0 { 5_000_000 } else { 0 }));
         let source = Source::pending();
-        let clip = Arc::new(open_attachment(&url, &source).unwrap());
+        // Before it opens: a file held back goes on with a second request, which brings nothing here.
         source.want();
+        let clip = Arc::new(open_attachment(&url, &source).unwrap());
         let engine = Engine::start(true);
         engine.play("audio:arriving", clip.clone(), 1.);
         until("the first sound", || engine.status().position > 1.2);
