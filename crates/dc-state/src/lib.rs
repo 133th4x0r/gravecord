@@ -3315,7 +3315,8 @@ pub struct Stores {
     /// True when `READY` for the same account carried an empty `private_channels` list while cached/prior DMs
     /// remained loaded, so `READY_SUPPLEMENTAL` replaces them cleanly without a blank flash.
     cached_private_channels_pending: bool,
-    /// Per guild, the last `unread::guild_counts` answer; cleared by every event that can change one.
+    /// Per guild, the last `unread::guild_counts` answer, for guilds that are not drawn; cleared by every event that
+    /// can change one.
     counts_cache: std::sync::Mutex<HashMap<Id, unread::CountsEntry>>,
     /// Where [`Stores::guild`] last found each guild.
     guild_places: GuildPlaces,
