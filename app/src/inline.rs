@@ -1908,6 +1908,22 @@ thread_local! {
     static LINK_UNDER_POINTER: std::cell::Cell<Option<Bounds<Pixels>>> = const { std::cell::Cell::new(None) };
 }
 
+thread_local! {
+    /// Whether the press going on clicked a link, a mention, a spoiler or a picture in a text.
+    static PIECE_CLICKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A press starts on something that is clickable itself and holds text.
+pub fn forget_piece_click() {
+    PIECE_CLICKED.set(false);
+}
+
+/// Whether the press that ends now belonged to something in a text, and so not to what holds the text. The text gets
+/// a release before what holds it.
+pub fn piece_took_click() -> bool {
+    PIECE_CLICKED.get()
+}
+
 /// The content moved under the pointer (a wheel scroll, other rows): the link found by the last move is no longer
 /// known to be there.
 pub fn forget_link_under_pointer() {
@@ -2341,6 +2357,7 @@ impl Inline {
             let down_hitbox = hitbox.clone();
             let target = press_target(self.selectable.as_ref(), bounds);
             let selection = self.selectable.as_ref().map(|s| s.selection.clone());
+            let pieces = self.pieces.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
@@ -2378,6 +2395,9 @@ impl Inline {
                     .fragment_at(event.position - bounds.origin, line_height)
                     && press_matches_release(pressed, target, piece, has_selection)
                 {
+                    if pieces.get(piece).is_some_and(Piece::is_interactive) {
+                        PIECE_CLICKED.set(true);
+                    }
                     if let Some(handler) = &click_at {
                         handler(
                             piece,
