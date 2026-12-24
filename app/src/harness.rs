@@ -1495,6 +1495,10 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_mfa(rest, cx));
                 let _ = writeln!(output, "mfa: {line}");
             }
+            ["mfa-step", rest @ ..] => {
+                let line = root.update(cx, |root, cx| root.script_mfa_step(rest, cx));
+                let _ = writeln!(output, "mfa-step: {line}");
+            }
             // Fixture inspection, channel and message creation, and injected dispatches (`ui::ch_fixture`).
             ["ch", rest @ ..] => {
                 let line = root.update(cx, |root, cx| {
@@ -2135,10 +2139,10 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_premium_announcement(&arg, cx));
                 let _ = writeln!(output, "{line}");
             }
-            // `guild-space [open|edit|close]`: Guild Space Server Hub page & widget editor (930417).
-            ["guild-space", rest @ ..] => {
+            // `server-hub <case>`: the open server's Server Hub (930417) in one of its states.
+            ["server-hub", rest @ ..] => {
                 let arg = rest.join(" ");
-                let line = root.update(cx, |root, cx| root.script_guild_space(&arg, cx));
+                let line = root.update(cx, |root, cx| root.script_server_hub(&arg, cx));
                 let _ = writeln!(output, "{line}");
             }
             // `checkpoint-2026 [home|summary|squad|close]`: Checkpoint 2026 full-screen layer (925433).
@@ -2530,12 +2534,6 @@ pub async fn run(
             ["evolving-tenure", rest @ ..] => {
                 let arg = rest.join(" ");
                 let line = root.update(cx, |root, cx| root.script_evolving_tenure(&arg, cx));
-                let _ = writeln!(output, "{line}");
-            }
-            // `guild-space-nux [published|draft|close]`: Welcome to your Server Hub NUX modal (725041).
-            ["guild-space-nux", rest @ ..] => {
-                let arg = rest.join(" ");
-                let line = root.update(cx, |root, cx| root.script_guild_space_nux(&arg, cx));
                 let _ = writeln!(output, "{line}");
             }
             // `tenure-level-up [tier_idx|close]`: Tiered Nitro Tenure Badge Level-Up Popout (748579).
@@ -3016,6 +3014,58 @@ pub async fn run(
             // Capture only: `spotify-card <verb> <kind>/<id>` drives a Spotify card (see `ui/spotify_card/demo.rs`).
             ["spotify-card", rest @ ..] => {
                 let line = root.update(cx, |root, cx| root.script_spotify_card(rest, cx));
+                let _ = writeln!(output, "{line}");
+            }
+            // Capture only: `youtube <verb>` drives the YouTube cards (see `ui/youtube_card/demo.rs`).
+            // `youtube until <what> <seconds>`: waits until the card came to it (`Root::youtube_came_to`).
+            ["youtube", "until", what, seconds] => {
+                let start = std::time::Instant::now();
+                let most = seconds.parse().unwrap_or(60);
+                let came = loop {
+                    if root.read_with(cx, |root, _| root.youtube_came_to(what)) {
+                        break true;
+                    }
+                    if start.elapsed().as_secs() >= most {
+                        break false;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                };
+                let after = start.elapsed().as_secs();
+                let _ = writeln!(output, "youtube: {what} {came} after {after} s");
+            }
+            // `youtube click|hover <part> [at]`, `youtube drag <part> <from> <to>`: the mouse on a part of the card that
+            // was drawn last (see `ui/youtube_card/demo.rs`).
+            ["youtube", verb @ ("click" | "hover" | "drag"), part, at @ ..] => {
+                let spot = |share: Option<&&str>| {
+                    crate::ui::youtube_spot(part, share.and_then(|share| share.parse().ok()))
+                };
+                let (Some(from), Some(to)) = (spot(at.first()), spot(at.last())) else {
+                    let _ = writeln!(output, "youtube: no {part} is drawn");
+                    continue;
+                };
+                let step = Duration::from_millis(60);
+                cx.update(|cx| dispatch(cx, window, moved(from, None)));
+                if *verb != "hover" {
+                    cx.background_executor().timer(step).await;
+                    cx.update(|cx| dispatch(cx, window, down(from)));
+                    for share in 1..=5_u8 {
+                        if *verb == "drag" {
+                            cx.background_executor().timer(step).await;
+                            let on = from + (to - from) * (f32::from(share) / 5.);
+                            cx.update(|cx| {
+                                dispatch(cx, window, moved(on, Some(MouseButton::Left)));
+                            });
+                        }
+                    }
+                    cx.background_executor().timer(step).await;
+                    cx.update(|cx| dispatch(cx, window, up(to)));
+                }
+                let _ = writeln!(output, "youtube: {verb} {part} {}", at.join(" "));
+            }
+            ["youtube", rest @ ..] => {
+                let line = root.update(cx, |root, cx| root.script_youtube(rest, cx));
                 let _ = writeln!(output, "{line}");
             }
             ["vm", rest @ ..] => {
@@ -4206,6 +4256,15 @@ fn window_step(
                     .unwrap_or_default()
             });
             let _ = writeln!(output, "window size: {} x {}", now.0, now.1);
+        }
+        // `window fullscreen`: the whole monitor, or back; a capture run's own full screens leave the window as it is.
+        ["window", "fullscreen"] => {
+            let was = window.update(cx, |_, window, _| {
+                let was = window.is_fullscreen();
+                window.toggle_fullscreen();
+                was
+            });
+            let _ = writeln!(output, "window: fullscreen, was {was:?}");
         }
         ["window", "minimized-size"] => {
             let result = window.update(cx, |_, window, _| native::post_minimized_size(window));

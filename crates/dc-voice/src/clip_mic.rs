@@ -212,7 +212,10 @@ impl ClipMic {
     /// Starts the input-only microphone worker for `user_id` feeding `dc_clips::recorder()`.
     pub fn start(user_id: u64, muted: bool) -> Result<Self, &'static str> {
         let recorder = dc_clips::recorder();
-        let gate = Arc::new(Gate::default());
+        let gate = Arc::new(Gate {
+            command: Some(&crate::clip_command::TAP),
+            ..Gate::default()
+        });
         gate.ready.store(true, Ordering::Release);
         gate.muted.store(muted, Ordering::Release);
         let speaking = Arc::new(AtomicBool::new(false));

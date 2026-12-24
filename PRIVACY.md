@@ -184,13 +184,14 @@ Everything below is in `%LOCALAPPDATA%\gravecord` and is never uploaded unless t
 
 | What | Contents |
 | - | - |
-| `storage.json` | Your client settings, plugin settings, the Switch Accounts list (names and avatars, no tokens) and the installation id Discord handed out |
+| `storage.json` | Your client settings, plugin settings, the Switch Accounts list (names and avatars, no tokens), your last five message searches in each server and conversation (the bin next to History in the search box empties them, logging out removes them) and the installation id Discord handed out |
 | Start cache | What the first screen needs, so it draws before Discord answers: your servers, channels, friends, settings, the recent messages of the last channel you had open, and the top of its member list |
 | Picture, font, sound and language caches | Files downloaded from Discord |
 | Web view data | Cookies of the captcha, Activities and video players, kept as a browser would keep them |
 | Debug logs | Only while Debug Logging is on (Voice & Video > Advanced), or always in a nightly tester build. The newest five files are kept. They leave your PC only if you click Upload Logs, which sends them to Discord, or attach them to a report yourself. |
 | `panic.log` | The error message and code location of a crash. It is never sent anywhere. |
 | Clips | Clips you save |
+| Clip voice command | Off by default. While clips are being recorded, it looks for "gravecord, clip that" in the sound of the microphone that is already open, also while you are muted. That sound stays in memory for a moment and is never saved, logged or sent. |
 
 **Backup & Restore:**
 

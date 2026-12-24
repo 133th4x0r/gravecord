@@ -55,6 +55,8 @@ pub(in crate::ui) enum Layer {
     /// Not in the pinned client: PermissionsViewer's member popout (`plugin_hooks/permissions_viewer.rs`).
     PluginPermissions,
     FileMenu,
+    /// The speeds or the caption languages of a YouTube card (`youtube_card.rs`).
+    YoutubeMenu,
     AudioMenu,
     FriendMenu,
     ProfileMenu,
@@ -98,6 +100,7 @@ pub(in crate::ui) const ALL: &[Layer] = &[
     Layer::RolePicker,
     Layer::PluginPermissions,
     Layer::FileMenu,
+    Layer::YoutubeMenu,
     Layer::AudioMenu,
     Layer::FriendMenu,
     Layer::ProfileMenu,
@@ -141,6 +144,7 @@ impl Layer {
             | Layer::RolePicker
             | Layer::PluginPermissions
             | Layer::FileMenu
+            | Layer::YoutubeMenu
             | Layer::AudioMenu
             | Layer::FriendMenu
             | Layer::ProfileMenu
@@ -165,6 +169,7 @@ const ESCAPE_HERE: &[Layer] = &[
     Layer::Soundboard,
     Layer::MentionsFilter,
     Layer::FileMenu,
+    Layer::YoutubeMenu,
     Layer::ProfileMenu,
     Layer::RolePicker,
     Layer::PluginPermissions,
@@ -358,6 +363,7 @@ impl Root {
                 super::super::plugin_hooks::permissions_viewer_popout_open()
             }
             Layer::FileMenu => self.file_menu.is_some(),
+            Layer::YoutubeMenu => self.youtube_menu_open(),
             Layer::AudioMenu => self.audio_menu.is_some(),
             Layer::FriendMenu => self.friend_menu.is_some(),
             Layer::ProfileMenu => self.profile_menu.is_some(),
@@ -421,6 +427,7 @@ impl Root {
             Layer::RolePicker => self.role_picker = None,
             Layer::PluginPermissions => self.permissions_viewer_popout_close(),
             Layer::FileMenu => self.file_menu = None,
+            Layer::YoutubeMenu => self.youtube_menu_close(),
             Layer::AudioMenu => self.audio_menu = None,
             Layer::FriendMenu => self.friend_menu = None,
             Layer::ProfileMenu => self.profile_menu = None,
@@ -779,6 +786,7 @@ impl Root {
         self.profile_menu = None;
         self.audio_menu = None;
         self.file_menu = None;
+        self.youtube_menu_close();
         self.friend_menu = None;
         self.snooze_menu = None;
         self.plus_menu = false;
@@ -850,7 +858,7 @@ mod tests {
         }
         // `kind`'s match is exhaustive, so a variant left out of `ALL` is the only way to forget one: this is the
         // number of variants.
-        assert_eq!(ALL.len(), 37);
+        assert_eq!(ALL.len(), 38);
     }
 
     #[test]

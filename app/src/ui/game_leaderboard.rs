@@ -1028,7 +1028,7 @@ impl Root {
                                 .child(view_cta)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.game_leaderboard_overlay = None;
-                                    this.open_guild_space(target_guild, cx);
+                                    this.open_server_hub(target_guild, cx);
                                 })),
                         )
                     })

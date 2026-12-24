@@ -59,6 +59,7 @@ mod bwe;
 mod cameras;
 pub use cameras::{camera_devices, camera_devices_now};
 mod capture;
+mod clip_command;
 mod clock;
 mod dave;
 mod dereverb;
@@ -116,6 +117,7 @@ pub use audio::{
     Prefs, Preview, default_input_device, default_output_device, input_devices, output_devices,
     prefs, preview,
 };
+pub use clip_command::ClipCommand;
 pub use gate::FLOOR_DB;
 pub use process::{ProcessingPrefs, Suppression};
 pub use rtc_stats::RtcStatsSnapshot;

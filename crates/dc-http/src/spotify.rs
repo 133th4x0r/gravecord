@@ -515,7 +515,7 @@ pub async fn connected_accounts(discord: &Client) -> Result<Vec<LinkedAccount>, 
         let t0_utc = wall_utc_ms();
         let t0_mono = Instant::now();
         let response = discord
-            .send(&Method::GET, "/users/@me/connections", None, None, None)
+            .send(&Method::GET, "/users/@me/connections", None, crate::Extras::default())
             .await
             .map_err(|_| Error::Transport)?;
         let t1_utc = wall_utc_ms();
@@ -847,7 +847,7 @@ impl Spotify {
             let t0_mono = Instant::now();
             let fetched = tokio::time::timeout(TIMEOUT, async move {
                 let response = discord
-                    .send(&Method::GET, &route, None, None, None)
+                    .send(&Method::GET, &route, None, crate::Extras::default())
                     .await
                     .map_err(|_| Error::Transport)?;
                 let t1_utc = wall_utc_ms();

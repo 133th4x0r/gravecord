@@ -17,6 +17,7 @@ cpal.workspace = true
 davey.workspace = true
 dc-clips.workspace = true
 dc-denoise.workspace = true
+dc-keyword.workspace = true
 dc-media.workspace = true
 dc-proto.workspace = true
 dc-http.workspace = true

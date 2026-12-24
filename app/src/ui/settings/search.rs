@@ -53,6 +53,8 @@ const CLIPS_TITLES: &[&str] = &[
     "Record clips without streaming",
     "Record my microphone",
     "Auto Clipping",
+    // "Save clips with your voice", by its phrase: "voice" keeps the pages the official search keeps.
+    "Gravecord, clip that",
     "Capture Settings",
     "Clip Length",
     "Clip Frame Rate",
@@ -267,6 +269,12 @@ mod tests {
             "Gravecord",
             "record clips without streaming"
         ));
+    }
+
+    #[test]
+    fn the_voice_commands_phrase_finds_clips_page() {
+        assert!(page_matches(Page::Clips, "Clips", "clip that"));
+        assert!(!page_matches(Page::Clips, "Clips", "voice"));
     }
 
     #[test]

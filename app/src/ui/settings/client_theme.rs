@@ -156,10 +156,15 @@ fn cache_id() -> usize {
         .wrapping_add(GENERATION.load(Ordering::Relaxed).wrapping_mul(1000))
 }
 
-/// `--custom-background-gradient-opacity-mix-amount` of a custom theme: (30 + 0.7 * (100 - baseMix)) / 100.
+/// `--custom-background-gradient-opacity-mix-amount` of a custom theme: (30 + 0.7 * (100 - baseMix)) / 100. A preset
+/// has none, also while the custom theme shown before it is still held.
 fn custom_mix_amount() -> Option<f32> {
-    let custom = custom_params()?;
-    Some((30. + 0.7 * (100. - custom.base_mix)) / 100.)
+    mix_amount(ACTIVE.load(Ordering::Relaxed), custom_params().as_ref())
+}
+
+fn mix_amount(active: usize, held: Option<&Custom>) -> Option<f32> {
+    held.filter(|_| active == CUSTOM_ACTIVE)
+        .map(|custom| (30. + 0.7 * (100. - custom.base_mix)) / 100.)
 }
 
 pub(in crate::ui) fn active() -> Option<&'static Swatch> {
@@ -562,6 +567,20 @@ pub(in crate::ui) fn surface_higher_cover(radius: f32) -> Option<AnyElement> {
     cover_with(radius, 0., 0.325 + amount * 0.325, 0.42 + amount * 0.28)
 }
 
+/// The bars stacked on the text area (`.custom-theme-background .stackedBars_2x8-Qn`): the window's gradient under the
+/// `lowest` layer in a dark theme (`0.54 + amount * 0.4 * 0.9`) and the `lower` one in a light theme
+/// (`0.48 + amount * 0.4 * 0.8`), with the top corners rounded.
+pub(in crate::ui) fn stacked_bar_cover(radius: f32) -> Option<AnyElement> {
+    let amount = custom_mix_amount().unwrap_or(1.);
+    let corners = gpui::Corners {
+        top_left: px(radius),
+        top_right: px(radius),
+        bottom_left: px(0.),
+        bottom_right: px(0.),
+    };
+    cover_corners(corners, 0., 0.48 + amount * 0.32, 0.54 + amount * 0.36)
+}
+
 /// How much of a surface covers the rows at `y` px down a fade that becomes the surface at `solid_at` px: the
 /// complement of the scroller's mask (`linear-gradient(180deg, #000, transparent <solid_at>)` at the bottom).
 pub(in crate::ui) fn fade_coverage(y: f32, solid_at: f32) -> f32 {
@@ -641,6 +660,20 @@ fn cover_with(
     light_opacity: f32,
     dark_opacity: f32,
 ) -> Option<AnyElement> {
+    cover_corners(
+        gpui::Corners::all(px(radius)),
+        outset,
+        light_opacity,
+        dark_opacity,
+    )
+}
+
+fn cover_corners(
+    corners: gpui::Corners<gpui::Pixels>,
+    outset: f32,
+    light_opacity: f32,
+    dark_opacity: f32,
+) -> Option<AnyElement> {
     let swatch = active()?;
     let light = is_light(swatch);
     let opacity = if light { light_opacity } else { dark_opacity };
@@ -652,7 +685,6 @@ fn cover_with(
             },
             move |bounds, picture, window, _| {
                 let size = window.viewport_size();
-                let corners = gpui::Corners::all(px(radius));
                 let _ = window.paint_image(
                     bounds,
                     gpui::Bounds::new(gpui::point(px(0.), px(0.)), size),
@@ -1667,6 +1699,19 @@ mod tests {
         // Nothing mixed in leaves the colour as it was, and its alpha stays.
         let same = mix_oklab(rgba(0x12345680), rgba(0xffffffff), 0.);
         assert!((same.a - 128. / 255.).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_preset_takes_nothing_from_the_custom_theme_shown_before_it() {
+        let custom = Custom {
+            colors: vec![0x5348ca, 0x140730],
+            angle: 48.,
+            base_mix: 100.,
+            light: false,
+        };
+        assert_eq!(mix_amount(CUSTOM_ACTIVE, Some(&custom)), Some(0.3));
+        assert_eq!(mix_amount(13, Some(&custom)), None);
+        assert_eq!(mix_amount(CUSTOM_ACTIVE, None), None);
     }
 
     #[test]

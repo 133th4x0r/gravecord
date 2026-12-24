@@ -263,8 +263,9 @@ fn toggle_switch(this: &mut Root, key: &'static str, on: bool, cx: &mut Context<
     }
     this.setting_choices.insert(key, Choice::On(!on));
     this.voice_setting_changed(key);
-    #[cfg(windows)]
     if super::clips::is_clips_setting(key) {
+        this.clips_tick_if_needed(cx);
+        #[cfg(windows)]
         this.clips_sync_capture(cx);
     }
     cx.notify();

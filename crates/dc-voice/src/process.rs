@@ -475,7 +475,9 @@ impl Processor {
         let speech = self.suppress(frame);
         self.wait_for_network(frame);
         self.control_gain(frame);
-        speech.filter(|_| self.settings.is_some_and(|settings| settings.detector))
+        // A manual threshold hears what the network took out, too: a key loud enough for it goes out as silence.
+        let taken_out = prefs.suppression() == Suppression::Dpdfnet && !prefs.auto_threshold();
+        speech.filter(|_| taken_out || self.settings.is_some_and(|settings| settings.detector))
     }
 
     /// Samples from a sound to the network's word on it, where the network only listens. Without them the gate would

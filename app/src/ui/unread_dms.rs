@@ -274,7 +274,7 @@ fn rail_upper_badge(
         )
 }
 
-fn can_in_guild_channel(
+pub(super) fn can_in_guild_channel(
     stores: &Stores,
     guild: &Guild,
     channel: &dc_state::Channel,
@@ -1072,10 +1072,12 @@ impl Root {
             let part = size / 1.5;
             let offset = part / 2.;
             let gap = 3. * scale;
-            let background = if highlighted {
-                "--background-brand"
-            } else {
-                "--background-base-lowest"
+            let front = super::typing_avatar::Rect {
+                x: offset - gap,
+                y: offset - gap,
+                w: part + 2. * gap,
+                h: part + 2. * gap,
+                radius: part / 2. + gap,
             };
             let images: Vec<_> = channel
                 .recipients
@@ -1099,23 +1101,9 @@ impl Root {
                         .left_0()
                         .top_0()
                         .size(px(part))
-                        .rounded_full()
-                        .bg(color("--background-mod-subtle"))
-                        .children(
-                            images
-                                .first()
-                                .and_then(Clone::clone)
-                                .map(|image| img(image).size(px(part)).rounded_full()),
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(offset - gap))
-                        .top(px(offset - gap))
-                        .size(px(part + 2. * gap))
-                        .rounded_full()
-                        .bg(color(background)),
+                        .children(images.first().and_then(Clone::clone).map(|image| {
+                            super::avatar_cut::round_cut(image, part, vec![front])
+                        })),
                 )
                 .child(
                     div()

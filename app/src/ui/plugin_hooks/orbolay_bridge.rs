@@ -7,7 +7,7 @@ use crate::net::Request;
 use crate::plugins::State;
 use crate::plugins::orbolay_bridge::{COMMAND_KEY, DEFAULT_PORT, OPEN_KEY, Told};
 use dc_state::{Id, User};
-use gpui::Context;
+use gpui::{AnyElement, Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -138,7 +138,7 @@ impl Root {
             return;
         }
         let room = self.call.as_ref().map(|call| {
-            let people = self
+            let mut people = self
                 .stores
                 .voice_states
                 .get(&call.guild)
@@ -146,10 +146,29 @@ impl Root {
                 .flatten()
                 .filter(|state| state.channel_id == call.channel)
                 .map(|state| {
-                    let person = self.orbolay_person(call.guild, state);
+                    let person = self.orbolay_person(
+                        call.guild,
+                        call.channel,
+                        state.user_id,
+                        (state.deaf || state.self_deaf, state.mute || state.self_mute),
+                        state.self_stream,
+                    );
                     (state.user_id, person)
                 })
                 .collect::<HashMap<_, _>>();
+            // The overlay takes the call's channel from the account's own entry in `CHANNEL_JOINED` and drops every
+            // later line without it, and the gateway's word on the account comes only after the join.
+            if let Some(me) = self.stores.current_user.as_ref().map(|user| user.id) {
+                people.entry(me).or_insert_with(|| {
+                    self.orbolay_person(
+                        call.guild,
+                        call.channel,
+                        me,
+                        (self.self_deaf, self.engine_mute()),
+                        self.own_stream().is_some(),
+                    )
+                });
+            }
             (call.channel, people)
         });
         BRIDGE.with(|bridge| {
@@ -161,16 +180,23 @@ impl Root {
     }
 
     /// `stateToPayload`.
-    fn orbolay_person(&self, guild: Id, state: &dc_state::VoiceState) -> Value {
-        let user = self.voice_user_identity((guild != 0).then_some(guild), state.user_id);
+    fn orbolay_person(
+        &self,
+        guild: Id,
+        channel: Id,
+        user: Id,
+        (deaf, mute): (bool, bool),
+        streaming: bool,
+    ) -> Value {
+        let user = self.voice_user_identity((guild != 0).then_some(guild), user);
         json!({
-            "userId": state.user_id.to_string(),
+            "userId": user.id.to_string(),
             "username": self.orbolay_name(guild, &user),
             "avatarUrl": user.avatar,
-            "channelId": state.channel_id.to_string(),
-            "deaf": state.deaf || state.self_deaf,
-            "mute": state.mute || state.self_mute,
-            "streaming": state.self_stream,
+            "channelId": channel.to_string(),
+            "deaf": deaf,
+            "mute": mute,
+            "streaming": streaming,
             "speaking": false,
         })
     }
@@ -215,6 +241,25 @@ impl Root {
                     .send(&json!({"cmd": "SOUNDBOARD_UPDATE", "sounds": sounds}));
             });
         }
+    }
+
+    /// The plugin's `openConfig` setting: Orbolay's own settings window, opened from here.
+    pub(in crate::ui) fn orbolay_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .child(
+                super::action_chip("orbolay-open-settings", "Open Orbolay settings", true, false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if open() {
+                            BRIDGE.with(|bridge| {
+                                bridge.borrow().send(&json!({"cmd": "OPEN_CONFIG"}));
+                            });
+                        } else {
+                            this.put_critical_toast("Not connected to Orbolay".to_owned(), cx);
+                        }
+                    })),
+            )
+            .into_any_element()
     }
 
     /// Somebody in the call started or stopped speaking.
@@ -379,6 +424,7 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     #[test]
     fn the_port_is_read_only_while_the_plugin_is_on() {
@@ -386,6 +432,53 @@ mod tests {
         assert_eq!(port_in(&state), None);
         state.set_enabled(ID, true);
         assert_eq!(port_in(&state), Some(DEFAULT_PORT));
+    }
+
+    /// Orbolay reads the call's channel off the account's own entry, so a join never goes out without it.
+    #[test]
+    fn a_join_names_the_account_before_the_gateway_does() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                let (lines, mut out) = tokio::sync::mpsc::unbounded_channel();
+                root.update(&mut app, |root, cx| {
+                    let user = json!({"id": "1", "username": "tester"});
+                    root.stores.current_user = User::from_value(&user);
+                    root.fake_dm_call(50, cx);
+                    root.stores.voice_states.clear();
+                    BRIDGE.with(|bridge| {
+                        *bridge.borrow_mut() = Bridge {
+                            link: Some((DEFAULT_PORT, lines)),
+                            open: true,
+                            ..Bridge::default()
+                        };
+                    });
+                    root.orbolay_sync();
+                    let joined: Value = serde_json::from_str(&out.try_recv().unwrap()).unwrap();
+                    assert_eq!(joined["cmd"], "CHANNEL_JOINED");
+                    assert_eq!(joined["states"][0]["userId"], "1");
+                    assert_eq!(joined["states"][0]["channelId"], "50");
+                    assert_eq!(joined["states"][0]["username"], "tester");
+                    // The same word from the gateway changes nothing; a mute is told as a change.
+                    root.orbolay_sync();
+                    assert!(out.try_recv().is_err());
+                    root.self_deaf = !root.self_deaf;
+                    root.orbolay_sync();
+                    let changed: Value = serde_json::from_str(&out.try_recv().unwrap()).unwrap();
+                    assert_eq!(changed["cmd"], "VOICE_STATE_UPDATE");
+                    assert_eq!(changed["state"]["deaf"], root.self_deaf);
+                });
+                app.run_until_parked();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

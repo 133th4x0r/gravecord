@@ -579,11 +579,13 @@ impl Root {
         to.favorites = false;
         to.channel = None;
         to.guild_guide = false;
+        to.guild_space = false;
         to.channel_browser = true;
         self.history.visit(from, to);
         self.favorites_view = false;
         self.channel = None;
         self.guild_guide_open = false;
+        self.guild_space_open = false;
         self.channel_browser_open = true;
         self.member_view = None;
         // Another route: the onboarding flow (`GUILD_ONBOARDING`) is left.

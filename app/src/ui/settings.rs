@@ -2,7 +2,7 @@
 //! content `content_3Rvb29`, panel `panel_nNq2Vb`, rows `baseControlItem_FiiQ6I`, buttons `button_F7qvhY`.
 //! Sizes and colors from `design/dom/settings/account-darker-cozy.json`; strings from `STRINGS/en-US.json`.
 
-mod account_dialogs;
+pub(in crate::ui) mod account_dialogs;
 mod account_nested;
 mod account_panels;
 mod mfa;
@@ -49,6 +49,7 @@ mod soundboard;
 pub(super) mod streamer;
 mod streamer_cover;
 mod tester;
+pub(in crate::ui) use actions::{CONSENT_KEY, CONSENT_ROUTE};
 pub(in crate::ui) use render::plain_switch_with;
 pub(crate) use render::radio_dot;
 mod high_contrast_tokens;

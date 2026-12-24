@@ -931,6 +931,10 @@ impl VideoHub {
             || (audible && self.entries.values().any(|entry| entry.player.playing()))
     }
 
+    pub(super) fn any_playing(&self) -> bool {
+        self.entries.values().any(|entry| entry.player.playing())
+    }
+
     pub(super) fn pause_all(&mut self) {
         let now = Instant::now();
         for entry in self.entries.values_mut() {
@@ -1191,6 +1195,7 @@ impl Root {
         self.video_hub.borrow_mut().release_inline();
         self.voice_hub.borrow_mut().drop_play_intents();
         self.spotify_left_channel();
+        self.youtube_left_channel();
         // Sent whatever the status says: it lags, and a play clicked just before leaving may not show in it yet. The
         // clip editor's preview is not a message's media and keeps playing.
         let engine = crate::sounds::voice_player();

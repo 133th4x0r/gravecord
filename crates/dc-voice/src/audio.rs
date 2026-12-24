@@ -292,6 +292,8 @@ pub(crate) struct Gate {
     playback_generation: AtomicU64,
     /// Active in-call Mic Test loopback; lets capture/playback run locally without remote transmission.
     loopback: AtomicBool,
+    /// Where the microphone's sound is copied to for the clips' voice command, also while muted.
+    command: Option<&'static crate::clip_command::Tap>,
 }
 impl Gate {
     fn capture(&self) -> bool {
@@ -336,7 +338,10 @@ impl Audio {
         capture: mpsc::SyncSender<Captured>,
         playout: Arc<CallPlayout>,
     ) -> Result<Self, &'static str> {
-        let gate = Arc::new(Gate::default());
+        let gate = Arc::new(Gate {
+            command: Some(&crate::clip_command::TAP),
+            ..Gate::default()
+        });
         let worker = gate.clone();
         prefs().store_input(None, false);
         let driver = PlaybackDriver::Call {
@@ -817,10 +822,9 @@ pub(crate) fn process_frame_inner(
 ) -> bool {
     // A manual threshold is calibrated against the microphone. If it listens after noise
     // suppression, changing filters can close it on a quiet syllable at the very same input level.
-    let manual = (!processing.auto_threshold() && !processing.push_to_talk())
-        .then(|| voice.update(frame, processing, None));
+    let manual = (!processing.auto_threshold() && !processing.push_to_talk()).then_some(*frame);
     let speech = processor.capture_gated(frame, processing);
-    let (level, open) = manual.unwrap_or_else(|| voice.update(frame, processing, speech));
+    let (level, open) = voice.update(manual.as_ref().unwrap_or(frame), processing, speech);
     if update_meter {
         processing.set_meter(level, open);
     }
@@ -1076,6 +1080,7 @@ fn sanitize(sample: f32) -> f32 {
 /// Downmix to mono and resample linearly to 48 kHz 960-sample frames.
 // Serein: linear conversion is a fallback for devices lacking 48 kHz.
 struct Capture {
+    rate: u32,
     generation: u64,
     previous: Option<f32>,
     phase: f64,
@@ -1087,6 +1092,7 @@ struct Capture {
 impl Capture {
     fn new(rate: u32, output: rtrb::Producer<Frame>) -> Self {
         Self {
+            rate,
             generation: 0,
             previous: None,
             phase: 0.0,
@@ -1105,13 +1111,25 @@ impl Capture {
             self.generation = generation;
             self.reset();
         }
-        if !gate.capturing() || channels == 0 {
+        if channels == 0 {
             self.reset();
             return;
         }
-        for frame in data.chunks_exact(channels) {
+        let mono = data.chunks_exact(channels).map(|frame| {
             let sample = frame.iter().map(|v| v.to_sample::<f32>()).sum::<f32>() / channels as f32;
-            self.sample(sanitize(sample) * prefs().input_gain());
+            sanitize(sample) * prefs().input_gain()
+        });
+        if let Some(command) = gate.command
+            && !gate.stopped.load(Ordering::Acquire)
+        {
+            command.copy(self.rate, mono.clone());
+        }
+        if !gate.capturing() {
+            self.reset();
+            return;
+        }
+        for sample in mono {
+            self.sample(sample);
         }
     }
     fn reset(&mut self) {
@@ -1771,6 +1789,48 @@ mod tests {
         gate.muted.store(true, Ordering::Release);
         capture.process(&stereo, 2, &gate);
         assert!(read.pop().is_err(), "muted microphone produces nothing");
+    }
+
+    #[test]
+    fn a_muted_microphone_reaches_the_voice_command_and_never_the_call() {
+        let tap: &'static crate::clip_command::Tap =
+            Box::leak(Box::new(crate::clip_command::Tap::new()));
+        let (ring, mut call) = rtrb::RingBuffer::new(RING);
+        let mut capture = Capture::new(48_000, ring);
+        let gate = Gate {
+            command: Some(tap),
+            ..open_gate()
+        };
+        let (secret, open) = ([0.7f32; 2_400], [0.2f32; 2_400]);
+        gate.muted.store(true, Ordering::Release);
+        capture.process(&secret, 1, &gate);
+        let mut command = tap.connect(&Arc::default());
+        capture.process(&secret, 1, &gate);
+        assert_eq!(command.slots(), secret.len(), "heard on this computer");
+        assert!(call.pop().is_err(), "not sent");
+        while command.pop().is_ok() {}
+
+        // Unmuted, the call gets what is said from now on, and nothing from before.
+        gate.muted.store(false, Ordering::Release);
+        gate.capture_generation.fetch_add(1, Ordering::AcqRel);
+        capture.process(&open, 1, &gate);
+        let gain = prefs().input_gain();
+        for _ in 0..2 {
+            let frame = call.pop().expect("one frame");
+            assert!(frame.iter().all(|s| (s - 0.2 * gain).abs() < 1e-6));
+        }
+        assert_eq!(command.slots(), open.len());
+
+        // A closed microphone gives nothing to either.
+        gate.stopped.store(true, Ordering::Release);
+        capture.process(&secret, 1, &gate);
+        assert_eq!(command.slots(), open.len());
+        assert!(call.pop().is_err());
+    }
+
+    #[test]
+    fn only_the_call_and_the_clip_microphone_can_reach_the_voice_command() {
+        assert!(Gate::default().command.is_none());
     }
 
     #[test]

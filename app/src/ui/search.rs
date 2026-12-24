@@ -14,9 +14,12 @@ use gpui::{
     Subscription, TextRun, Window, deferred, div, img, prelude::*, px,
 };
 
+mod history;
 mod inline;
 mod prefill;
 pub(crate) mod tokens;
+
+pub(crate) use history::forget as forget_history;
 
 pub(super) const RESULTS_KEY: &str = "search-results";
 /// `rgba(253, 184, 51, 0.3)` behind matched words in the capture.
@@ -362,7 +365,7 @@ impl Root {
     /// (no messages), in the shape of the route it went to; `search state` reads the field, the query of the last
     /// search, the number of searches sent and whether the filters popout is open.
     #[cfg(feature = "capture")]
-    pub(crate) fn script_search(&mut self, words: &[&str], cx: &App) -> String {
+    pub(crate) fn script_search(&mut self, words: &[&str], cx: &mut Context<Self>) -> String {
         match words {
             ["state"] => self.search.as_ref().map_or_else(
                 || "no search".to_owned(),
@@ -399,7 +402,16 @@ impl Root {
                 self.fetched.insert(RESULTS_KEY.to_owned(), answer);
                 format!("answered with {total}")
             }
-            _ => "usage: search last | search answer <total> | search state".to_owned(),
+            // `search run <query>`: the query typed and sent, as Enter does.
+            ["run", query @ ..] => {
+                let query = query.join(" ");
+                if let Some(search) = &self.search {
+                    search.field.update(cx, |field, _| field.set_text(&query));
+                }
+                self.run_search(query, cx);
+                "sent".to_owned()
+            }
+            _ => "usage: search last | answer <total> | state | run <query>".to_owned(),
         }
     }
 
@@ -670,6 +682,7 @@ impl Root {
             .as_ref()
             .map_or(SortMode::Newest, |search| search.sort);
         params.extend(sort_query_params(sort_mode, offset));
+        self.remember_search(&query);
         self.fetched.remove(RESULTS_KEY);
         let all_dms = self.search_all_dms()
             && !(channels.len() == 1 && self.channel == channels.first().copied());
@@ -733,6 +746,7 @@ impl Root {
         }
         let anchor = self.tip_anchors.borrow().get("header-search").copied()?;
         let inline = self.inline_search_rows(cx);
+        let past = self.search_history_rows(cx);
         let row = |name: &'static str,
                    title: &'static str,
                    operator: &'static str,
@@ -915,6 +929,7 @@ impl Root {
                                         },
                                     ),
                                 )
+                                .children(past)
                             }),
                     ),
             )

@@ -1302,6 +1302,7 @@ pub(in crate::ui) fn has_own_section(id: &str) -> bool {
             | "GifCollections"
             | "KeyboardNavigation"
             | "MessageLinkEmbeds"
+            | "OrbolayBridge"
             | "ReviewDB"
             | "RichPresence"
             | "VcNarrator"
@@ -1404,6 +1405,7 @@ impl super::Root {
             "GifCollections" => Some(self.gif_collections_settings(cx)),
             "KeyboardNavigation" => Some(self.keyboard_navigation_settings(cx)),
             "MessageLinkEmbeds" => Some(self.message_link_embeds_settings(cx)),
+            "OrbolayBridge" => Some(self.orbolay_settings(cx)),
             "ReviewDB" => Some(self.review_db_settings(cx)),
             "RichPresence" => Some(self.rich_presence_settings(cx)),
             "VcNarrator" => Some(self.vc_narrator_settings(cx)),

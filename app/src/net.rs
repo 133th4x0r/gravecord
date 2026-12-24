@@ -34,6 +34,8 @@ pub enum Update {
         generation: u64,
         reason: crate::spotify::FailureReason,
     },
+    /// A request waits until the person confirms who they are (`ui::mfa_step`).
+    MfaStep(dc_http::MfaAsk),
     GatewayConnected(bool),
     /// Gateway dropped or could not connect and will retry after `delay_ms` (from `Event::Reconnecting`).
     GatewayReconnecting {
@@ -4071,6 +4073,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
     let identity = Identity::new();
     let dead = updates.clone();
     let limited = updates.clone();
+    let asks = updates.clone();
     let client = match Client::new(token.clone(), identity.clone()).map(|client| {
         client
             .on_unauthorized(move || {
@@ -4079,6 +4082,9 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             })
             .on_limited_access(move || {
                 let _ = limited.send(Update::LimitedAccess);
+            })
+            .on_mfa(move |ask| {
+                let _ = asks.send(Update::MfaStep(ask));
             })
     }) {
         Ok(client) => Arc::new(client),

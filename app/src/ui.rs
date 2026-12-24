@@ -51,6 +51,7 @@ mod audio_attachment;
 mod audio_menu;
 mod audit_spec;
 mod autocomplete;
+mod avatar_cut;
 mod automod_alert;
 mod autoscroll;
 mod background_updates;
@@ -137,6 +138,7 @@ mod embed;
 #[cfg(feature = "capture")]
 mod embed_demo;
 mod embed_layout;
+mod embed_scan;
 mod emoji_popout;
 mod emoticons;
 mod family_center;
@@ -245,6 +247,9 @@ pub(crate) mod update_splash;
 mod vad_permission;
 mod voice_message;
 mod web_frames;
+mod youtube_card;
+#[cfg(feature = "capture")]
+pub(crate) use youtube_card::spot as youtube_spot;
 pub use logout::RootEvent;
 mod account_switcher;
 mod app_widget;
@@ -299,6 +304,7 @@ pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
 mod menu;
 mod menu_slider;
+mod mfa_step;
 mod mod_view;
 mod modal;
 mod mosaic;
@@ -324,6 +330,7 @@ mod open_intent;
 mod outage;
 mod overlay;
 mod overlay_chat;
+mod overlay_clip_mark;
 mod overlay_panel;
 mod overlay_survey;
 mod overlay_video;
@@ -387,6 +394,7 @@ mod saved;
 mod screening;
 mod scrollbar;
 mod search;
+pub(crate) use search::forget_history as forget_search_history;
 mod search_feedback;
 mod search_filters;
 mod search_pager;
@@ -428,6 +436,7 @@ mod server_discovery_form;
 mod server_emoji;
 mod server_engagement;
 mod server_games;
+mod server_hub;
 mod server_insights;
 mod server_landing;
 mod server_welcome;
@@ -451,7 +460,6 @@ mod forum_post_perms;
 mod forum_tag_editor;
 mod game_leaderboard;
 mod grant_channel_access;
-mod guild_space_nux;
 mod guild_theme_nux;
 mod icymi;
 mod incoming_call;
@@ -1990,7 +1998,11 @@ fn estimate_message_height(
             }
         })
         .sum();
-    let embeds = (message.embeds.len() as f32) * 120.;
+    let embeds: f32 = message
+        .embeds
+        .iter()
+        .map(|embed| youtube_card::estimate(embed, content_width).unwrap_or(120.))
+        .sum();
     let stickers = if message.sticker_items.is_empty() {
         0.
     } else {
@@ -2404,10 +2416,9 @@ pub struct Root {
     evolving_tenure_modal: Option<badge_modal::EvolvingTenureBadgeModal>,
     /// Tiered Nitro Tenure Badge Level-Up Popout (module 748579).
     tenure_level_up: Option<badge_modal::TenureLevelUpPopout>,
-    /// Welcome to your Server Hub NUX modal (module 725041).
-    guild_space_nux: Option<guild_space_nux::GuildSpaceNuxModal>,
-    /// Guild Space ("Server Hub") page and 2-column widget editor (module 930417).
-    guild_space: Option<guild_space::GuildSpaceState>,
+    /// The open server's Server Hub fills the page in place of a channel (module 930417).
+    guild_space_open: bool,
+    server_hub: server_hub::ServerHubs,
     /// Primary Age Verification Get Started modal (module 929180).
     age_verification_modal: Option<age_verification_modal::AgeVerificationModalState>,
     incode_age_verify: Option<age_verification_modal::IncodeAgeVerificationState>,
@@ -2722,6 +2733,7 @@ pub struct Root {
     /// The voice message players: loaded clips, each pill's position and bars, the shared speed and volume.
     voice_hub: std::rc::Rc<std::cell::RefCell<voice_message::Hub>>,
     spotify_cards: std::cell::RefCell<spotify_card::Cards>,
+    youtube_cards: Rc<std::cell::RefCell<youtube_card::Cards>>,
     voice_rec: std::rc::Rc<std::cell::RefCell<voice_message::RecState>>,
     /// Capture only: the key and length of the message `voice demo` added.
     #[cfg(feature = "capture")]
@@ -2784,6 +2796,8 @@ pub struct Root {
     leave_guild: Option<Id>,
     /// A destructive request waiting for its confirmation (`destructive.rs`).
     destructive: Option<destructive::Pending>,
+    /// The password / 2FA dialogs requests wait for (`mfa_step.rs`).
+    mfa_steps: mfa_step::MfaSteps,
     /// "Trying to reorder channels?" (module 354643): whether its "Don't show again" box is ticked.
     reorder_hint: Option<bool>,
     /// The tutorial tips (`tutorial_tips`, module 179913).
@@ -3324,8 +3338,8 @@ impl Root {
             shop_product_embed_preview: None,
             evolving_tenure_modal: None,
             tenure_level_up: None,
-            guild_space_nux: None,
-            guild_space: None,
+            guild_space_open: false,
+            server_hub: server_hub::ServerHubs::default(),
             age_verification_modal: None,
             incode_age_verify: None,
             age_verify_aux: None,
@@ -3548,6 +3562,7 @@ impl Root {
             guild_stack_pending: std::cell::RefCell::new(HashSet::new()),
             voice_hub: std::rc::Rc::new(std::cell::RefCell::new(voice_message::Hub::new())),
             spotify_cards: std::cell::RefCell::default(),
+            youtube_cards: Rc::default(),
             voice_rec: std::rc::Rc::new(std::cell::RefCell::new(voice_message::RecState::new())),
             #[cfg(feature = "capture")]
             voice_demo_key: None,
@@ -3594,6 +3609,7 @@ impl Root {
             click_at: gpui::Point::default(),
             leave_guild: None,
             destructive: None,
+            mfa_steps: Default::default(),
             reorder_hint: None,
             tutorial_tips: tutorial_tips::TutorialTips::default(),
             logout_confirm: false,
@@ -5177,6 +5193,7 @@ impl Root {
             // The shell, which owns the login, takes this one before it reaches the view.
             Update::AuthFailed | Update::TokenRenewed(_) => {}
             Update::LimitedAccess => self.limited_access_alert(cx),
+            Update::MfaStep(ask) => self.open_mfa_step(ask, cx),
             Update::SettingsWritten(answer) => {
                 // The last write was answered: what the server holds now, the changes of other sessions that were
                 // left out in between included. Merged, since everything this app wrote is in it already.
@@ -5546,6 +5563,16 @@ impl Root {
                     self.handle_app_widget_refresh_response(&body, cx);
                     return;
                 }
+                if key == saved::TELL_REFUSAL {
+                    if body["ok"] != true {
+                        self.put_app_toast(saved::refusal_message(&body), false, cx);
+                    }
+                    return;
+                }
+                if let Some(guild) = server_settings::deleted_guild(&key) {
+                    self.server_delete_answered(guild, &body, cx);
+                    return;
+                }
                 if key == forum_tag_editor::TAG_SAVE_KEY || key == forum_tag_editor::TAG_DELETE_KEY
                 {
                     self.handle_forum_tag_response(&key, &body, cx);
@@ -5719,6 +5746,9 @@ impl Root {
                     return;
                 }
                 if self.connection_authorize_answered(&key, &body, cx) {
+                    return;
+                }
+                if self.server_hub_answered(&key, &body, cx) {
                     return;
                 }
                 if self.gift_code_answered(&key, &body, cx) {
@@ -6897,6 +6927,7 @@ impl Root {
                 favorites: false,
                 nitro: false,
                 guild_guide: false,
+                guild_space: false,
                 channel_browser: false,
                 discover: None,
                 quests: false,
@@ -6909,6 +6940,7 @@ impl Root {
         self.discover.open = false;
         self.nitro_open = false;
         self.guild_guide_open = false;
+        self.guild_space_open = false;
         self.channel_browser_open = false;
         if self
             .onboarding_flow
@@ -7113,8 +7145,7 @@ impl Root {
         self.shop_product_embed_preview.is_some(),
         self.evolving_tenure_modal.is_some(),
         self.tenure_level_up.is_some(),
-        self.guild_space_nux.is_some(),
-        self.guild_space.is_some(),
+        self.server_hub.modal.is_some(),
         self.age_verification_modal.is_some(),
         self.premium_announcement_modal.is_some(),
         self.checkpoint_2026.is_some(),
@@ -7334,8 +7365,11 @@ impl Root {
             self.close_premium_announcement_modal();
             return true;
         }
-        if self.guild_space.is_some() {
-            self.close_guild_space();
+        if self.close_server_hub_players() {
+            return true;
+        }
+        if self.server_hub.modal.is_some() && self.full_profile.is_none() {
+            self.close_server_hub_modal();
             return true;
         }
         if self.forward.is_some() && self.checkpoint_2026.is_some() {
@@ -7481,7 +7515,6 @@ impl Root {
             || self.forum_default_reaction_modal.take().is_some()
             || self.evolving_tenure_modal.take().is_some()
             || self.tenure_level_up.take().is_some()
-            || self.guild_space_nux.take().is_some()
             || self.stream_privacy_code_modal.take().is_some()
             || self.lurker_popout.take().is_some()
     }
@@ -7870,19 +7903,6 @@ impl Root {
                 };
                 media.push((stickers::art_key(id), stickers::art_url(&sticker)));
             }
-            // A thread's card shows its latest message: load each started thread once.
-            let threads: Vec<Id> = messages
-                .iter()
-                .filter(|message| message.kind == dm::THREAD_CREATED)
-                .filter_map(|message| message.reference_channel_id)
-                .collect();
-            for thread in threads {
-                if self.requested.insert(format!("thread-load:{thread}")) {
-                    let _ = self
-                        .requests
-                        .send(Request::LoadMessages { channel: thread });
-                }
-            }
             let checkpoint_cards = self.checkpoint_cards_enabled();
             // The download slots serve in order: what the view shows first.
             for message in media_image::shown_first(messages, self.view_starts_at()).chain(&starters) {
@@ -7932,14 +7952,6 @@ impl Root {
                 stickers::art_key(id),
                 stickers::format_art_url(id, dc_state::stickers::Format::from_wire(format_type)),
             ));
-        }
-        if message.kind == dm::THREAD_CREATED
-            && let Some(thread) = message.reference_channel_id
-            && self.requested.insert(format!("thread-load:{thread}"))
-        {
-            let _ = self
-                .requests
-                .send(Request::LoadMessages { channel: thread });
         }
         for (key, url) in media {
             self.request_image(key, url);
@@ -9069,14 +9081,20 @@ impl Root {
                 .and_then(|channel| self.stores.messages.get(&channel))
                 .and_then(|messages| messages.get(*index))
                 .map_or(44., |message| {
-                    estimate_message_height(
-                        message,
-                        *head,
-                        self.compact_messages(),
-                        self.message_group_spacing(),
-                        self.chat_font_size(),
-                        self.content_width,
-                    )
+                    let playing = if self.youtube_plays_in(message.id) {
+                        youtube_card::PLAYING_EXTRA
+                    } else {
+                        0.
+                    };
+                    playing
+                        + estimate_message_height(
+                            message,
+                            *head,
+                            self.compact_messages(),
+                            self.message_group_spacing(),
+                            self.chat_font_size(),
+                            self.content_width,
+                        )
                 }),
         };
         px(height.max(20.))
@@ -9264,7 +9282,8 @@ impl Root {
             .is_some_and(|messages| {
                 messages
                     .iter()
-                    .any(|message| message.content.contains("</"))
+                    .flat_map(slash::mention_texts)
+                    .any(|text| text.contains("</"))
             })
         {
             self.request_command_index();
@@ -10336,19 +10355,32 @@ impl Root {
         }
     }
 
+    /// A reply that pings its author unless NoReplyMention, which is not in the pinned client, says otherwise.
     pub(crate) fn begin_reply(
         &mut self,
         message: Message,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ping = self.no_reply_mention(&message, false).unwrap_or(true);
+        self.begin_reply_with(message, ping, window, cx);
+    }
+
+    /// A reply to `message`, in the composer of the view it is in, with the mention on or off.
+    fn begin_reply_with(
+        &mut self,
+        message: Message,
+        ping: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A reply to a message of the open thread panel is written in the panel's composer.
-        if self.begin_thread_reply(&message, window, cx) {
+        if self.begin_thread_reply(&message, ping, window, cx) {
             return;
         }
         self.sync_channel_reply();
         self.replying = Some(message);
-        self.reply_ping = true;
+        self.reply_ping = ping;
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
@@ -10712,6 +10744,7 @@ impl Root {
                 .map(|game| game.search.clone()),
         );
         list.extend(self.inventory_reply_editor());
+        list.extend(self.mfa_steps.editor());
         list.extend(settings::client_theme::editor_fields());
         list.extend(self.themes_field());
         if self.channel_browser_open {
@@ -10816,8 +10849,9 @@ impl Root {
             );
             list.extend(
                 settings
-                    .delete_name
+                    .deleting
                     .as_ref()
+                    .and_then(|dialog| dialog.name.as_ref())
                     .map(|(field, _)| field.clone()),
             );
         }
@@ -12059,7 +12093,8 @@ impl Root {
         }
         let selected = self.channel == Some(channel.id)
             && self.member_view.is_none()
-            && !self.channel_browser_open;
+            && !self.channel_browser_open
+            && !self.guild_space_open;
         // The voice channel this client is in reads like a selected one, with a green speaker and a status line.
         let in_call = channel.kind == ChannelKind::Voice
             && self
@@ -12927,6 +12962,7 @@ impl Root {
         let guide_rows = self.guild_guide_rows(cx);
         let hub_rows = self.hub_sidebar_action_rows(cx);
         let boost_row = self.boost_progress_row(cx);
+        let server_hub_row = self.server_hub_row(cx);
         let has_events = self.sidebar_has_events();
         let browser_row = self.channel_browser_row(cx);
         let safety_row = self.member_safety_row(cx);
@@ -12957,6 +12993,9 @@ impl Root {
         top_content_height += channel_row_h * (hub_rows.len() as f32);
         if boost_row.is_some() {
             top_content_height += 57.;
+        }
+        if server_hub_row.is_some() {
+            top_content_height += channel_row_h;
         }
         if has_events {
             top_content_height += channel_row_h;
@@ -13033,6 +13072,7 @@ impl Root {
             0.
         };
         let boost_bar_closes_top = boost_row.is_some()
+            && server_hub_row.is_none()
             && !has_events
             && browser_row.is_none()
             && safety_row.is_none()
@@ -13640,6 +13680,7 @@ impl Root {
                                         .children(guide_rows)
                                         .children(hub_rows)
                                         .children(boost_row)
+                                        .children(server_hub_row)
                                         .when(has_events, |content| {
                                             content.child(self.guild_events_row(cx))
                                         })
@@ -18706,6 +18747,7 @@ impl Root {
                         },
                     )
                     .when(hovered, |this| this.child(hover_bar::probe(id, false)))
+                    .children((!compact).then(|| self.thread_spine(message)).flatten())
                     .child(hover_bar::pointer_probe(id, cx.weak_entity()));
                 // `.buttonContainer_2i8Bfm` is the last child of `.wrapper_2i8Bfm` (module 491182), after the avatar,
                 // header and content, so `.container_V_VY9Q` (`z-index: 1`) paints and hit-tests above them.
@@ -19669,14 +19711,16 @@ impl Root {
                 }
                 Button::Reply => {
                     let found = message.clone();
-                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
-                        this.tip = None;
-                        this.begin_reply(found.clone(), window, cx);
-                        // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
-                        // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
-                        let shift = hover_bar::shift_held();
-                        this.reply_ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
-                    })))
+                    bar.child(tipped(cx).on_click(cx.listener(
+                        move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.tip = None;
+                            // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
+                            // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
+                            let shift = event.modifiers().shift;
+                            let ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
+                            this.begin_reply_with(found.clone(), ping, window, cx);
+                        },
+                    )))
                 }
                 Button::Forward => {
                     let found = message.clone();
@@ -20354,8 +20398,9 @@ impl Root {
             let jump_target = message.clone();
             div()
                 .h(px(36.))
+                .relative()
                 .rounded_t(px(8.))
-                .bg(color("--background-surface-higher"))
+                .map(thread_side::reply_bar_fill)
                 .flex()
                 .items_center()
                 .pl(px(16.))
@@ -20379,6 +20424,7 @@ impl Root {
                         .child(thread_side::reply_label(
                             author_name.as_str(),
                             Some(author_color.into()),
+                            self.name_font(&message.author),
                         )),
                 )
                 .children((!own).then(|| {
@@ -22228,6 +22274,7 @@ impl Render for Root {
         self.prepare_guild_guide();
         self.prepare_sidebar_events();
         self.prepare_channel_browser(cx);
+        self.prepare_server_hub(cx);
         if self.spotify_actions.has_pending() {
             self.spotify_render_lifecycle();
         }
@@ -22371,6 +22418,7 @@ impl Render for Root {
         self.activity_host_frame(window, cx);
         self.rest_captcha_frame(window, cx);
         self.provider_player_frame(window, cx);
+        self.youtube_frame(window, cx);
         self.web_frames_frame(window, cx);
         if self
             .picker
@@ -22576,6 +22624,11 @@ impl Render for Root {
                 if keys.key_char.is_some() {
                     this.note_input(cx);
                 }
+                // The password / 2FA dialog is over everything else.
+                if keys.key == "escape" && this.mfa_step_escape(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 this.confirm_chat_input(window, cx);
                 this.keyboard_sounds_on_key(keys, event.is_held);
                 this.fast_delete_key_down(keys, cx);
@@ -22672,6 +22725,10 @@ impl Render for Root {
                 // takes Escape to leave it before the page sees the key, so it comes before every layer, and the
                 // Escape chain of module 92960 then does nothing (`isElementFullScreen`).
                 if keys.key == "escape" && !event.is_held && this.exit_video_fullscreen(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape" && !event.is_held && this.youtube_key(keys, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -22810,6 +22867,10 @@ impl Render for Root {
                     return;
                 }
                 if this.video_key(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.youtube_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -23192,9 +23253,9 @@ impl Render for Root {
                 if this.server_settings.is_some() && keys.key == "escape" {
                     if this.close_server_settings_layer() {
                     } else if let Some(open) = this.server_settings.as_mut()
-                        && open.delete_name.is_some()
+                        && open.deleting.is_some()
                     {
-                        open.delete_name = None;
+                        open.deleting = None;
                     } else if let Some(open) = this.server_settings.as_mut()
                         && open.sticker_dialog.is_some()
                     {
@@ -23941,6 +24002,7 @@ impl Render for Root {
                         } else if self.onboarding_flow_active() {
                             self.onboarding_flow_page(window, cx)
                         } else if !self.guild_guide_open
+                            && !self.guild_space_open
                             && !self.channel_browser_open
                             && self.onboarding_blocked()
                         {
@@ -23955,6 +24017,9 @@ impl Render for Root {
                         } else if self.guild_guide_open && self.guild.is_some() {
                             chat_page = layout.is_some();
                             self.guild_guide_view(cx)
+                        } else if self.guild_space_open && self.guild.is_some() {
+                            chat_page = layout.is_some() && self.server_hub_loaded();
+                            self.server_hub_view(window, cx)
                         } else if self.channel_browser_open && self.guild.is_some() {
                             chat_page = layout.is_some();
                             self.channel_browser_view(window, cx, rows.into_any_element())
@@ -24487,6 +24552,7 @@ impl Render for Root {
                                 content
                             } else {
                                 theme_panel("panel-frame-page", layout, content)
+                                    .parity("page-panel")
                                     .flex()
                                     .flex_1()
                                     .min_w(px(0.))
@@ -24573,6 +24639,7 @@ impl Render for Root {
                     .flatten(),
             )
             .children(self.file_menu_layer(cx))
+            .children(self.youtube_menu_layer(cx))
             .children(self.file_expanded_layer(cx))
             .children(self.view_reactions_modal(cx))
             .children(self.poll_modals(cx))
@@ -24775,7 +24842,6 @@ impl Render for Root {
             .children(self.shop_product_embed_layer(cx))
             .children(self.evolving_tenure_badge_layer(cx))
             .children(self.tenure_level_up_popout_layer(cx))
-            .children(self.guild_space_nux_layer(cx))
             .children(self.stream_privacy_code_layer(cx))
             .children(self.voice_invite_suggestions_layer(cx))
             .children(self.quest_bar_bounty_layer(cx))
@@ -24814,6 +24880,8 @@ impl Render for Root {
             .children(self.notify_mute_submenu(window, cx))
             .children(self.unpin_modal(cx))
             .children(self.forward_modal(window, cx))
+            .children(self.server_hub_modal_layer(window, cx))
+            .children(self.server_hub_players_layer(cx))
             .children(self.full_profile_modal(window, cx))
             .children(self.profile_menu_layer(cx))
             .children(self.profile_submenu_layer(window, cx))
@@ -24827,6 +24895,7 @@ impl Render for Root {
             .children(self.plus_menu_layer(window, cx))
             .children(self.leave_modal(cx))
             .children(self.destructive_modal(cx))
+            .children(self.mfa_step_modal(window, cx))
             .children(self.reorder_hint_modal(cx))
             .children(self.tutorial_layer(cx))
             .children(self.logout_modal(cx))
@@ -24897,7 +24966,6 @@ impl Render for Root {
             .children(self.gift_coachmark_layer(cx))
             .children(self.how_boosting_works_overlay(cx))
             .children(self.premium_announcement_modal_layer(cx))
-            .children(self.guild_space_layer(cx))
             .children(self.guild_room_selector_modal(cx))
             .children(self.game_org_error_modal_layer(cx))
             .children(self.app_channel_preview_layer(cx))
@@ -24962,6 +25030,7 @@ impl Render for Root {
             })
             // Redraws the main view alone when notified (`regions::wake_main`); draws nothing.
             .child(self.regions.place_pulse())
+            .children(self.youtube_full_layer(cx))
             // Last: ends the frame's record of where the web views' boxes were painted (`web_frames.rs`).
             .child(self.web_frames.sweep(cx.entity_id()));
         // Capture only: the display name style comparison sheet (`name-sheet` step).
@@ -26811,7 +26880,7 @@ mod tests {
                 let window = cx.window_handle();
                 cx.simulate_window_resize(window, size(px(1400.), px(800.)));
 
-                for page in ["shop", "browser", "guide"] {
+                for page in ["shop", "browser", "guide", "hub"] {
                     root.update(cx, |root, cx| {
                         if page == "shop" {
                             root.set_shop_open(cx);
@@ -26820,6 +26889,9 @@ mod tests {
                             root.channel = None;
                             root.channel_browser_open = page == "browser";
                             root.guild_guide_open = page == "guide";
+                            if page == "hub" {
+                                root.script_server_hub("all", cx);
+                            }
                         }
                         cx.notify();
                     });
@@ -26939,6 +27011,8 @@ mod tests {
                         ("quests", true),
                         ("requests", true),
                         ("onboarding", false),
+                        ("hub", true),
+                        ("hub loading", false),
                     ] {
                         root.update(cx, |root, cx| {
                             match page {
@@ -26960,6 +27034,8 @@ mod tests {
                                 "nitro" => root.open_nitro(cx),
                                 "forum" => root.select(500, Some(503)),
                                 "quests" => root.set_quests_open(cx),
+                                "hub" => drop(root.script_server_hub("all", cx)),
+                                "hub loading" => drop(root.script_server_hub("loading", cx)),
                                 _ => root.set_message_requests_open(cx),
                             }
                             cx.notify();
@@ -26983,6 +27059,10 @@ mod tests {
                         }
                         assert_eq!(probe("titlebar")[3], 12., "{page}");
                         assert_eq!(over, !docked, "{page}");
+                        if page == "hub loading" {
+                            let panel = probe("page-panel");
+                            assert_eq!([panel[1], panel[1] + panel[3]], [12., 788.], "{panel:?}");
+                        }
                         // The page starts under the 12px gap, its header 52px tall.
                         let place = if page == "chat" {
                             let header = probe("chat-header");

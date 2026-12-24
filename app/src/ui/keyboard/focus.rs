@@ -508,6 +508,7 @@ impl Root {
         self.leaving.is_some(),
         self.leave_guild.is_some(),
         self.destructive.is_some(),
+        self.mfa_steps.is_open(),
         self.logout_confirm,
         self.rail_folders.settings.is_some(),
         self.account_switcher_open(),
@@ -566,6 +567,7 @@ impl Root {
         self.profile_menu_can_render(),
         self.remediation.is_some(),
         self.file_menu.is_some(),
+        self.youtube_menu_open(),
         self.audio_menu.is_some(),
         self.camera_error.is_some(),
         self.go_live.is_some(),
@@ -640,13 +642,13 @@ impl Root {
             composer_blocked_by_fullscreen(
                 self.vv.fullscreen,
                 self.call.is_some(),
-                self.video_hub.borrow().fullscreen.is_some(),
+                self.video_hub.borrow().fullscreen.is_some() || self.youtube_full_open(),
             ),
             self.discover_active(),
             self.nitro_open,
             self.quests_active(),
             self.shop_active(),
-            self.guild_guide_open,
+            self.guild_guide_open || self.guild_space_open,
             self.channel_browser_open,
             self.screening_pending(),
             self.is_lurking_current_guild(),
@@ -680,6 +682,7 @@ impl Root {
             && self.call.is_some()
             && self.voice_chat_docked()
             && self.video_hub.borrow().fullscreen.is_none()
+            && !self.youtube_full_open()
         {
             return true;
         }
@@ -690,7 +693,7 @@ impl Root {
         let occluded = composer_blocked_by_fullscreen(
             self.vv.fullscreen,
             self.call.is_some(),
-            self.video_hub.borrow().fullscreen.is_some(),
+            self.video_hub.borrow().fullscreen.is_some() || self.youtube_full_open(),
         ) || self.discover_active()
             || self.quests_active()
             || self.shop_active()
@@ -698,13 +701,15 @@ impl Root {
             || self.library_active()
             || member_view_active
             || self.onboarding_flow_active();
-        let onboarding_blocked =
-            !self.guild_guide_open && !self.channel_browser_open && self.onboarding_blocked();
+        let onboarding_blocked = !self.guild_guide_open
+            && !self.guild_space_open
+            && !self.channel_browser_open
+            && self.onboarding_blocked();
         side_composer_drawn(
             occluded,
             self.guild,
             self.current_channel().map(|channel| channel.id),
-            self.guild_guide_open,
+            self.guild_guide_open || self.guild_space_open,
             self.channel_browser_open,
             self.screening_pending(),
             self.voice_view_open(),
@@ -770,11 +775,8 @@ impl Root {
             self.distributor_menu = None;
             self.distributor_menu_hover_owner = None;
         }
-        if let Some(state) = self.guild_space_nux
-            && self.guild.is_some()
-            && self.guild != Some(state.guild_id)
-        {
-            self.guild_space_nux = None;
+        if self.server_hub.modal.is_some() && !self.guild_space_open {
+            self.close_server_hub_modal();
         }
         if self
             .library
@@ -879,6 +881,7 @@ impl Root {
             self.menu.is_some()
                 || self.context.open.is_some()
                 || self.plus_menu
+                || self.youtube_menu_open()
                 || self.profile_editor_banner_menu_open(),
             self.keys.stops.menu_had_focus.get(),
         ) {
@@ -894,7 +897,8 @@ impl Root {
         }
         let now = Seen {
             layers,
-            modals: self.modal_open(),
+            // The menu of a YouTube card gives the focus back to its button, not to the text area.
+            modals: self.modal_open() - usize::from(self.youtube_menu_open()),
             editing: self.editing.is_some(),
             replying: self.replying.is_some(),
             files: self.pending_files.len(),

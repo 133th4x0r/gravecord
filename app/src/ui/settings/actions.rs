@@ -590,6 +590,11 @@ impl Root {
             || self.messaging_view(key).is_some_and(|view| view.disabled)
     }
 
+    /// "Use data to personalize my Discord experience" outside the settings, with the same question before it goes off.
+    pub(in crate::ui) fn personalization_toggled(&mut self, on: bool) {
+        self.action_switch_changed("data_usage_personalization_setting", on, 0);
+    }
+
     /// A switch of this module was clicked. True when the key was one of its own.
     pub(super) fn action_switch_changed(
         &mut self,

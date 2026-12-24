@@ -22,7 +22,8 @@
 //!
 //! A manual threshold is decided before processing, not after as in the official engine (`audio::process_frame`): it is
 //! calibrated against the microphone, and after noise suppression a change of filters could close it on a quiet
-//! syllable at the same input level.
+//! syllable at the same input level. While the network suppresses the noise, a block must also hold speech by the
+//! network's share: a key press over the threshold would else light the ring and send the silence that is left of it.
 //!
 //! The level shown on the meters, and the one a manual threshold is held against, follows the browser engine's
 //! analyser (module 510098, class `F`): every 20 ms, the last 512 samples go through a Blackman window and an FFT,
@@ -68,6 +69,13 @@ const RNN_ACTIVATION: f32 = 0.5;
 const ACTIVATION: f32 = 0.5;
 const HOLDING: f32 = 0.2;
 
+/// The share the network must keep of a block that is over a manual threshold. Typing keeps less even here, and from
+/// 0.2 up the ends of quiet words went missing.
+const OVER_THRESHOLD: f32 = 0.1;
+/// The network's word on a block comes this many blocks after the sound (`Processor::LISTENING`): the microphone
+/// counts as over the threshold for as long.
+const NETWORK_LATE: u32 = 3;
+
 /// How the gate decides: the share the network keeps from which a block is speech, closed and open, and the 10 ms
 /// decisions it stays open after the last one that was speech.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,6 +111,8 @@ pub(crate) struct Gate {
     pub(crate) last_probability: f32,
     /// Decisions since the last one that was speech: the official engine's time since its last stamp, in 10 ms.
     since_speech: u32,
+    /// Decisions since the microphone was last over a manual threshold.
+    since_loud: u32,
     /// When push to talk was let go, for its release delay.
     released_at: Option<Instant>,
     held_before: bool,
@@ -144,6 +154,7 @@ impl Gate {
             tuning,
             last_probability: 0.0,
             since_speech: tuning.trailing,
+            since_loud: u32::MAX,
             released_at: None,
             held_before: false,
         }
@@ -213,8 +224,20 @@ impl Gate {
         for (index, block) in frame.as_chunks::<BLOCK>().0.iter().enumerate() {
             let open = self.since_speech < self.tuning.trailing;
             let speech = if !auto {
-                // 0x180090760: the frame counts when the threshold is at or under its level.
-                prefs.threshold_db() <= level
+                // 0x180090760: the frame counts when the threshold is at or under its level. One the network took out
+                // of the microphone is silence by now, whatever its level was.
+                let loud = prefs.threshold_db() <= level;
+                self.since_loud = if loud {
+                    0
+                } else {
+                    self.since_loud.saturating_add(1)
+                };
+                match heard {
+                    Some(heard) => {
+                        self.since_loud <= NETWORK_LATE && heard[index] >= OVER_THRESHOLD
+                    }
+                    None => loud,
+                }
             } else if let (true, Some(heard)) = (advanced, heard) {
                 self.last_probability = heard[index];
                 heard[index]

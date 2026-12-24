@@ -9068,6 +9068,8 @@ mod tests {
             threads: Vec::new(),
             tag: None,
             tag_badge: None,
+            guild_space_settings: None,
+            guild_space_channel: None,
         }
     }
 

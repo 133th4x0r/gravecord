@@ -1844,6 +1844,20 @@ impl Root {
                     })
                     .children(art)
                     .children(video)
+                    // `.result_H8nOze:hover:after`: a light veil over the picture.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(5.))
+                            .invisible()
+                            .group_hover(group.clone(), |style| style.visible())
+                            .bg(gpui::linear_gradient(
+                                180.,
+                                gpui::linear_color_stop(color("--background-mod-strong"), 0.),
+                                gpui::linear_color_stop(color("--background-mod-subtle"), 1.),
+                            )),
+                    )
                     .when(show_star, |this| {
                         this.child({
                             // `gifFavoriteButton_cT9zhv` (module 439401/47299): `--background-base-low`, 5 radius, 6
@@ -1865,10 +1879,8 @@ impl Root {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .when(!favorite, |this| {
-                                    this.opacity(0.)
-                                        .group_hover(group, |style| style.opacity(1.))
-                                })
+                                .opacity(0.)
+                                .group_hover(group, |style| style.opacity(1.))
                                 .child(
                                     icon(
                                         if favorite {
