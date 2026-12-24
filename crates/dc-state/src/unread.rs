@@ -562,13 +562,14 @@ pub fn guild_counts_uncached(stores: &Stores, guild: &Guild, now: DateTime<Utc>)
     let now_ms = now.timestamp_millis();
     let opt_in = opt_in_enabled(stores, guild);
     let joined = guild.joined_snowflake();
+    let rights = permissions::Rights::of(guild, me);
     for channel in &guild.channels {
         if matches!(
             channel.kind,
             ChannelKind::Category | ChannelKind::Other(6 | 14)
         ) || channel.flags & 128 != 0
             || !allowed_age(stores, guild, channel)
-            || !permissions::can_in_channel(guild, channel, me, permissions::VIEW_CHANNEL)
+            || !rights.can(channel, permissions::VIEW_CHANNEL)
         {
             continue;
         }
