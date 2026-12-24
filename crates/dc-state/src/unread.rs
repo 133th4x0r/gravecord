@@ -1193,6 +1193,46 @@ mod tests {
         );
     }
 
+    /// The events of `Stores::keeps_counts` leave the badge as it was, also when they name the account itself, give it
+    /// other roles or a message that mentions it.
+    #[test]
+    fn events_that_keep_the_counts_change_nothing_the_badge_shows() {
+        let mut stores = setup();
+        stores.dispatch(
+            "MESSAGE_CREATE",
+            &json!({"id":"500","channel_id":"20","guild_id":"10","timestamp":"2026-11-09T12:00:00Z",
+                "author":{"id":"2","username":"sender"},"content":"x","mentions":[{"id":"1"}]}),
+        );
+        let shown = |stores: &mut Stores| {
+            stores.invalidate_counts();
+            (
+                total_counts(stores, Utc::now()),
+                desktop_requests(stores),
+            )
+        };
+        let before = shown(&mut stores);
+        assert!(before.0.mentions > 0);
+        let member = json!({"user":{"id":"1","username":"me"},"roles":["51"],
+            "presence":{"status":"online","activities":[]}});
+        let event = json!({
+            "id":"501","guild_id":"10","channel_id":"20","message_id":"500","user_id":"1","answer_id":1,
+            "session_id":"s","token":"t","endpoint":"e","status":"idle","activities":[],"count":3,"timestamp":1,
+            "user":{"id":"1"},"member":member,"members":[member],"mentions":[{"id":"1"}],
+            "emoji":{"id":null,"name":"a"},"id_list":"everyone",
+            "groups":[{"id":"online","count":1}],
+            "ops":[{"op":"SYNC","range":[0,99],"items":[{"group":{"id":"online","count":1}},{"member":member}]}],
+        });
+        let mut kept = 0;
+        for name in Stores::COUNT_NEUTRAL {
+            assert!(Stores::keeps_counts(name));
+            stores.dispatch(name, &event);
+            assert_eq!(shown(&mut stores), before, "{name}");
+            kept += 1;
+        }
+        assert_eq!(kept, 12);
+        assert!(!Stores::keeps_counts("GUILD_MEMBER_UPDATE"));
+    }
+
     /// Every kind of event that can change a guild's counts leaves the cached answer equal to a fresh one, and the
     /// ones that change the answer change the cached answer too.
     #[test]

@@ -4186,6 +4186,12 @@ impl Stores {
         "ONLINE_GUILD_MEMBER_COUNT_UPDATE",
     ];
 
+    /// Whether the event `name` leaves every unread and mention count, and every request waiting for the account, as
+    /// it was.
+    pub fn keeps_counts(name: &str) -> bool {
+        Self::COUNT_NEUTRAL.contains(&name)
+    }
+
     fn after_dispatch(&mut self, name: &str, data: &Value) {
         self.message_requests_dispatch(name, data);
         self.entitlements_dispatch(name, data);
@@ -4229,7 +4235,7 @@ impl Stores {
         if thread_members::ThreadMembers::AFFECTS_THREADS.contains(&name) {
             self.sync_thread_members();
         }
-        if !Self::COUNT_NEUTRAL.contains(&name) {
+        if !Self::keeps_counts(name) {
             // A message of one server changes that server's counts and no other's.
             match id(&data["guild_id"]) {
                 Some(guild) if Self::GUILD_SCOPED.contains(&name) => {
