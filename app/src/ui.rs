@@ -2100,7 +2100,7 @@ pub struct Root {
     /// local read marks. `Prepared` remembers the count each step last ran at, so a render that follows no change
     /// does not walk the member list or the feed again.
     data_revision: u64,
-    /// How many of those revisions left every unread count as it was (someone's presence or typing).
+    /// How many of those revisions left every unread count as it was (`notifications::event_keeps_counts`).
     count_free_revisions: u64,
     /// Gateway events held while the client is in the background, applied together (ackground_updates).
     held_updates: Vec<Update>,
@@ -4061,7 +4061,7 @@ impl Root {
             );
             crate::latency::update_applied(stage == Some("msgs_applied"), is_image, answer);
         }
-        // Someone's presence or typing changes no unread count: the badge and the tray stay as they are.
+        // Presences, typing and list pages change no unread count: the badge and the tray stay as they are.
         let counts_kept = matches!(
             &update,
             Update::Dispatch { name, .. } if notifications::event_keeps_counts(name)
