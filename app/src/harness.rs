@@ -3341,6 +3341,9 @@ pub async fn run(
                 let line = ticks::run(ms.parse().unwrap_or(5000), &label.join(" "), cx).await;
                 let _ = writeln!(output, "{line}");
             }
+            ["perf", "totals", label @ ..] => {
+                let _ = writeln!(output, "{}", ticks::totals(&label.join(" ")));
+            }
             ["perf", "start"] => {
                 let _ = writeln!(
                     output,
@@ -3599,6 +3602,31 @@ pub async fn run(
                     label.join(" "),
                     crate::perf::summary(&mut samples, 16.7)
                 );
+            }
+            // `frames view <name> <count> <label>`: one view (`regions::NAMES`, or `root` for the main view alone) is redrawn
+            // `count` times back to back, as an animation in it redraws it, and the time each frame took.
+            ["frames", "view", name, count, label @ ..] => {
+                let count = count.parse::<usize>().unwrap_or(100);
+                if let Some(view) = crate::ui::regions::view_named(name) {
+                    let mut samples = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        cx.update(|cx| {
+                            crate::ui::regions::wake_views(cx, &[view]);
+                            let started = std::time::Instant::now();
+                            let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+                            samples.push(started.elapsed().as_secs_f64() * 1000.);
+                        });
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1))
+                            .await;
+                    }
+                    let _ = writeln!(
+                        output,
+                        "frames view_{name} {}: {}",
+                        label.join(" "),
+                        crate::perf::summary(&mut samples, 16.7)
+                    );
+                }
             }
             // `frames sweep <x> <y1> <y2> <steps> <label>`: the pointer moves from `y1` to `y2` down the column at `x` in
             // `steps` moves, one every 16 ms, and the time each took to reach a finished frame (what a pointer sweeping
