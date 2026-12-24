@@ -581,7 +581,9 @@ fn youtubes_player_obeys_the_messages_and_reports_it() {
             .any(|event| matches!(event, HostEvent::Message { .. }))
     });
     assert!(answered, "the player says nothing");
-    EVENTS.map(|event| send(Command::Subscribe(event)));
+    for event in EVENTS {
+        send(Command::Subscribe(event));
+    }
     // Advertisements before it are waited out.
     listen(
         &mut |said| match said {
