@@ -271,6 +271,43 @@ pub(crate) fn pick(
     devices?.find(|device| device.to_string() == wanted)
 }
 
+/// Why a device was opened, for the log: the one picked in settings, the system's default, or the default because the
+/// picked one is not there.
+fn picked_as(wanted: Option<&str>, opened: &str) -> &'static str {
+    match wanted {
+        None => "default",
+        Some(name) if name == opened => "chosen",
+        Some(_) => "default, the chosen one is missing",
+    }
+}
+
+/// Writes down which kind of device a call opened (a Bluetooth headset, a built-in microphone) and why, without its
+/// name.
+fn report_opened(
+    what: &'static str,
+    wanted: Option<String>,
+    device: &cpal::Device,
+    config: &cpal::SupportedStreamConfig,
+) {
+    let (kind, interface) = device
+        .description()
+        .map(|about| {
+            (
+                format!("{:?}", about.device_type()),
+                format!("{:?}", about.interface_type()),
+            )
+        })
+        .unwrap_or_default();
+    debug!(
+        rate = config.sample_rate(),
+        channels = config.channels(),
+        picked = picked_as(wanted.as_deref(), &device.to_string()),
+        kind,
+        interface,
+        "{what}"
+    );
+}
+
 /// Frames buffered in each device ring: 160 ms.
 const RING: usize = 8;
 const RECOVERY_DELAY: Duration = Duration::from_millis(250);
@@ -845,10 +882,11 @@ impl Streams {
             .or_else(|| host.default_output_device())
             .ok_or("No default speaker is available")?;
         let config = output_config(&device)?;
-        debug!(
-            rate = config.sample_rate(),
-            channels = config.channels(),
-            "voice speaker opened"
+        report_opened(
+            "voice speaker opened",
+            prefs().output_device(),
+            &device,
+            &config,
         );
         let render = Playback::new_call(config.sample_rate(), reader);
         Self::open_with(host, device, config, gate, render, None)
@@ -860,10 +898,11 @@ impl Streams {
             .or_else(|| host.default_output_device())
             .ok_or("No default speaker is available")?;
         let config = output_config(&device)?;
-        debug!(
-            rate = config.sample_rate(),
-            channels = config.channels(),
-            "voice speaker opened"
+        report_opened(
+            "voice speaker opened",
+            prefs().output_device(),
+            &device,
+            &config,
         );
         let (output, output_read) = rtrb::RingBuffer::new(RING);
         let render = Playback::new(config.sample_rate(), output_read);
@@ -915,10 +954,11 @@ fn open_input(
         .or_else(|| host.default_input_device())
         .ok_or("No default microphone is available")?;
     let config = input_config(&device)?;
-    debug!(
-        rate = config.sample_rate(),
-        channels = config.channels(),
-        "voice microphone opened"
+    report_opened(
+        "voice microphone opened",
+        prefs().input_device(),
+        &device,
+        &config,
     );
     let (ring, read) = rtrb::RingBuffer::new(RING);
     let capture = Capture::new(config.sample_rate(), ring);
@@ -1769,6 +1809,16 @@ mod tests {
         let gate = Gate::default();
         gate.ready.store(true, Ordering::Release);
         gate
+    }
+
+    #[test]
+    fn the_log_tells_a_missing_device_from_the_default() {
+        assert_eq!(picked_as(None, "Mic"), "default");
+        assert_eq!(picked_as(Some("Mic"), "Mic"), "chosen");
+        assert_eq!(
+            picked_as(Some("Headset"), "Mic"),
+            "default, the chosen one is missing"
+        );
     }
 
     #[test]
