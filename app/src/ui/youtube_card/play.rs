@@ -5,6 +5,7 @@
 
 use super::session::{End, Session};
 use super::{Cards, Full, Playing, Video, card_key};
+use crate::ui::plugin_hooks::youtube_embed_policy;
 use crate::ui::{Root, provider_player, regions, voice_message};
 use dc_state::Id;
 use dc_webhost::HostEvent;
@@ -13,15 +14,14 @@ use gpui::{Context, Window};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(100);
-/// The page the player is framed in, as its `origin` parameter names it.
-const FRAMED_AT: &str = "https://discord.com";
 
 /// Whether YouTube's player must never be heard: a test or a capture run makes no sound.
 pub(in crate::ui) const SILENT: bool = cfg!(any(test, feature = "capture"));
 
 /// The player's address: the parameters of the official client's player, and those that turn YouTube's own controls off
 /// and the messages on. The keyboard stays off in it, as captions turned on by a key are reported by no message.
-pub(super) fn address(source: &str, muted: bool) -> String {
+/// `framed_at` is the origin of the page around it: the player's messages go there.
+pub(super) fn address(source: &str, framed_at: &str, muted: bool) -> String {
     let url = provider_player::player_url(source, "YouTube");
     let Ok(mut url) = reqwest::Url::parse(&url) else {
         return String::new();
@@ -30,7 +30,7 @@ pub(super) fn address(source: &str, muted: bool) -> String {
         ("controls", "0"),
         ("disablekb", "1"),
         ("enablejsapi", "1"),
-        ("origin", FRAMED_AT),
+        ("origin", framed_at),
         ("rel", "0"),
         ("fs", "0"),
         ("iv_load_policy", "3"),
@@ -89,7 +89,8 @@ impl Root {
         let (volume, muted) = voice_message::stored_volume();
         let muted = muted || volume <= 0.;
         let key = card_key(message, index);
-        let address = address(&video.source, muted);
+        let framed_at = dc_webhost::player_origin(youtube_embed_policy());
+        let address = address(&video.source, framed_at, muted);
         if address.is_empty() {
             return;
         }
@@ -443,9 +444,11 @@ mod tests {
             .collect()
     }
 
+    const FRAMED_AT: &str = "https://media.discordapp.com";
+
     #[test]
     fn the_players_address_turns_its_controls_off_and_its_messages_on() {
-        let address = address("https://youtu.be/dQw4w9WgXcQ?t=1m5s", false);
+        let address = address("https://youtu.be/dQw4w9WgXcQ?t=1m5s", FRAMED_AT, false);
         assert!(address.starts_with("https://www.youtube.com/embed/dQw4w9WgXcQ?"));
         let pairs = pairs(&address);
         for (key, value) in [
@@ -455,7 +458,7 @@ mod tests {
             ("pageType", "2"),
             ("controls", "0"),
             ("enablejsapi", "1"),
-            ("origin", "https://discord.com"),
+            ("origin", FRAMED_AT),
             ("rel", "0"),
             ("fs", "0"),
             ("iv_load_policy", "3"),
@@ -467,6 +470,7 @@ mod tests {
         // Nothing the link says turns them back.
         let address = super::address(
             "https://www.youtube.com/embed/dQw4w9WgXcQ?controls=1&mute=0&enablejsapi=0",
+            FRAMED_AT,
             false,
         );
         assert!(address.contains("controls=0") && !address.contains("controls=1"));
@@ -476,7 +480,7 @@ mod tests {
     #[test]
     fn a_player_of_a_test_or_capture_run_starts_muted() {
         const { assert!(SILENT) };
-        assert!(address("https://youtu.be/dQw4w9WgXcQ", false).contains("mute=1"));
-        assert!(address("https://example.com/video", true).contains("mute=1"));
+        assert!(address("https://youtu.be/dQw4w9WgXcQ", FRAMED_AT, false).contains("mute=1"));
+        assert!(address("https://example.com/video", FRAMED_AT, true).contains("mute=1"));
     }
 }

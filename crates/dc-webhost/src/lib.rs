@@ -360,6 +360,16 @@ fn player_url(policy: YoutubeEmbedPolicy) -> &'static str {
     }
 }
 
+/// The origin of the player's frame page under `policy`. YouTube's player posts its messages to the one its address
+/// names, and to no other.
+pub fn player_origin(policy: YoutubeEmbedPolicy) -> &'static str {
+    if policy.fix_blocked_embeds {
+        "https://media.discordapp.com"
+    } else {
+        "https://discord.com"
+    }
+}
+
 /// Answers `target_url` with `html` in `view` and opens it. Only that exact address (`GET`) is answered locally;
 /// every other request to `discord.com` goes to the network as usual.
 #[cfg(windows)]
@@ -2383,6 +2393,10 @@ mod tests {
         };
         assert_eq!(player_url(policy(false)), PLAYER_URL);
         assert_eq!(player_url(policy(true)), UNBLOCKED_PLAYER_URL);
+        for policy in [policy(false), policy(true)] {
+            let path = player_url(policy).strip_prefix(player_origin(policy));
+            assert_eq!(path, Some("/__gravecord/player"));
+        }
         assert!(page.contains(
             "<iframe src=\"https://www.youtube.com/embed/abc?autoplay=1&amp;auto_play=1&amp;pageType=2\""
         ));
