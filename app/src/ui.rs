@@ -18698,13 +18698,13 @@ impl Root {
                         if this.message_hover_locked() {
                             return;
                         }
-                        this.hovered = hover_bar::hover_after(
+                        let hovered = hover_bar::hover_after(
                             id,
                             *inside,
                             this.hovered,
                             window.mouse_position(),
                         );
-                        cx.notify();
+                        this.hover_row(hovered, cx);
                     }))
                     .when(!is_starter, |this| {
                         this.on_mouse_up(
@@ -19423,13 +19423,13 @@ impl Root {
                         if this.message_hover_locked() {
                             return;
                         }
-                        this.hovered = hover_bar::hover_after(
+                        let hovered = hover_bar::hover_after(
                             id,
                             *inside,
                             this.hovered,
                             window.mouse_position(),
                         );
-                        cx.notify();
+                        this.hover_row(hovered, cx);
                     }))
                     .on_mouse_up(
                         MouseButton::Right,
@@ -19961,13 +19961,12 @@ impl Root {
                 // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere outside
                 // its message ends it.
                 if *inside {
-                    this.hovered = Some(id);
+                    this.hover_row(Some(id), cx);
                 } else if this.hovered == Some(id)
                     && !hover_bar::row_contains(id, window.mouse_position())
                 {
-                    this.hovered = None;
+                    this.hover_row(None, cx);
                 }
-                cx.notify();
             }))
             .absolute()
             .top(px(top))
@@ -22537,18 +22536,12 @@ impl Render for Root {
             // mouseleave and its tooltip closes. gpui only rereads hover on a move, so the tooltip closes here.
             .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| {
                 this.note_input(cx);
-                let mut changed = false;
-                if this.hovered.is_some() && !this.message_hover_locked() {
-                    this.hovered = None;
-                    changed = true;
+                if !this.message_hover_locked() {
+                    this.hover_row(None, cx);
                 }
-                if this.tip.is_some() || this.tip_pending.is_some() {
-                    this.tip = None;
-                    this.tip_pending = None;
-                    changed = true;
-                }
-                if changed {
-                    cx.notify();
+                this.tip_pending = None;
+                if this.tip.take().is_some() {
+                    this.wake_tips(cx);
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
