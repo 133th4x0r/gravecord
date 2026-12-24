@@ -9,8 +9,8 @@
 
 use super::motion;
 use gpui::{
-    Bounds, DispatchPhase, IntoElement, Modifiers, MouseDownEvent, Pixels, PlatformInput, Point,
-    ScrollDelta, ScrollEvent, ScrollSource, Styled, TouchPhase, Window, point, px,
+    App, Bounds, DispatchPhase, IntoElement, Modifiers, MouseDownEvent, Pixels, PlatformInput,
+    Point, ScrollDelta, ScrollEvent, ScrollSource, Styled, TouchPhase, Window, point, px,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -141,7 +141,7 @@ pub(super) struct Shared(Rc<RefCell<WheelGlide>>);
 thread_local! {
     /// Active window's wheel glide so scrollbar drags and programmatic springs can cancel it directly.
     static CURRENT: RefCell<Option<Shared>> = const { RefCell::new(None) };
-    /// "Smooth scrolling" is off: a wheel step lands in one frame, as with reduced motion.
+    /// "Smooth scrolling" is off: a wheel step lands at once, as with reduced motion.
     static INSTANT: Cell<bool> = const { Cell::new(false) };
     /// Screen bounds of discrete non-scroller wheel widgets drawn in the current frame.
     static BYPASS: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) };
@@ -178,6 +178,48 @@ pub(super) fn cancel() {
     });
 }
 
+/// A wheel step lands at once, without a glide.
+fn instant() -> bool {
+    motion::reduced() || INSTANT.with(Cell::get)
+}
+
+/// Moves the glide on by the time since its last step and scrolls what is under the pointer by it. Tells whether the
+/// glide goes on.
+fn send_step(shared: &Shared, window: &mut Window, cx: &mut App) -> bool {
+    let step = {
+        let mut state = shared.0.borrow_mut();
+        let step = state.step(Instant::now(), instant());
+        state.sending = step.is_some();
+        step
+    };
+    let Some((_origin_pos, delta, modifiers)) = step else {
+        return false;
+    };
+    // Use the live pointer position rather than the stale wheel-start coordinate so moving
+    // the cursor mid-glide never overwrites `window.mouse_position()` and freezes hover.
+    let live_pos = window.mouse_position();
+    // `Window::dispatch_event` divides `position` by `ui_zoom` (but leaves `delta` in CSS pixels).
+    let zoom = window.ui_zoom();
+    let dispatch_pos = if (zoom - 1.0).abs() < f32::EPSILON {
+        live_pos
+    } else {
+        point(live_pos.x * zoom, live_pos.y * zoom)
+    };
+    window.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+            position: dispatch_pos,
+            delta: ScrollDelta::Pixels(delta),
+            modifiers,
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        }),
+        cx,
+    );
+    let mut state = shared.0.borrow_mut();
+    state.sending = false;
+    state.active
+}
+
 fn schedule_tick(shared: Shared, window: &Window) {
     {
         let mut state = shared.0.borrow_mut();
@@ -187,47 +229,9 @@ fn schedule_tick(shared: Shared, window: &Window) {
         state.scheduled = true;
     }
     window.on_next_frame(move |window, cx| {
-        let step = {
-            let mut state = shared.0.borrow_mut();
-            state.scheduled = false;
-            let step = state.step(
-                Instant::now(),
-                motion::reduced() || INSTANT.with(Cell::get),
-            );
-            if step.is_some() {
-                state.sending = true;
-            }
-            step
-        };
-        if let Some((_origin_pos, delta, modifiers)) = step {
-            // Use the live pointer position rather than the stale wheel-start coordinate so moving
-            // the cursor mid-glide never overwrites `window.mouse_position()` and freezes hover.
-            let live_pos = window.mouse_position();
-            // `Window::dispatch_event` divides `position` by `ui_zoom` (but leaves `delta` in CSS pixels).
-            let zoom = window.ui_zoom();
-            let dispatch_pos = if (zoom - 1.0).abs() < f32::EPSILON {
-                live_pos
-            } else {
-                point(live_pos.x * zoom, live_pos.y * zoom)
-            };
-            window.dispatch_event(
-                PlatformInput::Scroll(ScrollEvent {
-                    position: dispatch_pos,
-                    delta: ScrollDelta::Pixels(delta),
-                    modifiers,
-                    touch_phase: TouchPhase::Moved,
-                    source: ScrollSource::Pointer,
-                }),
-                cx,
-            );
-            let keep_going = {
-                let mut state = shared.0.borrow_mut();
-                state.sending = false;
-                state.active
-            };
-            if keep_going {
-                schedule_tick(shared, window);
-            }
+        shared.0.borrow_mut().scheduled = false;
+        if send_step(&shared, window, cx) {
+            schedule_tick(shared, window);
         }
     });
 }
@@ -265,7 +269,15 @@ pub(super) fn layer(shared: Shared, bypass_all: bool) -> impl IntoElement {
                             lines,
                             event.modifiers,
                         );
-                        schedule_tick(wheel_state.clone(), window);
+                        if instant() {
+                            // Once this event is through, not a frame later.
+                            let shared = wheel_state.clone();
+                            window.defer(cx, move |window, cx| {
+                                send_step(&shared, window, cx);
+                            });
+                        } else {
+                            schedule_tick(wheel_state.clone(), window);
+                        }
                     }
                 }
             });
@@ -434,5 +446,62 @@ mod tests {
             now += Duration::from_millis(16);
         }
         assert!((total + 400.0).abs() < 0.05, "total={total}");
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use gpui::{Context, InteractiveElement, ParentElement, Render, div};
+
+    struct Page {
+        glide: Shared,
+        smooth: bool,
+        seen: Rc<RefCell<Vec<f32>>>,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            begin_frame(self.smooth);
+            let seen = self.seen.clone();
+            div()
+                .size_full()
+                .on_scroll_wheel(move |event, _, _| {
+                    if let ScrollDelta::Pixels(delta) = event.delta {
+                        seen.borrow_mut().push(f32::from(delta.y));
+                    }
+                })
+                .child(layer(self.glide.clone(), false))
+        }
+    }
+
+    #[gpui::test]
+    fn without_smooth_scrolling_a_notch_lands_before_the_next_frame(cx: &mut gpui::TestAppContext) {
+        for (smooth, landed) in [(true, 0.), (false, -200.)] {
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let seen_by_page = seen.clone();
+            let (_, cx) = cx.add_window_view(|_, _| Page {
+                glide: Shared::default(),
+                smooth,
+                seen: seen_by_page,
+            });
+            cx.update(|window, cx| {
+                for _ in 0..2 {
+                    window.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position: point(px(20.), px(20.)),
+                            delta: ScrollDelta::Lines(point(0., -3.)),
+                            modifiers: Modifiers::default(),
+                            touch_phase: TouchPhase::Moved,
+                            source: ScrollSource::Pointer,
+                        }),
+                        cx,
+                    );
+                }
+            });
+            // Two notches before one frame may come together.
+            let moved: f32 = seen.borrow().iter().sum();
+            assert_eq!(moved.round(), landed, "smooth {smooth}");
+        }
     }
 }
