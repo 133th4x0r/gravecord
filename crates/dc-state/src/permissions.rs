@@ -4,6 +4,7 @@
 //! the member) and the timeout mask. A member still pending the rules screening keeps only View Channel and Read
 //! Message History. In a guild that requires 2FA for moderation, an account without it loses the elevated bits.
 
+use crate::fields::fields;
 use crate::{Channel, Guild, Id, Thread};
 
 pub const CREATE_INSTANT_INVITE: u64 = 1 << 0;
@@ -99,11 +100,12 @@ pub struct Overwrite {
 impl Overwrite {
     pub(crate) fn list(value: &serde_json::Value) -> Vec<Self> {
         crate::exact(value.as_array().into_iter().flatten().filter_map(|entry| {
+            fields!(entry => id: b"id", kind: b"type", allow: b"allow", deny: b"deny");
             Some(Self {
-                id: crate::id(&entry["id"])?,
-                kind: entry["type"].as_u64().unwrap_or(0),
-                allow: bits(&entry["allow"]),
-                deny: bits(&entry["deny"]),
+                id: crate::id(id)?,
+                kind: kind.as_u64().unwrap_or(0),
+                allow: bits(allow),
+                deny: bits(deny),
             })
         }))
     }

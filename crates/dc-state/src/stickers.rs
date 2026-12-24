@@ -7,6 +7,7 @@
 //! (`STICKER_PACKS_FETCH_SUCCESS`), once an hour at most.
 
 use crate::Id;
+use crate::fields::fields;
 use crate::frecency::{Frecency, Kind, Usage};
 use crate::names;
 use serde_json::Value;
@@ -75,17 +76,30 @@ pub struct Sticker {
 
 impl Sticker {
     pub fn from_value(value: &Value) -> Option<Self> {
+        fields!(value =>
+            id: b"id",
+            name: b"name",
+            description: b"description",
+            tags: b"tags",
+            kind: b"type",
+            format_type: b"format_type",
+            guild: b"guild_id",
+            pack: b"pack_id",
+            available: b"available",
+            user_id: b"user_id",
+            user: b"user",
+        );
         Some(Self {
-            id: sid(&value["id"])?,
-            name: text(&value["name"])?,
-            description: text(&value["description"]),
-            tags: text(&value["tags"]),
-            kind: value["type"].as_u64().unwrap_or(0),
-            format_type: value["format_type"].as_u64()?,
-            guild_id: sid(&value["guild_id"]),
-            pack_id: sid(&value["pack_id"]),
-            available: value["available"].as_bool().unwrap_or(true),
-            user_id: sid(&value["user_id"]).or_else(|| sid(&value["user"]["id"])),
+            id: sid(id)?,
+            name: text(name)?,
+            description: text(description),
+            tags: text(tags),
+            kind: kind.as_u64().unwrap_or(0),
+            format_type: format_type.as_u64()?,
+            guild_id: sid(guild),
+            pack_id: sid(pack),
+            available: available.as_bool().unwrap_or(true),
+            user_id: sid(user_id).or_else(|| sid(&user["id"])),
         })
     }
 
