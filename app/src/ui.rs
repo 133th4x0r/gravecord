@@ -4073,8 +4073,7 @@ impl Root {
             Update::GatewayConnected(connected) => {
                 self.echo_watch_connection(connected);
                 if connected {
-                    let was_offline = self.vv.notices.reconnect_at.take().is_some();
-                    self.vv.notices.retrying_now = false;
+                    let was_offline = self.vv.notices.gateway_back();
                     self.vv.notices.reconnect_tick_gen =
                         self.vv.notices.reconnect_tick_gen.wrapping_add(1);
                     crate::retry_missing_core_fonts(cx);
@@ -4092,9 +4091,9 @@ impl Root {
                 self.detect_connection_changed(connected, cx);
             }
             Update::GatewayReconnecting { delay_ms } => {
-                let target = Instant::now() + std::time::Duration::from_millis(delay_ms);
-                self.vv.notices.reconnect_at = Some(target);
-                self.vv.notices.retrying_now = false;
+                let now = Instant::now();
+                let target = now + std::time::Duration::from_millis(delay_ms);
+                self.vv.notices.gateway_lost(target, now);
                 self.vv.notices.reconnect_tick_gen =
                     self.vv.notices.reconnect_tick_gen.wrapping_add(1);
                 let tick_gen = self.vv.notices.reconnect_tick_gen;

@@ -1092,6 +1092,11 @@ impl Root {
     /// now when the event resets the backoff.
     pub(super) fn system_event(&mut self, event: dc_gateway::SystemEvent, cx: &mut Context<Self>) {
         let _ = self.requests.send(Request::System(event));
+        match event {
+            dc_gateway::SystemEvent::NetworkOffline => self.vv.notices.no_network = true,
+            dc_gateway::SystemEvent::NetworkOnline => self.vv.notices.no_network = false,
+            _ => {}
+        }
         if matches!(
             event,
             dc_gateway::SystemEvent::NetworkOnline | dc_gateway::SystemEvent::PowerResumed
