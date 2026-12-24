@@ -1458,8 +1458,8 @@ impl Root {
                         let rgb = cx
                             .background_executor()
                             .spawn(async move {
-                                let decoded = image::load_from_memory(&bytes).ok()?;
-                                crate::palette::avatar_palette(decoded.to_rgba8().as_raw())
+                                let decoded = crate::pictures::load(&bytes)?;
+                                crate::palette::avatar_palette(decoded.into_rgba8().as_raw())
                                     .first()
                                     .copied()
                             })
