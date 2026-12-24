@@ -36,6 +36,7 @@ mod convert;
 mod encode;
 #[cfg(target_os = "linux")]
 mod gst_state;
+mod lanes;
 #[cfg(windows)]
 mod mfrt;
 mod picture;
