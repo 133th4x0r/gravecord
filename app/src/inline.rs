@@ -6,8 +6,8 @@ use gpui::{
     App, Background, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element,
     ElementId, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla, Image, InspectorElementId,
     IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ShapedLine, SharedString, Size, Style, Styled, TextAlign,
-    TextRun, TransformationMatrix, Window, fill, point, px, quad, size,
+    Pixels, Point, ShapedLine, SharedString, Style, Styled, TextAlign, TextRun,
+    TransformationMatrix, Window, fill, point, px, quad, size,
 };
 use std::cell::{Cell, RefCell};
 use std::cmp::{max, min};
@@ -1094,6 +1094,40 @@ pub struct Laid {
     bidi: Option<Rc<Bidi>>,
     /// A line was moved to the right edge of the box.
     right_aligned: bool,
+}
+
+/// The room a block was laid out in: the width its lines wrap at and the indent of the first one.
+type Room = (Option<Pixels>, Pixels);
+
+/// The last two layouts of a block within one frame. The flex layout asks a block for its size several times and
+/// mostly in the same one or two widths, so an answer is kept until a third width comes.
+#[derive(Default)]
+struct KnownLines {
+    /// The room of the lines the block holds now.
+    now: Option<Room>,
+    /// The lines before those.
+    before: Option<(Room, Laid)>,
+}
+
+impl KnownLines {
+    /// Makes `laid` the lines of the block in `room`, which `lay` works out when they are not known. Without a room
+    /// the lines depend on more than that and are worked out each time.
+    fn lay(&mut self, laid: &mut Laid, room: Option<Room>, lay: impl FnOnce() -> Laid) {
+        let Some(room) = room else {
+            *self = Self::default();
+            *laid = lay();
+            return;
+        };
+        if self.now == Some(room) {
+            return;
+        }
+        let next = match self.before.take() {
+            Some((known, lines)) if known == room => lines,
+            _ => lay(),
+        };
+        let last = std::mem::replace(laid, next);
+        self.before = self.now.replace(room).map(|known| (known, last));
+    }
 }
 
 /// `-webkit-line-clamp`: the lines past `lines` are left out and the last kept line ends in an ellipsis, cut further
@@ -2551,6 +2585,7 @@ impl Element for Inline {
         let group = self.group.clone();
         let indent = self.first_line_indent.clone();
         let direction = self.direction;
+        let known_lines = RefCell::new(KnownLines::default());
         let id =
             window.request_measured_layout(Style::default(), move |known, available, window, _| {
                 let limit = known.width.or(match available.width {
@@ -2561,22 +2596,29 @@ impl Element for Inline {
                 let indent = indent
                     .as_ref()
                     .map_or(px(0.), |indent| indent(window).max(px(0.)));
-                let mut result = lay_out(&pieces, wrap_at, truncate, indent, direction, window);
-                if let Some(group) = &group {
-                    clamp_in_group(&mut result, group, &pieces, wrap_at, direction, window);
-                } else if let Some((lines, cut)) = &clamp {
-                    clamp_lines(&mut result, *lines, &pieces, wrap_at, (false, None), window);
+                let mut laid = laid.borrow_mut();
+                // A block of a group is cut by what the blocks before it took, which its own room does not tell.
+                let room = group.is_none().then_some((wrap_at, indent));
+                known_lines.borrow_mut().lay(&mut laid, room, || {
+                    let mut result = lay_out(&pieces, wrap_at, truncate, indent, direction, window);
+                    if let Some(group) = &group {
+                        clamp_in_group(&mut result, group, &pieces, wrap_at, direction, window);
+                    } else if let Some((lines, _)) = &clamp {
+                        clamp_lines(&mut result, *lines, &pieces, wrap_at, (false, None), window);
+                    }
+                    order_lines(&mut result, &pieces, wrap_at, direction);
+                    result
+                });
+                let result = &*laid;
+                if let Some((_, cut)) = clamp.as_ref().filter(|_| group.is_none()) {
                     cut.set(result.cut);
                 }
-                order_lines(&mut result, &pieces, wrap_at, direction);
                 let width = if fill_width || result.right_aligned {
                     limit.map_or(result.width, |w| result.width.max(w))
                 } else {
                     result.width
                 };
-                let measured: Size<Pixels> = size(width, line_height * result.lines as f32);
-                *laid.borrow_mut() = result;
-                measured
+                size(width, line_height * result.lines as f32)
             });
         (id, ())
     }
@@ -4799,5 +4841,55 @@ mod tests {
             },
         );
         assert_eq!(selection.selected_blocks_text(), ":blob: b");
+    }
+}
+
+#[cfg(test)]
+mod known_lines_tests {
+    use super::*;
+
+    /// The rooms a flex layout asks for, in any order: the block always holds the lines of the room asked last, as
+    /// when they are worked out every time, and a room among the last two is not worked out again.
+    #[test]
+    fn a_room_asked_again_is_not_laid_out_again() {
+        let lines_in = |room: Room| Laid {
+            lines: room.0.map_or(1, |width| (900. / f32::from(width)) as usize),
+            width: room.0.unwrap_or(px(900.)) + room.1,
+            ..Laid::default()
+        };
+        let widths = [None, Some(px(100.)), Some(px(300.)), Some(px(450.))];
+        let mut seed = 0x9e37_79b9_u32;
+        let mut known = KnownLines::default();
+        let mut laid = Laid::default();
+        let (mut asked, mut worked_out) = (Vec::new(), 0);
+        for _ in 0..4000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let room = (widths[seed as usize % 4], px((seed >> 8 & 1) as f32 * 40.));
+            let expect_known = asked.iter().rev().take(2).any(|last| *last == room);
+            let before = worked_out;
+            known.lay(&mut laid, Some(room), || {
+                worked_out += 1;
+                lines_in(room)
+            });
+            assert_eq!(worked_out == before, expect_known, "{room:?} after {asked:?}");
+            let plain = lines_in(room);
+            assert_eq!((laid.lines, laid.width), (plain.lines, plain.width));
+            asked.retain(|last| *last != room);
+            asked.push(room);
+        }
+        // Lines that depend on more than the room are worked out each time, and not taken for known ones after.
+        let room = (Some(px(100.)), px(0.));
+        for _ in 0..2 {
+            let before = worked_out;
+            known.lay(&mut laid, None, || {
+                worked_out += 1;
+                Laid::default()
+            });
+            assert_eq!(worked_out, before + 1);
+        }
+        known.lay(&mut laid, Some(room), || lines_in(room));
+        assert_eq!(laid.lines, 9);
     }
 }
