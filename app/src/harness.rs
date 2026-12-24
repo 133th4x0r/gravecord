@@ -3036,8 +3036,13 @@ pub async fn run(
                 let _ = writeln!(output, "youtube: {what} {came} after {after} s");
             }
             // `youtube click|hover <part> [at]`, `youtube drag <part> <from> <to>`: the mouse on a part of the card that
-            // was drawn last (see `ui/youtube_card/demo.rs`).
-            ["youtube", verb @ ("click" | "hover" | "drag"), part, at @ ..] => {
+            // was drawn last (see `ui/youtube_card/demo.rs`). `hold` is a drag that is not let go of, until `drop`.
+            [
+                "youtube",
+                verb @ ("click" | "hover" | "drag" | "hold" | "drop"),
+                part,
+                at @ ..,
+            ] => {
                 let spot = |share: Option<&&str>| {
                     crate::ui::youtube_spot(part, share.and_then(|share| share.parse().ok()))
                 };
@@ -3046,12 +3051,16 @@ pub async fn run(
                     continue;
                 };
                 let step = Duration::from_millis(60);
-                cx.update(|cx| dispatch(cx, window, moved(from, None)));
-                if *verb != "hover" {
+                if *verb != "drop" {
+                    cx.update(|cx| dispatch(cx, window, moved(from, None)));
+                }
+                if *verb == "drop" {
+                    cx.update(|cx| dispatch(cx, window, up(to)));
+                } else if *verb != "hover" {
                     cx.background_executor().timer(step).await;
                     cx.update(|cx| dispatch(cx, window, down(from)));
                     for share in 1..=5_u8 {
-                        if *verb == "drag" {
+                        if matches!(*verb, "drag" | "hold") {
                             cx.background_executor().timer(step).await;
                             let on = from + (to - from) * (f32::from(share) / 5.);
                             cx.update(|cx| {
@@ -3059,8 +3068,10 @@ pub async fn run(
                             });
                         }
                     }
-                    cx.background_executor().timer(step).await;
-                    cx.update(|cx| dispatch(cx, window, up(to)));
+                    if *verb != "hold" {
+                        cx.background_executor().timer(step).await;
+                        cx.update(|cx| dispatch(cx, window, up(to)));
+                    }
                 }
                 let _ = writeln!(output, "youtube: {verb} {part} {}", at.join(" "));
             }

@@ -131,6 +131,13 @@ impl Root {
         }
     }
 
+    /// Runs `script` in the page around the player.
+    pub(super) fn provider_player_run(&self, script: &str) {
+        if let Some(web) = self.provider_player.as_ref().and_then(|player| player.web.as_ref()) {
+            web.evaluate(script);
+        }
+    }
+
     /// Asks the player for a picture of its page.
     #[cfg(feature = "capture")]
     pub(super) fn provider_player_picture(&self) {

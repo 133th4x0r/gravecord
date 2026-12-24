@@ -105,6 +105,23 @@ fn playing(root: &mut Root, cx: &mut Context<Root>) {
     sent(root);
 }
 
+/// What our script in the player's page says of a video with pictures and chapters.
+fn details() -> Value {
+    json!({"gravecord": 1, "details": {
+        "video": "dQw4w9WgXcQ",
+        "board": "https://i.ytimg.com/sb/x/storyboard3_L$L/$N.jpg?a=b|160#90#40#5#5#5000#M$M#s",
+        "chapters": [[0, "First"], [100_000, "Second"]]
+    }})
+}
+
+/// What the player's page was told to draw over the line since the last call.
+fn peeked(root: &Root) -> Vec<String> {
+    let log = std::mem::take(&mut root.youtube_cards.borrow_mut().log);
+    log.iter()
+        .filter_map(|line| line.split_once(" = peek ").map(|(_, drawn)| drawn.to_owned()))
+        .collect()
+}
+
 /// What was asked of the player since the last call.
 fn sent(root: &Root) -> Vec<String> {
     let log = std::mem::take(&mut root.youtube_cards.borrow_mut().log);
@@ -252,6 +269,61 @@ fn a_press_on_a_control_reaches_the_player(cx: &mut TestAppContext) {
         root.youtube_open_menu(MenuKind::Captions, cx);
         root.close_layer(Layer::YoutubeMenu, cx);
         assert!(!root.youtube_menu_open());
+    });
+}
+
+#[gpui::test]
+fn the_picture_of_the_moment_follows_the_pointer_on_the_line(cx: &mut TestAppContext) {
+    let (root, cx) = root(cx);
+    root.update(cx, |root, cx| {
+        playing(root, cx);
+        say(root, &[details()], cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Alone(root.clone()));
+    cx.run_until_parked();
+    let line = root.read_with(cx, |root, _| root.youtube_cards.borrow().line);
+    let on = |share: f32| point(line.left() + line.size.width * share, line.center().y);
+    let away = point(px(100.), px(20.));
+    let rest = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        cx.run_until_parked();
+    };
+    let moved = |at: Point<Pixels>, pressed: Option<MouseButton>, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(at, pressed, Modifiers::default());
+        root.read_with(cx, |root, _| peeked(root))
+    };
+    assert_eq!(moved(on(0.25), None, cx), ["\"0:50\" \"First\" at 24.0 layers 1"]);
+    rest(cx);
+    assert_eq!(moved(on(0.75), None, cx), ["\"2:30\" \"Second\" at 240.0 layers 1"]);
+    // Right after it was told, the page hears only of the place the pointer came to.
+    assert_eq!(moved(on(0.3), None, cx), Vec::<String>::new());
+    assert_eq!(moved(on(0.5), None, cx), Vec::<String>::new());
+    rest(cx);
+    let told = root.read_with(cx, |root, _| peeked(root));
+    assert_eq!(told, ["\"1:40\" \"Second\" at 132.0 layers 1"]);
+    let gone = ["null null at null layers 0"];
+    assert_eq!(moved(away, None, cx), gone);
+    rest(cx);
+
+    // A drag keeps it, wherever the pointer goes, and it goes when the pointer let go of it elsewhere.
+    moved(on(0.5), None, cx);
+    cx.simulate_mouse_down(on(0.5), MouseButton::Left, Modifiers::default());
+    rest(cx);
+    let far = point(line.right() + px(50.), px(20.));
+    assert_eq!(
+        moved(far, Some(MouseButton::Left), cx),
+        ["\"3:20\" \"Second\" at 256.0 layers 1"]
+    );
+    rest(cx);
+    cx.simulate_mouse_up(far, MouseButton::Left, Modifiers::default());
+    assert_eq!(root.read_with(cx, |root, _| peeked(root)), gone);
+    rest(cx);
+
+    // An advertisement has no line, and nothing over it.
+    assert_eq!(moved(on(0.5), None, cx).len(), 1);
+    root.update(cx, |root, cx| {
+        say(root, &[json!({"event": "onAdStateChange", "info": 1})], cx);
+        assert_eq!(peeked(root), gone);
     });
 }
 

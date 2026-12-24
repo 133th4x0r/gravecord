@@ -4,7 +4,7 @@
 //! last `log`, `where` the middle of every control in the window; `still` asks the player for a picture of its page and
 //! draws it in the box, as the page itself is a window of its own that no picture of the app has, and `live` ends that.
 //! The harness itself runs `until <what> <seconds>`, `click <part> [at]`, `hover <part> [at]` and `drag <part> <from>
-//! <to>` with [`spot`], through the window as a mouse does. The player of a capture build is never heard.
+//! <to>` (or `hold` and, later, `drop`) with [`spot`], through the window as a mouse does. The player of a capture build is never heard.
 
 use super::session::Clock;
 use super::Cards;
@@ -55,6 +55,24 @@ impl Cards {
                 info.state, info.position, info.rate, info.volume, info.muted, info.live
             ),
             Report::Captions(tracks) => format!("captions {}", tracks.len()),
+            Report::Details(details) => format!(
+                "details {:?} {} of {} wished {:?}, {:?}, audio {:?} of {}, languages {}, text {:?}, stable {:?}, \
+                 loop {:?}, stats {:?}, board {}, chapters {}",
+                details.video,
+                details.quality.as_deref().unwrap_or("-"),
+                details.qualities.len(),
+                details.wish,
+                details.size,
+                details.audio.iter().find(|track| track.chosen).map(|track| &track.name),
+                details.audio.len(),
+                details.languages.len(),
+                details.text,
+                details.stable,
+                details.looped,
+                details.stats,
+                details.board.is_some(),
+                details.chapters.len()
+            ),
             other => format!("{other:?}"),
         };
         self.write(format!("< {line}"));
@@ -63,6 +81,18 @@ impl Cards {
     /// The player's view was shown, or hidden for a layer over it.
     pub(in crate::ui) fn note_view(&mut self, visible: bool) {
         self.write(format!("view {}", if visible { "shows" } else { "is away" }));
+    }
+
+    /// What the player's page draws for the pointer on the line.
+    pub(super) fn peeked(&mut self, told: &str) {
+        let read = serde_json::from_str::<serde_json::Value>(told).unwrap_or_default();
+        self.write(format!(
+            "= peek {} {} at {} layers {}",
+            read["time"],
+            read["name"],
+            read["left"],
+            read["layers"].as_array().map_or(0, Vec::len)
+        ));
     }
 
     pub(super) fn sent(&mut self, command: &Command) {

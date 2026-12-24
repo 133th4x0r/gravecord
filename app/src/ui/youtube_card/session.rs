@@ -1,7 +1,8 @@
 //! One playing of a video: what YouTube's player reported last and what it was asked to do. Nothing here draws or
 //! sends; `play.rs` carries the reports in and the commands out.
 
-use dc_webhost::youtube_player::{Command, EVENTS, Info, Report, Track};
+use super::preview::{self, Board, Over};
+use dc_webhost::youtube_player::{Command, Details, EVENTS, Info, Report, Track};
 use std::time::{Duration, Instant};
 
 /// `listening` is posted this often until the player answers, as YouTube's own script does.
@@ -92,6 +93,9 @@ pub(super) struct Session {
     rates: Vec<f64>,
     tracks: Vec<Track>,
     track: Option<Track>,
+    /// What our script in the player's page said last, and the pictures of the video's moments it told of.
+    details: Details,
+    board: Option<Board>,
     /// The volume sent last, and whether the player is muted.
     volume: Option<u32>,
     muted: bool,
@@ -125,6 +129,8 @@ impl Session {
             rates: Vec::new(),
             tracks: Vec::new(),
             track: None,
+            details: Details::default(),
+            board: None,
             volume: None,
             muted: muted || silent,
             heard: (None, None),
@@ -134,6 +140,14 @@ impl Session {
     }
 
     pub(super) fn hear(&mut self, site: &'static str, report: Report, now: Instant) {
+        // Our script speaks before the player was heard, and says nothing of whether that listens.
+        if let Report::Details(details) = report {
+            if details.board != self.details.board {
+                self.board = details.board.as_deref().and_then(Board::read);
+            }
+            self.details = *details;
+            return;
+        }
         if report == Report::Asks {
             // Another page of the player is there: it knows nothing of what the last one was told.
             self.site = None;
@@ -142,6 +156,8 @@ impl Session {
             self.ready = false;
             self.volume = None;
             self.tracks.clear();
+            self.details = Details::default();
+            self.board = None;
             return;
         }
         if self.site != Some(site) {
@@ -151,7 +167,7 @@ impl Session {
             self.out.splice(0..0, events);
         }
         match report {
-            Report::Asks => {}
+            Report::Asks | Report::Details(_) => {}
             Report::Ready => self.ready = true,
             Report::Info(info) => {
                 self.ready = true;
@@ -331,6 +347,14 @@ impl Session {
         } else {
             Command::Pause
         });
+    }
+
+    /// What shows over the line for the pointer at `share` of it; `None` where there is no line.
+    pub(super) fn peek(&self, share: f64, over: Over) -> Option<serde_json::Value> {
+        let length = self.length().filter(|_| self.look_line())?;
+        let at = share.clamp(0., 1.) * length;
+        let board = self.board.as_ref();
+        Some(preview::bubble(at, length, board, &self.details.chapters, over))
     }
 
     /// Moves the line without moving the video, as long as the pointer holds it.

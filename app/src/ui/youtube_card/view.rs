@@ -62,7 +62,7 @@ pub(in crate::ui) struct Dress {
 }
 
 /// `0:06`, `12:34` or `1:02:03`.
-fn time(seconds: u64) -> String {
+pub(super) fn time(seconds: u64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours > 0 {
         format!("{hours}:{minutes:02}:{seconds:02}")
@@ -620,30 +620,53 @@ impl Root {
             .bg(white(1.))
             .when(held, |knob| knob.child(hollow_ring(KNOB / 2.)));
         let cards = self.youtube_cards.clone();
+        let entity = cx.entity().downgrade();
         let place = canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| {
-                cards.borrow_mut().line = bounds;
+            move |bounds, _, window, cx| {
+                let left = {
+                    let mut cards = cards.borrow_mut();
+                    cards.line = bounds;
+                    cards.scale = window.scale_factor();
+                    let was = std::mem::replace(&mut cards.inside, window.is_window_hovered());
+                    was && !cards.inside && cards.line_over
+                };
+                // From the line onto the video the pointer leaves the window, and no move says so.
+                if left {
+                    let entity = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = entity.update(cx, |this, cx| this.youtube_line_hover(false, cx));
+                    });
+                }
                 // Heard whether or not a drag goes on: a quick click is over before the frame after its press.
                 let (moved, dropped) = (cards.clone(), cards.clone());
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                let (moving, dropping) = (entity.clone(), entity.clone());
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     let mut cards = moved.borrow_mut();
-                    let bounds = cards.line;
+                    let to = fraction_of(event.position.x, cards.line);
                     if phase == DispatchPhase::Capture
                         && let Some(playing) = &mut cards.playing
                         && playing.session.dragging()
                     {
-                        playing.session.drag(fraction_of(event.position.x, bounds));
+                        playing.session.drag(to);
+                        drop(cards);
+                        let _ = moving.update(cx, |this, cx| this.youtube_peek(Some(to), cx));
                         window.refresh();
                     }
                 });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    let mut cards = dropped.borrow_mut();
+                    let over = cards.line_over;
                     // The watch sends the jump.
                     if phase == DispatchPhase::Capture
-                        && let Some(playing) = &mut dropped.borrow_mut().playing
+                        && let Some(playing) = &mut cards.playing
                         && playing.session.dragging()
                     {
                         playing.session.drop_drag(Instant::now());
+                        drop(cards);
+                        if !over {
+                            let _ = dropping.update(cx, |this, cx| this.youtube_peek(None, cx));
+                        }
                         window.refresh();
                     }
                 });
@@ -665,8 +688,11 @@ impl Root {
             .when(over || dragging || held, |strip| strip.child(knob));
         tab_stop(strip, &handle, self.modal_open() == 0)
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                this.youtube_cards.borrow_mut().line_over = *inside;
-                this.wake_youtube(cx);
+                this.youtube_line_hover(*inside, cx);
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let bounds = this.youtube_cards.borrow().line;
+                this.youtube_peek(Some(fraction_of(event.position.x, bounds)), cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -686,6 +712,18 @@ impl Root {
                 this.youtube_step(by, cx);
                 cx.stop_propagation();
             }))
+    }
+
+    fn youtube_line_hover(&mut self, inside: bool, cx: &mut Context<Self>) {
+        let dragging = {
+            let mut cards = self.youtube_cards.borrow_mut();
+            cards.line_over = inside;
+            cards.session().is_some_and(|session| session.dragging())
+        };
+        if !inside && !dragging {
+            self.youtube_peek(None, cx);
+        }
+        self.wake_youtube(cx);
     }
 
     fn youtube_bar(&self, row: &Row<'_>, cx: &mut Context<Self>) -> Div {

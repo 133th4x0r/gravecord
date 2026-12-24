@@ -309,7 +309,7 @@ enum Page {
         /// The page goes on drawing while a layer of the app is over it: Chromium pauses a muted video in a hidden page.
         draws_covered: bool,
         /// Runs in every frame before anything of the page does ([`youtube_frame`]).
-        script: Option<&'static str>,
+        script: Option<String>,
     },
     Url {
         url: String,
@@ -2072,7 +2072,7 @@ impl WebHost {
                 youtube,
                 silent,
                 draws_covered: true,
-                script: Some(youtube_frame::SCRIPT),
+                script: Some(youtube_frame::script(player_origin(youtube))),
             },
         )
     }
@@ -2184,7 +2184,7 @@ impl WebHost {
         self.send(Command::Visible(visible));
     }
 
-    /// Runs `script` in the page, for tests that drive it.
+    /// Runs `script` in the page.
     pub fn evaluate(&self, script: &str) {
         self.send(Command::Evaluate(script.to_owned()));
     }

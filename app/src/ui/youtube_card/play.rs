@@ -3,10 +3,11 @@
 //! A small watch runs while a card plays. It reads the player's messages, sends it the row's commands and the app's
 //! media volume, and redraws the card only when its row would look different.
 
+use super::preview::Over;
 use super::session::{End, Session};
 use super::{Cards, Full, Playing, Video, card_key};
 use crate::ui::plugin_hooks::youtube_embed_policy;
-use crate::ui::{Root, provider_player, regions, voice_message};
+use crate::ui::{Root, provider_player, regions, theme_radii, voice_message};
 use dc_state::Id;
 use dc_webhost::HostEvent;
 use dc_webhost::youtube_player::{self, ORIGINS};
@@ -14,6 +15,8 @@ use gpui::{Context, Window};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(100);
+/// The picture under the pointer follows it this often.
+const PEEK: Duration = Duration::from_millis(8);
 
 /// Whether YouTube's player must never be heard: a test or a capture run makes no sound.
 pub(in crate::ui) const SILENT: bool = cfg!(any(test, feature = "capture"));
@@ -50,7 +53,7 @@ pub(super) fn address(source: &str, framed_at: &str, muted: bool) -> String {
 }
 
 impl Cards {
-    fn session(&mut self) -> Option<&mut Session> {
+    pub(super) fn session(&mut self) -> Option<&mut Session> {
         self.playing.as_mut().map(|playing| &mut playing.session)
     }
 
@@ -188,6 +191,11 @@ impl Root {
             self.youtube_quiet_others();
         }
         self.youtube_send(now);
+        // The pictures of the video came while the pointer is on the line, or an advertisement did.
+        let peeks = self.youtube_cards.borrow().peek.share.is_some();
+        if peeks {
+            self.youtube_show_peek(cx);
+        }
         let mut cards = self.youtube_cards.borrow_mut();
         let Some(playing) = &cards.playing else {
             return false;
@@ -308,6 +316,87 @@ impl Root {
         cx.notify();
     }
 
+    /// The pointer is at `share` of the line, or left it. The page is told at once, and while the pointer goes on moving
+    /// it is told where it is now and not every place on the way.
+    pub(super) fn youtube_peek(&mut self, share: Option<f64>, cx: &mut Context<Self>) {
+        {
+            let mut cards = self.youtube_cards.borrow_mut();
+            if cards.peek.share == share {
+                return;
+            }
+            cards.peek.share = share;
+            if std::mem::replace(&mut cards.peek.rests, true) {
+                return;
+            }
+        }
+        self.youtube_show_peek(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PEEK).await;
+                let Ok(told) = this.update(cx, |this, cx| {
+                    let told = this.youtube_show_peek(cx);
+                    this.youtube_cards.borrow_mut().peek.rests = told;
+                    told
+                }) else {
+                    return;
+                };
+                if !told {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Tells the player's page what to draw for the place of the pointer; false when it was told that already. Nothing
+    /// shows where the line is not: over an advertisement, or in a live stream.
+    pub(super) fn youtube_show_peek(&mut self, cx: &mut Context<Self>) -> bool {
+        let (script, font) = {
+            let mut cards = self.youtube_cards.borrow_mut();
+            let over = Over {
+                width: f32::from(cards.line.size.width),
+                full: cards.full.is_some(),
+                scale: cards.scale.max(1.),
+                radius: theme_radii().sm_or(8.),
+                tint: cards.playing.as_ref().map_or([0; 3], |playing| playing.tint),
+            };
+            let share = cards.peek.share;
+            let bubble = share.and_then(|share| cards.session()?.peek(share, over));
+            let told = bubble.map(|bubble| bubble.to_string()).unwrap_or_default();
+            if told == cards.peek.told {
+                return false;
+            }
+            #[cfg(feature = "capture")]
+            cards.peeked(&told);
+            let shown = if told.is_empty() { "null" } else { &told };
+            let script = format!("window.peek&&peek({shown})");
+            cards.peek.told = told;
+            (script, !std::mem::replace(&mut cards.peek.font, true))
+        };
+        self.provider_player_run(&script);
+        if font {
+            self.youtube_send_font(cx);
+        }
+        true
+    }
+
+    /// Gives the player's page the app's font, for the words of the bubble.
+    fn youtube_send_font(&self, cx: &mut Context<Self>) {
+        let read = cx.background_executor().spawn(async {
+            use base64::Engine as _;
+            let face = crate::fonts::cached_medium()?;
+            Some(base64::engine::general_purpose::STANDARD.encode(face))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(face) = read.await {
+                let _ = this.update(cx, |this, _| {
+                    this.provider_player_run(&format!("window.peekFont&&peekFont(\"{face}\")"));
+                });
+            }
+        })
+        .detach();
+    }
+
     /// One of the row's controls was used: `act` tells the player, now, and the row shows it.
     pub(super) fn youtube_do(&mut self, act: impl FnOnce(&mut Session, Instant), cx: &mut Context<Self>) {
         let now = Instant::now();
@@ -341,6 +430,7 @@ impl Root {
         }
         // The tooltip of the button in the chat lies where the video is now.
         self.cut_tips();
+        self.youtube_peek(None, cx);
         if takes_window {
             window.toggle_fullscreen();
         }
@@ -364,6 +454,7 @@ impl Root {
         let Some(full) = full else {
             return false;
         };
+        self.youtube_peek(None, cx);
         if full.window && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
