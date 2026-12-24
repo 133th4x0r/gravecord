@@ -6,6 +6,7 @@
 mod autostart;
 mod bidi;
 mod branding;
+mod bug_report;
 mod clipboard_image;
 #[cfg(windows)]
 mod clips_capture;
