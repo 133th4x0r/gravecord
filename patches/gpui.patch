@@ -1009,7 +1009,7 @@ index 12f3f08..90e35f9 100644
      SwitchAnchor,
  }
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
-index 9b34aa2..480be21 100644
+index 9b34aa2..3bf3556 100644
 --- a/crates/gpui/src/elements/div.rs
 +++ b/crates/gpui/src/elements/div.rs
 @@ -23,8 +23,9 @@ use crate::{
@@ -1142,6 +1142,24 @@ index 9b34aa2..480be21 100644
      /// Set the bounds of this element as a window control area for the platform window.
      /// The fluent API equivalent to [`Interactivity::window_control_area`].
      fn window_control_area(mut self, area: WindowControlArea) -> Self {
+@@ -1843,7 +1934,7 @@ pub(crate) type ActionListener =
+ #[track_caller]
+ pub fn div() -> Div {
+     Div {
+-        interactivity: Interactivity::new(),
++        interactivity: Box::new(Interactivity::new()),
+         children: SmallVec::default(),
+         prepaint_listener: None,
+         image_cache: None,
+@@ -1853,7 +1944,7 @@ pub fn div() -> Div {
+ 
+ /// A [`Div`] element, the all-in-one element for building complex UIs in GPUI
+ pub struct Div {
+-    interactivity: Interactivity,
++    interactivity: Box<Interactivity>,
+     children: SmallVec<[StackSafe<AnyElement>; 2]>,
+     prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
+     image_cache: Option<Box<dyn ImageCacheProvider>>,
 @@ -2204,6 +2295,14 @@ pub struct Interactivity {
      pub(crate) focus_style: Option<Box<StyleRefinement>>,
      pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
@@ -1401,7 +1419,7 @@ index 9b34aa2..480be21 100644
                      };
                      if !allow_concurrent_scroll && !delta_x.is_zero() && !delta_y.is_zero() {
 diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
-index a9878f4..14d2c69 100644
+index a9878f4..30e7f1c 100644
 --- a/crates/gpui/src/elements/img.rs
 +++ b/crates/gpui/src/elements/img.rs
 @@ -1,9 +1,9 @@
@@ -1709,6 +1727,24 @@ index a9878f4..14d2c69 100644
      /// Set a fallback function that will be invoked to render an error view should
      /// the image fail to load.
      fn with_fallback(mut self, fallback: impl Fn() -> AnyElement + 'static) -> Self {
+@@ -186,7 +439,7 @@ impl StyledImage for Stateful<Img> {
+ 
+ /// An image element.
+ pub struct Img {
+-    interactivity: Interactivity,
++    interactivity: Box<Interactivity>,
+     source: ImageSource,
+     style: ImageStyle,
+     image_cache: Option<AnyImageCache>,
+@@ -196,7 +449,7 @@ pub struct Img {
+ #[track_caller]
+ pub fn img(source: impl Into<ImageSource>) -> Img {
+     Img {
+-        interactivity: Interactivity::new(),
++        interactivity: Box::new(Interactivity::new()),
+         source: source.into(),
+         style: ImageStyle::default(),
+         image_cache: None,
 @@ -229,6 +482,12 @@ impl Img {
              ..self
          }
@@ -2691,9 +2727,27 @@ index 4268774..4ebb5ec 100644
 +    }
  }
 diff --git a/crates/gpui/src/elements/svg.rs b/crates/gpui/src/elements/svg.rs
-index 176072f..caf1731 100644
+index 176072f..a976679 100644
 --- a/crates/gpui/src/elements/svg.rs
 +++ b/crates/gpui/src/elements/svg.rs
+@@ -14,7 +14,7 @@ use gpui_util::ResultExt;
+ 
+ /// An SVG element.
+ pub struct Svg {
+-    interactivity: Interactivity,
++    interactivity: Box<Interactivity>,
+     transformation: Option<Transformation>,
+     path: Option<SharedString>,
+     external_path: Option<SharedString>,
+@@ -26,7 +26,7 @@ pub struct Svg {
+ #[track_caller]
+ pub fn svg() -> Svg {
+     Svg {
+-        interactivity: Interactivity::new(),
++        interactivity: Box::new(Interactivity::new()),
+         transformation: None,
+         path: None,
+         external_path: None,
 @@ -138,6 +138,9 @@ impl Element for Svg {
              window,
              cx,
