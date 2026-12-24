@@ -1,6 +1,6 @@
-//! The inner loops of scaling and colour conversion with AVX2. They are written out because the compiler makes no use of
-//! such instructions in a build whose last crate is compiled for size. Each gives exactly what the plain loop beside its
-//! caller gives, which is also what runs on processors without AVX2.
+//! The inner loops of scaling and colour conversion with AVX2. They are written out because the compiler makes no use
+//! of such instructions in a build whose last crate is compiled for size. Each gives exactly what the plain loop beside
+//! its caller gives, which is also what runs on processors without AVX2.
 #![allow(unsafe_code)]
 
 use std::arch::x86_64::*;
@@ -122,6 +122,37 @@ impl Avx2 {
     pub fn chroma(self, out: &mut [u8], top: &[[u8; 4]], bottom: &[[u8; 4]], u: [i32; 3], v: [i32; 3]) -> usize {
         // SAFETY: as above.
         unsafe { chroma(out, top, bottom, u, v) }
+    }
+
+    /// `sums[i] += row[i]`. Returns how many are done.
+    pub fn add_bytes(self, sums: &mut [u32], row: &[u8]) -> usize {
+        // SAFETY: as above.
+        unsafe { add_bytes(sums, row) }
+    }
+
+    /// Adds the first of each two bytes to `first` and the second to `second`. Returns how many pairs are done.
+    pub fn add_pairs(self, first: &mut [u32], second: &mut [u32], row: &[u8]) -> usize {
+        // SAFETY: as above.
+        unsafe { add_pairs(first, second, row) }
+    }
+
+    /// Makes each number the sum of those before it. Returns how many are done, and their sum.
+    pub fn sums_before(self, numbers: &mut [u32]) -> (usize, u32) {
+        // SAFETY: as above.
+        unsafe { sums_before(numbers) }
+    }
+
+    /// `(sums[to] - sums[from]) / (count * rows)`, rounded down. The differences are less than 2^23. Returns how many
+    /// are done.
+    pub fn means(self, out: &mut [i32], sums: &[u32], [from, to]: [&[u32]; 2], count: &[f32], rows: f32) -> usize {
+        // SAFETY: as above.
+        unsafe { means(out, sums, from, to, count, rows) }
+    }
+
+    /// BT.601 limited range to opaque colours, in 8.8 fixed point. Returns how many pixels are done.
+    pub fn limited_colours(self, out: &mut [[u8; 4]], luma: &[i32], cb: &[i32], cr: &[i32], blue_first: bool) -> usize {
+        // SAFETY: as above.
+        unsafe { limited_colours(out, luma, cb, cr, blue_first) }
     }
 }
 
@@ -492,6 +523,132 @@ fn chroma(out: &mut [u8], top: &[[u8; 4]], bottom: &[[u8; 4]], u: [i32; 3], v: [
         let bytes = _mm_packus_epi16(_mm256_castsi256_si128(words), _mm256_extracti128_si256::<1>(words));
         // SAFETY: the reference is good for writing 16 bytes, and this store needs no alignment.
         unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), bytes) }
+        done += 8;
+    }
+    done
+}
+
+#[target_feature(enable = "avx2")]
+fn add_bytes(sums: &mut [u32], row: &[u8]) -> usize {
+    let mut done = 0;
+    for (sums, row) in sums.as_chunks_mut::<16>().0.iter_mut().zip(row.as_chunks::<16>().0) {
+        // SAFETY: 16 bytes are read, and 64 bytes read and written, unaligned.
+        unsafe {
+            let row = _mm_loadu_si128(row.as_ptr().cast());
+            let [low, high] = [sums.as_mut_ptr().cast::<__m256i>(), sums.as_mut_ptr().add(8).cast::<__m256i>()];
+            let more = _mm256_cvtepu8_epi32(_mm_unpackhi_epi64(row, row));
+            _mm256_storeu_si256(low, _mm256_add_epi32(_mm256_loadu_si256(low), _mm256_cvtepu8_epi32(row)));
+            _mm256_storeu_si256(high, _mm256_add_epi32(_mm256_loadu_si256(high), more));
+        }
+        done += 16;
+    }
+    done
+}
+
+#[target_feature(enable = "avx2")]
+fn add_pairs(first: &mut [u32], second: &mut [u32], row: &[u8]) -> usize {
+    let low = _mm256_set1_epi32(0xff);
+    let sums = first.as_chunks_mut::<8>().0.iter_mut().zip(second.as_chunks_mut::<8>().0);
+    let mut done = 0;
+    for ((first, second), row) in sums.zip(row.as_chunks::<16>().0) {
+        // SAFETY: 16 bytes are read, and twice 32 bytes read and written, unaligned.
+        unsafe {
+            let pairs = _mm256_cvtepu16_epi32(_mm_loadu_si128(row.as_ptr().cast()));
+            let [first, second] = [first, second].map(|sums| sums.as_mut_ptr().cast::<__m256i>());
+            let sum = _mm256_add_epi32(_mm256_loadu_si256(first), _mm256_and_si256(pairs, low));
+            _mm256_storeu_si256(first, sum);
+            let sum = _mm256_add_epi32(_mm256_loadu_si256(second), _mm256_srli_epi32::<8>(pairs));
+            _mm256_storeu_si256(second, sum);
+        }
+        done += 8;
+    }
+    done
+}
+
+#[target_feature(enable = "avx2")]
+fn sums_before(numbers: &mut [u32]) -> (usize, u32) {
+    let mut before = _mm256_setzero_si256();
+    let last = _mm256_set1_epi32(7);
+    let mut done = 0;
+    for eight in numbers.as_chunks_mut::<8>().0 {
+        // SAFETY: 32 bytes are read and written, unaligned.
+        let own = unsafe { _mm256_loadu_si256(eight.as_ptr().cast()) };
+        let sums = _mm256_add_epi32(own, _mm256_slli_si256::<4>(own));
+        let sums = _mm256_add_epi32(sums, _mm256_slli_si256::<8>(sums));
+        // The upper half still lacks the sum of the lower one.
+        let half = _mm256_shuffle_epi32::<0xff>(sums);
+        let sums = _mm256_add_epi32(sums, _mm256_permute2x128_si256::<0x08>(half, half));
+        let sums = _mm256_add_epi32(sums, before);
+        before = _mm256_permutevar8x32_epi32(sums, last);
+        // SAFETY: as above.
+        unsafe { _mm256_storeu_si256(eight.as_mut_ptr().cast(), _mm256_sub_epi32(sums, own)) }
+        done += 8;
+    }
+    (done, _mm256_cvtsi256_si32(before) as u32)
+}
+
+#[target_feature(enable = "avx2")]
+fn means(out: &mut [i32], sums: &[u32], from: &[u32], to: &[u32], count: &[f32], rows: f32) -> usize {
+    let rows = _mm256_set1_ps(rows);
+    // Places are read as signed.
+    let last = _mm256_set1_epi32(sums.len().min(i32::MAX as usize) as i32 - 1);
+    let mut done = 0;
+    let places = from.as_chunks::<8>().0.iter().zip(to.as_chunks::<8>().0).zip(count.as_chunks::<8>().0);
+    for (out, ((from, to), count)) in out.as_chunks_mut::<8>().0.iter_mut().zip(places) {
+        // SAFETY: the arrays have 32 bytes, these loads and stores need no alignment, and each place that is looked up
+        // is inside `sums`.
+        unsafe {
+            let from = _mm256_loadu_si256(from.as_ptr().cast());
+            let to = _mm256_loadu_si256(to.as_ptr().cast());
+            let most = _mm256_max_epu32(from, to);
+            let inside = _mm256_cmpeq_epi32(_mm256_max_epu32(most, last), last);
+            assert!(!sums.is_empty() && _mm256_movemask_epi8(inside) == -1);
+            let start = _mm256_i32gather_epi32::<4>(sums.as_ptr().cast(), from);
+            let end = _mm256_i32gather_epi32::<4>(sums.as_ptr().cast(), to);
+            let sum = _mm256_cvtepi32_ps(_mm256_sub_epi32(end, start));
+            let count = _mm256_mul_ps(_mm256_loadu_ps(count.as_ptr()), rows);
+            _mm256_storeu_si256(out.as_mut_ptr().cast(), _mm256_cvttps_epi32(_mm256_div_ps(sum, count)));
+        }
+        done += 8;
+    }
+    done
+}
+
+#[target_feature(enable = "avx2")]
+fn limited_colours(out: &mut [[u8; 4]], luma: &[i32], cb: &[i32], cr: &[i32], blue_first: bool) -> usize {
+    // Every sample fits 16 bits, so the lower half of each lane times a factor is the product.
+    let [scale, red, green_cb, green_cr, blue] = [298, 409, 100, 208, 516].map(|factor| _mm256_set1_epi32(factor));
+    let start = _mm256_set1_epi32(128 - 16 * 298);
+    let middle = _mm256_set1_epi32(128);
+    let (none, most) = (_mm256_setzero_si256(), _mm256_set1_epi32(255));
+    let opaque = _mm256_set1_epi32(0xff << 24);
+    let mut done = 0;
+    let samples = luma.as_chunks::<8>().0.iter().zip(cb.as_chunks::<8>().0).zip(cr.as_chunks::<8>().0);
+    for (out, ((luma, cb), cr)) in out.as_chunks_mut::<8>().0.iter_mut().zip(samples) {
+        // SAFETY: the arrays have 32 bytes, and these loads need no alignment.
+        let [luma, cb, cr] = unsafe {
+            [
+                _mm256_loadu_si256(luma.as_ptr().cast()),
+                _mm256_loadu_si256(cb.as_ptr().cast()),
+                _mm256_loadu_si256(cr.as_ptr().cast()),
+            ]
+        };
+        let (cb, cr) = (_mm256_sub_epi32(cb, middle), _mm256_sub_epi32(cr, middle));
+        let luma = _mm256_add_epi32(_mm256_madd_epi16(luma, scale), start);
+        let less = _mm256_add_epi32(_mm256_madd_epi16(cb, green_cb), _mm256_madd_epi16(cr, green_cr));
+        let red = _mm256_srai_epi32::<8>(_mm256_add_epi32(luma, _mm256_madd_epi16(cr, red)));
+        let green = _mm256_srai_epi32::<8>(_mm256_sub_epi32(luma, less));
+        let blue = _mm256_srai_epi32::<8>(_mm256_add_epi32(luma, _mm256_madd_epi16(cb, blue)));
+        let red = _mm256_min_epi32(_mm256_max_epi32(red, none), most);
+        let green = _mm256_min_epi32(_mm256_max_epi32(green, none), most);
+        let blue = _mm256_min_epi32(_mm256_max_epi32(blue, none), most);
+        let (first, third) = if blue_first { (blue, red) } else { (red, blue) };
+        let colours = _mm256_or_si256(_mm256_or_si256(first, _mm256_slli_epi32::<8>(green)), opaque);
+        // SAFETY: as above, for a store.
+        unsafe {
+            let pixels = _mm256_or_si256(colours, _mm256_slli_epi32::<16>(third));
+            _mm256_storeu_si256(out.as_mut_ptr().cast(), pixels);
+        }
         done += 8;
     }
     done

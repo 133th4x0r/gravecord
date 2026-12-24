@@ -13,6 +13,7 @@
 
 pub mod av1_obu;
 pub mod background;
+pub mod boxes;
 pub mod camera;
 pub mod clip_opus;
 pub mod decode;

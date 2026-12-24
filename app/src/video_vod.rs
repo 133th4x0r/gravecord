@@ -3288,11 +3288,7 @@ fn picture_to_render_image(
         } else {
             (1920, 1080)
         };
-        let (w, h, mut rgba) = dc_clips::preview::scaled_rgba_area(picture, max_w, max_h)?;
-        for px in rgba.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
-        }
-        (w, h, rgba)
+        dc_clips::preview::scaled_bgra_area(picture, max_w, max_h)?
     } else {
         (picture.width, picture.height, picture.to_bgra()?)
     };

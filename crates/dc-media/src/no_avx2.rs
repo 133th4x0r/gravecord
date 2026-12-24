@@ -65,4 +65,24 @@ impl Avx2 {
     pub fn average_columns(self, _: &mut [[u8; 4]], _: &[i16], _: Columns, _: &[[i16; 2]]) {
         match self {}
     }
+
+    pub fn add_bytes(self, _: &mut [u32], _: &[u8]) -> usize {
+        match self {}
+    }
+
+    pub fn add_pairs(self, _: &mut [u32], _: &mut [u32], _: &[u8]) -> usize {
+        match self {}
+    }
+
+    pub fn sums_before(self, _: &mut [u32]) -> (usize, u32) {
+        match self {}
+    }
+
+    pub fn means(self, _: &mut [i32], _: &[u32], _: [&[u32]; 2], _: &[f32], _: f32) -> usize {
+        match self {}
+    }
+
+    pub fn limited_colours(self, _: &mut [[u8; 4]], _: &[i32], _: &[i32], _: &[i32], _: bool) -> usize {
+        match self {}
+    }
 }
