@@ -609,6 +609,8 @@ thread_local! {
     /// The rail's items as last drawn, so that one that goes away can be drawn while it leaves.
     static RAIL_CACHE: std::cell::RefCell<HashMap<u64, (PrivateChannel, u64)>> =
         std::cell::RefCell::new(HashMap::new());
+    /// The conversations the rail held when it was last built for a change, in order.
+    static RAIL_IDS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Decoded BGRA `RenderImage` cache for optimistic `data:image/...;base64,...` group icons.
     static DATA_RENDER_CACHE: std::cell::RefCell<HashMap<String, Option<Arc<RenderImage>>>> =
         std::cell::RefCell::new(HashMap::new());
@@ -1164,16 +1166,22 @@ impl Root {
     }
 
     pub(super) fn unread_dm_rail(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let entries = self.rail_dm_entries();
-        let ids: Vec<u64> = entries.iter().map(|(channel, _)| channel.id).collect();
-        RAIL_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            for (channel, count) in &entries {
-                cache.insert(channel.id, (channel.clone(), *count));
-            }
-        });
+        // While the rail only moves it holds what it held in its last frame.
+        if !super::regions::only_moves() {
+            let entries = self.rail_dm_entries();
+            RAIL_IDS.with(|ids| {
+                *ids.borrow_mut() = entries.iter().map(|(channel, _)| channel.id).collect();
+            });
+            RAIL_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                for (channel, count) in entries {
+                    cache.insert(channel.id, (channel, count));
+                }
+            });
+        }
         let mut first_seen = false;
-        super::motion::dm_rail::step(&ids)
+        RAIL_IDS
+            .with(|ids| super::motion::dm_rail::step(&ids.borrow()))
             .into_iter()
             .filter_map(|(id, leaving, pose)| {
                 let (channel, count) = RAIL_CACHE.with(|cache| cache.borrow().get(&id).cloned())?;
