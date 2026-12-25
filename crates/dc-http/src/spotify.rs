@@ -495,12 +495,25 @@ pub struct Spotify {
     rate_limit_until: Arc<AtomicU64>,
     epoch: Instant,
     clock: Arc<std::sync::Mutex<ClockSkew>>,
+    /// The tracks of the album or playlist last asked about, and when they were read.
+    context: Arc<std::sync::Mutex<Option<ContextTracks>>>,
     publish_global_clock: bool,
     on_credential: Option<Arc<dyn Fn() + Send + Sync>>,
     api: String,
     dealer: String,
     retry_delay: Duration,
 }
+
+struct ContextTracks {
+    context: String,
+    ids: std::collections::HashSet<String>,
+    read_at: Instant,
+}
+
+/// The most pages of tracks read to know what an album or playlist has in it.
+const CONTEXT_PAGES: u64 = 5;
+/// How long a track missing from the tracks read counts as not in the album or playlist without another look.
+const CONTEXT_FRESH: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct LinkedAccount {
@@ -664,6 +677,7 @@ impl Spotify {
             auth: Arc::new(tokio::sync::Mutex::new(AuthState::default())),
             rate_limit_until: Arc::new(AtomicU64::new(0)),
             epoch: Instant::now(),
+            context: Arc::default(),
             clock: Arc::new(std::sync::Mutex::new(ClockSkew::new())),
             publish_global_clock: true,
             on_credential: None,
@@ -1112,6 +1126,72 @@ impl Spotify {
         )
         .await
         .map(|(_, value)| value)
+    }
+
+    /// Whether an album or playlist has a track in it; `None` when it is too long to read or of another kind. The
+    /// tracks are kept: only a track that is not among them reads them again, since a playlist changes.
+    pub async fn context_has(&self, context: &str, track: &str) -> Result<Option<bool>, Error> {
+        let known = |tracks: &Option<ContextTracks>| {
+            let tracks = tracks.as_ref().filter(|tracks| tracks.context == context)?;
+            let has = tracks.ids.contains(track);
+            (has || tracks.read_at.elapsed() < CONTEXT_FRESH).then_some(has)
+        };
+        if let Some(has) = self.context.lock().ok().and_then(|tracks| known(&tracks)) {
+            return Ok(Some(has));
+        }
+        let Some((kind, id)) = context
+            .strip_prefix("spotify:")
+            .and_then(|rest| rest.split_once(':'))
+            .filter(|(_, id)| {
+                !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+        else {
+            return Ok(None);
+        };
+        let (path, limit, fields) = match kind {
+            "album" => (format!("/albums/{id}/tracks"), 50, None),
+            "playlist" => (
+                format!("/playlists/{id}/tracks"),
+                100,
+                Some("total,items(track(id,linked_from(id)))"),
+            ),
+            _ => return Ok(None),
+        };
+        let mut ids = std::collections::HashSet::new();
+        for page in 0..CONTEXT_PAGES {
+            let offset = page * limit;
+            let mut query = vec![("limit", limit.to_string()), ("offset", offset.to_string())];
+            query.extend(fields.map(|fields| ("fields", fields.to_owned())));
+            let (_, value) = self.request(Method::GET, &path, &query, None, false).await?;
+            let (Some(total), Some(items)) = (value["total"].as_u64(), value["items"].as_array())
+            else {
+                return Err(Error::Protocol);
+            };
+            for item in items {
+                let item = item.get("track").unwrap_or(item);
+                ids.extend(
+                    [&item["id"], &item["linked_from"]["id"]]
+                        .into_iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned),
+                );
+            }
+            if ids.contains(track) && total > CONTEXT_PAGES * limit {
+                return Ok(Some(true));
+            }
+            if offset + limit >= total {
+                let has = ids.contains(track);
+                if let Ok(mut tracks) = self.context.lock() {
+                    *tracks = Some(ContextTracks {
+                        context: context.to_owned(),
+                        ids,
+                        read_at: Instant::now(),
+                    });
+                }
+                return Ok(Some(has));
+            }
+        }
+        Ok(None)
     }
 
     pub async fn devices(&self) -> Result<Value, Error> {
