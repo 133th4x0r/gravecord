@@ -102,6 +102,8 @@ mod context_menu;
 mod deletion;
 #[cfg(all(test, feature = "capture"))]
 mod deletion_tests;
+#[cfg(all(test, feature = "capture"))]
+mod status_form_tests;
 mod desktop_tabs;
 #[cfg(feature = "capture")]
 mod crawl_reset;
@@ -15400,15 +15402,17 @@ impl Root {
                 )
             })
             .when_some(dm_user.clone().filter(|_| !system_dm), |this, user| {
-                // `avatar_z_gUBg`: 20px with the status cut into its corner (`svg-mask-avatar-status-round-20`).
+                // `avatar_z_gUBg` (module 849205): 20px with the status, or the phone of `isMobileOnline`, cut into
+                // its corner.
                 let presence = self.stores.status(user.id).to_owned();
-                let picture = self.images.get(&avatar_source(&user).0).cloned();
                 let user_id = user.id;
-                let avatar = div()
-                    .relative()
-                    .size(px(20.))
-                    .children(picture.map(|picture| img(picture).size(px(20.)).rounded_full()))
-                    .child(status_dot_small(&presence, "--background-base-lower"));
+                let avatar = self.status_avatar(
+                    &user,
+                    &presence,
+                    member_avatars::Size::Small20,
+                    "dm-header",
+                    cx,
+                );
                 this.child(
                     self.with_tip(
                         "dm-header-avatar",
@@ -25273,39 +25277,6 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
                     .group_active(group, |style| {
                         style.text_color(color("--interactive-icon-active"))
                     })
-                }),
-        )
-}
-
-/// The status of a 20px avatar (`svg-mask-avatar-status-round-20`): a 6px dot at (14, 14) in a 10px hole.
-fn status_dot_small(status: &str, ring: &str) -> impl IntoElement {
-    let square = theme_radii().square_status;
-    let tint = match status {
-        "dnd" => "--red-new-46",
-        "idle" => "--yellow-new-30",
-        "invisible" | "offline" => "--neutral-34",
-        _ => "--green-new-38",
-    };
-    div()
-        .absolute()
-        .left(px(12.))
-        .top(px(12.))
-        .size(px(10.))
-        .rounded(px(if square { 0. } else { 5. }))
-        .bg(color(ring))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .size(px(6.))
-                .rounded(px(if square { 0. } else { 3. }))
-                .bg(color(tint))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(status == "dnd" && !square, |this| {
-                    this.child(div().w(px(4.)).h(px(1.)).rounded(px(0.5)).bg(color(ring)))
                 }),
         )
 }
