@@ -359,6 +359,12 @@ pub const MAX_AUTO_SEEKS_PER_TRACK: u8 = 2;
 /// Transitions a listener's own playback may get wrong before the host's album or playlist is no longer followed
 /// (the host shuffles).
 const MAX_CONTEXT_MISSES: u8 = 2;
+/// The playlists Spotify makes for one person (daily mixes, a year's top songs). Another account gets its own songs
+/// under the same address, or none, so a listener asked to play there hears a different track.
+const PERSONAL_PLAYLISTS: [&str; 2] = [
+    "spotify:playlist:37i9dQZF1E",
+    "spotify:playlist:37i9dQZF1F",
+];
 /// Margin kept before the end of a track when clamping target `position_ms`.
 pub const POSITION_END_MARGIN_MS: i64 = 500;
 
@@ -1922,6 +1928,7 @@ impl SpotifyStore {
             .as_str()
             .filter(|_| !shuffled)
             .filter(|uri| uri.starts_with("spotify:album:") || uri.starts_with("spotify:playlist:"))
+            .filter(|uri| !PERSONAL_PLAYLISTS.iter().any(|prefix| uri.starts_with(prefix)))
             .map(str::to_owned)
     }
 
@@ -2730,6 +2737,14 @@ mod tests {
         assert_eq!(play.context_uri, None);
         let playlist = json!({"type": "track", "context_uri": "spotify:playlist:p"});
         assert_eq!(store.take_sync_context(play.generation + 1, &playlist), None);
+        assert_eq!(
+            store.take_sync_context(
+                play.generation,
+                &json!({"context_uri": "spotify:playlist:37i9dQZF1F0000000000aa"})
+            ),
+            None,
+            "a playlist made for the host"
+        );
         assert_eq!(
             store.take_sync_context(play.generation, &json!({"context_uri": "spotify:artist:a"})),
             None

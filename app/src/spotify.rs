@@ -1115,6 +1115,28 @@ fn went_elsewhere(
     })
 }
 
+/// Whether the player went on to another track after it had been confirmed on `target`: Spotify names the asked track
+/// first and drops it once it has read an album or playlist without it. A late frame of the track before looks the
+/// same, so the player is asked again.
+#[allow(clippy::too_many_arguments)]
+async fn left_for_another(
+    api: &Spotify,
+    updates: &mpsc::UnboundedSender<Update>,
+    account: &str,
+    last: &LastContext,
+    obs_tx: &watch::Sender<Option<ObservedPlayer>>,
+    watch_rx: &watch::Receiver<Option<ObservedPlayer>>,
+    target: &str,
+    min_mono: Instant,
+) -> bool {
+    if !went_elsewhere(watch_rx.borrow().as_ref(), target, None, min_mono) {
+        return false;
+    }
+    poll_player(api, updates, account, last, obs_tx)
+        .await
+        .is_none_or(|obs| went_elsewhere(Some(&obs), target, None, min_mono))
+}
+
 /// `confirm_playing` for a track asked for inside an album or playlist, given up as soon as the player goes elsewhere.
 #[allow(clippy::too_many_arguments)]
 async fn confirm_in_context(
@@ -1235,6 +1257,9 @@ async fn settled_reading(
         {
             return obs;
         }
+        if went_elsewhere(Some(&obs), target, None, first.captured_mono) {
+            return first;
+        }
     }
     tokio::time::sleep_until(deadline).await;
     poll_player(api, updates, account, last, obs_tx)
@@ -1303,9 +1328,59 @@ fn compute_drift_ms(host_start_ms: i64, host_ahead_bias_ms: i64, obs: &ObservedP
 /// 9. Reads the position again once the track has loaded (`settled_reading`), updates `DeviceLatency` from it, seeks to
 ///    the host (`settle_to_host`) and dispatches `SpotifySyncConfirmed`.
 ///
-/// Nothing is sent when the listener's player goes on to the track by itself (`advanced_by_itself`).
+/// Nothing is sent when the listener's player goes on to the track by itself (`advanced_by_itself`). A track that ended
+/// up as another one of the host's album or playlist is asked for once more, alone.
 #[allow(clippy::too_many_arguments)]
 async fn sync_play_verified_with<F>(
+    api: &Spotify,
+    updates: &mpsc::UnboundedSender<Update>,
+    account: &str,
+    plan: &Play,
+    last: &LastContext,
+    obs_tx: &watch::Sender<Option<ObservedPlayer>>,
+    watch_rx: &mut watch::Receiver<Option<ObservedPlayer>>,
+    latencies: &LatencyMap,
+    timing: SyncTiming,
+    launch_uri: F,
+) -> Result<(Option<i64>, i64), FailureReason>
+where
+    F: Fn(&str),
+{
+    let started = Instant::now();
+    let result = sync_play_once(
+        api, updates, account, plan, last, obs_tx, watch_rx, latencies, timing, &launch_uri,
+    )
+    .await;
+    let elsewhere = matches!(result, Err(FailureReason::DeviceIgnored))
+        && plan.host_start_ms.is_some()
+        && plan.context_uri.is_some()
+        && went_elsewhere(watch_rx.borrow().as_ref(), &plan.track_id, None, started);
+    if !elsewhere {
+        return result;
+    }
+    tracing::info!("Spotify listen along: the host's playlist went on to another track, asking for the track alone");
+    let alone = Play {
+        context_uri: None,
+        expect_advance: false,
+        device_needs_activate: false,
+        ..plan.clone()
+    };
+    let result = sync_play_once(
+        api, updates, account, &alone, last, obs_tx, watch_rx, latencies, timing, &launch_uri,
+    )
+    .await;
+    if result.is_ok() {
+        dispatch(
+            updates,
+            "SPOTIFY_SYNC_ALONE",
+            json!({"generation": plan.generation}),
+        );
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sync_play_once<F>(
     api: &Spotify,
     updates: &mpsc::UnboundedSender<Update>,
     account: &str,
@@ -1365,17 +1440,25 @@ where
     }
 
     // A track the host queued is not in the album or playlist it plays from, and Spotify would start that at its
-    // first track. Not known in time, the track is asked for inside it and the answer is watched.
+    // first track, as it would a playlist that is not there for this account. Not known in time, the track is asked for
+    // inside it and the answer is watched.
     if working.host_start_ms.is_some()
         && let Some(context) = working.context_uri.as_deref()
-        && let Ok(Ok(Some(false))) = tokio::time::timeout(
+    {
+        let has = tokio::time::timeout(
             timing.context_wait,
             api.context_has(context, &working.track_id),
         )
-        .await
-    {
-        tracing::info!("Spotify listen along: the track is not in the host's playlist, played alone");
-        working.context_uri = None;
+        .await;
+        let missing = match &has {
+            Ok(Ok(has)) => *has == Some(false),
+            Ok(Err(error)) => matches!(error.status_code(), Some(403 | 404)),
+            Err(_) => false,
+        };
+        if missing {
+            tracing::info!("Spotify listen along: the track is not in a playlist this account has, played alone");
+            working.context_uri = None;
+        }
     }
     let before = watch_rx
         .borrow()
@@ -1686,6 +1769,22 @@ where
             api, updates, account, last, obs_tx, watch_rx, latencies, &target, drift, timing,
         )
         .await;
+    }
+    if working.host_start_ms.is_some()
+        && left_for_another(
+            api,
+            updates,
+            account,
+            last,
+            obs_tx,
+            watch_rx,
+            &working.track_id,
+            sent_mono,
+        )
+        .await
+    {
+        tracing::info!("Spotify listen along: the player left the host's track for another one");
+        return Err(FailureReason::DeviceIgnored);
     }
     sync_confirmed(updates, working.generation, drift_ms);
 
