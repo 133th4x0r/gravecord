@@ -2749,12 +2749,30 @@ impl Root {
                 let msg_id = (base + 501).to_string();
                 let att_id = (base + 601).to_string();
                 let proxy = format!("https://media.example/{att_id}/{filename}");
-                let ct = if filename.ends_with(".webm") {
+                let (mut width, mut height) = (320, 180);
+                let ct = if filename.ends_with(".gif") {
+                    if let Ok(size) = image::ImageReader::open(path)
+                        .map_err(image::ImageError::from)
+                        .and_then(|file| file.with_guessed_format()?.into_dimensions())
+                    {
+                        (width, height) = size;
+                    }
+                    self.images.insert(
+                        format!("attachment:{att_id}"),
+                        Arc::new(gpui::Image::from_bytes(
+                            gpui::ImageFormat::Gif,
+                            bytes.to_vec(),
+                        )),
+                    );
+                    "image/gif"
+                } else if filename.ends_with(".webm") {
                     "video/webm"
                 } else {
                     "video/mp4"
                 };
-                self.seed_video_bytes(proxy.clone(), bytes.clone());
+                if !filename.ends_with(".gif") {
+                    self.seed_video_bytes(proxy.clone(), bytes.clone());
+                }
                 self.update(
                     crate::net::Update::Dispatch {
                         name: "MESSAGE_CREATE".to_owned(),
@@ -2774,8 +2792,8 @@ impl Root {
                                 "url": format!("https://cdn.example/{att_id}/{filename}"),
                                 "proxy_url": proxy,
                                 "content_type": ct,
-                                "width": 320,
-                                "height": 180
+                                "width": width,
+                                "height": height
                             }],
                             "mentions": [],
                             "mention_roles": []

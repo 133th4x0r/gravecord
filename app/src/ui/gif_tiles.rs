@@ -421,6 +421,8 @@ struct Tile {
     view: Option<EntityId>,
     /// Whether this tile is actively advancing frames after the last `prepare`.
     playing_now: bool,
+    /// Whether the last `prepare` went on to another frame.
+    moved: bool,
     /// Kept for the harness's report.
     clock: Playback,
     /// The render (`Cache::epoch`) it was last on screen in: of the posters kept off screen, the one away longest goes
@@ -503,6 +505,8 @@ type DecodeJob = (
 struct Work {
     posters: Vec<DecodeJob>,
     retired: Vec<Arc<RenderImage>>,
+    /// The views of the tiles that went on to another frame.
+    moved: Vec<EntityId>,
     deadline: Option<Instant>,
 }
 
@@ -617,6 +621,7 @@ impl Cache {
             frame: None,
             view,
             playing_now: false,
+            moved: false,
             clock: Playback::default(),
             shown_at: epoch,
             parked: false,
@@ -1067,6 +1072,7 @@ impl Cache {
                     cached.due = Some(starts + delay);
                     cached.shown += 1;
                     tile.frame = Some(img.clone());
+                    tile.moved = true;
                     stepped += 1;
                 }
                 tile.playing_now = true;
@@ -1146,6 +1152,7 @@ impl Cache {
                         stream.shown += 1;
                         stream.shortest = stream.shortest.min(delay);
                         let img = render_image(frame);
+                        tile.moved = true;
                         if let Some(rec) = stream.recording.as_mut() {
                             let fb = render_image_bytes(&img);
                             if rec.len() < MAX_CACHED_LOOP_FRAMES
@@ -1318,6 +1325,14 @@ impl Cache {
         {
             // Includes promotion of the last preview to a cached loop.
             self.emoji_workers = None;
+        }
+        for tile in self.entries.values_mut() {
+            if std::mem::take(&mut tile.moved)
+                && let Some(view) = tile.view
+                && !work.moved.contains(&view)
+            {
+                work.moved.push(view);
+            }
         }
         let grid = shortest.map_or(GRID, |s| s.max(GRID));
         work.deadline = work
@@ -1891,6 +1906,15 @@ impl super::Root {
             let _ = std::thread::Builder::new()
                 .name("gif-stream".into())
                 .spawn(move || stream(job));
+        }
+        // Something else had the window drawn while a tile's next frame was due: the view showing the tile is drawn in
+        // the same frame, since the timer that would wake it now waits for the frame after.
+        for view in work.moved {
+            if super::regions::is_region_view(view) {
+                window.render_view_this_frame(view);
+            } else if view != cx.entity_id() {
+                super::regions::wake_views(cx, &[view]);
+            }
         }
         for image in work.retired {
             cx.drop_image(image, Some(window));
@@ -3690,5 +3714,80 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("all frames decode");
         assert_eq!(decoded.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod dropped_picture_tests {
+    use super::*;
+    use gpui::StyleRefinement;
+
+    /// One picture, painted by a view of its own.
+    struct Picture(Arc<RenderImage>);
+
+    impl gpui::Render for Picture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let image = self.0.clone();
+            canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    let _ =
+                        window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                },
+            )
+            .size_full()
+        }
+    }
+
+    struct Around(gpui::Entity<Picture>);
+
+    impl gpui::Render for Around {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                gpui::AnyView::from(self.0.clone()).cached(StyleRefinement::default().size_full()),
+            )
+        }
+    }
+
+    /// An animation goes on to its next frame and drops the last one while something else has the window drawn: the
+    /// view that shows it is painted again from the frame before, so its picture has to be there until it is drawn anew.
+    #[gpui::test]
+    fn a_dropped_picture_stays_while_a_frame_shows_it(cx: &mut gpui::TestAppContext) {
+        let picture =
+            |shade| render_image(RgbaImage::from_pixel(8, 8, image::Rgba([shade, 0, 0, 255])));
+        let (first, second) = (picture(10), picture(20));
+        let (around, cx) =
+            cx.add_window_view(|_, cx| Around(cx.new(|_| Picture(first.clone()))));
+        cx.run_until_parked();
+        let held = |cx: &mut gpui::VisualTestContext, image: &RenderImage| {
+            cx.update(|window, _| window.has_image_atlas_entry(image))
+        };
+        assert!(held(cx, &first));
+
+        cx.update(|window, cx| cx.drop_image(first.clone(), Some(window)));
+        around.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(held(cx, &first), "the view painted again lost its picture");
+
+        let view = around.read_with(cx, |around, _| around.0.clone());
+        view.update(cx, |view, cx| {
+            view.0 = second.clone();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(held(cx, &second));
+        assert!(!held(cx, &first), "a picture no frame shows was kept");
+
+        // One that no frame shows goes at once.
+        cx.update(|window, cx| {
+            window.drop_image(second.clone()).unwrap();
+            cx.drop_image(first.clone(), Some(window));
+        });
+        view.update(cx, |view, cx| {
+            view.0 = first.clone();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(held(cx, &first) && !held(cx, &second));
     }
 }
