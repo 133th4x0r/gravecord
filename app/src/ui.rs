@@ -21408,12 +21408,24 @@ impl Root {
                                                 |this| this.child(gift_button),
                                             )
                                             .when(!docked && !condensed, |this| {
-                                                this.child(gif_button).child(sticker_button)
+                                                this.when(
+                                                    !plugin_hooks::declutter::hides_gif_button(),
+                                                    |this| this.child(gif_button),
+                                                )
+                                                .when(
+                                                    !plugin_hooks::declutter::hides_sticker_button(),
+                                                    |this| this.child(sticker_button),
+                                                )
                                             })
-                                            .child(emoji_button)
-                                            .when(!button_style.composer_apps_hidden, |this| {
-                                                this.child(apps_button)
-                                            })
+                                            .when(
+                                                !plugin_hooks::declutter::hides_emoji_button(),
+                                                |this| this.child(emoji_button),
+                                            )
+                                            .when(
+                                                !button_style.composer_apps_hidden
+                                                    && !plugin_hooks::declutter::hides_apps_button(),
+                                                |this| this.child(apps_button),
+                                            )
                                     })
                                     .children(self.message_fetch_timer_badge(cx))
                                     .children(hide_chat_button)
