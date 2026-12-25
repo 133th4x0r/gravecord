@@ -22,6 +22,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod files;
+
 /// `ApplicationCommandOptionType`.
 pub(in crate::ui) const SUB_COMMAND: u64 = 1;
 const SUB_COMMAND_GROUP: u64 = 2;
@@ -94,6 +96,11 @@ pub(super) struct Opt {
     pub channel_types: Vec<u64>,
     pub autocomplete: bool,
     pub max_length: Option<usize>,
+    /// The kinds of file an `ATTACHMENT` option takes (`file_types` in module 168186): `image`, `video`, `audio` and
+    /// extensions with their dot. Empty takes every file.
+    pub file_types: Vec<String>,
+    /// `name_localized`, when it differs from the name.
+    pub localized_name: Option<String>,
     pub options: Vec<Opt>,
 }
 
@@ -108,8 +115,15 @@ impl Opt {
             channel_types: Vec::new(),
             autocomplete: false,
             max_length: None,
+            file_types: Vec::new(),
+            localized_name: None,
             options: Vec::new(),
         }
+    }
+
+    /// `displayName` of module 168186.
+    pub(super) fn display_name(&self) -> &str {
+        self.localized_name.as_deref().unwrap_or(&self.name)
     }
 
     fn from_value(value: &Value) -> Self {
@@ -149,6 +163,13 @@ impl Opt {
                 .collect(),
             autocomplete: value["autocomplete"].as_bool().unwrap_or(false),
             max_length: value["max_length"].as_u64().map(|n| n as usize),
+            file_types: value["file_types"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|kind| kind.as_str().map(str::to_owned))
+                .collect(),
+            localized_name: value["name_localized"].as_str().map(str::to_owned),
             options: value["options"]
                 .as_array()
                 .into_iter()
@@ -714,6 +735,15 @@ pub(super) struct Pending {
     pub selected: usize,
     /// The arrows moved the highlight in the current option's list: Enter picks it rather than skipping the option.
     pub navigated: bool,
+    /// The channel the command was opened in.
+    pub channel: Option<Id>,
+    /// Tells this command from one opened after it, for a file dialog that answers late.
+    pub serial: u64,
+    /// The files given to `ATTACHMENT` options, by option name. Kept apart from the message's own files, as the
+    /// `SlashCommand` drafts of module 31717 are.
+    pub files: Vec<(String, super::uploads::Pending)>,
+    /// The file options that were given a file at some point: their card stays once the file is removed.
+    pub opened_files: Vec<String>,
 }
 
 /// The options now being asked: the command's, or those of the sub-command or group chosen so far.
@@ -755,6 +785,8 @@ pub(super) fn current_option(cmd: &Cmd, filled: &[Filled]) -> Option<Opt> {
             channel_types: Vec::new(),
             autocomplete: false,
             max_length: None,
+            file_types: Vec::new(),
+            localized_name: None,
             options: Vec::new(),
         });
     }
@@ -776,7 +808,13 @@ fn missing_required(cmd: &Cmd, filled: &[Filled]) -> Option<Opt> {
     let filled = leaf_filled(filled);
     options
         .iter()
-        .find(|option| option.required && !filled.iter().any(|step| step.opt.name == option.name))
+        .find(|option| {
+            // A file option passed with Tab is there without a value.
+            option.required
+                && !filled
+                    .iter()
+                    .any(|step| step.opt.name == option.name && !step.value.is_null())
+        })
         .cloned()
 }
 
@@ -816,7 +854,8 @@ pub(super) fn autocomplete_options(filled: &[Filled], focused: &Opt, query: &str
                 }));
                 return out;
             }
-            if !step.value.is_null() {
+            // A file is not uploaded before the command runs, so it is left out here (module 545152).
+            if !step.value.is_null() && step.opt.kind != ATTACHMENT {
                 out.push(json!({"type": step.opt.kind, "name": step.opt.name, "value": step.value}));
             }
         }
@@ -1004,7 +1043,7 @@ pub(super) fn parse_value(opt: &Opt, text: &str) -> Result<(Value, String), &'st
             .parse::<f64>()
             .map(|n| (json!(n), n.to_string()))
             .map_err(|_| "Enter a number"),
-        ATTACHMENT => Err("Files cannot be given to a command here yet"),
+        ATTACHMENT => Err(dc_intl::t("GRdFni")),
         _ => Err("Choose one from the list"),
     }
 }
@@ -1195,6 +1234,8 @@ pub(super) struct State {
     pub autocomplete_nonce: Option<String>,
     pub autocomplete_key: Option<(String, String, String)>,
     pub autocomplete_choices: Vec<Choice>,
+    /// How many commands were opened, for [`Pending::serial`].
+    opened: u64,
 }
 
 /// Whether leaving an empty composer should skip `opt` (true only for non-required options).
@@ -1507,14 +1548,25 @@ impl Root {
         self.drop_slash_list();
         self.slash.notice = None;
         self.clear_slash_autocomplete();
-        self.slash.pending = Some(Pending {
+        self.slash.opened += 1;
+        let mut pending = Pending {
             cmd,
             filled: Vec::new(),
             selected: 0,
             navigated: false,
-        });
+            channel: self.channel,
+            serial: self.slash.opened,
+            files: Vec::new(),
+            opened_files: Vec::new(),
+        };
+        let text = if text.trim().is_empty() || pending.pass_to_text_option() {
+            text.to_owned()
+        } else {
+            String::new()
+        };
+        self.slash.pending = Some(pending);
+        self.command_files_opened();
         self.autocomplete.open = None;
-        let text = text.to_owned();
         self.composer
             .update(cx, |composer, _| composer.set_text(&text));
         self.request_slash_autocomplete(cx);
@@ -1718,7 +1770,7 @@ impl Root {
         } else {
             opt
         };
-        pending.filled.push(Filled { opt, value, shown });
+        pending.place(Filled { opt, value, shown });
         pending.selected = 0;
         pending.navigated = false;
         self.slash.notice = None;
@@ -1744,10 +1796,16 @@ impl Root {
         let current = current_option(&pending.cmd, &pending.filled);
         let Some(opt) = current else {
             if run {
-                self.run_pending(cx);
+                self.finish_if_ready(cx);
+            } else {
+                self.ask_passed_file(false, cx);
             }
             return;
         };
+        if opt.kind == ATTACHMENT {
+            self.leave_file_option(opt, run, cx);
+            return;
+        }
         let needs_pick = matches!(
             opt.kind,
             SUB_COMMAND | USER | CHANNEL | ROLE | MENTIONABLE | BOOLEAN
@@ -1757,7 +1815,7 @@ impl Root {
         if skips_option(&opt, &text, has_choices, !run, pending.navigated) {
             // An optional option left empty is skipped before auto-selecting fixed/entity choices.
             if let Some(pending) = self.slash.pending.as_mut() {
-                pending.filled.push(Filled {
+                pending.place(Filled {
                     opt,
                     value: Value::Null,
                     shown: String::new(),
@@ -1810,6 +1868,8 @@ impl Root {
             && missing_required(&pending.cmd, &pending.filled).is_none()
         {
             self.run_pending(cx);
+        } else {
+            self.ask_passed_file(true, cx);
         }
     }
 
@@ -1829,9 +1889,8 @@ impl Root {
         let Some(pending) = self.slash.pending.as_mut() else {
             return;
         };
-        match pending.filled.pop() {
-            Some(step) => {
-                let text = step.shown;
+        match pending.take_back() {
+            Some(text) => {
                 self.composer
                     .update(cx, |composer, _| composer.set_text(&text));
             }
@@ -1853,16 +1912,12 @@ impl Root {
 
     /// Sends the command: an interaction for an app's, the built-in's own effect otherwise.
     fn run_pending(&mut self, cx: &mut Context<Self>) {
+        self.end_command_of_other_channel();
         let Some(pending) = self.slash.pending.take() else {
             return;
         };
         self.clear_slash_autocomplete();
-        let filled: Vec<Filled> = pending
-            .filled
-            .iter()
-            .filter(|step| !step.value.is_null())
-            .cloned()
-            .collect();
+        let (filled, files) = pending.values_and_files();
         let cmd = pending.cmd;
         self.composer
             .update(cx, |composer, _| composer.set_text(""));
@@ -1892,7 +1947,14 @@ impl Root {
                     &session,
                     &crate::net::nonce(),
                 );
-                self.start_command_interaction(&cmd.name, &cmd.app_id, &cmd.app_name, body, cx);
+                self.start_command_interaction(
+                    &cmd.name,
+                    &cmd.app_id,
+                    &cmd.app_name,
+                    body,
+                    files,
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -2982,6 +3044,10 @@ impl Root {
                     .child(opt.name.clone())
                     .into_any_element(),
             );
+            // The pill of an empty file option (module 106972).
+            if opt.kind == ATTACHMENT {
+                chips.push(chip(dc_intl::t("GRdFni").to_owned(), false).into_any_element());
+            }
         }
         let _ = cx;
         Some(
@@ -3069,7 +3135,12 @@ impl Root {
                         .pb(px(8.))
                         .text_size(px(12.))
                         .line_height(px(16.))
-                        .text_color(color("--text-muted"))
+                        // `error_AqTeBa`.
+                        .text_color(color(if self.slash.notice.is_some() {
+                            "--red-400"
+                        } else {
+                            "--text-muted"
+                        }))
                         .child(hint)
                 }))
                 .child(
@@ -4022,7 +4093,7 @@ mod window_tests {
     const BOT: u64 = 500;
     const BOT_DM: u64 = 402;
 
-    fn run_on_big_stack(f: impl FnOnce(&mut gpui::TestAppContext) + Send + 'static) {
+    pub(super) fn run_on_big_stack(f: impl FnOnce(&mut gpui::TestAppContext) + Send + 'static) {
         std::thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(move || f(&mut gpui::TestAppContext::single()))
@@ -4031,7 +4102,9 @@ mod window_tests {
             .unwrap();
     }
 
-    fn setup(cx: &mut gpui::TestAppContext) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+    pub(super) fn setup(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
         let (requests, rx) = request_channel();
         let (updates, _) = tokio::sync::mpsc::unbounded_channel();
         let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
@@ -4146,7 +4219,11 @@ mod window_tests {
         cx.run_until_parked();
     }
 
-    fn press_key(root: &Entity<Root>, key: &'static str, cx: &mut VisualTestContext) {
+    pub(super) fn press_key(
+        root: &Entity<Root>,
+        key: &'static str,
+        cx: &mut VisualTestContext,
+    ) {
         let keystroke = gpui::Keystroke::parse(key).unwrap();
         root.update_in(cx, |root, window, cx| {
             root.slash_key(&keystroke, window, cx);
