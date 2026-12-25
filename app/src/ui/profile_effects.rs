@@ -126,6 +126,15 @@ impl Surface {
         }
     }
 
+    /// The Profile Effect tile of the profile editor (`ir` of module 927071): the thumbnail, and the animation from its
+    /// start while the pointer is over the tile.
+    pub fn editor_tile(width: f32, hovering: bool) -> Self {
+        Self {
+            shop_preview: false,
+            ..Self::shop_preview(width, hovering, false)
+        }
+    }
+
     /// Starts the preview animation immediately without the 500 ms profile intro pause.
     pub fn without_intro_delay(mut self) -> Self {
         self.delay_intro = false;
