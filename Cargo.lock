@@ -2127,6 +2127,7 @@ name = "dc-media"
 version = "0.0.0"
 dependencies = [
  "async-io",
+ "dc-winaudio",
  "futures-lite",
  "futures-util",
  "gstreamer",
