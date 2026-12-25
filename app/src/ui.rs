@@ -166,6 +166,7 @@ mod game_communities;
 mod game_gift_redeem;
 mod game_org_invite;
 mod game_similar;
+mod game_time;
 mod games_spec;
 mod gateway_screens;
 mod gdm_cleanup;
@@ -2167,6 +2168,8 @@ pub struct Root {
     notification_runtime: crate::notifications::Runtime,
     /// Game detection and the Registered Games page (`running_games`).
     detect: running_games::Games,
+    /// "Report game time to Discord" (`game_time`).
+    game_time: game_time::Reporter,
     /// The game overlay window and what it follows (`overlay`).
     overlay: overlay::Overlay,
     tray_runtime: crate::tray::Runtime,
@@ -3064,6 +3067,7 @@ impl Root {
     ) -> Self {
         // `beforeunload` (module 84046): quitting saves the open channel's text at once.
         cx.on_app_quit(|this, cx| {
+            this.end_game_time();
             this.clips_end_session();
             this.flush_draft(cx);
             this.flush_audio_sync();
@@ -3216,6 +3220,7 @@ impl Root {
             official_messages: official_messages::OfficialMessages::default(),
             notification_runtime: crate::notifications::Runtime::new(updates.clone()),
             detect: running_games::Games::new(updates.clone()),
+            game_time: game_time::Reporter::default(),
             overlay: overlay::Overlay::default(),
             tray_runtime: crate::tray::Runtime::new(updates.clone()),
             #[cfg(feature = "capture")]
@@ -4622,6 +4627,7 @@ impl Root {
                     self.rejoin_call_after_update(cx);
                     self.voice_rejoin_on_ready(cx);
                     self.inventory_connection_open();
+                    self.game_time_token(&data);
                     self.detect_ready();
                     self.quests_connection_open();
                     self.clips_connection_open(cx);

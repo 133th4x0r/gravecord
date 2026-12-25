@@ -1752,6 +1752,8 @@ fn account_route(route: &str) -> bool {
         || path == "/guilds/automations/email-domain-lookup"
         || path.starts_with("/guilds/automations/email-domain-lookup/")
         || path == "/hub-waitlist/signup"
+        // Tracking events: the play time a game leaves on the account, and the overlay's problem report.
+        || path == "/science"
 }
 
 /// What an inert run (`GRAVECORD_INERT=1`, capture feature) does with a request from the UI.
