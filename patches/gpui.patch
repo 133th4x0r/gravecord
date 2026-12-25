@@ -11981,7 +11981,7 @@ index 600d008..56d0ef6 100644
  wgpu = { workspace = true, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
  
 diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
-index 7750675..91e3a42 100644
+index 7750675..4dc6481 100644
 --- a/crates/gpui_wgpu/src/cosmic_text_system.rs
 +++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
 @@ -59,6 +59,9 @@ struct CosmicTextSystemState {
@@ -12101,15 +12101,99 @@ index 7750675..91e3a42 100644
      #[profiling::function]
      fn load_family(
          &mut self,
-@@ -830,6 +905,7 @@ impl CosmicTextSystemState {
+@@ -677,7 +752,7 @@ impl CosmicTextSystemState {
+             if let Some(same_run) = layout
+                 .runs
+                 .last_mut()
+-                .filter(|last| last.font_id == run.font_id)
++                .filter(|last| last.font_id == run.font_id && last.rtl == run.rtl)
+             {
+                 same_run.glyphs.append(&mut run.glyphs);
+             } else {
+@@ -745,13 +820,14 @@ impl CosmicTextSystemState {
+             offs = run_end;
+         }
+ 
+-        let line = ShapeLine::new(
++        let mut line = ShapeLine::new(
+             &mut self.font_system,
+             text,
+             &attrs_list,
+             cosmic_text::Shaping::Advanced,
+             4,
+         );
++        order_right_to_left_words(&mut line);
+         let mut layout_lines = Vec::with_capacity(1);
+         line.layout_to_buffer(
+             &mut self.scratch,
+@@ -765,7 +841,7 @@ impl CosmicTextSystemState {
+             cosmic_text::Hinting::Disabled,
+         );
+ 
+-        let Some(layout) = layout_lines.first() else {
++        let Some(layout) = layout_lines.first_mut() else {
+             return LineLayout {
+                 font_size,
+                 width: Pixels::ZERO,
+@@ -776,6 +852,11 @@ impl CosmicTextSystemState {
+             };
+         };
+ 
++        // A right-to-left line comes from its right edge on; `LineLayout` wants its glyphs from the left.
++        if line.rtl {
++            layout.glyphs.reverse();
++        }
++
+         let missing_glyphs = self.missing_glyph_sink.as_ref().map(|_| {
+             self.missing_glyphs(
+                 text,
+@@ -821,15 +902,17 @@ impl CosmicTextSystemState {
+                 is_emoji,
+             };
+ 
++            let rtl = glyph.level.is_rtl();
+             if let Some(last_run) = runs
+                 .last_mut()
+-                .filter(|last_run| last_run.font_id == font_id)
++                .filter(|last_run| last_run.font_id == font_id && last_run.rtl == rtl)
+             {
+                 last_run.glyphs.push(shaped_glyph);
+             } else {
                  runs.push(ShapedRun {
                      font_id,
                      glyphs: vec![shaped_glyph],
-+                    rtl: false,
++                    rtl,
                  });
              }
          }
-@@ -1236,6 +1312,107 @@ mod tests {
+@@ -923,6 +1006,26 @@ impl CosmicTextSystemState {
+     }
+ }
+ 
++/// Puts the glyphs of each right-to-left word in the order of its text.
++///
++/// cosmic-text shapes a word font by font and appends the parts in reading order, each from its left edge. Read from
++/// the right, a word of two fonts (letters from a fallback font, their "!" from the main one) then starts with its
++/// last part.
++fn order_right_to_left_words(line: &mut ShapeLine) {
++    let from_the_right = line.rtl;
++    for span in line.spans.iter_mut().filter(|span| span.level.is_rtl()) {
++        for word in &mut span.words {
++            // Stable: the glyphs of one cluster keep their order.
++            if from_the_right {
++                word.glyphs.sort_by_key(|glyph| glyph.start);
++            } else {
++                word.glyphs
++                    .sort_by_key(|glyph| std::cmp::Reverse(glyph.start));
++            }
++        }
++    }
++}
++
+ #[inline(always)]
+ fn is_paragraph_separator(character: char) -> bool {
+     unicode_bidi::bidi_class(character) == unicode_bidi::BidiClass::B
+@@ -1236,6 +1339,107 @@ mod tests {
          Ok(())
      }
  
@@ -12217,6 +12301,68 @@ index 7750675..91e3a42 100644
      fn fid(i: usize) -> FontId {
          FontId(i)
      }
+@@ -1369,6 +1573,61 @@ mod tests {
+         Ok(text_system.layout_line(text, gpui::px(14.0), &runs))
+     }
+ 
++    /// Letters from one font and their "!" from another are one word: read from the right, the "!" is last.
++    #[test]
++    fn a_right_to_left_word_of_two_fonts_keeps_its_order() -> Result<()> {
++        let text_system = text_system()?;
++        text_system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
++        let letters = text_system.font_id(&gpui::font("IBM Plex Sans"))?;
++        let mark = text_system.font_id(&gpui::font("Lilex"))?;
++        assert_ne!(letters, mark);
++
++        for (text, drawn) in [
++            ("\u{05d0}\u{05d1}!", vec![4, 2, 0]),
++            ("\u{05d0} \u{05d1}!", vec![5, 3, 2, 0]),
++            // The same word inside a left-to-right line.
++            ("a\u{05d0}!\u{05d1}b", vec![0, 4, 3, 1, 6]),
++        ] {
++            let at = text.find('!').expect("a mark");
++            let mut runs = vec![
++                FontRun {
++                    len: at,
++                    font_id: letters,
++                },
++                FontRun {
++                    len: 1,
++                    font_id: mark,
++                },
++            ];
++            if at + 1 < text.len() {
++                runs.push(FontRun {
++                    len: text.len() - at - 1,
++                    font_id: letters,
++                });
++            }
++            let layout = text_system.layout_line(text, gpui::px(14.0), &runs);
++            let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| &run.glyphs).collect();
++            let order: Vec<usize> = glyphs.iter().map(|glyph| glyph.index).collect();
++            assert_eq!(order, drawn, "{text:?}");
++            for pair in glyphs.windows(2) {
++                assert!(pair[0].position.x < pair[1].position.x, "{text:?}");
++            }
++            for run in &layout.runs {
++                let latin = run.glyphs.iter().any(|glyph| {
++                    text[glyph.index..].starts_with(|c: char| c.is_ascii_alphabetic())
++                });
++                assert_eq!(run.rtl, !latin, "{text:?}");
++            }
++        }
++
++        // The caret before the first letter is at the right edge, the one after the mark at the left.
++        let text = "\u{05d0}\u{05d1}";
++        let layout = layout_text(&text_system, text)?;
++        assert!((layout.x_for_index(0) - layout.width).abs() < gpui::px(0.01));
++        assert!(layout.x_for_index(text.len()).abs() < gpui::px(0.01));
++        Ok(())
++    }
++
+     /// Mirrors the original crash: mixed-direction text reaching the shaper
+     /// through `shape_text`, which only splits lines on `\n`.
+     #[test]
 diff --git a/crates/gpui_wgpu/src/shaders.wgsl b/crates/gpui_wgpu/src/shaders.wgsl
 index 9be210b..82376d8 100644
 --- a/crates/gpui_wgpu/src/shaders.wgsl
