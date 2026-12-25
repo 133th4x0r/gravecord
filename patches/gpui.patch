@@ -5285,10 +5285,10 @@ index b84bcc5..6feafd9 100644
  
  #[cfg(test)]
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index a4116aa..3bbc81a 100644
+index a4116aa..ced2b41 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
-@@ -36,13 +36,25 @@ impl From<bool> for PaddedBool32 {
+@@ -36,13 +36,27 @@ impl From<bool> for PaddedBool32 {
      }
  }
  
@@ -5300,6 +5300,8 @@ index a4116aa..3bbc81a 100644
 +    /// The place of its bounds in `Scene::layers`.
 +    StartLayer(u32),
 +    EndLayer,
++    /// The place of a surface in `Scene::dropped_surfaces`.
++    DroppedSurface(u32),
 +}
 +
  #[derive(Default)]
@@ -5316,10 +5318,13 @@ index a4116aa..3bbc81a 100644
      pub quads: Vec<Quad>,
      pub paths: Vec<Path<ScaledPixels>>,
      pub underlines: Vec<Underline>,
-@@ -50,116 +62,299 @@ pub struct Scene {
+@@ -50,116 +64,338 @@ pub struct Scene {
      pub subpixel_sprites: Vec<SubpixelSprite>,
      pub polychrome_sprites: Vec<PolychromeSprite>,
      pub surfaces: Vec<PaintSurface>,
++    /// Surfaces that `drop_surfaces` took out of `surfaces`: this scene is no longer drawn with them, but a view that
++    /// is reused in the next frame and a layer that has just closed still show their last picture.
++    dropped_surfaces: Vec<PaintSurface>,
 +    /// Where `finish` put the primitives of each kind: the place of each, by the place it was painted at. Empty when
 +    /// they stayed where they were.
 +    moved: [Vec<u32>; PrimitiveKind::COUNT],
@@ -5446,6 +5451,7 @@ index a4116aa..3bbc81a 100644
          self.subpixel_sprites.clear();
          self.polychrome_sprites.clear();
          self.surfaces.clear();
++        self.dropped_surfaces.clear();
 +        self.moved.iter_mut().for_each(Vec::clear);
 +    }
 +
@@ -5469,6 +5475,7 @@ index a4116aa..3bbc81a 100644
 +        shrink_if_bloated(&mut self.subpixel_sprites);
 +        shrink_if_bloated(&mut self.polychrome_sprites);
 +        shrink_if_bloated(&mut self.surfaces);
++        shrink_if_bloated(&mut self.dropped_surfaces);
 +        self.moved.iter_mut().for_each(shrink_if_bloated);
 +        self.sort_keys = Vec::new();
      }
@@ -5557,10 +5564,6 @@ index a4116aa..3bbc81a 100644
 -            Primitive::PolychromeSprite(sprite) => {
 -                sprite.order = order;
 -                self.polychrome_sprites.push(*sprite);
--            }
--            Primitive::Surface(surface) => {
--                surface.order = order;
--                self.surfaces.push(surface.clone());
 +    /// Where the primitive painted as number `index` of its kind is in the list of that kind.
 +    #[inline]
 +    fn found(&self, kind: PrimitiveKind, index: u32) -> usize {
@@ -5585,21 +5588,19 @@ index a4116aa..3bbc81a 100644
 +                    PrimitiveKind::Surface => self.surfaces[at].clone().into(),
 +                })
              }
--        }
--        self.paint_operations
--            .push(PaintOperation::Primitive(primitive));
+-            Primitive::Surface(surface) => {
+-                surface.order = order;
+-                self.surfaces.push(surface.clone());
 +            PaintStep::StartLayer(index) => PaintOperation::StartLayer(self.layers[index as usize]),
 +            PaintStep::EndLayer => PaintOperation::EndLayer,
++            PaintStep::DroppedSurface(index) => PaintOperation::Primitive(
++                self.dropped_surfaces[index as usize].clone().into(),
++            ),
 +        };
 +        self.steps[range].iter().map(operation).collect()
-     }
- 
-     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
--        for operation in &prev_scene.paint_operations[range] {
--            match operation {
--                PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
--                PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
--                PaintOperation::EndLayer => self.pop_layer(),
++    }
++
++    pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
 +        let prev = prev_scene;
 +        for step in &prev.steps[range] {
 +            match *step {
@@ -5625,6 +5626,45 @@ index a4116aa..3bbc81a 100644
 +                }
 +                PaintStep::StartLayer(index) => self.push_layer(prev.layers[index as usize]),
 +                PaintStep::EndLayer => self.pop_layer(),
++                PaintStep::DroppedSurface(index) => {
++                    self.insert_listed(prev.dropped_surfaces[index as usize].clone())
++                }
+             }
+         }
+-        self.paint_operations
+-            .push(PaintOperation::Primitive(primitive));
+     }
+ 
+-    pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+-        for operation in &prev_scene.paint_operations[range] {
+-            match operation {
+-                PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
+-                PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
+-                PaintOperation::EndLayer => self.pop_layer(),
++    /// Takes the surfaces `dropped` picks out of a finished scene, so presenting it again does not draw them. The steps
++    /// hold places in the list, so those of every surface are set again: call this instead of changing `surfaces`.
++    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
++    pub(crate) fn drop_surfaces(&mut self, dropped: impl Fn(&PaintSurface) -> bool) {
++        if !self.surfaces.iter().any(&dropped) {
++            return;
++        }
++        let mut places = Vec::with_capacity(self.surfaces.len());
++        for surface in std::mem::take(&mut self.surfaces) {
++            let (list, place): (_, fn(u32) -> PaintStep) = if dropped(&surface) {
++                (&mut self.dropped_surfaces, PaintStep::DroppedSurface)
++            } else {
++                (&mut self.surfaces, |index| {
++                    PaintStep::Primitive(PrimitiveKind::Surface, index)
++                })
++            };
++            places.push(place(list.len() as u32));
++            list.push(surface);
++        }
++        let moved = std::mem::take(&mut self.moved[PrimitiveKind::Surface as usize]);
++        for step in &mut self.steps {
++            if let PaintStep::Primitive(PrimitiveKind::Surface, index) = *step {
++                let at = moved.get(index as usize).copied().unwrap_or(index);
++                *step = places[at as usize];
              }
          }
      }
@@ -5684,7 +5724,7 @@ index a4116aa..3bbc81a 100644
      }
  
      #[cfg_attr(
-@@ -173,6 +368,8 @@ impl Scene {
+@@ -173,6 +409,8 @@ impl Scene {
          BatchIterator {
              shadows_start: 0,
              shadows_iter: self.shadows.iter().peekable(),
@@ -5693,7 +5733,7 @@ index a4116aa..3bbc81a 100644
              quads_start: 0,
              quads_iter: self.quads.iter().peekable(),
              paths_start: 0,
-@@ -201,6 +398,7 @@ impl Scene {
+@@ -201,6 +439,7 @@ impl Scene {
  )]
  pub(crate) enum PrimitiveKind {
      Shadow,
@@ -5701,7 +5741,7 @@ index a4116aa..3bbc81a 100644
      #[default]
      Quad,
      Path,
-@@ -211,16 +409,144 @@ pub(crate) enum PrimitiveKind {
+@@ -211,16 +450,144 @@ pub(crate) enum PrimitiveKind {
      Surface,
  }
  
@@ -5846,7 +5886,7 @@ index a4116aa..3bbc81a 100644
      Quad(Quad),
      Path(Path<ScaledPixels>),
      Underline(Underline),
-@@ -235,6 +561,7 @@ impl Primitive {
+@@ -235,6 +602,7 @@ impl Primitive {
      pub fn bounds(&self) -> &Bounds<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.bounds,
@@ -5854,7 +5894,7 @@ index a4116aa..3bbc81a 100644
              Primitive::Quad(quad) => &quad.bounds,
              Primitive::Path(path) => &path.bounds,
              Primitive::Underline(underline) => &underline.bounds,
-@@ -248,6 +575,7 @@ impl Primitive {
+@@ -248,6 +616,7 @@ impl Primitive {
      pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
          match self {
              Primitive::Shadow(shadow) => &shadow.content_mask,
@@ -5862,7 +5902,7 @@ index a4116aa..3bbc81a 100644
              Primitive::Quad(quad) => &quad.content_mask,
              Primitive::Path(path) => &path.content_mask,
              Primitive::Underline(underline) => &underline.content_mask,
-@@ -269,6 +597,8 @@ impl Primitive {
+@@ -269,6 +638,8 @@ impl Primitive {
  struct BatchIterator<'a> {
      shadows_start: usize,
      shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
@@ -5871,7 +5911,7 @@ index a4116aa..3bbc81a 100644
      quads_start: usize,
      quads_iter: Peekable<slice::Iter<'a, Quad>>,
      paths_start: usize,
-@@ -294,6 +624,10 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -294,6 +665,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_iter.peek().map(|s| s.order),
                  PrimitiveKind::Shadow,
              ),
@@ -5882,7 +5922,7 @@ index a4116aa..3bbc81a 100644
              (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
              (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
              (
-@@ -342,6 +676,20 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -342,6 +717,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.shadows_start = shadows_end;
                  Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
              }
@@ -5903,7 +5943,7 @@ index a4116aa..3bbc81a 100644
              PrimitiveKind::Quad => {
                  let quads_start = self.quads_start;
                  let mut quads_end = quads_start + 1;
-@@ -476,6 +824,7 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -476,6 +865,7 @@ impl<'a> Iterator for BatchIterator<'a> {
  #[allow(missing_docs)]
  pub enum PrimitiveBatch {
      Shadows(Range<usize>),
@@ -5911,7 +5951,7 @@ index a4116aa..3bbc81a 100644
      Quads(Range<usize>),
      Paths(Range<usize>),
      Underlines(Range<usize>),
-@@ -500,6 +849,7 @@ impl PrimitiveBatch {
+@@ -500,6 +890,7 @@ impl PrimitiveBatch {
      pub fn label(&self) -> String {
          match self {
              Self::Shadows(range) => format!("shadows ({})", range.len()),
@@ -5919,7 +5959,7 @@ index a4116aa..3bbc81a 100644
              Self::Quads(range) => format!("quads ({})", range.len()),
              Self::Paths(range) => format!("paths ({})", range.len()),
              Self::Underlines(range) => format!("underlines ({})", range.len()),
-@@ -591,6 +941,25 @@ impl From<Shadow> for Primitive {
+@@ -591,6 +982,25 @@ impl From<Shadow> for Primitive {
      }
  }
  
@@ -5945,7 +5985,7 @@ index a4116aa..3bbc81a 100644
  /// The style of a border.
  #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
  #[repr(C)]
-@@ -771,6 +1140,15 @@ pub struct PaintSurface {
+@@ -771,6 +1181,15 @@ pub struct PaintSurface {
      pub content_mask: ContentMask<ScaledPixels>,
      #[cfg(any(target_os = "macos", target_os = "ios"))]
      pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
@@ -5961,7 +6001,7 @@ index a4116aa..3bbc81a 100644
  }
  
  impl From<PaintSurface> for Primitive {
-@@ -817,6 +1195,19 @@ impl Path<Pixels> {
+@@ -817,6 +1236,19 @@ impl Path<Pixels> {
          }
      }
  
@@ -5981,7 +6021,7 @@ index a4116aa..3bbc81a 100644
      /// Scale this path by the given factor.
      pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
          Path {
-@@ -947,3 +1338,202 @@ impl PathVertex<Pixels> {
+@@ -947,3 +1379,202 @@ impl PathVertex<Pixels> {
          }
      }
  }
@@ -8471,7 +8511,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..e0849af 100644
+index 4e2e1a7..1784123 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -9653,7 +9693,7 @@ index 4e2e1a7..e0849af 100644
 +        if self.invalidator.not_drawing() {
 +            self.platform_window.detach_hidden_swap_chain();
 +            if self.platform_window.is_swap_chain_detached() {
-+                self.rendered_frame.scene.surfaces.clear();
++                self.rendered_frame.scene.drop_surfaces(|_| true);
 +            }
 +        }
 +    }
@@ -10313,7 +10353,7 @@ index 4e2e1a7..e0849af 100644
  
          let visible_bounds_snapped = self.snap_bounds(visible_bounds);
  
-@@ -5391,45 +6558,254 @@ impl Window {
+@@ -5391,45 +6558,253 @@ impl Window {
              grayscale: grayscale.into(),
              bounds: visible_bounds_snapped,
              content_mask,
@@ -10432,8 +10472,7 @@ index 4e2e1a7..e0849af 100644
 +    pub fn drop_nv12_surface(&mut self, surface: u64) {
 +        self.rendered_frame
 +            .scene
-+            .surfaces
-+            .retain(|item| item.nv12.surface != surface);
++            .drop_surfaces(|item| item.nv12.surface == surface);
 +        self.platform_window.drop_nv12_surface(surface);
 +    }
 +
@@ -10579,7 +10618,7 @@ index 4e2e1a7..e0849af 100644
          }
  
          Ok(())
-@@ -5444,6 +6820,7 @@ impl Window {
+@@ -5444,6 +6819,7 @@ impl Window {
                      &RenderImageParams {
                          image_id: data.id,
                          frame_index,
@@ -10587,7 +10626,7 @@ index 4e2e1a7..e0849af 100644
                      }
                      .into(),
                  )
-@@ -5525,6 +6902,7 @@ impl Window {
+@@ -5525,6 +6901,7 @@ impl Window {
      pub fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels> {
          self.invalidator.debug_assert_prepaint();
  
@@ -10595,7 +10634,7 @@ index 4e2e1a7..e0849af 100644
          let scale_factor = self.scale_factor();
          let mut bounds = self
              .layout_engine
-@@ -5566,6 +6944,41 @@ impl Window {
+@@ -5566,6 +6943,41 @@ impl Window {
          self.next_frame.window_control_hitboxes.push((area, hitbox));
      }
  
@@ -10637,7 +10676,7 @@ index 4e2e1a7..e0849af 100644
      /// Sets the key context for the current element. This context will be used to translate
      /// keybindings into actions.
      ///
-@@ -5665,6 +7078,11 @@ impl Window {
+@@ -5665,6 +7077,11 @@ impl Window {
          }
      }
  
@@ -10649,7 +10688,7 @@ index 4e2e1a7..e0849af 100644
      /// Notifies native text services that the focused component's selection changed.
      ///
      /// Text components should call this after application-driven selection changes,
-@@ -5864,6 +7282,7 @@ impl Window {
+@@ -5864,6 +7281,7 @@ impl Window {
      /// Dispatch a mouse, keyboard, or touch event on the window.
      #[profiling::function]
      pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -10657,7 +10696,7 @@ index 4e2e1a7..e0849af 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
-@@ -5874,7 +7293,10 @@ impl Window {
+@@ -5874,7 +7292,10 @@ impl Window {
          self.last_input_modality = match &event {
              PlatformInput::KeyDown(_) => InputModality::Keyboard,
              PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
@@ -10669,7 +10708,7 @@ index 4e2e1a7..e0849af 100644
              _ => self.last_input_modality,
          };
          if self.last_input_modality != old_modality {
-@@ -6918,6 +8340,13 @@ impl Window {
+@@ -6918,6 +8339,13 @@ impl Window {
          self.platform_window.activate();
      }
  
@@ -10683,7 +10722,7 @@ index 4e2e1a7..e0849af 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8354,31 @@ impl Window {
+@@ -6925,14 +8353,31 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -10715,7 +10754,7 @@ index 4e2e1a7..e0849af 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8603,21 @@ impl Window {
+@@ -7157,6 +8602,21 @@ impl Window {
          }
      }
  
@@ -10737,7 +10776,7 @@ index 4e2e1a7..e0849af 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -8979,6 +10440,30 @@ mod tests {
+@@ -8979,6 +10439,30 @@ mod tests {
          );
      }
  
@@ -10768,7 +10807,7 @@ index 4e2e1a7..e0849af 100644
      /// A frame request that arrives while next-frame callbacks are pending
      /// must never strand them: either the frame runs them, or (when the
      /// inactive-window frame-rate throttle defers the frame) the waker fires
-@@ -10517,6 +12002,233 @@ mod tests {
+@@ -10517,6 +12001,233 @@ mod tests {
      }
  }
  
@@ -11002,7 +11041,7 @@ index 4e2e1a7..e0849af 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +12389,121 @@ mod inspector_tests {
+@@ -10677,4 +12388,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
