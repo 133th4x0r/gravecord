@@ -32,6 +32,8 @@ fn popout_message_max_height(viewport_height: f32) -> f32 {
 /// The popout's message field, its vertical scroll handle, caret-follow memory, and subscription.
 pub(crate) struct PopoutMessage {
     pub editor: Entity<Editor>,
+    /// The name its placeholder shows.
+    pub(super) name: String,
     scroll: ScrollHandle,
     caret_seen: Rc<Cell<Option<(usize, usize)>>>,
     _events: Subscription,
@@ -324,14 +326,43 @@ impl Root {
         )
     }
 
-    /// The "Message @name" field for `user`'s popout.
-    pub(super) fn popout_message(&mut self, user: Id, cx: &mut Context<Self>) -> PopoutMessage {
-        let name = self
-            .stores
+    /// The name in "Message @name" (module 784886): `getName(guildId, channelId, user)`, the server nickname first.
+    fn popout_message_name(&self, user: Id) -> String {
+        self.stores
             .users
             .get(&user)
-            .map(|known| known.display_name().to_owned())
-            .unwrap_or_default();
+            .map(|known| self.guild_display_name(known))
+            .unwrap_or_default()
+    }
+
+    /// The open popout's field follows the person's name: their nickname can arrive after the popout opened.
+    pub(super) fn refresh_popout_name(&mut self, cx: &mut Context<Self>) {
+        let Some(user) = self
+            .profile
+            .as_ref()
+            .filter(|popout| popout.message.is_some())
+            .map(|popout| popout.user)
+        else {
+            return;
+        };
+        let name = self.popout_message_name(user);
+        if let Some(message) = self
+            .profile
+            .as_mut()
+            .and_then(|popout| popout.message.as_mut())
+            && message.name != name
+        {
+            message.editor.update(cx, |editor, cx| {
+                editor.set_placeholder(dc_intl::format("0ZQw/X", &[("name", name.clone().into())]));
+                cx.notify();
+            });
+            message.name = name;
+        }
+    }
+
+    /// The "Message @name" field for `user`'s popout.
+    pub(super) fn popout_message(&mut self, user: Id, cx: &mut Context<Self>) -> PopoutMessage {
+        let name = self.popout_message_name(user);
         let palette = self.profile_palette(user, self.guild, false);
         let max_len = self.account_premium().max_message_length();
         let editor = cx.new(|cx| {
@@ -368,6 +399,7 @@ impl Root {
         });
         PopoutMessage {
             editor,
+            name,
             scroll: ScrollHandle::new(),
             caret_seen: Rc::new(Cell::new(None)),
             _events: events,

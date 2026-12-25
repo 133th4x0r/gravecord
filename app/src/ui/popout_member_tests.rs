@@ -1,5 +1,5 @@
 //! The profile popout of a server member nothing has sent yet, on a whole `Root`: what its own profile read answers fills
-//! the member for everything that shows them.
+//! the member, and the popout and everything else that shows them follow.
 use super::Root;
 use super::jump::first_page_tests::{CHAT, GUILD, root, with_window};
 use crate::net::Update;
@@ -31,8 +31,13 @@ fn open_popout(root: &Entity<Root>, cx: &mut VisualTestContext) {
     root.update(cx, |root, cx| {
         root.open_profile(MEMBER, gpui::Bounds::default(), false, cx);
         assert!(root.stores.members.get(GUILD, MEMBER).is_none());
+        assert_eq!(field_name(root), "Global");
     });
     cx.run_until_parked();
+}
+
+fn field_name(root: &Root) -> &str {
+    &root.profile.as_ref().unwrap().message.as_ref().unwrap().name
 }
 
 #[test]
@@ -59,11 +64,24 @@ fn the_popouts_own_read_fills_the_member() {
             let member = root.stores.members.get(GUILD, MEMBER).expect("the member");
             assert_eq!(member.nick.as_deref(), Some("Nick"));
             assert_eq!(member.roles, [ROLE]);
-            // The member row and the name in chat take the role's colour.
+            // The member row and the name in chat take the role's colour, the field the nickname.
             assert_eq!(
                 root.guild_author_color_opt(MEMBER, true),
                 Some(gpui::rgb(COLOR))
             );
+            assert_eq!(field_name(root), "Nick");
+            // A nickname that changes while the popout is open changes there too.
+            root.update(
+                Update::Dispatch {
+                    name: "GUILD_MEMBER_UPDATE".to_owned(),
+                    data: json!({"guild_id": GUILD.to_string(), "nick": "Other", "roles": [],
+                                 "user": {"id": MEMBER.to_string(), "username": "someone"}}),
+                },
+                cx,
+            );
+            // The window has no focus here, so the event waits with the quiet ones.
+            root.flush_held_updates(cx);
+            assert_eq!(field_name(root), "Other");
         });
     });
 }

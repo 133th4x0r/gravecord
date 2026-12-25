@@ -4523,6 +4523,7 @@ impl Root {
                 }
                 self.spotify_devices_changed(cx);
                 self.spotify_loading_changed();
+                self.refresh_popout_name(cx);
                 if name == "READY" {
                     self.blocked_in_voice.reset();
                     self.switcher_member_searches.clear();
@@ -6413,6 +6414,7 @@ impl Root {
                 if let Some(user) = profile {
                     let payload = self.fetched[&key]["user"].clone();
                     self.stores.merge_user(&payload);
+                    self.refresh_popout_name(cx);
                     let open = self.profile_surface_open_for(user);
                     if open
                         || self
