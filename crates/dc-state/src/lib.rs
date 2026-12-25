@@ -24,6 +24,7 @@ pub mod folders;
 pub mod forum_counts;
 pub mod frecency;
 pub mod game_relationships;
+pub mod game_time;
 mod gateway_extra;
 pub mod gift_codes;
 pub mod grouping;
