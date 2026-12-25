@@ -21361,6 +21361,8 @@ impl Root {
                                     .child(
                                         div()
                                             .flex_1()
+                                            // `.slateTextArea_q99V_-`: `inset-inline: 0 10px`.
+                                            .pr(px(10.))
                                             // The text area has no minimum of its own (`.textArea_2x8-Qn` fills the
                                             // scroller): a narrow window clips the hint under the buttons instead of
                                             // pushing it over them. After a command's chip the editor keeps 80px so
