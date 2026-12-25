@@ -62,7 +62,7 @@ fn stream_entries<'a>(
 /// `container_HigqCD` with `activityContainer_HigqCD` (`max-width: 100%; overflow: hidden`): the line's flex row. The
 /// max width keeps it inside a parent that does not stretch it (a column with `items_start`), where it would otherwise
 /// take its text's full width.
-fn activity_row(compact: bool, line: f32) -> gpui::Div {
+pub(super) fn activity_row(compact: bool, line: f32) -> gpui::Div {
     div()
         .min_w(px(0.))
         .max_w_full()
@@ -77,7 +77,7 @@ fn activity_row(compact: bool, line: f32) -> gpui::Div {
 }
 
 /// `truncated_HigqCD`: `min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`.
-fn truncated(text: impl IntoElement) -> gpui::Div {
+pub(super) fn truncated(text: impl IntoElement) -> gpui::Div {
     div().min_w(px(0.)).truncate().child(text)
 }
 

@@ -35,6 +35,7 @@ pub mod guild_settings;
 pub mod guild_space;
 pub mod guild_subscriptions;
 pub mod interactions;
+pub mod last_online;
 pub mod local_activity;
 pub mod location_metadata;
 pub mod member_list;

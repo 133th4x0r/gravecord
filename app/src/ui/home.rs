@@ -993,7 +993,16 @@ impl Root {
                                                 look.text,
                                                 cx,
                                             ) {
-                                                super::plugin_hooks::Peek::Keep => presence,
+                                                // Not in the pinned client: LastOnline
+                                                // (`plugin_hooks/last_online.rs`).
+                                                super::plugin_hooks::Peek::Keep => self.or_last_online(
+                                                    presence,
+                                                    &recipient,
+                                                    &status,
+                                                    super::plugin_hooks::last_online::List::DirectMessages,
+                                                    look.text,
+                                                    cx,
+                                                ),
                                                 super::plugin_hooks::Peek::Empty => None,
                                                 super::plugin_hooks::Peek::Line(line) => Some(line),
                                             }

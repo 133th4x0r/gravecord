@@ -307,6 +307,8 @@ pub struct PresenceStore {
     asked: std::sync::Mutex<HashMap<Id, u32>>,
     /// Set once everyone's presence was read at once (`all`): from then on every update may show.
     asked_all: std::sync::atomic::AtomicBool,
+    /// Not in the pinned client: when people went offline (the app's LastOnline plugin).
+    pub last_online: crate::last_online::LastOnline,
 }
 
 thread_local! {
@@ -369,9 +371,25 @@ fn rich(activity: &Value) -> bool {
         .any(|value| !value.is_null())
 }
 
+/// What an incoming presence tells of.
+#[derive(Clone, Copy)]
+enum Told {
+    /// How things are, as a new session or a list of members answers.
+    State,
+    /// A change that happens now.
+    Change,
+    /// A row of a member list sent whole.
+    Row,
+    /// A row of a member list that changes now.
+    RowChange,
+}
+
 impl PresenceStore {
     /// Tells the store whose presence to ignore (`_.default.getId()` in 290863's `v` and `P`).
     pub fn set_current_user(&mut self, me: Option<Id>) {
+        if self.me != me {
+            self.last_online.forget_all();
+        }
         self.me = me;
         self.own = None;
     }
@@ -398,11 +416,21 @@ impl PresenceStore {
         if let Some(guild) = guild {
             return self.entries.get(&(Some(guild), user));
         }
+        self.newest(user)
+    }
+
+    /// The copy of `user`'s presence that tells of their last change.
+    fn newest(&self, user: Id) -> Option<&Presence> {
         self.by_user
             .get(&user)?
             .iter()
             .filter_map(|scope| self.entries.get(&(*scope, user)))
             .max_by_key(|presence| presence.age_order())
+    }
+
+    fn seen_online(&self, user: Id) -> bool {
+        self.newest(user)
+            .is_some_and(|presence| !Self::offline(&presence.status))
     }
 
     /// Remembers that a view asked for `user`'s presence, found or not, and which reader it was (`reading`).
@@ -761,12 +789,13 @@ impl PresenceStore {
     }
 
     fn update(&mut self, guild: Option<Id>, user: Option<Id>, data: &Value) {
-        self.update_from(guild, user, data, false);
+        self.update_from(guild, user, data, Told::State);
     }
 
     /// One change reaches the friend list and every shared server as a copy of its own, some of them half a minute
     /// late: 290863 `y` shows the one Discord handled last (`processedAtTimestamp`), not the one that came last.
-    fn update_from(&mut self, guild: Option<Id>, user: Option<Id>, data: &Value, listed: bool) {
+    fn update_from(&mut self, guild: Option<Id>, user: Option<Id>, data: &Value, told: Told) {
+        let listed = matches!(told, Told::Row | Told::RowChange);
         let Some(user) = user
             .or_else(|| id(&data["user_id"]))
             .or_else(|| id(&data["user"]["id"]))
@@ -789,6 +818,11 @@ impl PresenceStore {
         {
             return;
         }
+        let leaves = matches!(told, Told::Change | Told::RowChange)
+            && data["status"].as_str().is_some_and(Self::offline)
+            && self.me != Some(user)
+            && self.last_online.wanted()
+            && self.seen_online(user);
         self.revision += 1;
         if !known {
             self.by_user.entry(user).or_default().push(guild);
@@ -820,6 +854,12 @@ impl PresenceStore {
             presence.activities = Activities::default();
             presence.clients = Clients::default();
             self.prune(user);
+            if leaves && !self.seen_online(user) {
+                self.last_online
+                    .went_offline(user, chrono::Utc::now().timestamp_millis());
+            }
+        } else if self.last_online.of(user).is_some() && self.seen_online(user) {
+            self.last_online.forget(user);
         }
     }
 
@@ -866,7 +906,7 @@ impl PresenceStore {
                     }
                 }
             }
-            "PRESENCE_UPDATE" => self.update(guild, None, data),
+            "PRESENCE_UPDATE" => self.update_from(guild, None, data, Told::Change),
             // 290863 `PRESENCES_REPLACE`: the friend scope (`ME`) is emptied (`U`), then every presence of the
             // payload (the gateway sends the array itself) is stored in it.
             "PRESENCES_REPLACE" => {
@@ -887,15 +927,20 @@ impl PresenceStore {
             }
             "GUILD_MEMBER_LIST_UPDATE" => {
                 for op in data["ops"].as_array().into_iter().flatten() {
-                    let items: &[Value] = match op["op"].as_str() {
-                        Some("SYNC") => op["items"].as_array().map_or(&[], Vec::as_slice),
-                        Some("INSERT" | "UPDATE") => std::slice::from_ref(&op["item"]),
-                        _ => &[],
+                    let (items, told): (&[Value], Told) = match op["op"].as_str() {
+                        Some("SYNC") => (
+                            op["items"].as_array().map_or(&[], Vec::as_slice),
+                            Told::Row,
+                        ),
+                        Some("INSERT" | "UPDATE") => {
+                            (std::slice::from_ref(&op["item"]), Told::RowChange)
+                        }
+                        _ => continue,
                     };
                     for item in items {
                         let member = &item["member"];
                         if let Some(presence) = member.get("presence") {
-                            self.update_from(guild, id(&member["user"]["id"]), presence, true);
+                            self.update_from(guild, id(&member["user"]["id"]), presence, told);
                         }
                     }
                 }

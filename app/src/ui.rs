@@ -8549,6 +8549,16 @@ impl Root {
                     );
                     let density = self.ui_density();
                     let height = density.member_row_height(activity.is_some()) - 2.;
+                    // Not in the pinned client: LastOnline (`plugin_hooks/last_online.rs`). Its line fits the plain
+                    // row's height.
+                    let activity = self.or_last_online(
+                        activity,
+                        user,
+                        status,
+                        plugin_hooks::last_online::List::Members,
+                        "--channels-default",
+                        cx,
+                    );
                     let row_w = density.member_row_width();
                     let has_nameplate =
                         user.nameplate.is_some() && !plugin_hooks::declutter::hides_nameplate();
