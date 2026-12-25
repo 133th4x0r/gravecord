@@ -3908,7 +3908,6 @@ dependencies = [
  "futures-util",
  "gpui",
  "gpui_platform",
- "iana-time-zone",
  "icu_segmenter",
  "image",
  "ksni",
