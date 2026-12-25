@@ -30,6 +30,13 @@ const LIST_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 /// `ConnectionStore`'s presence rate limit (module 225123): five updates in twenty seconds.
 const PRESENCE_BURST: usize = 5;
 const PRESENCE_WINDOW_MS: u64 = 20_000;
+/// Of those, how many a small change of the playing track may use: the rest is for another track.
+const PRESENCE_BURST_SMALL: usize = 3;
+/// How long after the last update the next one goes, by how many went out in the window. Tracks skipped in a row
+/// would use up the window otherwise, and the one that stays would be seen when it is almost over.
+const PRESENCE_SPACING_MS: [u64; PRESENCE_BURST] = [0, 0, 1_000, 2_500, 5_000];
+/// A Spotify track whose start moves by less than this has not been sought.
+const SMALL_START_SHIFT_MS: i64 = 1_500;
 
 /// The three lists and their endpoints.
 pub const GAMES_KEY: &str = "games-detectable";
@@ -1159,6 +1166,28 @@ pub fn presence_changed(sent: &(String, Vec<Value>), status: &str, activities: &
     sent.1 != activities || (!sent.0.is_empty() && sent.0 != status)
 }
 
+/// Whether all that is new since the last update sent is where exactly the same Spotify track began, or the playlist
+/// it is played from.
+pub fn small_presence_change(sent: &(String, Vec<Value>), status: &str, activities: &[Value]) -> bool {
+    let time = |value: &Value| value.as_i64().or_else(|| value.as_str()?.parse().ok());
+    let same_track = |old: &Value, new: &Value| {
+        let start = |activity: &Value| time(&activity["timestamps"]["start"]);
+        old["sync_id"].is_string()
+            && old["sync_id"] == new["sync_id"]
+            && old["party"] == new["party"]
+            && start(old)
+                .zip(start(new))
+                .is_some_and(|(old, new)| (old - new).abs() < SMALL_START_SHIFT_MS)
+    };
+    sent.0 == status
+        && sent.1.len() == activities.len()
+        && sent
+            .1
+            .iter()
+            .zip(activities)
+            .all(|(old, new)| old == new || same_track(old, new))
+}
+
 /// Op 3's payload as `presenceUpdate` writes it (module 868): `{status, since, activities, afk}`.
 pub fn presence_body(status: &str, activities: &[Value]) -> Value {
     json!({
@@ -1185,23 +1214,39 @@ pub fn presence_refused(capture: bool) -> bool {
 }
 
 /// Five updates in twenty seconds (module 225123 `didCommit`): past that, the latest update goes out when the oldest
-/// of the five leaves the window (`setTimeout(…, n[0] - l)`, each newer call replacing the waiting one).
+/// of the five leaves the window (`setTimeout(…, n[0] - l)`, each newer call replacing the waiting one). Not in the
+/// pinned client: `PRESENCE_SPACING_MS` and `PRESENCE_BURST_SMALL`.
 #[derive(Default)]
 pub struct SendLimiter {
     sent: Vec<u64>,
 }
 
 impl SendLimiter {
-    /// How long a refused update waits for a free slot.
-    pub fn wait_ms(&self, now_ms: u64) -> u64 {
-        self.sent.iter().min().map_or(0, |first| {
-            (first + PRESENCE_WINDOW_MS).saturating_sub(now_ms)
-        })
+    /// How long an update waits until it may go out; `small` as `small_presence_change` says.
+    pub fn wait_ms(&self, now_ms: u64, small: bool) -> u64 {
+        // The clock can have been set back: an update from later says nothing.
+        let mut sent: Vec<u64> = self
+            .sent
+            .iter()
+            .copied()
+            .filter(|at| *at <= now_ms && *at + PRESENCE_WINDOW_MS > now_ms)
+            .collect();
+        sent.sort_unstable();
+        let most = if small { PRESENCE_BURST_SMALL } else { PRESENCE_BURST };
+        let slot = sent
+            .len()
+            .checked_sub(most)
+            .map_or(0, |index| sent[index] + PRESENCE_WINDOW_MS);
+        let spaced = sent.last().map_or(0, |last| {
+            last + PRESENCE_SPACING_MS.get(sent.len()).copied().unwrap_or(0)
+        });
+        slot.max(spaced).saturating_sub(now_ms)
     }
 
-    pub fn allow(&mut self, now_ms: u64) -> bool {
-        self.sent.retain(|at| *at + PRESENCE_WINDOW_MS > now_ms);
-        if self.sent.len() >= PRESENCE_BURST {
+    pub fn allow(&mut self, now_ms: u64, small: bool) -> bool {
+        self.sent
+            .retain(|at| *at <= now_ms && *at + PRESENCE_WINDOW_MS > now_ms);
+        if self.wait_ms(now_ms, small) > 0 {
             return false;
         }
         self.sent.push(now_ms);
@@ -1347,15 +1392,49 @@ mod tests {
     #[test]
     fn at_most_five_updates_in_twenty_seconds() {
         let mut limiter = SendLimiter::default();
-        for step in 0..5 {
-            assert!(limiter.allow(step * 1000));
+        for at in [0, 1_000, 2_000, 4_500, 9_500] {
+            assert!(limiter.allow(at, false), "{at}");
         }
-        assert!(!limiter.allow(5_000));
+        assert!(!limiter.allow(10_000, false));
         // The refused update waits for the oldest slot (`n[0] - l`).
-        assert_eq!(limiter.wait_ms(5_000), 15_000);
-        assert!(!limiter.allow(19_999));
-        assert!(limiter.allow(20_000));
-        assert_eq!(SendLimiter::default().wait_ms(1), 0);
+        assert_eq!(limiter.wait_ms(10_000, false), 10_000);
+        assert!(!limiter.allow(19_999, false));
+        assert!(limiter.allow(20_000, false));
+        assert_eq!(SendLimiter::default().wait_ms(1, false), 0);
+        // A clock set back does not hold updates until it has caught up.
+        assert!(limiter.allow(500, false));
+    }
+
+    /// Eight tracks skipped in a row, each with its start corrected twice: the one that stays is seen soon.
+    #[test]
+    fn the_track_that_stays_after_skipping_is_sent_soon() {
+        let spotify = |track: u64, start: u64| {
+            json!({"type": 2, "name": "Spotify", "sync_id": track.to_string(), "party": {"id": "spotify:1"},
+                   "timestamps": {"start": start, "end": start + 200_000}})
+        };
+        let (mut limiter, mut sent) = (SendLimiter::default(), (String::from("online"), Vec::new()));
+        let mut seen = None;
+        for now in (0..30_000).step_by(100) {
+            let track = (now / 900).min(7);
+            let since = now - track * 900;
+            let nudge = u64::from(since >= 300) * 200 + u64::from(since >= 700) * 300;
+            let activities = vec![spotify(track, track * 900 + nudge)];
+            let small = small_presence_change(&sent, "online", &activities);
+            if presence_changed(&sent, "online", &activities) && limiter.allow(now, small) {
+                sent.1 = activities;
+                if track == 7 {
+                    seen.get_or_insert(now - 7 * 900);
+                }
+            }
+        }
+        assert!(seen.is_some_and(|ms| ms <= 5_000), "{seen:?}");
+        // Another track, a seek and another party are no small changes.
+        let sent = (String::from("online"), vec![spotify(1, 10_000)]);
+        assert!(small_presence_change(&sent, "online", &[spotify(1, 10_700)]));
+        assert!(!small_presence_change(&sent, "online", &[spotify(1, 40_000)]));
+        assert!(!small_presence_change(&sent, "online", &[spotify(2, 10_000)]));
+        assert!(!small_presence_change(&sent, "idle", &[spotify(1, 10_700)]));
+        assert!(!small_presence_change(&sent, "online", &[]));
     }
 
     #[test]

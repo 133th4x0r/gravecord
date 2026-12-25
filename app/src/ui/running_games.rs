@@ -571,9 +571,11 @@ impl Root {
             self.detect.retry_at = None;
             return;
         }
-        if !self.detect.limiter.allow(now_ms()) {
+        let small = self.detect.sent_idle == idle
+            && games::small_presence_change(&self.detect.sent, &wire, &activities);
+        if !self.detect.limiter.allow(now_ms(), small) {
             // Module 225123: the refused update goes out once a slot is free (`schedule_presence_retry`).
-            self.detect.retry_at = Some(now_ms() + self.detect.limiter.wait_ms(now_ms()));
+            self.detect.retry_at = Some(now_ms() + self.detect.limiter.wait_ms(now_ms(), small));
             return;
         }
         self.detect.retry_at = None;
