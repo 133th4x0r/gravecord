@@ -297,7 +297,7 @@ mod inline_video;
 mod invite_accept;
 mod jump;
 mod launcher_home;
-mod media_image;
+pub(crate) mod media_image;
 pub(crate) mod mem_report;
 mod member_avatars;
 mod member_filters;
