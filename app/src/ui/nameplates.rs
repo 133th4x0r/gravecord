@@ -726,6 +726,16 @@ fn gradient_alpha(position: f32, hovered: bool, selected: bool, placement: Place
     }
 }
 
+/// The opacity of the plate's picture (`.img_AFi54G` and its states).
+fn picture_opacity(spec: Spec) -> f32 {
+    match spec.placement {
+        Placement::Account { .. } => 0.4,
+        _ if spec.selected => 0.9,
+        Placement::Channel if spec.hovered => 0.4,
+        _ => 0.6,
+    }
+}
+
 /// The picture at `height`, its width in proportion.
 fn scale_to_height(source: &RgbaImage, height: u32) -> RgbaImage {
     nameplate_animation::scale_to_height(source, height)
@@ -759,11 +769,7 @@ fn plate_bgra(picture: &RgbaImage, spec: Spec) -> RgbaImage {
         (tint & 255) as f32,
     ];
     let mask = spec.tint.is_some() && !matches!(spec.placement, Placement::Account { .. });
-    let opacity = match spec.placement {
-        Placement::Account { .. } => 0.4,
-        _ if spec.selected => 0.9,
-        _ => 0.6,
-    };
+    let opacity = picture_opacity(spec);
     let mut columns = Vec::with_capacity(count);
     let mut blank = Vec::with_capacity(w);
     for x in 0..w {
@@ -855,11 +861,7 @@ fn compose_scaled(picture: &RgbaImage, spec: Spec) -> RgbaImage {
         } else {
             1.
         };
-        let opacity = match spec.placement {
-            Placement::Account { .. } => 0.4,
-            _ if spec.selected => 0.9,
-            _ => 0.6,
-        };
+        let opacity = picture_opacity(spec);
         let image_alpha = pixel[3] as f32 / 255. * mask * opacity;
         let backdrop = if spec.tint.is_some() {
             gradient_alpha(
@@ -2244,6 +2246,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `.img_AFi54G.channel_AFi54G.hover_AFi54G{opacity:.4}`, and `.9` for a selected row, hovered or not.
+    #[test]
+    fn a_hovered_direct_message_dims_its_picture() {
+        let source = RgbaImage::from_pixel(8, 4, Rgba([255, 255, 255, 255]));
+        let alpha = |hovered, selected, placement| {
+            let spec = Spec {
+                width: 8,
+                height: 4,
+                mask_start: 0f32.to_bits(),
+                scale: 1f32.to_bits(),
+                tint: None,
+                hovered,
+                selected,
+                placement,
+            };
+            plate_bgra(&source, spec).get_pixel(4, 2)[3]
+        };
+        assert_eq!(alpha(true, false, Placement::Channel), 102);
+        assert_eq!(alpha(true, true, Placement::Channel), 230);
+        assert_eq!(alpha(true, false, Placement::MemberList), 153);
     }
 
     #[test]
