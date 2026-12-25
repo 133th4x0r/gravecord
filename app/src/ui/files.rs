@@ -333,7 +333,9 @@ impl Root {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("file-text-{}", attachment.id)))
-                                    .min_h(px(0.))
+                                    // Its own limit, inside the card's borders: without one it is as tall as the text
+                                    // and has nothing to scroll.
+                                    .max_h(px(OPENED_HEIGHT - 2.))
                                     .overflow_y_scroll()
                                     .track_scroll(&scroll)
                                     .child(body),
@@ -960,6 +962,17 @@ mod preview_tests {
                 assert!(selection.drawn_bounds(line(100)).is_some(), "and how many are left");
                 assert!(selection.drawn_bounds(line(101)).is_none());
             });
+            // The wheel over the open text moves the text.
+            let scroll = root.read_with(cx, |root, _| root.file_opened[&77].clone());
+            assert!(scroll.max_offset().y > px(1000.), "{:?}", scroll.max_offset());
+            assert_eq!(scroll.bounds().size.height, px(super::OPENED_HEIGHT - 2.));
+            cx.simulate_event(gpui::ScrollEvent {
+                position: scroll.bounds().center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-100.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            assert!(scroll.offset().y < px(0.), "{:?}", scroll.offset());
             let at = button(root, cx).unwrap().center();
             cx.simulate_click(at, gpui::Modifiers::none());
             cx.run_until_parked();
