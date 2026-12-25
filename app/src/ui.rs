@@ -103,6 +103,8 @@ mod deletion;
 #[cfg(all(test, feature = "capture"))]
 mod deletion_tests;
 #[cfg(all(test, feature = "capture"))]
+mod popout_member_tests;
+#[cfg(all(test, feature = "capture"))]
 mod status_form_tests;
 mod desktop_tabs;
 #[cfg(feature = "capture")]

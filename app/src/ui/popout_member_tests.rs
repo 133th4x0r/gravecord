@@ -1,0 +1,69 @@
+//! The profile popout of a server member nothing has sent yet, on a whole `Root`: what its own profile read answers fills
+//! the member for everything that shows them.
+use super::Root;
+use super::jump::first_page_tests::{CHAT, GUILD, root, with_window};
+use crate::net::Update;
+use dc_state::Id;
+use gpui::{Entity, VisualTestContext};
+use serde_json::json;
+
+const MEMBER: Id = 40;
+const ROLE: Id = 90;
+const COLOR: u32 = 0x33_66_99;
+
+/// The popout of a member of the server on screen of whom only the account is known.
+fn open_popout(root: &Entity<Root>, cx: &mut VisualTestContext) {
+    root.update(cx, |root, cx| {
+        root.stores.dispatch(
+            "GUILD_ROLE_CREATE",
+            &json!({"guild_id": GUILD.to_string(), "role": {
+                "id": ROLE.to_string(), "name": "role", "color": COLOR, "position": 1, "permissions": "0"
+            }}),
+        );
+        root.stores.merge_user(
+            &json!({"id": MEMBER.to_string(), "username": "someone", "global_name": "Global"}),
+        );
+        root.select(GUILD, Some(CHAT));
+        cx.notify();
+    });
+    // Opening a channel closes the popouts: it is drawn first.
+    cx.run_until_parked();
+    root.update(cx, |root, cx| {
+        root.open_profile(MEMBER, gpui::Bounds::default(), false, cx);
+        assert!(root.stores.members.get(GUILD, MEMBER).is_none());
+    });
+    cx.run_until_parked();
+}
+
+#[test]
+fn the_popouts_own_read_fills_the_member() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        open_popout(&root, cx);
+        root.update(cx, |root, cx| {
+            root.update(
+                Update::Fetched {
+                    key: format!("profile:{MEMBER}"),
+                    body: json!({
+                        "user": {"id": MEMBER.to_string(), "username": "someone", "global_name": "Global"},
+                        "user_profile": {"bio": ""},
+                        "guild_member": {
+                            "user": {"id": MEMBER.to_string(), "username": "someone"},
+                            "nick": "Nick", "roles": [ROLE.to_string()]
+                        },
+                        "guild_member_profile": null
+                    }),
+                },
+                cx,
+            );
+            let member = root.stores.members.get(GUILD, MEMBER).expect("the member");
+            assert_eq!(member.nick.as_deref(), Some("Nick"));
+            assert_eq!(member.roles, [ROLE]);
+            // The member row and the name in chat take the role's colour.
+            assert_eq!(
+                root.guild_author_color_opt(MEMBER, true),
+                Some(gpui::rgb(COLOR))
+            );
+        });
+    });
+}
