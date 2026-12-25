@@ -2572,6 +2572,8 @@ pub struct Root {
     /// Text files whose Render Markdown was turned off (module 383055 keeps it on at first).
     file_markdown_off: HashSet<Id>,
     file_language: HashMap<Id, String>,
+    /// The text files opened in their card (`expanded` of module 383055), with where each one is scrolled to.
+    file_opened: HashMap<Id, gpui::ScrollHandle>,
     file_expanded: Option<dc_state::Attachment>,
     /// The lines of the open whole-file dialog (`file_text.rs`).
     file_viewer: RefCell<Option<file_text::ViewerList>>,
@@ -3457,6 +3459,7 @@ impl Root {
             file_unwrapped: HashSet::new(),
             file_markdown_off: HashSet::new(),
             file_language: HashMap::new(),
+            file_opened: HashMap::new(),
             file_expanded: None,
             file_viewer: RefCell::new(None),
             save_prompt: Rc::new(save_as::NativeSavePrompt::new(cx.to_async())),
