@@ -2749,9 +2749,9 @@ pub struct Root {
     /// Invite codes already resolved or on their way.
     requested_invites: HashSet<String>,
     expanded_invites: HashSet<String>,
-    /// The command mentions of the loaded messages that are links here (module 990474), by id and name; worked out
-    /// when the messages or the command index change, never while painting.
-    command_mentions: Vec<(u64, String)>,
+    /// The command mentions drawn so far and whether they are links (module 990474); forgotten when the messages or
+    /// the command index change.
+    command_mentions: std::cell::RefCell<Vec<slash::KnownMention>>,
     /// Images this client draws itself (invite banners), by key.
     generated_images: std::cell::RefCell<HashMap<String, std::sync::Arc<gpui::Image>>>,
     /// Fixed-size synchronous voice backdrop textures cached by surface key.
@@ -3584,7 +3584,7 @@ impl Root {
             profile_editor: None,
             requested_invites: HashSet::new(),
             expanded_invites: HashSet::new(),
-            command_mentions: Vec::new(),
+            command_mentions: std::cell::RefCell::default(),
             generated_images: std::cell::RefCell::new(HashMap::new()),
             voice_backdrops: std::cell::RefCell::new(HashMap::new()),
             guild_stack_pending: std::cell::RefCell::new(HashSet::new()),
@@ -4606,6 +4606,7 @@ impl Root {
                     self.kb_sync_hooks();
                     self.invalidate_all_command_indexes();
                     self.voice_after_dispatch(&name, cx);
+                    self.load_command_mentions();
                     self.rejoin_call_after_update(cx);
                     self.voice_rejoin_on_ready(cx);
                     self.inventory_connection_open();
@@ -9264,20 +9265,7 @@ impl Root {
         self.request_invites();
         self.request_coded_links();
         self.request_gift_codes();
-        // A command mention needs the channel's command index to know whether it is a link (module 990474).
-        if self
-            .channel
-            .and_then(|channel| self.stores.messages.get(&channel))
-            .is_some_and(|messages| {
-                messages
-                    .iter()
-                    .flat_map(slash::mention_texts)
-                    .any(|text| text.contains("</"))
-            })
-        {
-            self.request_command_index();
-        }
-        self.refresh_command_mentions();
+        self.load_command_mentions();
         self.rows.clear();
         // Before the first page, what the gateway brought is not listed: the loading placeholders show instead.
         let gateway_only = self.chat_gateway_only();
