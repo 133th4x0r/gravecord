@@ -1006,12 +1006,21 @@ impl Root {
             .flex_none()
             .w(px(218.))
             .h(px(218.))
-            .p(px(8.))
+            .p(px(9.))
             .rounded(px(8.))
-            .border_1()
-            .border_color(color("--border-normal"))
             .bg(color("--background-surface-high"))
             .shadow(card_shadow())
+            .children(super::settings::client_theme::surface_higher_cover(8.))
+            // The border is a box of its own: an element's own border is drawn over its children, and it went across
+            // the buttons in the corner.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(color("--border-normal")),
+            )
             .child(
                 div()
                     .size_full()
@@ -1036,8 +1045,8 @@ impl Root {
             .child(
                 div()
                     .absolute()
-                    .top(px(-1.))
-                    .right(px(-17.))
+                    .top_0()
+                    .right(px(-16.))
                     // The bar lies over the picture, which opens on a click of its own.
                     .block_mouse_except_scroll()
                     .h(px(34.))
@@ -1302,6 +1311,7 @@ impl Root {
             .border_dashed()
             .border_color(color("--text-default"))
             .shadow(card_shadow())
+            .children(super::settings::client_theme::bordered_higher_cover(8., 2.))
             .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(color("--text-link")))
             .cursor_pointer()
             .flex()

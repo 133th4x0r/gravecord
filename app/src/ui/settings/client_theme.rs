@@ -368,13 +368,13 @@ fn highest_opacity(light: bool, amount: f32) -> f32 {
 }
 
 /// A surface that repaints the gradient instead of lying over the surface behind it: the chat input
-/// (`--background-gradient-highest`: the window's gradient under the highest layer). It fills its parent, so the
-/// parent has to be positioned, and it is drawn first.
-pub(in crate::ui) fn cover(radius: f32) -> Option<AnyElement> {
+/// (`--background-gradient-highest`: the window's gradient under the highest layer). It fills its parent out to the
+/// outer edge of its `border`, so the parent has to be positioned, and it is drawn first.
+pub(in crate::ui) fn cover(radius: f32, border: f32) -> Option<AnyElement> {
     let amount = custom_mix_amount().unwrap_or(1.);
     cover_with(
         radius,
-        0.,
+        border,
         highest_opacity(true, amount),
         highest_opacity(false, amount),
     )
@@ -569,8 +569,13 @@ pub(in crate::ui) fn surface_cover(radius: f32) -> Option<AnyElement> {
 /// A hovered member list card (`--background-gradient-higher` of `.custom-client-theme`, 419070): the window's gradient
 /// under a `0.325 + amount * 0.5 * 0.65` white (light) or `0.42 + amount * 0.4 * 0.7` black (dark) layer.
 pub(in crate::ui) fn surface_higher_cover(radius: f32) -> Option<AnyElement> {
+    bordered_higher_cover(radius, 0.)
+}
+
+/// The same under a border `border` px wide: the card of an attached file (`.upload_JyxBSo`, 331249).
+pub(in crate::ui) fn bordered_higher_cover(radius: f32, border: f32) -> Option<AnyElement> {
     let amount = custom_mix_amount().unwrap_or(1.);
-    cover_with(radius, 0., 0.325 + amount * 0.325, 0.42 + amount * 0.28)
+    cover_with(radius, border, 0.325 + amount * 0.325, 0.42 + amount * 0.28)
 }
 
 /// The bars stacked on the text area (`.custom-theme-background .stackedBars_2x8-Qn`): the window's gradient under the

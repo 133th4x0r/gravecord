@@ -21106,6 +21106,11 @@ impl Root {
                             && schedule_bar.is_none()
                             && voice_bar.is_none()
                     });
+                let risen = if plus_shown {
+                    attach_rise(&self.composer_scroll, button_margin)
+                } else {
+                    0.
+                };
                 let bubble_border = bubbles
                     .and_then(|look| look.border_color)
                     .map_or_else(|| rgba(0), rgba);
@@ -21114,7 +21119,7 @@ impl Root {
                     .relative()
                     .children(
                         (composer_fill.is_none() && bubbles.is_none())
-                            .then(|| settings::client_theme::cover(8.))
+                            .then(|| settings::client_theme::cover(8., composer_border))
                             .flatten(),
                     )
                     .child(self.composer_box_probe(composer_border, anchor))
@@ -21197,6 +21202,7 @@ impl Root {
                                     .id("attach")
                                     .mt(px(button_margin))
                                     .relative()
+                                    .top(px(-risen))
                                     .when_some(bubbles, |this, look| {
                                         this.child(
                                             div()
@@ -21330,6 +21336,19 @@ impl Root {
                                         self.composer_caret_seen.clone(),
                                     )),
                             )
+                            .children(plus_shown.then(|| {
+                                let scroll = self.composer_scroll.clone();
+                                canvas(
+                                    move |_, window, _| {
+                                        if attach_rise(&scroll, button_margin) != risen {
+                                            regions::notify_root_next_frame(window);
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_0()
+                            }))
                             .child(
                                 div()
                                     .mt(px(button_margin))
@@ -21435,6 +21454,12 @@ fn title_clipped(text_right: f32, box_right: f32) -> bool {
 /// How much faster than the toolbar the header's title, status and topic give up width: they sit in
 /// `children_ybUK7Z` (`flex: 1 1 0`), so the toolbar keeps its width until they are gone.
 const TITLE_SHRINK: f32 = 10_000.;
+
+/// How far the attach button moves up once the text scrolls: `.attachButton_7TM4SO` sticks to the top of the text area
+/// (`position: sticky; top: 0`), so the `padding` over it scrolls away with the text and the button stops there.
+fn attach_rise(scroll: &gpui::ScrollHandle, padding: f32) -> f32 {
+    (-f32::from(scroll.offset().y)).clamp(0., padding.max(0.))
+}
 
 /// The composer's text row is at most `--custom-channel-textarea-text-area-max-height: 50vh` of a window `height` tall,
 /// inside the composer's 1px border (design/dom/channel/text: the 360px `scrollableContainer_2x8-Qn` at 384,655 in the
@@ -25952,6 +25977,16 @@ mod tests {
         assert_eq!(composer_max_height(1080.), 540.);
         // A window shorter than two composer rows keeps one row.
         assert_eq!(composer_max_height(100.), 56.);
+    }
+
+    #[test]
+    fn the_attach_button_loses_its_padding_to_scrolled_text() {
+        use super::attach_rise;
+        let scroll = gpui::ScrollHandle::new();
+        for (scrolled, rise) in [(0., 0.), (5., 5.), (12., 12.), (300., 12.)] {
+            scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-scrolled)));
+            assert_eq!(attach_rise(&scroll, 12.), rise);
+        }
     }
 
     #[test]

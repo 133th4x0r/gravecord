@@ -44,8 +44,6 @@ pub(super) const BUILT_IN_APP: &str = "-1";
 const DEFAULT_APP_ICON: &str = "aa9bb230adf0286f.png";
 /// Rows the list shows before it scrolls (`MAX_LIST_HEIGHT` 420 in the capture).
 const LIST_HEIGHT: f32 = 420.;
-/// How tall a query's list grows before it scrolls: the composer's autocomplete card (`autocomplete_popup`).
-const QUERY_LIST_HEIGHT: f32 = 490.;
 /// The list's measures (module 962125 as module 255397 sets it up): `listPadding` top, `sectionHeaderHeight`,
 /// `rowHeight`, and the `sectionMarginBottom` under every section but the last.
 const LIST_TOP: f32 = 8.;
@@ -2956,7 +2954,9 @@ impl Root {
             .occlude()
             .overflow_hidden()
             .rounded(px(5.))
-            .bg(color("--background-surface-high"))
+            .bg(super::settings::client_theme::solid(
+                "--background-surface-high",
+            ))
             .when_some(
                 super::theme_interactions::Popup::Autocomplete.surface(),
                 |panel, surface| surface.paint(panel),
@@ -2977,7 +2977,7 @@ impl Root {
                 div()
                     .id("slash-scroll")
                     .debug_selector(|| "slash-scroll".to_owned())
-                    .max_h(px(QUERY_LIST_HEIGHT))
+                    .max_h(px(self.composer_list_height()))
                     .overflow_y_scroll()
                     .track_scroll(&list.scroll)
                     .children(children),
