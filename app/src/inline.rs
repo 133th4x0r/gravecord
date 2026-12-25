@@ -1271,11 +1271,46 @@ pub(crate) fn one_line(text: &str) -> SharedString {
 }
 
 fn shape(piece: &Piece, text: &str, window: &Window) -> ShapedLine {
+    shape_directed(piece, text, false, window)
+}
+
+/// [`shape`]; `right_to_left`: all of `text` runs that way.
+fn shape_directed(
+    piece: &Piece,
+    text: &str,
+    right_to_left: bool,
+    window: &Window,
+) -> ShapedLine {
     // A channel mention's name, or an emoji whose picture is not drawn, takes the colour emoji font as text does.
     let runs = crate::emoji_font::split_run(text, run_for(piece, text.len()));
-    window
-        .text_system()
-        .shape_line(SharedString::from(text.to_owned()), piece.size, &runs, None)
+    shape_runs(piece.size, text, runs, right_to_left, window)
+}
+
+/// `text` in `runs`; `right_to_left`: all of it runs that way.
+pub(crate) fn shape_runs(
+    size: Pixels,
+    text: &str,
+    mut runs: Vec<TextRun>,
+    right_to_left: bool,
+    window: &Window,
+) -> ShapedLine {
+    // Text that starts without a letter ("(" or "!)") does not show that it runs right to left: a mark before it does,
+    // so its brackets are mirrored and its order is right. The mark is cut off again.
+    const MARK: &str = "\u{200f}";
+    let line = |text: String, runs: &[TextRun]| {
+        window
+            .text_system()
+            .shape_line(SharedString::from(text), size, runs, None)
+    };
+    match runs.first_mut() {
+        Some(first) if right_to_left && !text.trim().is_empty() && !bidi::starts_rtl(text) => {
+            first.len += MARK.len();
+            line(format!("{MARK}{text}"), &runs)
+                .split_at(MARK.len())
+                .1
+        }
+        _ => line(text.to_owned(), &runs),
+    }
 }
 
 fn place(
@@ -1461,7 +1496,20 @@ fn lay_out_segment(
     window: &Window,
 ) -> bool {
     let (seg_offset, seg_text) = seg;
-    let whole = shape(piece, seg_text, window);
+    let directions = laid.bidi.clone();
+    // `text` of the segment, from its byte `at` on, in the direction it runs there.
+    let shape_part = |at: usize, text: &str| {
+        let level = directions
+            .as_deref()
+            .and_then(|bidi| bidi.level_of(text, seg_offset + at));
+        shape_directed(
+            piece,
+            text,
+            level.is_some_and(|level| level % 2 == 1),
+            window,
+        )
+    };
+    let whole = shape_part(0, seg_text);
     let fits = cfg
         .max_width
         .is_none_or(|limit| *x + whole.width + (cfg.padding.0 + cfg.padding.1) + cfg.icon <= limit);
@@ -1495,7 +1543,7 @@ fn lay_out_segment(
             if parts.len() > 1 {
                 let last = parts.len() - 1;
                 for (part, (range, _)) in parts.into_iter().enumerate() {
-                    let shaped = shape(piece, &seg_text[range.clone()], window);
+                    let shaped = shape_part(range.start, &seg_text[range.clone()]);
                     place(
                         laid,
                         x,
@@ -1545,7 +1593,7 @@ fn lay_out_segment(
                 laid.lines += 1;
                 *x = px(0.);
             }
-            let shaped = shape(piece, &seg_text[start..end], window);
+            let shaped = shape_part(start, &seg_text[start..end]);
             place(
                 laid,
                 x,
@@ -1559,7 +1607,7 @@ fn lay_out_segment(
         return false;
     }
     for (at, word) in split_words(levels.as_deref(), seg_text, seg_offset) {
-        let shaped = shape(piece, word, window);
+        let shaped = shape_part(at, word);
         let trimmed_len = word.trim_end_matches([' ', '\t']).len();
         let word_visible =
             visible_width(&shaped, trimmed_len) + (cfg.padding.0 + cfg.padding.1) + cfg.icon;
@@ -1581,7 +1629,7 @@ fn lay_out_segment(
                 }
             });
             for (sub_at, sub) in slices {
-                let sub_shaped = shape(piece, sub, window);
+                let sub_shaped = shape_part(at + sub_at, sub);
                 place(
                     laid,
                     x,
@@ -2892,6 +2940,7 @@ impl Element for Inline {
                     _ => (point(left, top), self.line_height),
                 },
             };
+            let right_to_left = fragment.shaped.runs.iter().all(|run| run.rtl);
             let shaped = if let Some(colors) = &piece.gradient {
                 // The gradient slides while the pointer is on the mention (`gradientUsernameAnimation`).
                 let sliding = piece.hover.is_some()
@@ -2917,17 +2966,17 @@ impl Element for Inline {
                         offset,
                     ),
                 );
-                Some(window.text_system().shape_line(
-                    SharedString::from(text.to_owned()),
-                    piece.size,
-                    &runs,
-                    None,
-                ))
+                Some(shape_runs(piece.size, text, runs, right_to_left, window))
             } else {
                 recolored.map(|text| {
                     let mut shown = piece.clone();
                     shown.color = text;
-                    shape(&shown, fragment.shaped.text.as_ref(), window)
+                    shape_directed(
+                        &shown,
+                        fragment.shaped.text.as_ref(),
+                        right_to_left,
+                        window,
+                    )
                 })
             };
             let wiggle_offset = if let Some((code, amp, glyph_idx)) = piece.wiggle
