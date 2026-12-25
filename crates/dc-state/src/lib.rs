@@ -75,6 +75,7 @@ pub mod thread_member_list;
 pub mod thread_members;
 pub mod thread_messages;
 pub mod thread_previews;
+pub mod typing_style;
 pub mod unread;
 pub mod unread_notice;
 
@@ -2911,6 +2912,8 @@ pub struct Account {
     pub age_verification_status: Option<u64>,
     /// `READY.age_gated_features` bitmask (module 687123 `t`, bit 128 = `STAGE_SPEAKING`).
     pub age_gated_features: u64,
+    /// The account's own `typing_indicator_style`.
+    pub typing_style: Option<typing_style::TypingStyle>,
 }
 
 impl Account {
@@ -2938,6 +2941,7 @@ impl Account {
             premium_type: value["premium_type"].as_u64().filter(|kind| *kind > 0),
             age_verification_status: value["age_verification_status"].as_u64(),
             age_gated_features: 0,
+            typing_style: typing_style::TypingStyle::from_value(&value["typing_indicator_style"]),
         }
     }
 
@@ -3172,6 +3176,8 @@ pub struct Stores {
     users_revision: u64,
     /// Channel to who is typing and when that notice ends.
     pub typing: HashMap<Id, Vec<(Id, Instant)>>,
+    /// The custom indicators of the people who type (`typing_style`).
+    typing_styles: HashMap<Id, std::sync::Arc<typing_style::TypingStyle>>,
     /// Channels whose typing was ever asked for (`typing_users`); a notice anywhere else changes nothing on screen.
     typing_asked: std::sync::Mutex<std::collections::HashSet<Id>>,
     /// User id to relationship type.
@@ -3773,7 +3779,9 @@ impl Stores {
                     }
                     let list = self.typing.entry(channel).or_default();
                     list.retain(|(known, _)| *known != user);
-                    list.push((user, Instant::now() + TYPING_DURATION));
+                    let now = Instant::now();
+                    list.push((user, now + TYPING_DURATION));
+                    self.note_typing_style(user, &data["typing_indicator_style"], now);
                 }
             }
             "MESSAGE_ACK" => self.read_states.ack(data),

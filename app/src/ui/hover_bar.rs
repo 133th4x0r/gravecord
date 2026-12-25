@@ -1390,4 +1390,80 @@ mod window_tests {
             }
         });
     }
+
+    const INDICATOR: &str = "2026-12-custom-typing-indicator-desktop";
+
+    /// `user` types in the open chat, with a custom indicator.
+    fn types(root: &Entity<Root>, cx: &mut VisualTestContext, user: &str) {
+        root.update(cx, |root, cx| {
+            let glyph = |glyph: &str| json!({"unicode_emoji": glyph});
+            root.stores.dispatch(
+                "TYPING_START",
+                &json!({
+                    "channel_id": "41", "user_id": user,
+                    "typing_indicator_style": {
+                        "emojis": [glyph("🐱"), glyph("🐶"), glyph("🐭")],
+                        "animation": 0, "typing_suggestion": 7,
+                    },
+                }),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// The emoji are one person's: with a second one typing, and with the experiment's variation 0, there are the dots.
+    #[test]
+    fn the_row_shows_the_indicator_of_one_person_alone() {
+        in_a_chat(|root, cx, _| {
+            let shown = |cx: &mut VisualTestContext| {
+                settle(cx);
+                cx.debug_bounds("typing-emojis").is_some()
+            };
+            types(root, cx, "4");
+            assert!(shown(cx));
+            root.update(cx, |root, cx| {
+                root.stores.experiments.set_override(INDICATOR, Some(0));
+                cx.notify();
+            });
+            assert!(!shown(cx));
+            root.update(cx, |root, cx| {
+                root.stores.experiments.set_override(INDICATOR, Some(2));
+                cx.notify();
+            });
+            assert!(shown(cx));
+            types(root, cx, "5");
+            assert!(!shown(cx));
+        });
+    }
+
+    /// A click on the row opens the popout, for an account that may set an indicator. While it is open the row keeps
+    /// the person, whoever types.
+    #[test]
+    fn the_popout_of_an_indicator_keeps_its_person_in_the_row() {
+        in_a_chat(|root, cx, _| {
+            let click = |cx: &mut VisualTestContext| {
+                settle(cx);
+                let emojis = cx.debug_bounds("typing-emojis").expect("the emoji are drawn");
+                cx.simulate_click(emojis.center(), Modifiers::none());
+                settle(cx);
+            };
+            types(root, cx, "4");
+            click(cx);
+            assert!(cx.debug_bounds("typing-viewer").is_none());
+            root.update(cx, |root, cx| {
+                root.stores.experiments.set_override(INDICATOR, Some(1));
+                cx.notify();
+            });
+            click(cx);
+            assert!(cx.debug_bounds("typing-viewer").is_some());
+            types(root, cx, "5");
+            settle(cx);
+            assert!(cx.debug_bounds("typing-emojis").is_some(), "two people type");
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(cx.debug_bounds("typing-viewer").is_none());
+            assert!(cx.debug_bounds("typing-emojis").is_none());
+        });
+    }
 }

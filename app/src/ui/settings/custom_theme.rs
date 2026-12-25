@@ -414,7 +414,7 @@ fn with_state<R>(run: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|state| state.borrow_mut().as_mut().map(run))
 }
 
-fn random_unit() -> f32 {
+pub(super) fn random_unit() -> f32 {
     use std::time::{SystemTime, UNIX_EPOCH};
     thread_local! {
         static SEED: Cell<u64> = Cell::new(

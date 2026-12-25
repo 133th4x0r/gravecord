@@ -108,6 +108,7 @@ mod crawl_reset;
 mod create_channel;
 #[cfg(feature = "capture")]
 mod crowd_fixture;
+mod custom_typing;
 mod dangerous_link;
 #[cfg(windows)]
 pub(crate) mod render_health;
@@ -2992,6 +2993,8 @@ pub struct Root {
     /// The popout a sticker in a message opens.
     sticker_popout: Option<sticker_popout::StickerPopout>,
     emoji_popout: Option<emoji_popout::EmojiPopout>,
+    /// The popout of a custom typing indicator, while open.
+    typing_viewer: Option<custom_typing::Viewer>,
     /// Clean Up Inactive Group DMs (module 877760), while open.
     gdm_cleanup: Option<gdm_cleanup::GdmCleanup>,
     role_popout: Option<role_popout::RolePopout>,
@@ -3736,6 +3739,7 @@ impl Root {
             inventory_popout: inventory_popout::State::default(),
             sticker_popout: None,
             emoji_popout: None,
+            typing_viewer: None,
             gdm_cleanup: None,
             role_popout: None,
             command_popout: None,
@@ -5626,6 +5630,10 @@ impl Root {
                 }
                 if key == raid_alerts::INCIDENT_ACTIONS_KEY || key == raid_alerts::FALSE_ALARM_KEY {
                     self.handle_raid_alert_response(&key, &body, cx);
+                    return;
+                }
+                if key == settings::typing_indicator::SAVE_KEY {
+                    self.typing_style_saved(&body, cx);
                     return;
                 }
                 if key == nitro_resubscribe::RESUBSCRIBE_KEY {
@@ -10105,11 +10113,21 @@ impl Root {
         let mut users = tweaks
             .clone()
             .unwrap_or_else(|| self.stores.typing_users(channel, Instant::now()));
+        // The popout of someone's indicator keeps them in the row (module 405651).
+        let viewed = self.typing_viewed(channel);
+        if let Some((user, _)) = &viewed {
+            users = vec![*user];
+        }
         // Not in the pinned client: SilentTyping's `hideChatBoxTypingIndicators` leaves the line empty.
         if plugin_hooks::silent_typing_hides_chat_bar() {
             users.clear();
         }
         users.retain(|uid| !self.is_blocked(*uid) && !self.stores.is_ignored(*uid));
+        let style = match viewed {
+            Some((_, style)) => Some(style),
+            None => self.typing_row_style(channel, &users),
+        };
+        let style = motion::typing::row_style(channel, !users.is_empty(), style);
         // Not in the pinned client: the row fades in and out (`motion/typing.rs`), keeping its names while it goes.
         let (users, opacity) = motion::typing::row(channel, users)?;
         // TypingTweaks draws its line from the same people, the remembered ones while the row fades out.
@@ -10130,14 +10148,66 @@ impl Root {
         // Module 620014 `X`: one, two and three names, else "Several people"; the names in bold. The full sentence is
         // measured against the row and one to three names that do not fit read "Multiple people".
         let full = slowmode::typing_runs(&names, false)?;
-        let runs = if tweaks.is_none() && slowmode::typing_overflow() {
+        // One person's custom indicator has its own sentence, which is cut where it does not fit.
+        let runs = if let Some(style) = &style {
+            custom_typing::sentence(style.text, &names[0])
+        } else if tweaks.is_none() && slowmode::typing_overflow() {
             slowmode::typing_runs(&names, true)?
         } else {
             full.clone()
         };
         // `.inTextChannel_U9Tvvz.base_U9Tvvz`: `--space-md` (16) in, `--text-subtle`; `typingDots_U9Tvvz` 8px in; the
         // dots are module 128539's CSS dots under the experiment, else module 863610's (`typing_avatar`); the text
-        // `--space-md + --space-8` after them (the capture `pt-activities` computes it to 24px).
+        // `--space-md + --space-8` after them (the capture `pt-activities` computes it to 24px). The emoji of a custom
+        // indicator lie in a 40px box from the edge, the text 16px after it (module 654006).
+        let emojis = style
+            .as_ref()
+            .and_then(|style| self.typing_row_emojis(channel, style));
+        let text_gap = if emojis.is_some() { 16. } else { 24. };
+        let glyph = match emojis {
+            Some(emojis) => div().flex_none().child(emojis),
+            None => div()
+                .flex_none()
+                .ml(px(8.))
+                .child(typing_avatar::chat_dots(typing_avatar::css_dots(
+                    &self.stores.experiments,
+                ))),
+        };
+        let has_tweaks = tweaks.is_some();
+        let text = div()
+            .ml(px(text_gap))
+            // `.base_U9Tvvz .text_U9Tvvz`: `min-width: 0; overflow: hidden; text-overflow: ellipsis;
+            // white-space: nowrap`: a long line of names is cut, never pushed past the row.
+            .min_w(px(0.))
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .map(|this| match tweaks {
+                Some(users) => this
+                    .flex()
+                    .children(self.typing_tweaks_line(&users, runs, cx)),
+                None => this.child(slowmode::typing_text(runs)),
+            });
+        // A click on a custom indicator opens its popout. The names of TypingTweaks' line have clicks of their own.
+        let parts = match &style {
+            None => [glyph.into_any_element(), text.into_any_element()],
+            Some(style) if has_tweaks => [
+                self.typing_viewer_opener(channel, &users, &names[0], style, glyph, cx),
+                text.into_any_element(),
+            ],
+            Some(style) => {
+                let whole = div()
+                    .flex()
+                    .items_center()
+                    .min_w(px(0.))
+                    .child(glyph)
+                    .child(text);
+                [
+                    self.typing_viewer_opener(channel, &users, &names[0], style, whole, cx),
+                    gpui::Empty.into_any_element(),
+                ]
+            }
+        };
         Some(
             div()
                 .opacity(opacity)
@@ -10148,34 +10218,17 @@ impl Root {
                 .flex()
                 .flex_1()
                 .min_w(px(0.))
-                .overflow_hidden()
+                // A moving emoji may leave the row's box.
+                .when(style.is_none(), |row| row.overflow_hidden())
                 .items_center()
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-subtle"))
-                .when(tweaks.is_none(), |row| {
+                .when(!has_tweaks && style.is_none(), |row| {
                     row.child(slowmode::typing_measure(full))
                 })
-                .child(div().flex_none().ml(px(8.)).child(typing_avatar::chat_dots(
-                    typing_avatar::css_dots(&self.stores.experiments),
-                )))
-                .child(
-                    div()
-                        .ml(px(24.))
-                        // `.base_U9Tvvz .text_U9Tvvz`: `min-width: 0; overflow: hidden; text-overflow: ellipsis;
-                        // white-space: nowrap`: a long line of names is cut, never pushed past the row.
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .map(|this| match tweaks {
-                            Some(users) => this
-                                .flex()
-                                .children(self.typing_tweaks_line(&users, runs, cx)),
-                            None => this.child(slowmode::typing_text(runs)),
-                        }),
-                )
+                .children(parts)
                 .into_any_element(),
         )
     }
@@ -23570,6 +23623,9 @@ impl Render for Root {
                 } else if event.keystroke.key == "escape" && this.emoji_popout.is_some() {
                     this.close_emoji_popout(cx);
                     cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.typing_viewer.is_some() {
+                    this.close_typing_viewer(cx);
+                    cx.stop_propagation();
                 // Dialogs over the page, top first, under the menus and popouts that open over them.
                 } else if event.keystroke.key == "escape" && this.file_expanded.is_some() {
                     this.close_file_viewer();
@@ -23879,6 +23935,7 @@ impl Render for Root {
             .children(self.permissions_viewer_popout(window, cx))
             .children(self.sticker_popout_layer(cx))
             .children(self.emoji_popout_layer(cx))
+            .children(self.typing_viewer_layer(cx))
             .children(self.shop_modal(window, cx))
             .children(self.shop_game_servers_modal_layer(cx))
             .children(self.discover_layers(window, cx))

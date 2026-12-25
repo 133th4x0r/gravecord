@@ -97,13 +97,16 @@ const PLUGINS_TITLES: &[&str] = &[
 ];
 
 fn terms_of(key: &str) -> &'static [&'static str] {
+    if let Some(terms) = super::typing_indicator::search_terms(key) {
+        return terms;
+    }
     TERMS
         .iter()
         .find(|(known, _)| *known == key)
         .map_or(&[], |(_, terms)| *terms)
 }
 
-fn node_matches(node: &Node, query: &str) -> bool {
+pub(super) fn node_matches(node: &Node, query: &str) -> bool {
     let mut titles: Vec<&str> = Vec::new();
     let children: &[Node] = match node {
         Node::Category {

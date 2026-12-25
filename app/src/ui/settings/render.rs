@@ -1139,7 +1139,9 @@ impl Root {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.setting_choices.insert(key, Choice::Index(index));
                         this.setting_choices.insert(open_key, Choice::On(false));
-                        this.voice_setting_changed(key);
+                        if !this.typing_select_changed(key, index, cx) {
+                            this.voice_setting_changed(key);
+                        }
                         cx.notify();
                     }))
                     .into_any_element()
@@ -1344,6 +1346,7 @@ impl Root {
                             .into_any_element();
                         let header = category_header(
                             title,
+                            super::typing_indicator::has_beta_badge(key),
                             self.detect_description(key, description),
                             Some(marker),
                         );
@@ -1916,6 +1919,7 @@ impl Root {
                     .billing_custom(key, cx)
                     .or_else(|| self.voice_custom(key, width, window, cx))
                     .or_else(|| self.detect_custom(key, window, cx))
+                    .or_else(|| self.typing_custom(key, cx))
                     .unwrap_or_else(|| div().h(px(*height)).into_any_element()),
             },
         }
