@@ -1240,7 +1240,7 @@ impl Root {
         for (key, url) in languages::flag_requests() {
             self.request_image(key, url);
         }
-        for glyph in ["\u{1f940}", "\u{1faa4}"] {
+        for glyph in ["\u{1f940}", "\u{1faa4}", render::EMOTICON_EXAMPLE] {
             self.request_emoji_image(glyph);
         }
         for index in 0..appearance::APP_ICONS.len() {
@@ -3153,7 +3153,7 @@ impl Root {
                     )
                 })
                 .when(page == Page::Accessibility, |this| {
-                    this.child(self.accessibility_preview(window))
+                    this.child(self.accessibility_preview(window, cx))
                 })
                 .child(scrollbar::vertical(
                     content_scroll.clone(),

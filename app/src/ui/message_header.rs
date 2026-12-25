@@ -331,6 +331,39 @@ impl Root {
         .into_any_element()
     }
 
+    /// The server tag as the message header draws it. `clanTagChiplet`: 6px before it; `chipletContainerInner`: 4px
+    /// radius, 0 4px padding, 17.94px tall beside a 14px badge and 11.52px semibold text (the capture).
+    pub(super) fn author_tag_chip(&self, tag: &dc_state::ServerTag) -> gpui::Div {
+        let badge = tag.badge_url().and_then(|url| {
+            let found = self.images.get(&url).cloned();
+            if found.is_none() {
+                self.images.want(url.clone(), url);
+            }
+            found
+        });
+        div()
+            .ml(px(6.))
+            .h(px(17.9375))
+            .px(px(4.))
+            .rounded(px(crate::ui::theme_radius(4.)))
+            .bg(color("--background-mod-strong"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .children(badge.map(|image| img(image).size(px(14.)).mr(px(2.))))
+            .child(
+                div()
+                    .max_w(px(70.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(11.52))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(color("--text-default"))
+                    .child(SharedString::from(tag.tag.clone())),
+            )
+    }
+
     pub(super) fn message_author_tag(
         &self,
         message: &Message,
@@ -343,41 +376,13 @@ impl Root {
             && let Some(tag) = author.tag.as_ref()
         {
             let guild = tag.guild_id;
-            let badge = tag.badge_url().and_then(|url| {
-                let found = self.images.get(&url).cloned();
-                if found.is_none() {
-                    self.images.want(url.clone(), url);
-                }
-                found
-            });
             let key = format!("message-tag-{id}");
-            let chip = div()
+            let chip = self
+                .author_tag_chip(tag)
                 .id(SharedString::from(key.clone()))
                 .relative()
-                // `clanTagChiplet`: 6px before it; `chipletContainerInner`: 4px radius, 0 4px padding, 17.94px tall
-                // beside a 14px badge and 11.52px semibold text (the capture).
-                .ml(px(6.))
-                .h(px(17.9375))
-                .px(px(4.))
-                .rounded(px(crate::ui::theme_radius(4.)))
-                .bg(color("--background-mod-strong"))
-                .flex()
-                .flex_none()
-                .items_center()
                 .cursor_pointer()
                 .hover(|style| style.bg(color("--background-mod-muted")))
-                .children(badge.map(|image| img(image).size(px(14.)).mr(px(2.))))
-                .child(
-                    div()
-                        .max_w(px(70.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(px(11.52))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color("--text-default"))
-                        .child(SharedString::from(tag.tag.clone())),
-                )
                 .child(self.anchor_probe(key.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();

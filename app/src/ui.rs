@@ -25305,6 +25305,27 @@ pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> An
 /// A status dot of `dot` px in a ring-colored hole reaching `out` px past the avatar corner; the dnd bar,
 /// offline hole and idle bite scale with the dot (masks `svg-mask-status-*`).
 fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoElement {
+    status_dot_over(
+        status,
+        color(ring),
+        &|radius| settings::client_theme::token_cover(ring, radius),
+        dot,
+        out,
+    )
+}
+
+/// The same on a surface of one plain colour, which the hole and the cuts take.
+fn status_dot_on(status: &str, surface: Rgba, dot: f32, out: f32) -> impl IntoElement {
+    status_dot_over(status, surface, &|_| None, dot, out)
+}
+
+fn status_dot_over(
+    status: &str,
+    ring: Rgba,
+    cover: &dyn Fn(f32) -> Option<AnyElement>,
+    dot: f32,
+    out: f32,
+) -> impl IntoElement + use<> {
     let square = theme_radii().square_status;
     let hole = dot + if dot >= 12. { 4. } else { 6. };
     div()
@@ -25313,19 +25334,21 @@ fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoEl
         .bottom(px(-out))
         .size(px(hole))
         .rounded(px(if square { 0. } else { hole / 2. }))
-        .bg(color(ring))
+        .bg(ring)
         .flex()
         .items_center()
         .justify_center()
-        .children(settings::client_theme::token_cover(
-            ring,
-            if square { 0. } else { hole / 2. },
-        ))
-        .child(status_dot_inner(status, ring, dot))
+        .children(cover(if square { 0. } else { hole / 2. }))
+        .child(status_dot_inner(status, ring, cover, dot))
 }
 
 /// The dot itself, `dot` px: the dnd bar, offline hole and idle bite cut in the ring colour.
-fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
+fn status_dot_inner(
+    status: &str,
+    ring: Rgba,
+    cover: &dyn Fn(f32) -> Option<AnyElement>,
+    dot: f32,
+) -> gpui::Div {
     let square = theme_radii().square_status;
     let tint = match status {
         "dnd" => "--red-new-46",
@@ -25367,8 +25390,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .w(px(dot * 0.6))
                     .h(px(dot * 0.2))
                     .rounded(px(dot * 0.1))
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.1)),
+                    .bg(ring)
+                    .children(cover(dot * 0.1)),
             )
         })
         // `svg-mask-status-streaming`: the play triangle cut out of the dot.
@@ -25380,7 +25403,7 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .left_0()
                     .top_0()
                     .size(px(dot))
-                    .text_color(color(ring)),
+                    .text_color(ring),
             )
         })
         // `svg-mask-status-offline`: a hole of half the dot's size.
@@ -25389,8 +25412,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                 div()
                     .size(px(dot * 0.5))
                     .rounded_full()
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.25)),
+                    .bg(ring)
+                    .children(cover(dot * 0.25)),
             )
         })
         // `svg-mask-status-idle`: the dot less a circle of radius 0.375 centred at a quarter.
@@ -25402,8 +25425,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .top(px(-dot * 0.125))
                     .size(px(dot * 0.75))
                     .rounded_full()
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.375)),
+                    .bg(ring)
+                    .children(cover(dot * 0.375)),
             )
         })
 }
@@ -25492,7 +25515,12 @@ fn status_dot_large(status: &str, ring: &str) -> impl IntoElement {
                 .child(div().w(px(10.)).h(px(3.)).rounded(px(1.5)).bg(color(ring)))
         } else {
             // Offline keeps a hole and idle its bite, as the smaller dots do.
-            status_dot_inner(status, ring, 16.)
+            status_dot_inner(
+                status,
+                color(ring),
+                &|radius| settings::client_theme::token_cover(ring, radius),
+                16.,
+            )
         })
 }
 

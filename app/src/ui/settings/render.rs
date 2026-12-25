@@ -9,7 +9,7 @@ use crate::parity::Parity;
 use crate::ui::motion;
 use gpui::{
     AnyElement, Context, Font, FontWeight, HighlightStyle, IntoElement, Pixels, SharedString,
-    StyledText, TextRun, Window, div, font, prelude::*, px, relative,
+    StyledText, TextRun, Window, div, font, img, prelude::*, px,
 };
 
 /// The panel's inner width: `panel_nNq2Vb` max-width 696.
@@ -843,6 +843,10 @@ pub(super) fn zoom_description() -> Runs {
     runs
 }
 
+/// The switch whose description ends in an emoji, and that emoji.
+const EMOTICONS: &str = "chat_emoji_convert_emoticons";
+pub(super) const EMOTICON_EXAMPLE: &str = "\u{1f642}";
+
 pub(super) fn slider(
     marks: &'static [(&'static str, f32)],
     default_mark: Option<usize>,
@@ -859,18 +863,11 @@ pub(super) fn slider(
         .w_full()
         .children(marks.iter().enumerate().map(|(index, (text, at))| {
             let x = 5. + track * at;
+            // `.defaultValue_OnqacX .markValue_OnqacX`: `--text-default` since build 685495, green before it.
             let label_color = if Some(index) == default_mark {
-                "--text-feedback-positive"
+                "--text-default"
             } else {
                 "--text-subtle"
-            };
-            // The first and last labels are pulled in so they end at the track's edges.
-            let shift = if index == 0 {
-                0.5
-            } else if index == last {
-                -0.5
-            } else {
-                0.
             };
             div()
                 .absolute()
@@ -885,14 +882,27 @@ pub(super) fn slider(
                 .child(
                     div()
                         .relative()
-                        .left(relative(shift))
-                        .pl(px(1.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight(500.))
-                        .text_color(color(label_color))
-                        .whitespace_nowrap()
-                        .child(mark_text(text)),
+                        .w_full()
+                        .h(px(16.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .flex_none()
+                                // The first label starts and the last one ends `--custom-track-inset` (5px) past its
+                                // mark: `translateX(calc(±50% ∓ 5px))` from the middle of the 24px mark.
+                                .when(index == 0, |this| this.absolute().left(px(7.)))
+                                .when(index == last && index != 0, |this| {
+                                    this.absolute().right(px(7.))
+                                })
+                                .pl(px(1.))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color(label_color))
+                                .whitespace_nowrap()
+                                .child(mark_text(text)),
+                        ),
                 )
                 .child(
                     div()
@@ -2010,7 +2020,18 @@ impl Root {
                     ),
             ),
             None => block(description, cx),
-        };
+        }
+        .when(key == EMOTICONS, |this| {
+            // The description ends in the emoji itself (`emojiHook` of `GejoQK`), a block of 1.375em under its line.
+            this.child(
+                div()
+                    .mt(px(-4.))
+                    .size(px(19.25))
+                    .children(self.images.get(&format!("emoji:{EMOTICON_EXAMPLE}")).map(
+                        |image| img(image.clone()).size(px(19.25)),
+                    )),
+            )
+        });
         div()
             .flex()
             .when(description.is_empty(), |this| this.items_center())
