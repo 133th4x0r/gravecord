@@ -11,7 +11,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::parity::Parity;
 use dc_state::Id;
 use gpui::{
-    AnyElement, BoxShadow, Context, Entity, FontWeight, Hsla, IntoElement, MouseButton,
+    AnyElement, BoxShadow, Context, Entity, Focusable, FontWeight, Hsla, IntoElement, MouseButton,
     MouseDownEvent, Pixels, Point, ScrollHandle, Subscription, anchored, deferred, div, hsla, img,
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb,
 };
@@ -37,6 +37,25 @@ pub(crate) struct PopoutMessage {
     scroll: ScrollHandle,
     caret_seen: Rc<Cell<Option<(usize, usize)>>>,
     _events: Subscription,
+}
+
+/// The message field's fill (module 784886): `.container_q6l9qz` (701335) on a themed profile, else the inline text
+/// area's own (`.inlineContainer_2x8-Qn`, 962953), also under a colour theme.
+fn message_fill(themed: bool, light: bool) -> &'static str {
+    match (themed, light) {
+        (true, true) => "--opacity-black-8",
+        (true, false) => "--opacity-white-12",
+        (false, _) => "--input-background-default",
+    }
+}
+
+/// The message field's 1px border, inside which it is 44px tall; a themed profile's has none.
+fn message_border(themed: bool, focused: bool) -> Option<&'static str> {
+    (!themed).then_some(if focused {
+        "--border-subtle"
+    } else {
+        "--input-border-default"
+    })
 }
 
 fn ordered_role_ids(guild: &dc_state::Guild, ids: &[Id]) -> Vec<Id> {
@@ -863,6 +882,9 @@ impl Root {
                 .filter(|_| message_shown)
                 .map(|message| {
                     let focus_editor = message.editor.clone();
+                    let focused = message.editor.read(cx).focus_handle(cx).is_focused(window);
+                    let border = message_border(palette.themed, focused);
+                    let edge = if border.is_some() { 2. } else { 0. };
                     let scroll = message.scroll.clone();
                     div()
                         .px(px(16.))
@@ -872,10 +894,13 @@ impl Root {
                             // 50vh with `overflow-x: hidden; overflow-y: scroll`, sticky top-right 44px emoji slot.
                             div()
                                 .relative()
-                                .min_h(px(POPOUT_MESSAGE_MIN_HEIGHT))
-                                .max_h(px(message_max_h))
+                                .min_h(px(POPOUT_MESSAGE_MIN_HEIGHT + edge))
+                                .max_h(px(message_max_h + edge))
                                 .rounded(px(crate::ui::theme_radius(8.)))
-                                .bg(palette.token("--background-mod-subtle"))
+                                .bg(palette.token(message_fill(palette.themed, light)))
+                                .when_some(border, |this, border| {
+                                    this.border_1().border_color(palette.token(border))
+                                })
                                 .overflow_hidden()
                                 .flex()
                                 .items_start()
@@ -1219,6 +1244,17 @@ impl Root {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_message_field_is_filled_as_the_profile_is_themed() {
+        // `design/dom/popouts/pt-decorated-member` and `mobile-profile` (themed), `pt-member-multi` (not themed).
+        assert_eq!(message_fill(true, false), "--opacity-white-12");
+        assert_eq!(message_fill(true, true), "--opacity-black-8");
+        assert_eq!(message_fill(false, false), "--input-background-default");
+        assert_eq!(message_border(true, true), None);
+        assert_eq!(message_border(false, true), Some("--border-subtle"));
+        assert_eq!(message_border(false, false), Some("--input-border-default"));
+    }
 
     #[test]
     fn profile_roles_follow_hierarchy_and_put_linked_roles_last() {
