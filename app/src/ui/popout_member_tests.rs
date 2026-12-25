@@ -1,11 +1,12 @@
 //! The profile popout of a server member nothing has sent yet, on a whole `Root`: what its own profile read answers fills
 //! the member, and the popout and everything else that shows them follow.
 use super::Root;
-use super::jump::first_page_tests::{CHAT, GUILD, root, with_window};
+use super::jump::first_page_tests::{CHAT, GUILD, passes, root, with_window};
 use crate::net::Update;
 use dc_state::Id;
 use gpui::{Entity, VisualTestContext};
 use serde_json::json;
+use std::time::Duration;
 
 const MEMBER: Id = 40;
 const ROLE: Id = 90;
@@ -82,6 +83,46 @@ fn the_popouts_own_read_fills_the_member() {
             // The window has no focus here, so the event waits with the quiet ones.
             root.flush_held_updates(cx);
             assert_eq!(field_name(root), "Other");
+        });
+    });
+}
+
+fn mod_view_button(root: &Root) -> Option<gpui::Point<gpui::Pixels>> {
+    root.tip_anchors
+        .borrow()
+        .get("popout-mod-view")
+        .map(gpui::Bounds::center)
+}
+
+#[test]
+fn a_moderator_opens_mod_view_from_the_popout() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        open_popout(&root, cx);
+        passes(cx, Duration::from_secs(1));
+        let at = root
+            .update(cx, |root, _| mod_view_button(root))
+            .expect("the button");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        root.update(cx, |root, _| {
+            assert!(root.profile.is_none());
+            let open = root.mod_view.as_ref().expect("Mod View");
+            assert_eq!((open.guild, open.user), (GUILD, MEMBER));
+        });
+    });
+    // Without a moderating permission there is no button.
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, _| {
+            for guild in &mut root.stores.guilds {
+                guild.owner_id = Some(MEMBER);
+            }
+        });
+        open_popout(&root, cx);
+        passes(cx, Duration::from_secs(1));
+        root.update(cx, |root, _| {
+            assert!(root.tip_anchors.borrow().contains_key("popout-avatar-tip"));
+            assert!(mod_view_button(root).is_none());
         });
     });
 }

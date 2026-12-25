@@ -604,6 +604,7 @@ impl Root {
                 .right(px(10.))
                 .flex()
                 .gap(px(8.))
+                .children(self.profile_mod_view_button(id, cx))
                 .child(self.profile_friend_button_at(id, "popout-friend", cx))
                 .child(self.profile_more_button_at(id, "popout-more", cx))
                 .into_any_element()
@@ -1153,6 +1154,40 @@ impl Root {
                     ))),
             )
             .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    /// Module 348434 `Z`: "Open in Mod View" first on the banner of a member of the server shown, for an account that
+    /// may moderate it (985925 `q`), not on its own popout. It closes the popout.
+    fn profile_mod_view_button(&self, user: Id, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let own = self.stores.me().is_some_and(|me| me.id == user);
+        let guild = self
+            .guild
+            .filter(|guild| !own && self.can_open_mod_view(*guild))?;
+        let palette = self.profile_palette(user, self.guild, false);
+        let light = palette
+            .theme
+            .as_ref()
+            .is_some_and(super::profile_theme::ProfileTheme::light);
+        Some(
+            self.with_tip(
+                "popout-mod-view",
+                super::tooltip::Tip::text(dc_intl::t!("kj3tz2"), super::tooltip::Side::Top),
+                div()
+                    .id("popout-mod-view-button")
+                    .cursor_pointer()
+                    .child(super::dm_profile::round_button_themed(
+                        "moderation",
+                        palette.themed,
+                        light,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.clear_profile_popout();
+                        this.open_mod_view(guild, user, cx);
+                    })),
+                cx,
+            )
             .into_any_element(),
         )
     }
