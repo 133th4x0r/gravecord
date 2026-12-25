@@ -1376,6 +1376,7 @@ impl Root {
             open.content.set_offset(point(px(0.), px(0.)));
         }
         self.settings_extra.subpage = Some(subpage);
+        self.settings_extra.report.reopened();
         self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
     }

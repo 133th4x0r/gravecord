@@ -667,7 +667,7 @@ impl Root {
         };
         let mut files = std::mem::take(&mut side.draft.pending_files);
         std::mem::swap(&mut self.pending_files, &mut files);
-        self.attach_files(paths, cx);
+        self.attach_files_to_row(paths, cx);
         std::mem::swap(&mut self.pending_files, &mut files);
         if let Some(side) = self.side_view_mut(kind) {
             side.draft.pending_files = files;

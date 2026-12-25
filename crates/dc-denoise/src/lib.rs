@@ -4,6 +4,9 @@
 
 pub mod layers;
 mod net;
+pub mod recursive;
+#[cfg(target_arch = "x86_64")]
+mod wide;
 
 use net::{BINS, Net, State};
 use realfft::num_complex::Complex32;

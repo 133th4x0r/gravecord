@@ -3,11 +3,14 @@
 //! that much room; `info` prints the card that plays, `log` what was sent to its player and what it answered since the
 //! last `log`, `where` the middle of every control in the window; `still` asks the player for a picture of its page and
 //! draws it in the box, as the page itself is a window of its own that no picture of the app has, and `live` ends that.
+//! `menu` prints the open menu as it reads: `>` opens a submenu, `[x]` counts or is on. A part `@words` is the row of the
+//! menu that starts with these words, `_` standing for a space.
 //! The harness itself runs `until <what> <seconds>`, `click <part> [at]`, `hover <part> [at]` and `drag <part> <from>
-//! <to>` with [`spot`], through the window as a mouse does. The player of a capture build is never heard.
+//! <to>` (or `hold` and, later, `drop`) with [`spot`], through the window as a mouse does. The player of a capture build is never heard.
 
 use super::session::Clock;
 use super::Cards;
+use super::menu::{Entry, Kind, contents, row_key};
 use crate::net::Update;
 use crate::ui::provider_player::ANCHOR;
 use crate::ui::Root;
@@ -18,23 +21,20 @@ use std::time::Instant;
 
 const MAX_LOG: usize = 400;
 
-/// Where the part of the card drawn last is, by its tag without `youtube-`: `at` is the share of its width, and in the
-/// menu the row.
+/// Where the part of the card drawn last is, by its tag without `youtube-`: `at` is the share of its width.
 pub(crate) fn spot(part: &str, at: Option<f32>) -> Option<Point<Pixels>> {
     let tag = format!("youtube-{part}");
     let (_, [x, y, width, height]) = crate::parity::snapshot()
         .into_iter()
         .find(|(id, _)| *id == tag)?;
-    Some(if part == "menu" {
-        let row = (at.unwrap_or(0.) + 0.5) * super::view::MENU_ROW;
-        point(px(x + width / 2.), px(y + 5. + row))
-    } else {
-        point(px(x + width * at.unwrap_or(0.5)), px(y + height / 2.))
-    })
+    Some(point(
+        px(x + width * at.unwrap_or(0.5)),
+        px(y + height / 2.),
+    ))
 }
 
 impl Cards {
-    fn write(&mut self, line: String) {
+    pub(super) fn write(&mut self, line: String) {
         if self.log.len() < MAX_LOG {
             let at = chrono::Utc::now().format("%S%.3f");
             self.log.push(format!("{at} {line}"));
@@ -55,6 +55,24 @@ impl Cards {
                 info.state, info.position, info.rate, info.volume, info.muted, info.live
             ),
             Report::Captions(tracks) => format!("captions {}", tracks.len()),
+            Report::Details(details) => format!(
+                "details {:?} {} of {} wished {:?}, {:?}, audio {:?} of {}, languages {}, text {:?}, stable {:?}, \
+                 loop {:?}, stats {:?}, board {}, chapters {}",
+                details.video,
+                details.quality.as_deref().unwrap_or("-"),
+                details.qualities.len(),
+                details.wish,
+                details.size,
+                details.audio.iter().find(|track| track.chosen).map(|track| &track.name),
+                details.audio.len(),
+                details.languages.len(),
+                details.text,
+                details.stable,
+                details.looped,
+                details.stats,
+                details.board.is_some(),
+                details.chapters.len()
+            ),
             other => format!("{other:?}"),
         };
         self.write(format!("< {line}"));
@@ -63,6 +81,18 @@ impl Cards {
     /// The player's view was shown, or hidden for a layer over it.
     pub(in crate::ui) fn note_view(&mut self, visible: bool) {
         self.write(format!("view {}", if visible { "shows" } else { "is away" }));
+    }
+
+    /// What the player's page draws for the pointer on the line.
+    pub(super) fn peeked(&mut self, told: &str) {
+        let read = serde_json::from_str::<serde_json::Value>(told).unwrap_or_default();
+        self.write(format!(
+            "= peek {} {} at {} layers {}",
+            read["time"],
+            read["name"],
+            read["left"],
+            read["layers"].as_array().map_or(0, Vec::len)
+        ));
     }
 
     pub(super) fn sent(&mut self, command: &Command) {
@@ -81,6 +111,24 @@ impl Root {
                 format!("youtube: log\n  {}", lines.join("\n  "))
             }
             ["where"] => self.youtube_where(),
+            ["menu"] => {
+                let lines: Vec<String> = self
+                    .youtube_menu_rows()
+                    .into_iter()
+                    .map(|(key, entry)| {
+                        let mark = match entry.kind {
+                            Kind::Separator => "---".to_owned(),
+                            Kind::Opens(_) => format!("> {}", entry.note),
+                            Kind::Picks(on, _) | Kind::Turns(on, _) => {
+                                if on { "[x]" } else { "[ ]" }.to_owned()
+                            }
+                            Kind::Does(_) => String::new(),
+                        };
+                        format!("{key} {} {mark}", entry.label)
+                    })
+                    .collect();
+                format!("youtube: menu\n  {}", lines.join("\n  "))
+            }
             ["width", width] => {
                 self.media_width_override.set(width.parse().ok());
                 cx.notify();
@@ -98,8 +146,36 @@ impl Root {
                 "youtube: live".to_owned()
             }
             ["demo", id, title @ ..] => self.youtube_demo(id, &title.join(" "), cx),
-            _ => "youtube: wants demo, width, info, log, where, still or live".to_owned(),
+            _ => "youtube: wants demo, width, info, log, where, menu, still or live".to_owned(),
         }
+    }
+
+    /// The rows of the open panels, with the keys they are drawn under.
+    fn youtube_menu_rows(&self) -> Vec<(String, Entry)> {
+        let cards = self.youtube_cards.borrow();
+        let (Some(menu), Some(playing)) = (&cards.menu, &cards.playing) else {
+            return Vec::new();
+        };
+        let panels = menu.panels.iter().enumerate();
+        panels
+            .flat_map(|(depth, panel)| {
+                let rows = contents(panel.page, &playing.session, Instant::now());
+                let rows = rows.into_iter().enumerate();
+                rows.map(move |(at, row)| (row_key(depth, at), row))
+            })
+            .collect()
+    }
+
+    /// The middle of the last open panel's row that starts with `words`.
+    pub(crate) fn youtube_menu_spot(&self, words: &str) -> Option<Point<Pixels>> {
+        let words = words.replace('_', " ");
+        let rows = self.youtube_menu_rows();
+        let (key, _) = rows
+            .iter()
+            .rev()
+            .find(|(_, row)| row.label.starts_with(&words))?;
+        let anchors = self.tip_anchors.borrow();
+        Some(anchors.get(key.as_str())?.center())
     }
 
     fn youtube_demo(&mut self, id: &str, title: &str, cx: &mut Context<Self>) -> String {
@@ -152,7 +228,10 @@ impl Root {
             session.heard(),
             crate::ui::voice_message::stored_volume(),
             cards.full.is_some(),
-            cards.menu,
+            cards
+                .menu
+                .as_ref()
+                .map(|menu| menu.panels.iter().map(|panel| panel.page).collect::<Vec<_>>()),
             session.look(now)
         )
     }

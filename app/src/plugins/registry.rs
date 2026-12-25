@@ -6984,6 +6984,42 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "LastOnline",
+        name: "LastOnline",
+        description: "Shows when someone who is offline was last seen online, under their name in the member list and the DM list. It only knows the people you saw going offline since you started the app. Nothing is saved or sent.",
+        origin: Origin::Vencord,
+        source: "src/userplugins/lastOnlineTracker/index.tsx",
+        authors: &["k1ng0p"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "label",
+                label: "Label",
+                description: "The word before the time",
+                kind: Kind::Select {
+                    options: &[
+                        ("Active", Lit::Str("Active")),
+                        ("Last seen", Lit::Str("Last seen")),
+                        ("Online", Lit::Str("Online")),
+                    ],
+                    default: 0,
+                },
+            },
+            Setting {
+                key: "timeFormat",
+                label: "Time",
+                description: "How long ago it was, or the time of day in the app's time format",
+                kind: Kind::Select {
+                    options: &[
+                        ("Relative (5m ago)", Lit::Str("relative")),
+                        ("Exact (2:34 PM)", Lit::Str("exact")),
+                    ],
+                    default: 0,
+                },
+            },
+        ],
+    },
+    Def {
         id: "LimitlessScreenshare",
         name: "LimitlessScreenshare",
         description: "Adds a slider for screenshare resolution and fps.",

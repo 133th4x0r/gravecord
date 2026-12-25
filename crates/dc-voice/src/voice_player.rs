@@ -12,7 +12,11 @@
 //! make a sound) the worker renders the same samples at the pace of the clock and drops them, so state and counts are
 //! real.
 
-use crate::{audio::output_config, ogg_opus};
+use crate::{
+    audio::output_config,
+    ogg_opus,
+    stream::{Decoder, Stream, Window},
+};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use dc_clips::preview_audio::{PreviewMix, PreviewTrack};
 use std::sync::{
@@ -42,6 +46,8 @@ pub struct Clip {
     sound: Sound,
     /// The samples of a clip that keeps growing while it plays ([`Clip::growing`]); `sound` is then empty.
     growing: Option<Arc<Growing>>,
+    /// The samples around the playhead of a clip decoded while it plays ([`Clip::streamed`]); `sound` is then empty.
+    streamed: Option<Stream>,
 }
 
 #[derive(Debug, Default)]
@@ -54,7 +60,7 @@ struct Growing {
 /// channel has over the right one, so left is their sum and right their difference. The side is held in 16 bits, and
 /// not at all while the channels are the same, as in a voice message or a one-channel recording in a stereo file.
 #[derive(Debug, Default)]
-struct Sound {
+pub(crate) struct Sound {
     mix: Vec<f32>,
     side: Vec<i16>,
 }
@@ -74,7 +80,7 @@ impl Sound {
         Self { mix, side }
     }
 
-    fn extend(&mut self, mix: &[f32], side: &[f32]) {
+    pub(crate) fn extend(&mut self, mix: &[f32], side: &[f32]) {
         let start = self.mix.len();
         self.mix.extend_from_slice(mix);
         if self.side.is_empty() {
@@ -85,6 +91,33 @@ impl Sound {
         }
         self.side.resize(start, 0);
         self.side.extend(side.iter().map(|&value| side_bits(value)));
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.mix.len()
+    }
+
+    /// Makes room for `samples` in all.
+    pub(crate) fn reserve_to(&mut self, samples: usize) {
+        self.mix
+            .reserve_exact(samples.saturating_sub(self.mix.len()));
+    }
+
+    pub(crate) fn extend_silence(&mut self, samples: usize) {
+        self.mix.resize(self.mix.len() + samples, 0.);
+    }
+
+    /// Lets go of the first `samples`; returns how many there were.
+    pub(crate) fn drop_front(&mut self, samples: usize) -> usize {
+        let samples = samples.min(self.mix.len());
+        self.mix.drain(..samples);
+        self.side.drain(..samples.min(self.side.len()));
+        samples
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.mix.clear();
+        self.side.clear();
     }
 }
 
@@ -155,7 +188,10 @@ impl Clip {
     }
 
     /// Zero-copy variant of [`Self::from_file`] for an already-shared attachment buffer.
-    pub fn from_shared_file(bytes: Arc<Vec<u8>>) -> Result<Self, &'static str> {
+    pub fn from_shared_file<B>(bytes: B) -> Result<Self, &'static str>
+    where
+        B: AsRef<[u8]> + Send + Sync + 'static,
+    {
         crate::sound::decode_attachment_shared(bytes).map(|sound| Self::from_decoded(&sound))
     }
 
@@ -180,6 +216,17 @@ impl Clip {
         Self {
             sound,
             growing: None,
+            streamed: None,
+        }
+    }
+
+    /// A clip decoded while it plays, from a file that may still be arriving. It holds a few seconds around the
+    /// playhead, however long the sound is.
+    pub fn streamed(decoder: Decoder) -> Self {
+        Self {
+            sound: Sound::default(),
+            growing: None,
+            streamed: Some(Stream::new(decoder)),
         }
     }
 
@@ -196,6 +243,7 @@ impl Clip {
         let clip = Self {
             sound: Sound::default(),
             growing: Some(Arc::clone(&growing)),
+            streamed: None,
         };
         (clip, ClipWriter(growing))
     }
@@ -204,14 +252,16 @@ impl Clip {
         self.len() as f64 / RATE as f64
     }
 
+    /// The samples of the whole sound, for a [`Clip::streamed`] clip as its file tells them until the end is decoded.
     pub fn len(&self) -> usize {
-        match &self.growing {
-            Some(growing) => growing.sound.read().map_or(0, |held| held.mix.len()),
-            None => self.sound.mix.len(),
+        match (&self.growing, &self.streamed) {
+            (Some(growing), _) => growing.sound.read().map_or(0, |held| held.mix.len()),
+            (_, Some(stream)) => stream.len(),
+            _ => self.sound.mix.len(),
         }
     }
 
-    /// The mono mix of the decoded samples, at 48 kHz. Empty for a [`Clip::growing`] clip.
+    /// The mono mix of the decoded samples, at 48 kHz. Empty for a [`Clip::growing`] or [`Clip::streamed`] clip.
     pub fn samples(&self) -> &[f32] {
         &self.sound.mix
     }
@@ -227,11 +277,67 @@ impl Clip {
         }
     }
 
-    /// No more samples will come.
+    /// Runs `read` on the mono mix held around the playhead and the place in the sound of its first sample: the whole
+    /// sound but for a [`Clip::streamed`] clip.
+    pub fn with_mix<T>(&self, read: impl FnOnce(usize, &[f32]) -> T) -> Option<T> {
+        match &self.streamed {
+            Some(stream) => stream.look(|window| read(window.start, &window.sound.mix)),
+            None => Some(self.with_sound(|sound| read(0, &sound.mix))),
+        }
+    }
+
+    /// The length is known: no more samples will come, or for a [`Clip::streamed`] clip its file tells how many.
     pub fn is_complete(&self) -> bool {
+        if let Some(stream) = &self.streamed {
+            return stream.len_known();
+        }
         self.growing
             .as_ref()
             .is_none_or(|growing| growing.complete.load(Ordering::Acquire))
+    }
+
+    /// Whether playing from `seconds` has the next `ahead` seconds decoded, or as many as are left. A
+    /// [`Clip::streamed`] clip decodes from there next when it has not.
+    pub fn ready(&self, seconds: f64, ahead: f64) -> bool {
+        let samples = |seconds: f64| (seconds.max(0.) * RATE as f64) as usize;
+        match &self.streamed {
+            Some(stream) => stream.ready(samples(seconds), samples(ahead)),
+            None => self.is_complete() || self.len() >= samples(seconds + ahead),
+        }
+    }
+
+    /// Whether the clip decodes while it plays.
+    pub fn is_streamed(&self) -> bool {
+        self.streamed.is_some()
+    }
+
+    /// Why a [`Clip::streamed`] clip cannot go on; the next play tries again.
+    pub fn failure(&self) -> Option<String> {
+        self.streamed.as_ref().and_then(Stream::failure)
+    }
+
+    /// Gives `each` the mix and the side of this clip and of `other` at every place of `from..to`.
+    #[cfg(test)]
+    pub(crate) fn compare(
+        &self,
+        other: &Self,
+        from: usize,
+        to: usize,
+        mut each: impl FnMut((f32, f32), (f32, f32)),
+    ) {
+        let read = |source: &dyn Samples, at: usize| (source.at(at), source.side(at));
+        other.with_sound(|other| {
+            self.streamed.as_ref().expect("a streamed clip").look(|window| {
+                assert!(window.start <= from && window.count() >= to, "not held");
+                (from..to).for_each(|at| each(read(window, at), read(other, at)));
+            })
+        });
+    }
+
+    fn retry(&self) {
+        if let Some(stream) = &self.streamed {
+            stream.retry();
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -532,6 +638,28 @@ impl Samples for Sound {
         self.side
             .get(index)
             .map_or(0., |&value| f32::from(value) / SIDE_SCALE)
+    }
+}
+
+impl Samples for Window {
+    fn count(&self) -> usize {
+        self.start + self.sound.len()
+    }
+
+    fn at(&self, index: usize) -> f32 {
+        index
+            .checked_sub(self.start)
+            .map_or(0., |index| self.sound.at(index))
+    }
+
+    fn is_stereo(&self) -> bool {
+        self.sound.is_stereo()
+    }
+
+    fn side(&self, index: usize) -> f32 {
+        index
+            .checked_sub(self.start)
+            .map_or(0., |index| self.sound.side(index))
     }
 }
 
@@ -861,6 +989,9 @@ impl Worker {
                 seq,
             } => {
                 self.play_seq = seq;
+                if let Playback::Single(clip) = &clip {
+                    clip.retry();
+                }
                 let same = self.key.as_deref() == Some(key.as_str());
                 if !same || self.clip.is_none() {
                     self.rendered = 0;
@@ -993,8 +1124,20 @@ impl Worker {
         };
         match &clip {
             Playback::Single(clip) => {
-                let complete = clip.is_complete();
-                clip.with_sound(|source| self.render_from(source, complete));
+                if let Some(stream) = &clip.streamed {
+                    let place = self.stretch.position as usize;
+                    stream.read(place, |window, last| self.render_from(window, last));
+                    if self.ended
+                        && let Some(reason) = stream.failure()
+                    {
+                        warn!("voice message stopped: {reason}");
+                        self.ended = false;
+                        self.error = Some(reason);
+                    }
+                } else {
+                    let complete = clip.is_complete();
+                    clip.with_sound(|source| self.render_from(source, complete));
+                }
             }
             Playback::Mixed(mix) => self.render_from(mix.as_ref(), true),
         }
@@ -1586,6 +1729,34 @@ mod tests {
         assert!(!stretch.finished(source.as_slice()));
         stretch.seek(source.len());
         assert!(stretch.finished(source.as_slice()));
+    }
+
+    #[test]
+    fn a_streamed_sound_is_stretched_as_the_whole_one_is() {
+        use crate::stream::tests::{File, until, wav};
+        let file = wav(20., 44_100);
+        let whole = Clip::from_file(file.clone()).unwrap();
+        let clip = File::new(file).clip();
+        let stream = clip.streamed.as_ref().unwrap();
+        for speed in [0.5, 1.5, 2., 3.5] {
+            let (mut of_whole, mut of_stream) = (Stretch::default(), Stretch::default());
+            of_whole.seek(3 * RATE);
+            of_stream.seek(3 * RATE);
+            while !of_whole.finished(&whole.sound) {
+                let place = of_stream.position;
+                until("the samples", || clip.ready(place / RATE as f64, 0.2));
+                let expected = of_whole.next(&whole.sound, speed);
+                let got = stream
+                    .read(place as usize, |window, _| of_stream.next(window, speed))
+                    .unwrap();
+                let far = |a: &[f32], b: &[f32]| {
+                    a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max)
+                };
+                assert_eq!(of_whole.position, of_stream.position);
+                assert!(far(&expected, &got) < 1e-6, "{speed} at {place}");
+                assert!(far(&of_whole.side, &of_stream.side) < 1e-6, "{speed} at {place}");
+            }
+        }
     }
 
     #[test]

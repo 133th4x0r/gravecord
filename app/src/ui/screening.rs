@@ -939,14 +939,12 @@ impl Root {
             let mut palette = self
                 .images
                 .get(&format!("guild:{guild}"))
-                .and_then(|picture| image::load_from_memory(picture.bytes()).ok())
                 .map(|picture| {
-                    crate::palette::avatar_palette(
-                        picture
-                            .resize_exact(40, 40, image::imageops::FilterType::Triangle)
-                            .to_rgba8()
-                            .as_raw(),
-                    )
+                    let small = |picture: image::DynamicImage| {
+                        let filter = dc_media::scale::Filter::Triangle;
+                        crate::pictures::resize_read(picture, 40, 40, filter).into_rgba8()
+                    };
+                    super::profile_theme::cached_palette_of(&format!("guild:{guild}:40"), picture, small)
                 })
                 .unwrap_or_default();
             if let Some(primary) = palette.first().copied() {

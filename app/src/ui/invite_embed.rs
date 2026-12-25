@@ -863,9 +863,9 @@ impl Root {
         let base = self
             .images
             .get(&format!("guild:{guild}"))
-            .and_then(|picture| image::load_from_memory(picture.bytes()).ok())
+            .and_then(|picture| crate::pictures::load(picture.bytes()))
             .and_then(|decoded| {
-                crate::palette::avatar_palette(decoded.to_rgba8().as_raw())
+                crate::palette::avatar_palette(decoded.into_rgba8().as_raw())
                     .first()
                     .copied()
             });

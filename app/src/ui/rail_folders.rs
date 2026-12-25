@@ -14,6 +14,7 @@ use gpui::{
 };
 use serde_json::json;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// `--guildbar-avatar-size` and `--guildbar-folder-size` (40/48 in all densities while
@@ -181,6 +182,9 @@ thread_local! {
     static LAST_RAIL_VIEW: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
     /// The part of the rows the last build of the rail made (`Root::rail_near`).
     static BUILT: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+    /// The servers far from view whose pill and badge were at rest since the rail was last built for a change, and
+    /// whether each has high-importance mentions.
+    static AT_REST: RefCell<HashMap<Id, bool>> = RefCell::new(HashMap::new());
 }
 
 /// The part of the rail's rows that is built, from the top of the first row: the view and a quarter of it on either
@@ -639,7 +643,9 @@ impl Root {
                 ENTRIES_TOP.set(Some((axis, next_start)));
                 LAST_RAIL_VIEW.set(view);
                 let scrolled = axis.scrolled(scroll.offset(), scroll.max_offset());
-                let changed = changed || outgrown(BUILT.get(), next_start, scrolled, view);
+                // While a tile grows in, the rows move with every frame, and the next one reads where they start.
+                let changed = changed && !motion::redraws(window.current_view())
+                    || outgrown(BUILT.get(), next_start, scrolled, view);
                 if changed && view > 1. && !super::regions::move_kinds(cx, &[super::regions::Kind::Rail]) {
                     window.refresh();
                 }
@@ -679,6 +685,12 @@ impl Root {
     /// high-importance mentions (`GuildReadStateStore`, module 458294).
     fn rail_item_far(&self, guild: &dc_state::Guild) -> bool {
         let id = guild.id;
+        // While the rail only moves, a row at rest stays as it is.
+        if super::regions::only_moves()
+            && let Some(mentioned) = AT_REST.with(|rows| rows.borrow().get(&id).copied())
+        {
+            return mentioned;
+        }
         if self.images.get(&format!("guild:{id}")).is_none()
             && let Some(hash) = guild.icon.as_deref()
         {
@@ -689,7 +701,7 @@ impl Root {
         let counts = self.guild_rail_counts_as(guild, false);
         let row_key = format!("guild-{id}");
         // Not drawn: they move by the clock and ask for no frame.
-        motion::unseen(|| {
+        let hovered = motion::unseen(|| {
             let hovered = motion::hovered(motion::rail::hover_key(&row_key));
             motion::rail::pill_pose(
                 &row_key,
@@ -700,8 +712,13 @@ impl Root {
                 counts.mentions,
                 counts.high_mentions == 0,
             );
+            hovered
         });
-        counts.high_mentions > 0
+        let mentioned = counts.high_mentions > 0;
+        if !hovered && !motion::unseen_moved() {
+            AT_REST.with(|rows| rows.borrow_mut().insert(id, mentioned));
+        }
+        mentioned
     }
 
     pub(super) fn rail_entries_with_mentions(
@@ -709,6 +726,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, (Option<f32>, Option<f32>)) {
         FRAME.with(|frame| *frame.borrow_mut() = Frame::default());
+        if !super::regions::only_moves() {
+            AT_REST.with(|rows| rows.borrow_mut().clear());
+        }
         let roots = self.stores.folders.roots();
         FRAME.with(|frame| {
             frame.borrow_mut().last_root = roots.last().map(Item::id);
@@ -1859,5 +1879,67 @@ mod tests {
         assert_eq!(drop_move(1, Over::BelowLast(2)), (1, 2, true, false));
         assert_eq!(drop_move(1, Over::Center(2)), (1, 2, true, true));
         assert_eq!(drop_move(1, Over::FolderEnd(2)), (1, 2, true, true));
+    }
+
+    /// A server far from view keeps what its last frame read while the rail only moves, and only once its badge has
+    /// come to rest; a build for a change reads it again.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_far_server_at_rest_is_left_alone_while_the_rail_moves() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = app.new(|cx| Root::new(requests, updates, cx));
+                root.update(&mut app, |root, _| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "me"},
+                            "guilds": [{
+                                "id": "10", "name": "Guild", "owner_id": "1",
+                                "channels": [{"id": "20", "type": 0, "name": "chat"}],
+                            }],
+                            "private_channels": [],
+                        }),
+                    );
+                    let far = |root: &Root| root.rail_item_far(root.stores.guild(10).unwrap());
+                    let resting = || AT_REST.with(|rows| rows.borrow().get(&10).copied());
+                    let clear = || AT_REST.with(|rows| rows.borrow_mut().clear());
+                    motion::freeze(Some(0.));
+                    motion::begin_frame(false);
+                    assert!(!far(root));
+                    assert_eq!(resting(), Some(false));
+                    root.stores.dispatch(
+                        "MESSAGE_CREATE",
+                        &json!({
+                            "id": "1000", "channel_id": "20", "guild_id": "10",
+                            "timestamp": "2026-11-09T12:00:00Z", "content": "hello",
+                            "author": {"id": "2", "username": "other"},
+                            "mentions": [{"id": "1", "username": "me"}],
+                        }),
+                    );
+                    let moves = |root: &Root| super::super::regions::as_only_moving(|| far(root));
+                    assert!(!moves(root));
+                    clear();
+                    assert!(far(root));
+                    if motion::unseen_moved() {
+                        assert_eq!(resting(), None, "its badge grows in");
+                    }
+                    motion::freeze(Some(5000.));
+                    motion::begin_frame(false);
+                    assert!(moves(root));
+                    motion::begin_frame(false);
+                    assert!(moves(root));
+                    assert_eq!(resting(), Some(true));
+                    clear();
+                    motion::freeze(None);
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

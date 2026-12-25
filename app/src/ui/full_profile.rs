@@ -3933,7 +3933,7 @@ impl Root {
                             })
                             .when_some(
                                 open_guild.and_then(|guild| {
-                                    self.profile_role_chips_for(guild, id, default)
+                                    self.profile_role_chips_for(guild, id, default, cx)
                                 }),
                                 |d, roles| {
                                     d.child(

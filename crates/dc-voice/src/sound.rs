@@ -25,7 +25,8 @@ use tracing::{debug, warn};
 
 /// A sound file this long or longer is not a UI sound; decoding stops there.
 const MAX_SECONDS: usize = 30;
-/// An audio attachment is decoded up to this long (module 153440 plays any length; the clip is held in memory).
+/// An audio file decoded whole stops here; a longer one is decoded while it plays (`crate::stream`), as module 153440
+/// plays any length.
 pub const ATTACHMENT_MAX_SECONDS: usize = 600;
 /// The read-ahead buffer of a streamed decode. An MP4 demuxer skipping a box (the media data, on its way to the index)
 /// seeks most of the way and reads the box's last bytes, up to twice this many, instead of seeking past it all; a
@@ -77,18 +78,12 @@ pub fn decode_attachment(bytes: Vec<u8>) -> Result<Decoded, &'static str> {
     decode_with(bytes, &Hint::new(), ATTACHMENT_MAX_SECONDS)
 }
 
-/// Zero-copy wrapper around `Arc<Vec<u8>>` so `Cursor<SharedBytes>` satisfies `symphonia`'s `MediaSource`.
-struct SharedBytes(Arc<Vec<u8>>);
-
-impl AsRef<[u8]> for SharedBytes {
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
-
-/// Like [`decode_attachment`], without cloning an already-shared file buffer (e.g. a downloaded video attachment).
-pub fn decode_attachment_shared(bytes: Arc<Vec<u8>>) -> Result<Decoded, &'static str> {
-    decode_with(SharedBytes(bytes), &Hint::new(), ATTACHMENT_MAX_SECONDS)
+/// Like [`decode_attachment`], without cloning a file that is held elsewhere (e.g. a downloaded video attachment).
+pub fn decode_attachment_shared<B>(bytes: B) -> Result<Decoded, &'static str>
+where
+    B: AsRef<[u8]> + Send + Sync + 'static,
+{
+    decode_with(bytes, &Hint::new(), ATTACHMENT_MAX_SECONDS)
 }
 
 /// Ogg Opus: symphonia reads the container but has no Opus decoder, so the packets go to libopus at 48 kHz.
@@ -284,7 +279,7 @@ impl Resampler {
 
 /// One frame as the mono mix of its channels and its side, half of what the left channel has over the right: the left
 /// channel is their sum and the right one their difference. A one-channel frame has no side.
-fn split_frame(frame: &[f32]) -> [f32; 2] {
+pub(crate) fn split_frame(frame: &[f32]) -> [f32; 2] {
     let count = frame.len().max(1) as f32;
     let side = match frame {
         [left, right, ..] => (left - right) / count,

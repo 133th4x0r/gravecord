@@ -11,6 +11,7 @@ use super::voice_message::{
     fraction_of, position_of, store_volume, stored_volume, unmute_restore_volume,
 };
 use super::{MONO, Root, color, icon};
+use crate::media_file::FileBytes;
 use crate::parity::Parity;
 use crate::video_vod::{KEY_PREFIX, LoadStatus, TickResult, VodFrame, VodPlayer};
 use dc_state::{Attachment, Message};
@@ -118,13 +119,13 @@ impl Entry {
         key: &str,
         src: &str,
         aspect_size: (u32, u32),
-        preloaded: Option<Arc<Vec<u8>>>,
+        preloaded: Option<FileBytes>,
         gpu_adapter_luid: Option<u64>,
         auto_play: bool,
         volume: f32,
         muted: bool,
     ) -> Self {
-        let mut player = VodPlayer::new(engine_key, src, preloaded);
+        let mut player = VodPlayer::with_file(engine_key, src, preloaded);
         player.set_gpu_adapter_luid(gpu_adapter_luid);
         if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
             player.set_playback_rate(super::plugin_hooks::media_playback_speed::speed_for(
@@ -424,11 +425,11 @@ impl VideoHub {
         // A normal draw ticks the existing player. Only look for reusable
         // file bytes when a new player is actually needed.
         let preloaded = if current.is_none() || need_swap {
-            self.preloaded.get(src).cloned().or_else(|| {
+            self.preloaded_file(src).or_else(|| {
                 self.entries
                     .values()
                     .filter(|entry| same_file(&entry.src))
-                    .find_map(|entry| entry.player.live_bytes())
+                    .find_map(|entry| entry.player.live_file())
             })
         } else {
             None
@@ -465,7 +466,7 @@ impl VideoHub {
                 entry.aspect_size = aspect_size;
                 entry.has_clicked_play = auto_play;
                 entry.paused_since = None;
-                entry.player = VodPlayer::new(engine_key, src, preloaded);
+                entry.player = VodPlayer::with_file(engine_key, src, preloaded);
                 entry.player.set_gpu_adapter_luid(gpu_adapter_luid);
                 if let Some(cfg) = super::plugin_hooks::media_playback_speed::settings() {
                     entry.player.set_playback_rate(
@@ -573,8 +574,8 @@ impl VideoHub {
         (self.volume, self.muted)
     }
 
-    pub(super) fn preloaded_bytes(&self, src: &str) -> Option<Arc<Vec<u8>>> {
-        self.preloaded.get(src).cloned()
+    pub(super) fn preloaded_file(&self, src: &str) -> Option<FileBytes> {
+        self.preloaded.get(src).cloned().map(FileBytes::from)
     }
 
     fn set_slider_volume(&mut self, slider: f32) {
@@ -1193,7 +1194,11 @@ impl Root {
     /// a channel no longer shown.
     pub(super) fn media_left_channel(&mut self) {
         self.video_hub.borrow_mut().release_inline();
-        self.voice_hub.borrow_mut().drop_play_intents();
+        {
+            let mut hub = self.voice_hub.borrow_mut();
+            hub.drop_play_intents();
+            hub.close_files();
+        }
         self.spotify_left_channel();
         self.youtube_left_channel();
         // Sent whatever the status says: it lags, and a play clicked just before leaving may not show in it yet. The

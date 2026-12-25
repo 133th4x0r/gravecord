@@ -101,6 +101,7 @@ pub mod sound;
 pub mod sound_clip;
 #[cfg(test)]
 mod speech_lab;
+pub mod stream;
 mod stream_conn;
 pub mod streams;
 mod transport_cc;

@@ -69,8 +69,9 @@ impl Root {
         guild: Id,
         user: Id,
         strong: Hsla,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.profile_role_chip_list(guild, user, strong, None, None)
+        self.profile_role_chip_list(guild, user, strong, None, Some(cx))
     }
 
     pub(super) fn profile_role_chips_with_palette(
@@ -105,7 +106,7 @@ impl Root {
             return None;
         };
         let none = roles.is_empty();
-        // 403369 passes allowEditing for the profile popout, including a member with no roles.
+        // 403369 (popout) and 503026 (full profile) pass allowEditing, including for a member with no roles.
         let can_add =
             cx.is_some() && self.my_permission(guild.id, None, dc_state::permissions::MANAGE_ROLES);
         // Not in the pinned client: PermissionsViewer's button after the list (`plugin_hooks/permissions_viewer.rs`).
@@ -306,16 +307,12 @@ impl Root {
                                             "--interactive-icon-default"
                                         },
                                     ))
-                                    .on_mouse_up(
-                                        gpui::MouseButton::Left,
-                                        move |_, _, app: &mut gpui::App| {
-                                            app.stop_propagation();
-                                            let _ = weak_remove.update(app, |this, cx| {
-                                                this.remove_member_role(guild_id, user, id, cx);
-                                            });
-                                        },
-                                    )
-                                    .on_click(|_, _, cx| cx.stop_propagation()),
+                                    .on_click(move |_, _, app| {
+                                        app.stop_propagation();
+                                        let _ = weak_remove.update(app, |this, cx| {
+                                            this.remove_member_role(guild_id, user, id, cx);
+                                        });
+                                    }),
                             )
                         })
                 }))

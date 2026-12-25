@@ -418,6 +418,12 @@ fn push(effective: &Effective) {
     release_push_to_talk();
 }
 
+/// "Bypass System Audio Input Processing" as the engine gets it: the switch exists under Custom only, both presets turn
+/// it on (`e7`).
+fn bypasses(profile: Profile, switch: bool) -> bool {
+    profile != Profile::Custom || switch
+}
+
 /// `Number.prototype.toFixed`: the sign kept apart and halves rounded away from zero.
 fn to_fixed(value: f32, digits: usize) -> String {
     let scale = 10f64.powi(digits as i32);
@@ -1073,6 +1079,8 @@ impl VoiceState {
     pub fn restore() -> Self {
         let stored = Stored::load();
         push(&stored.effective());
+        let extra = extra::Extra::restore();
+        dc_voice::prefs().set_bypass_processing(bypasses(stored.profile, extra.bypass_input));
         Self {
             stored,
             preview: None,
@@ -1092,7 +1100,7 @@ impl VoiceState {
             devices: Devices::default(),
             camera: Default::default(),
             page_shown: false,
-            extra: extra::Extra::restore(),
+            extra,
             soundboard_server_search: None,
             soundboard_server_query: String::new(),
             soundboard_server_scroll: gpui::ScrollHandle::new(),
@@ -1103,9 +1111,16 @@ impl VoiceState {
     fn reset_stored(&mut self) {
         self.stored = Stored::default();
         push(&self.stored.effective());
+        self.push_bypass();
         self.held.clear();
         self.held_modifiers.clear();
         self.modifiers = Modifiers::default();
+    }
+
+    /// Gives the engine the bypass after the profile or the switch changed.
+    fn push_bypass(&self) {
+        dc_voice::prefs()
+            .set_bypass_processing(bypasses(self.stored.profile, self.extra.bypass_input));
     }
 
     fn apply_recorded_part(&mut self, kind: u32, code: u32) -> bool {
@@ -1461,6 +1476,7 @@ impl Root {
     fn voice_commit(&mut self) {
         self.voice.stored.save();
         push(&self.voice.stored.effective());
+        self.voice.push_bypass();
         self.voice.held.clear();
         self.sync_ptt_hook();
         let choices = self.voice.choices();
@@ -3458,6 +3474,14 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "capture")]
+    #[test]
+    fn the_bypass_switch_counts_under_custom_only() {
+        assert!(bypasses(Profile::VoiceIsolation, false));
+        assert!(bypasses(Profile::Studio, false));
+        assert!(bypasses(Profile::Custom, true));
+        assert!(!bypasses(Profile::Custom, false));
+    }
+
     #[test]
     fn the_preview_dialog_keeps_its_picture_and_picker_until_it_closes() {
         std::thread::Builder::new()

@@ -1,7 +1,11 @@
 //! The layers DPDFNet is made of. Feature maps are frequency first, 64 channels beside each other, so every inner
-//! loop runs over neighbouring values and the compiler turns it into vector code.
+//! loop runs over neighbouring values, eight at a time in `wide.rs`.
 //!
-//! `F` chooses fused multiply-add: only true inside the AVX2 build (`lib.rs`), where it is one instruction.
+//! `F` chooses fused multiply-add: only true inside the AVX2 build (`lib.rs`), where it is one instruction. The plain
+//! loops with `F` are what `wide.rs` is tested against.
+
+#[cfg(target_arch = "x86_64")]
+use crate::wide;
 
 /// Channels of every feature map.
 pub const CH: usize = 64;
@@ -297,13 +301,42 @@ impl Depthwise {
             let before = if at == 0 { &silence } else { &x[at - 1] };
             let here = &x[at];
             let after = x.get(at + 1).unwrap_or(&silence);
-            for c in 0..CH {
-                let sum = self.0[0][c] * before[c];
-                let sum = madd::<F>(self.0[1][c], here[c], sum);
-                out[c] = madd::<F>(self.0[2][c], after[c], sum);
+            #[cfg(target_arch = "x86_64")]
+            if F {
+                // SAFETY: `F` is only true inside the AVX2 and FMA build of the network.
+                unsafe { wide::convolve(&self.0, [before, here, after], out) };
+                continue;
             }
+            convolve::<F>(&self.0, [before, here, after], out);
         }
     }
+}
+
+#[inline(always)]
+fn convolve<const F: bool>(kernel: &[[f32; CH]; 3], rows: [&[f32; CH]; 3], out: &mut [f32; CH]) {
+    for c in 0..CH {
+        let sum = kernel[0][c] * rows[0][c];
+        let sum = madd::<F>(kernel[1][c], rows[1][c], sum);
+        out[c] = madd::<F>(kernel[2][c], rows[2][c], sum);
+    }
+}
+
+/// The sum over the channels of a convolution of three rows.
+#[inline(always)]
+pub fn convolve_all<const F: bool>(kernel: &[[f32; CH]; 3], rows: [&[f32; CH]; 3]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if F {
+        // SAFETY: `F` is only true inside the AVX2 and FMA build of the network.
+        return unsafe { wide::convolve_all(kernel, rows) };
+    }
+    convolve_all_plain(kernel, rows)
+}
+
+#[inline(always)]
+fn convolve_all_plain(kernel: &[[f32; CH]; 3], rows: [&[f32; CH]; 3]) -> f32 {
+    lanes(&std::array::from_fn(|c| {
+        kernel[0][c] * rows[0][c] + kernel[1][c] * rows[1][c] + kernel[2][c] * rows[2][c]
+    }))
 }
 
 /// The skip connections' layer: a gain and a bias per channel, then ReLU, added to what comes from below.
@@ -328,9 +361,20 @@ impl Skip {
             .iter()
             .zip(y.as_chunks_mut::<CH>().0)
         {
-            for c in 0..CH {
-                y[c] += madd::<F>(self.gain[c], x[c], self.bias[c]).max(0.0);
+            #[cfg(target_arch = "x86_64")]
+            if F {
+                // SAFETY: `F` is only true inside the AVX2 and FMA build of the network.
+                unsafe { wide::skip(&self.gain, &self.bias, x, y) };
+                continue;
             }
+            self.add_row::<F>(x, y);
+        }
+    }
+
+    #[inline(always)]
+    fn add_row<const F: bool>(&self, x: &[f32; CH], y: &mut [f32; CH]) {
+        for c in 0..CH {
+            y[c] += madd::<F>(self.gain[c], x[c], self.bias[c]).max(0.0);
         }
     }
 }
@@ -340,7 +384,17 @@ fn row(values: &[f32]) -> [f32; CH] {
 }
 
 #[inline(always)]
-pub fn relu(x: &mut [f32]) {
+pub fn relu<const F: bool>(x: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if F {
+        // SAFETY: `F` is only true inside the AVX2 and FMA build of the network.
+        return unsafe { wide::relu(x) };
+    }
+    relu_plain(x);
+}
+
+#[inline(always)]
+fn relu_plain(x: &mut [f32]) {
     for x in x {
         *x = x.max(0.0);
     }
@@ -402,7 +456,7 @@ impl<const H: usize> Gru<H> {
         let from_state = &mut rest[..3 * H];
         self.input.apply::<F>(x, from_input);
         self.hidden.apply::<F>(state, from_state);
-        // As arrays, so the loop has no bounds to check and becomes vector code.
+        // As arrays, so the loop has no bounds to check.
         let [reset, update, new] = from_input.as_chunks::<H>().0 else {
             return;
         };
@@ -412,12 +466,27 @@ impl<const H: usize> Gru<H> {
         let [state] = state.as_chunks_mut::<H>().0 else {
             return;
         };
-        for i in 0..H {
-            let reset = sigmoid::<F>(reset[i] + state_reset[i]);
-            let update = sigmoid::<F>(update[i] + state_update[i]);
-            let new = tanh::<F>(madd::<F>(reset, state_new[i], new[i]));
-            state[i] = madd::<F>(update, state[i] - new, new);
+        let (input, hidden) = ([reset, update, new], [state_reset, state_update, state_new]);
+        #[cfg(target_arch = "x86_64")]
+        if F {
+            // SAFETY: `F` is only true inside the AVX2 and FMA build of the network.
+            return unsafe { wide::gates(input, hidden, state) };
         }
+        gates::<F, H>(input, hidden, state);
+    }
+}
+
+#[inline(always)]
+fn gates<const F: bool, const H: usize>(
+    [reset, update, new]: [&[f32; H]; 3],
+    [state_reset, state_update, state_new]: [&[f32; H]; 3],
+    state: &mut [f32; H],
+) {
+    for i in 0..H {
+        let reset = sigmoid::<F>(reset[i] + state_reset[i]);
+        let update = sigmoid::<F>(update[i] + state_update[i]);
+        let new = tanh::<F>(madd::<F>(reset, state_new[i], new[i]));
+        state[i] = madd::<F>(update, state[i] - new, new);
     }
 }
 
@@ -440,6 +509,16 @@ impl Norm {
 
     #[inline(always)]
     fn add<const F: bool>(&self, x: &[f32; CH], y: &mut [f32; CH]) {
+        #[cfg(target_arch = "x86_64")]
+        if F {
+            // SAFETY: `F` is only true inside the AVX2 and FMA build of the network.
+            return unsafe { wide::normalize(&self.gain, &self.bias, x, y) };
+        }
+        self.add_plain::<F>(x, y);
+    }
+
+    #[inline(always)]
+    fn add_plain<const F: bool>(&self, x: &[f32; CH], y: &mut [f32; CH]) {
         let mean = lanes(x) / CH as f32;
         let centred: [f32; CH] = std::array::from_fn(|c| x[c] - mean);
         let squares: [f32; CH] = std::array::from_fn(|c| centred[c] * centred[c]);
@@ -515,6 +594,66 @@ impl DualPath {
             self.time.step::<F>(row, state, scratch);
             self.along.apply::<F>(state, &mut out);
             self.along_norm.add::<F>(&out, row);
+        }
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    /// Every loop of `wide.rs` against the plain one with fused multiply-adds, bit by bit, over sounds a network
+    /// makes, zeros of both signs, tiny and huge values, infinities and NaNs.
+    #[test]
+    fn eight_at_once_makes_the_same_bits() {
+        if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")) {
+            return;
+        }
+        let mut seed: u64 = std::env::var("WIDE_SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(9);
+        // Which NaN it is does not matter.
+        let bits = |x: &[f32]| -> Vec<u32> {
+            x.iter().map(|x| if x.is_nan() { f32::NAN.to_bits() } else { x.to_bits() }).collect()
+        };
+        for round in 0..600 {
+            let mut random = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let odd = [0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e-42, f32::MAX, 7.905_311];
+                match round % 3 {
+                    0 => f32::from_bits((seed >> 20) as u32),
+                    1 if seed.is_multiple_of(40) => odd[(seed >> 9) as usize % odd.len()],
+                    _ => ((seed >> 40) as f32 / (1 << 23) as f32 - 1.0) * [0.1, 3.0, 30.0][(seed >> 5) as usize % 3],
+                }
+            };
+            let mut some = || -> [f32; CH] { std::array::from_fn(|_| random()) };
+            let kernel = [some(), some(), some()];
+            let (a, b, c, d, e, f, start) = (some(), some(), some(), some(), some(), some(), some());
+            // SAFETY: the processor has AVX2 and FMA.
+            unsafe {
+                let (mut wide, mut plain) = (start, start);
+                wide::gates([&a, &b, &c], [&d, &e, &f], &mut wide);
+                gates::<true, CH>([&a, &b, &c], [&d, &e, &f], &mut plain);
+                assert_eq!(bits(&wide), bits(&plain), "gates");
+                wide::convolve(&kernel, [&a, &b, &c], &mut wide);
+                convolve::<true>(&kernel, [&a, &b, &c], &mut plain);
+                assert_eq!(bits(&wide), bits(&plain), "convolve");
+                let (wide_sum, plain_sum) =
+                    (wide::convolve_all(&kernel, [&a, &b, &c]), convolve_all_plain(&kernel, [&a, &b, &c]));
+                assert_eq!(bits(&[wide_sum]), bits(&[plain_sum]), "convolve_all");
+                let (mut wide, mut plain) = (start, start);
+                wide::skip(&a, &b, &c, &mut wide);
+                Skip { gain: a, bias: b }.add_row::<true>(&c, &mut plain);
+                assert_eq!(bits(&wide), bits(&plain), "skip");
+                wide::normalize(&a, &b, &c, &mut wide);
+                Norm { gain: a, bias: b }.add_plain::<true>(&c, &mut plain);
+                assert_eq!(bits(&wide), bits(&plain), "normalize");
+                let length = round % (CH + 1);
+                wide::relu(&mut wide[..length]);
+                relu_plain(&mut plain[..length]);
+                // Either zero is the larger of the two.
+                assert_eq!(wide.map(|x| bits(&[x + 0.0])), plain.map(|x| bits(&[x + 0.0])), "relu");
+            }
         }
     }
 }

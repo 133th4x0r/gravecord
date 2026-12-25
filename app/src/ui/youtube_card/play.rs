@@ -3,9 +3,11 @@
 //! A small watch runs while a card plays. It reads the player's messages, sends it the row's commands and the app's
 //! media volume, and redraws the card only when its row would look different.
 
+use super::preview::Over;
 use super::session::{End, Session};
 use super::{Cards, Full, Playing, Video, card_key};
-use crate::ui::{Root, provider_player, regions, voice_message};
+use crate::ui::plugin_hooks::youtube_embed_policy;
+use crate::ui::{Root, provider_player, regions, theme_radii, voice_message};
 use dc_state::Id;
 use dc_webhost::HostEvent;
 use dc_webhost::youtube_player::{self, ORIGINS};
@@ -13,15 +15,16 @@ use gpui::{Context, Window};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(100);
-/// The page the player is framed in, as its `origin` parameter names it.
-const FRAMED_AT: &str = "https://discord.com";
+/// The picture under the pointer follows it this often.
+const PEEK: Duration = Duration::from_millis(8);
 
 /// Whether YouTube's player must never be heard: a test or a capture run makes no sound.
 pub(in crate::ui) const SILENT: bool = cfg!(any(test, feature = "capture"));
 
 /// The player's address: the parameters of the official client's player, and those that turn YouTube's own controls off
 /// and the messages on. The keyboard stays off in it, as captions turned on by a key are reported by no message.
-pub(super) fn address(source: &str, muted: bool) -> String {
+/// `framed_at` is the origin of the page around it: the player's messages go there.
+pub(super) fn address(source: &str, framed_at: &str, muted: bool) -> String {
     let url = provider_player::player_url(source, "YouTube");
     let Ok(mut url) = reqwest::Url::parse(&url) else {
         return String::new();
@@ -30,7 +33,7 @@ pub(super) fn address(source: &str, muted: bool) -> String {
         ("controls", "0"),
         ("disablekb", "1"),
         ("enablejsapi", "1"),
-        ("origin", FRAMED_AT),
+        ("origin", framed_at),
         ("rel", "0"),
         ("fs", "0"),
         ("iv_load_policy", "3"),
@@ -50,7 +53,7 @@ pub(super) fn address(source: &str, muted: bool) -> String {
 }
 
 impl Cards {
-    fn session(&mut self) -> Option<&mut Session> {
+    pub(super) fn session(&mut self) -> Option<&mut Session> {
         self.playing.as_mut().map(|playing| &mut playing.session)
     }
 
@@ -89,7 +92,8 @@ impl Root {
         let (volume, muted) = voice_message::stored_volume();
         let muted = muted || volume <= 0.;
         let key = card_key(message, index);
-        let address = address(&video.source, muted);
+        let framed_at = dc_webhost::player_origin(youtube_embed_policy());
+        let address = address(&video.source, framed_at, muted);
         if address.is_empty() {
             return;
         }
@@ -182,11 +186,24 @@ impl Root {
         }
         let events = self.provider_player_events();
         self.youtube_heard(events, now);
+        let pressed = {
+            let cards = self.youtube_cards.borrow();
+            cards.leave_full || !cards.keys.is_empty()
+        };
+        if pressed {
+            // A key waits for a frame (`Root::youtube_frame`), and nothing else asks for one while the video is paused.
+            cx.notify();
+        }
         let others = self.others_play();
         if self.youtube_cards.borrow_mut().turn(others) {
             self.youtube_quiet_others();
         }
         self.youtube_send(now);
+        // The pictures of the video came while the pointer is on the line, or an advertisement did.
+        let peeks = self.youtube_cards.borrow().peek.share.is_some();
+        if peeks {
+            self.youtube_show_peek(cx);
+        }
         let mut cards = self.youtube_cards.borrow_mut();
         let Some(playing) = &cards.playing else {
             return false;
@@ -201,6 +218,11 @@ impl Root {
         }
         let changed = cards.shown.as_ref() != Some(&look);
         cards.shown = Some(look);
+        let offers = cards.session().is_some_and(Session::take_offers);
+        // The menu shows what the player offers now.
+        if (changed || offers) && cards.menu.is_some() {
+            cx.notify();
+        }
         drop(cards);
         match end {
             Some(end) => {
@@ -229,8 +251,13 @@ impl Root {
                     };
                     #[cfg(feature = "capture")]
                     cards.note(&report);
-                    if let Some(session) = cards.session() {
-                        session.hear(site, report, now);
+                    match report {
+                        youtube_player::Report::Key(key) => cards.keys.push(key),
+                        report => {
+                            if let Some(session) = cards.session() {
+                                session.hear(site, report, now);
+                            }
+                        }
                     }
                 }
                 HostEvent::Escape => cards.leave_full = cards.full.is_some(),
@@ -307,6 +334,87 @@ impl Root {
         cx.notify();
     }
 
+    /// The pointer is at `share` of the line, or left it. The page is told at once, and while the pointer goes on moving
+    /// it is told where it is now and not every place on the way.
+    pub(super) fn youtube_peek(&mut self, share: Option<f64>, cx: &mut Context<Self>) {
+        {
+            let mut cards = self.youtube_cards.borrow_mut();
+            if cards.peek.share == share {
+                return;
+            }
+            cards.peek.share = share;
+            if std::mem::replace(&mut cards.peek.rests, true) {
+                return;
+            }
+        }
+        self.youtube_show_peek(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PEEK).await;
+                let Ok(told) = this.update(cx, |this, cx| {
+                    let told = this.youtube_show_peek(cx);
+                    this.youtube_cards.borrow_mut().peek.rests = told;
+                    told
+                }) else {
+                    return;
+                };
+                if !told {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Tells the player's page what to draw for the place of the pointer; false when it was told that already. Nothing
+    /// shows where the line is not: over an advertisement, or in a live stream.
+    pub(super) fn youtube_show_peek(&mut self, cx: &mut Context<Self>) -> bool {
+        let (script, font) = {
+            let mut cards = self.youtube_cards.borrow_mut();
+            let over = Over {
+                width: f32::from(cards.line.size.width),
+                full: cards.full.is_some(),
+                scale: cards.scale.max(1.),
+                radius: theme_radii().sm_or(8.),
+                tint: cards.playing.as_ref().map_or([0; 3], |playing| playing.tint),
+            };
+            let share = cards.peek.share;
+            let bubble = share.and_then(|share| cards.session()?.peek(share, over));
+            let told = bubble.map(|bubble| bubble.to_string()).unwrap_or_default();
+            if told == cards.peek.told {
+                return false;
+            }
+            #[cfg(feature = "capture")]
+            cards.peeked(&told);
+            let shown = if told.is_empty() { "null" } else { &told };
+            let script = format!("window.peek&&peek({shown})");
+            cards.peek.told = told;
+            (script, !std::mem::replace(&mut cards.peek.font, true))
+        };
+        self.provider_player_run(&script);
+        if font {
+            self.youtube_send_font(cx);
+        }
+        true
+    }
+
+    /// Gives the player's page the app's font, for the words of the bubble.
+    fn youtube_send_font(&self, cx: &mut Context<Self>) {
+        let read = cx.background_executor().spawn(async {
+            use base64::Engine as _;
+            let face = crate::fonts::cached_medium()?;
+            Some(base64::engine::general_purpose::STANDARD.encode(face))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(face) = read.await {
+                let _ = this.update(cx, |this, _| {
+                    this.provider_player_run(&format!("window.peekFont&&peekFont(\"{face}\")"));
+                });
+            }
+        })
+        .detach();
+    }
+
     /// One of the row's controls was used: `act` tells the player, now, and the row shows it.
     pub(super) fn youtube_do(&mut self, act: impl FnOnce(&mut Session, Instant), cx: &mut Context<Self>) {
         let now = Instant::now();
@@ -340,6 +448,7 @@ impl Root {
         }
         // The tooltip of the button in the chat lies where the video is now.
         self.cut_tips();
+        self.youtube_peek(None, cx);
         if takes_window {
             window.toggle_fullscreen();
         }
@@ -363,6 +472,7 @@ impl Root {
         let Some(full) = full else {
             return false;
         };
+        self.youtube_peek(None, cx);
         if full.window && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
@@ -370,18 +480,33 @@ impl Root {
         true
     }
 
-    /// Called every frame: a full screen whose video ended, or that Escape was pressed in, ends outside the frame.
+    /// Called every frame: a full screen whose video ended, or that Escape was pressed in, ends outside the frame, and
+    /// the keys pressed in the player's page do what they do there.
     pub(in crate::ui) fn youtube_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.youtube_cards.borrow_mut().leave_full) {
+        let (leaves, keys) = {
+            let mut cards = self.youtube_cards.borrow_mut();
+            (
+                std::mem::take(&mut cards.leave_full),
+                std::mem::take(&mut cards.keys),
+            )
+        };
+        if !leaves && keys.is_empty() {
             return;
         }
-        cx.on_next_frame(window, |this, window, cx| {
-            this.youtube_full_leave(window, cx);
+        cx.on_next_frame(window, move |this, window, cx| {
+            if leaves {
+                this.youtube_full_leave(window, cx);
+            }
+            for key in keys {
+                this.youtube_press(key, window, cx);
+            }
         });
         regions::wake_main(cx);
     }
 
-    /// The keys of a video that is full screen, those of the app's own videos.
+    /// The keys of a video that is full screen, those of the app's own videos and YouTube's. A card in the chat has them
+    /// only while the keyboard is in the player's page ([`Root::youtube_frame`]): everywhere else in the app a letter
+    /// goes to the message box.
     pub(in crate::ui) fn youtube_key(
         &mut self,
         keystroke: &gpui::Keystroke,
@@ -408,14 +533,49 @@ impl Root {
             // Enter and Space press the control the keyboard is on, the arrows move in an open menu.
             _ if self.youtube_menu_open() => return false,
             "space" if self.keyboard_mode() => return false,
+            key => {
+                // Which key makes these two depends on the keyboard's layout.
+                let typed = keystroke.key_char.as_deref();
+                let key = typed.filter(|typed| matches!(*typed, "<" | ">")).unwrap_or(key);
+                return self.youtube_press(key, window, cx);
+            }
+        }
+        true
+    }
+
+    /// Does what `key` does to the video. False when it does nothing.
+    pub(super) fn youtube_press(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match key {
             "space" | "k" => self.youtube_toggle(cx),
+            "f" => self.youtube_full_toggle(window, cx),
             "m" => {
                 self.voice_hub.borrow_mut().toggle_mute();
                 self.youtube_do(|_, _| {}, cx);
             }
-            "left" | "right" => {
-                let by = if keystroke.key == "left" { -5. } else { 5. };
-                self.youtube_step(by, cx);
+            "left" => self.youtube_step(-5., cx),
+            "right" => self.youtube_step(5., cx),
+            "j" => self.youtube_step(-10., cx),
+            "l" => self.youtube_step(10., cx),
+            "up" => self.youtube_step_volume(1., cx),
+            "down" => self.youtube_step_volume(-1., cx),
+            "c" => self.youtube_do(|session, _| session.toggle_captions(), cx),
+            "<" => self.youtube_do(|session, _| session.step_rate(false), cx),
+            ">" => self.youtube_do(|session, _| session.step_rate(true), cx),
+            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                let share = f64::from(digit.as_bytes()[0] - b'0') / 10.;
+                self.youtube_do(
+                    |session, now| {
+                        if let Some(length) = session.length() {
+                            session.seek(share * length, now);
+                        }
+                    },
+                    cx,
+                );
             }
             _ => return false,
         }
@@ -443,9 +603,11 @@ mod tests {
             .collect()
     }
 
+    const FRAMED_AT: &str = "https://media.discordapp.com";
+
     #[test]
     fn the_players_address_turns_its_controls_off_and_its_messages_on() {
-        let address = address("https://youtu.be/dQw4w9WgXcQ?t=1m5s", false);
+        let address = address("https://youtu.be/dQw4w9WgXcQ?t=1m5s", FRAMED_AT, false);
         assert!(address.starts_with("https://www.youtube.com/embed/dQw4w9WgXcQ?"));
         let pairs = pairs(&address);
         for (key, value) in [
@@ -455,7 +617,7 @@ mod tests {
             ("pageType", "2"),
             ("controls", "0"),
             ("enablejsapi", "1"),
-            ("origin", "https://discord.com"),
+            ("origin", FRAMED_AT),
             ("rel", "0"),
             ("fs", "0"),
             ("iv_load_policy", "3"),
@@ -467,6 +629,7 @@ mod tests {
         // Nothing the link says turns them back.
         let address = super::address(
             "https://www.youtube.com/embed/dQw4w9WgXcQ?controls=1&mute=0&enablejsapi=0",
+            FRAMED_AT,
             false,
         );
         assert!(address.contains("controls=0") && !address.contains("controls=1"));
@@ -476,7 +639,7 @@ mod tests {
     #[test]
     fn a_player_of_a_test_or_capture_run_starts_muted() {
         const { assert!(SILENT) };
-        assert!(address("https://youtu.be/dQw4w9WgXcQ", false).contains("mute=1"));
-        assert!(address("https://example.com/video", true).contains("mute=1"));
+        assert!(address("https://youtu.be/dQw4w9WgXcQ", FRAMED_AT, false).contains("mute=1"));
+        assert!(address("https://example.com/video", FRAMED_AT, true).contains("mute=1"));
     }
 }

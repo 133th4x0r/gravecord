@@ -36,6 +36,8 @@ pub enum Update {
     },
     /// A request waits until the person confirms who they are (`ui::mfa_step`).
     MfaStep(dc_http::MfaAsk),
+    /// The READY that comes next, read here so that the window's thread only takes the parts (`Stores::prepare`).
+    ReadyAhead(Box<dc_state::ready::Ready>),
     GatewayConnected(bool),
     /// Gateway dropped or could not connect and will retry after `delay_ms` (from `Event::Reconnecting`).
     GatewayReconnecting {
@@ -288,6 +290,15 @@ pub enum Request {
         files: Vec<Upload>,
         /// The first file is the post's thumbnail (a media channel's `isThumbnail`).
         thumbnail: bool,
+    },
+    /// `POST /interactions` of a command with files (module 545152): they are uploaded first, then `data.attachments`
+    /// names them. The outcome comes back under `key` shaped like `Rest`'s; `"upload"` with the number of files marks a
+    /// failure of the upload.
+    CommandWithFiles {
+        key: String,
+        channel: u64,
+        body: Value,
+        files: Vec<Upload>,
     },
     /// MessagePeek owns the per-account budget, deadline and rate-limit backoff.
     MessagePreview {
@@ -1521,7 +1532,7 @@ fn friend_cloud_png(
 ) -> Option<std::path::PathBuf> {
     let mut canvas = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
     for (avatar, bytes) in pictures {
-        let Ok(decoded) = image::load_from_memory(bytes) else {
+        let Some(decoded) = crate::pictures::load(bytes) else {
             continue;
         };
         let side = avatar.size.round().max(1.) as u32;
@@ -1745,6 +1756,7 @@ impl Request {
             Request::UploadLogs { .. } => "UploadLogs",
             Request::Schedule { .. } => "Schedule",
             Request::CreatePost { .. } => "CreatePost",
+            Request::CommandWithFiles { .. } => "CommandWithFiles",
             Request::MessagePreview { .. } => "MessagePreview",
             Request::Fetch { .. } => "Fetch",
             Request::FetchCdn { .. } => "FetchCdn",
@@ -1900,6 +1912,7 @@ impl Request {
             | Request::UploadLogs { .. }
             | Request::Schedule { .. }
             | Request::CreatePost { .. }
+            | Request::CommandWithFiles { .. }
             | Request::Typing { .. }
             | Request::React { .. }
             | Request::Send { .. }
@@ -1998,7 +2011,9 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
         Request::Rest { key, .. }
         | Request::RestWithCaptcha { key, .. }
         | Request::RestWithContext { key, .. } => key.clone(),
-        Request::RestForm { key, .. } | Request::CreatePost { key, .. } => Some(key.clone()),
+        Request::RestForm { key, .. }
+        | Request::CreatePost { key, .. }
+        | Request::CommandWithFiles { key, .. } => Some(key.clone()),
         _ => None,
     };
     if let Some(key) = key {
@@ -3017,6 +3032,50 @@ async fn create_post(
                 };
                 let body = json!({"ok": false, "status": status.unwrap_or(0), "upload": true,
                     "body": {"code": code}});
+                let _ = updates.send(Update::Fetched { key, body });
+                return;
+            }
+        }
+    }
+    dispatch_rest_request(
+        client,
+        commands,
+        updates,
+        None,
+        Some(key),
+        reqwest::Method::POST,
+        route,
+        Some(body),
+        None,
+        None,
+    );
+}
+
+/// The request of `Request::CommandWithFiles`: the uploads, then the interaction, which goes the way of every
+/// `Request::Rest` and is answered there. A failed upload is answered here and posts nothing.
+async fn command_with_files(
+    client: &Arc<Client>,
+    commands: &mpsc::UnboundedSender<Command>,
+    updates: &mpsc::UnboundedSender<Update>,
+    (key, channel): (String, u64),
+    mut body: Value,
+    files: Vec<Upload>,
+) {
+    let route = "/interactions".to_owned();
+    if !refuses_account_write(&reqwest::Method::POST, &route, Some(&body)) {
+        let uploaded = crate::upload_flow::upload_files(
+            client,
+            channel,
+            &files,
+            Arc::new(|_, _, _| {}),
+            Arc::default(),
+        )
+        .await;
+        match uploaded {
+            Ok(attachments) => body["data"]["attachments"] = Value::Array(attachments),
+            Err(ended) => {
+                warn!("the upload of a command's files ended: {ended:?}");
+                let body = json!({"ok": false, "status": 0, "upload": files.len(), "body": null});
                 let _ = updates.send(Update::Fetched { key, body });
                 return;
             }
@@ -4182,6 +4241,12 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         ever_ready = true;
                     }
                     GATEWAY_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if name == "READY" {
+                        let reading = std::time::Instant::now();
+                        let ready = Box::new(dc_state::ready::Ready::read(&data));
+                        crate::start_trace::took("dur_ready_read", reading);
+                        let _ = forward.send(Update::ReadyAhead(ready));
+                    }
                     let _ = forward.send(Update::Dispatch { name, data });
                     if connected {
                         GATEWAY_STATE.store(1, std::sync::atomic::Ordering::Relaxed);
@@ -4660,6 +4725,18 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 tokio::spawn(async move {
                     let files = (files, thumbnail);
                     create_post(&client, &commands, &updates, (key, channel), body, files).await;
+                });
+            }
+            Request::CommandWithFiles {
+                key,
+                channel,
+                body,
+                files,
+            } => {
+                let commands = commands.clone();
+                tokio::spawn(async move {
+                    let target = (key, channel);
+                    command_with_files(&client, &commands, &updates, target, body, files).await;
                 });
             }
             Request::Rest {
@@ -9322,6 +9399,76 @@ mod create_post_tests {
         assert_eq!(report["upload"], true);
         assert_eq!(report["body"]["code"], 50013);
         assert!(seen.iter().all(|request| !request.path.contains("/threads")));
+    }
+}
+
+#[cfg(test)]
+mod command_with_files_tests {
+    use super::{Update, Upload, command_with_files};
+    use crate::upload_flow::test_server::{Put, Seen, client, fixture, serve};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// Runs a command with two files in channel 77 through a local server that answers the uploads with
+    /// `grant_status`; returns the report and what the server saw.
+    async fn run(grant_status: u16) -> (Value, Vec<Seen>) {
+        let (origin, seen, server) = serve(grant_status, Put::Ok).await;
+        let (commands, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (updates, mut reports) = tokio::sync::mpsc::unbounded_channel();
+        let file = |name: &str| Upload {
+            path: fixture(&format!("{grant_status}-{name}"), b"a file"),
+            name: name.to_owned(),
+            ..Upload::default()
+        };
+        command_with_files(
+            &Arc::new(client(&origin)),
+            &commands,
+            &updates,
+            ("interaction:5".to_owned(), 77),
+            json!({"type": 2, "nonce": "5", "data": {"attachments": [], "options": [
+                {"type": 11, "name": "first", "value": 0},
+                {"type": 11, "name": "second", "value": 1},
+            ]}}),
+            vec![file("command-a.txt"), file("command-b.txt")],
+        )
+        .await;
+        let report = loop {
+            if let Update::Fetched { key, body } = reports.recv().await.expect("a report") {
+                assert_eq!(key, "interaction:5");
+                break body;
+            }
+        };
+        server.abort();
+        let seen = seen.lock().unwrap().clone();
+        (report, seen)
+    }
+
+    #[tokio::test]
+    async fn a_commands_files_go_up_before_its_interaction_names_them() {
+        let (report, seen) = run(200).await;
+        assert_eq!(report["ok"], true);
+        assert_eq!(seen.len(), 5);
+        assert!(
+            seen[..4]
+                .iter()
+                .all(|request| request.path == "/put" || request.path == "/channels/77/attachments")
+        );
+        assert!(seen[4].path.starts_with("/interactions"));
+        let body: Value = serde_json::from_slice(&seen[4].body).unwrap();
+        let entry = |id: &str, name: &str| json!({"id": id, "filename": name, "uploaded_filename": "up/abc/notes.txt"});
+        assert_eq!(
+            body["data"]["attachments"],
+            json!([entry("0", "command-a.txt"), entry("1", "command-b.txt")])
+        );
+        assert_eq!(body["data"]["options"][1]["value"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_upload_posts_no_interaction() {
+        let (report, seen) = run(403).await;
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["upload"], 2);
+        assert!(seen.iter().all(|request| !request.path.contains("/interactions")));
     }
 }
 

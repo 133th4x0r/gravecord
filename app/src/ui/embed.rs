@@ -118,6 +118,9 @@ fn embed_has_visual_media(embed: &Embed) -> bool {
         || embed.thumbnail.is_some()
         || embed.video.is_some()
         || !embed.images.is_empty()
+        || super::components::embed_components(embed)
+            .iter()
+            .any(dc_state::components::Component::has_media)
 }
 
 fn redaction_column(is_guild: bool, is_friend_dm: bool) -> usize {
@@ -947,6 +950,51 @@ impl Root {
         })
         .child(self.embed_sensitive_toggle_button(&group, message.id, index, visible, false, cx))
         .into_any_element()
+    }
+
+    /// A link embed made of components (`componentEmbedContainer_bbq5_D`), under its spoiler or sensitive content cover
+    /// when it has one.
+    fn component_embed(
+        &self,
+        message: &Message,
+        index: usize,
+        embed: &Embed,
+        parts: &[dc_state::components::Component],
+        suppress: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let id = message.id;
+        let reason = self.embed_obscure_reason(message, index, embed, cx);
+        let visible = reason.is_none_or(|_| is_embed_revealed(id, index));
+        let list = self.embed_component_list(message, parts, !visible, cx)?;
+        let radius = super::theme_radii().sm_or(8.);
+        let group = SharedString::from(format!("component-embed-{id}-{index}"));
+        let card = div()
+            .parity("component-embed")
+            .group(group.clone())
+            .relative()
+            .self_start()
+            .max_w_full()
+            .child(list)
+            .children(suppress.then(|| self.embed_suppress_button(message, &group, cx)));
+        let Some(reason) = reason else {
+            return Some(card.into_any_element());
+        };
+        if !reason.is_sensitive() {
+            return Some(
+                card.when(!visible, |card| {
+                    card.child(self.spoiler_overlay(&group, id, index, radius, false, cx))
+                })
+                .into_any_element(),
+            );
+        }
+        Some(
+            card.when(!visible, |card| {
+                card.child(Self::sensitive_cover(reason, &group, radius))
+            })
+            .child(self.embed_sensitive_toggle_button(&group, id, index, visible, false, cx))
+            .into_any_element(),
+        )
     }
 
     /// The card of a YouTube video (`youtube_card.rs`), under its spoiler or sensitive content cover when it has one.
@@ -2003,6 +2051,10 @@ impl Root {
         }
         if let Some((url, height)) = super::plugin_hooks::tidal_embeds::tidal_frame(embed) {
             return Some(self.web_frame_box(format!("{message_id}:{index}"), url, height));
+        }
+        let parts = super::components::embed_components(embed);
+        if !parts.is_empty() {
+            return self.component_embed(message, index, embed, parts, suppress, cx);
         }
         let hide_media = self.embed_media_hidden();
         if let Some(video) = super::youtube_card::Video::of_embed(embed, hide_media) {

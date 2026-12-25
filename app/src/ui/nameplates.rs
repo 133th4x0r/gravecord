@@ -594,8 +594,7 @@ impl Cache {
             self.decoded
                 .entry(sku)
                 .or_insert_with(|| {
-                    image::load_from_memory(encoded)
-                        .ok()
+                    crate::pictures::load(encoded)
                         .map(|image| Arc::new(image.into_rgba8()))
                 })
                 .as_ref()

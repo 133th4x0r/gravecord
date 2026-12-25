@@ -3036,22 +3036,35 @@ pub async fn run(
                 let _ = writeln!(output, "youtube: {what} {came} after {after} s");
             }
             // `youtube click|hover <part> [at]`, `youtube drag <part> <from> <to>`: the mouse on a part of the card that
-            // was drawn last (see `ui/youtube_card/demo.rs`).
-            ["youtube", verb @ ("click" | "hover" | "drag"), part, at @ ..] => {
+            // was drawn last (see `ui/youtube_card/demo.rs`). `hold` is a drag that is not let go of, until `drop`.
+            [
+                "youtube",
+                verb @ ("click" | "hover" | "drag" | "hold" | "drop"),
+                part,
+                at @ ..,
+            ] => {
+                let row = part.strip_prefix('@').map(|words| {
+                    root.read_with(cx, |root, _| root.youtube_menu_spot(words))
+                });
                 let spot = |share: Option<&&str>| {
-                    crate::ui::youtube_spot(part, share.and_then(|share| share.parse().ok()))
+                    let share = share.and_then(|share| share.parse().ok());
+                    row.unwrap_or_else(|| crate::ui::youtube_spot(part, share))
                 };
                 let (Some(from), Some(to)) = (spot(at.first()), spot(at.last())) else {
                     let _ = writeln!(output, "youtube: no {part} is drawn");
                     continue;
                 };
                 let step = Duration::from_millis(60);
-                cx.update(|cx| dispatch(cx, window, moved(from, None)));
-                if *verb != "hover" {
+                if *verb != "drop" {
+                    cx.update(|cx| dispatch(cx, window, moved(from, None)));
+                }
+                if *verb == "drop" {
+                    cx.update(|cx| dispatch(cx, window, up(to)));
+                } else if *verb != "hover" {
                     cx.background_executor().timer(step).await;
                     cx.update(|cx| dispatch(cx, window, down(from)));
                     for share in 1..=5_u8 {
-                        if *verb == "drag" {
+                        if matches!(*verb, "drag" | "hold") {
                             cx.background_executor().timer(step).await;
                             let on = from + (to - from) * (f32::from(share) / 5.);
                             cx.update(|cx| {
@@ -3059,8 +3072,10 @@ pub async fn run(
                             });
                         }
                     }
-                    cx.background_executor().timer(step).await;
-                    cx.update(|cx| dispatch(cx, window, up(to)));
+                    if *verb != "hold" {
+                        cx.background_executor().timer(step).await;
+                        cx.update(|cx| dispatch(cx, window, up(to)));
+                    }
                 }
                 let _ = writeln!(output, "youtube: {verb} {part} {}", at.join(" "));
             }
@@ -3326,6 +3341,9 @@ pub async fn run(
                 let line = ticks::run(ms.parse().unwrap_or(5000), &label.join(" "), cx).await;
                 let _ = writeln!(output, "{line}");
             }
+            ["perf", "totals", label @ ..] => {
+                let _ = writeln!(output, "{}", ticks::totals(&label.join(" ")));
+            }
             ["perf", "start"] => {
                 let _ = writeln!(
                     output,
@@ -3584,6 +3602,31 @@ pub async fn run(
                     label.join(" "),
                     crate::perf::summary(&mut samples, 16.7)
                 );
+            }
+            // `frames view <name> <count> <label>`: one view (`regions::NAMES`, or `root` for the main view alone) is redrawn
+            // `count` times back to back, as an animation in it redraws it, and the time each frame took.
+            ["frames", "view", name, count, label @ ..] => {
+                let count = count.parse::<usize>().unwrap_or(100);
+                if let Some(view) = crate::ui::regions::view_named(name) {
+                    let mut samples = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        cx.update(|cx| {
+                            crate::ui::regions::wake_views(cx, &[view]);
+                            let started = std::time::Instant::now();
+                            let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+                            samples.push(started.elapsed().as_secs_f64() * 1000.);
+                        });
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1))
+                            .await;
+                    }
+                    let _ = writeln!(
+                        output,
+                        "frames view_{name} {}: {}",
+                        label.join(" "),
+                        crate::perf::summary(&mut samples, 16.7)
+                    );
+                }
             }
             // `frames sweep <x> <y1> <y2> <steps> <label>`: the pointer moves from `y1` to `y2` down the column at `x` in
             // `steps` moves, one every 16 ms, and the time each took to reach a finished frame (what a pointer sweeping

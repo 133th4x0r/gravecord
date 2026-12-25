@@ -10,7 +10,7 @@
 //! Nothing here runs in a harness run: the scan thread is never started and [`presence_refused`] stops every
 //! presence update, so a capture can neither detect a game nor change the test account's status.
 
-use dc_detect::matcher::{CURRENT_OS, RawBlocklist, RawDetectableEntry, parse_raw_games_for_os};
+use dc_detect::matcher::{CURRENT_OS, RawBlocklist, RawDetectableEntry, parse_raw_games_for_os, runs_on};
 use dc_detect::{Blocklist, Candidate, DetectableGame, Detectables, Detected};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -458,7 +458,7 @@ impl Runtime {
                 GAMES_KEY => {
                     let mut parsed = DetectableGame::list_from_json(body);
                     for game in &mut parsed {
-                        game.executables.retain(|exe| exe.os == CURRENT_OS);
+                        game.executables.retain(|exe| runs_on(&exe.os, CURRENT_OS));
                     }
                     lists.games = parsed;
                     shared.games_from_net = true;
@@ -466,7 +466,7 @@ impl Runtime {
                 NON_GAMES_KEY => {
                     let mut parsed = DetectableGame::list_from_json(body);
                     for game in &mut parsed {
-                        game.executables.retain(|exe| exe.os == CURRENT_OS);
+                        game.executables.retain(|exe| runs_on(&exe.os, CURRENT_OS));
                     }
                     lists.non_games = parsed;
                     shared.non_games_from_net = true;
@@ -517,6 +517,7 @@ impl Runtime {
                 let mut cached_lists = Arc::new(Detectables::default());
                 let mut cached_index = dc_detect::Index::default();
                 let mut seen_windowed = std::collections::HashSet::new();
+                let mut processes = dc_detect::ProcessList::default();
                 loop {
                     let seq = wake.0.lock().map_or(0, |s| *s);
                     if let Ok(guard) = shared.lock()
@@ -527,7 +528,12 @@ impl Runtime {
                         drop(guard);
                         cached_index = dc_detect::Index::build(&cached_lists, CURRENT_OS);
                     }
-                    let scan = scan_with(&cached_lists, &cached_index, &mut seen_windowed);
+                    let scan = scan_with(
+                        &cached_lists,
+                        &cached_index,
+                        &mut processes,
+                        &mut seen_windowed,
+                    );
                     if updates
                         .send(crate::net::Update::Games(Box::new(scan)))
                         .is_err()
@@ -796,6 +802,45 @@ fn append_steam_detected_games(
     }
 }
 
+/// Adds the games Steam runs on Linux ([`dc_detect::steam_games`]), told by their app id: the lists name next to no
+/// program of Linux. A game its file told already stays as it is.
+fn append_steam_launches(
+    lists: &Detectables,
+    index: &dc_detect::Index,
+    processes: &[dc_detect::Process],
+    windows: &std::collections::HashSet<u32>,
+    observed_pids: &std::collections::HashSet<u32>,
+    games: &mut Vec<Detected>,
+) {
+    for (app_id, pid) in dc_detect::steam_games(processes, windows) {
+        let Some(game) = index.match_steam_app_id(app_id, lists) else {
+            continue;
+        };
+        if observed_pids.contains(&pid)
+            || lists.non_games.iter().any(|other| other.id == game.id)
+            || games
+                .iter()
+                .any(|known| known.pid == pid || known.id.as_deref() == Some(game.id.as_ref()))
+        {
+            continue;
+        }
+        let Some(process) = processes.iter().find(|process| process.pid == pid) else {
+            continue;
+        };
+        let exe_path = dc_detect::normalize_path(&process.path);
+        games.push(Detected {
+            pid,
+            pid_path: vec![pid],
+            exe_name: exe_path.rsplit('/').next().unwrap_or(&exe_path).to_owned(),
+            exe_path,
+            id: Some(game.id.to_string()),
+            name: game.name.to_string(),
+            is_launcher: false,
+            elevated: false,
+        });
+    }
+}
+
 /// Updates `seen_windowed` with currently windowed live processes and prunes exited PIDs.
 /// Keeps a running exclusive-fullscreen game detected when Alt-Tab temporarily hides its window.
 fn merge_seen_windowed(
@@ -876,13 +921,13 @@ fn scan_with_inputs(
 ) -> GameScan {
     let effective_windows =
         merge_seen_windowed(snapshot.processes, snapshot.windows, seen_windowed);
-    let mut scan = lists.scan_with_index(snapshot.processes, dc_detect::matcher::WINDOWS, index);
+    let mut scan = lists.scan_with_index(snapshot.processes, CURRENT_OS, index);
     name_runtime_games(lists, snapshot, &mut scan);
     let mut candidates = lists.candidates(
         snapshot.processes,
         snapshot.windows,
         &scan,
-        dc_detect::matcher::WINDOWS,
+        CURRENT_OS,
     );
     for candidate in &mut candidates {
         let title = snapshot.window_titles.get(&candidate.pid);
@@ -920,6 +965,7 @@ fn scan_with_inputs(
         snapshot.steam_app_ids,
         snapshot.window_titles,
     );
+    append_steam_launches(lists, index, snapshot.processes, &effective_windows, &observed_pids, &mut games);
     let spotify_running = scan.observed.iter().any(|(app, _)| app.name == "Spotify");
     // Prefer real game executables over launchers in visible-game selection.
     games.sort_by_key(|game| game.is_launcher);
@@ -937,12 +983,13 @@ fn scan_with_inputs(
 fn scan_with(
     lists: &Detectables,
     index: &dc_detect::Index,
+    processes: &mut dc_detect::ProcessList,
     seen_windowed: &mut std::collections::HashSet<u32>,
 ) -> GameScan {
-    let Ok(processes) = dc_detect::running_processes() else {
+    let Ok(processes) = processes.refresh() else {
         return GameScan::default();
     };
-    let windows = dc_detect::visible_window_pids();
+    let (windows, window_titles) = dc_detect::windowed_programs();
     let steam_running = processes
         .iter()
         .any(|process| process.name.eq_ignore_ascii_case("steam.exe"));
@@ -951,9 +998,8 @@ fn scan_with(
     } else {
         Vec::new()
     };
-    let window_titles = dc_detect::window_titles_by_pid();
     let snapshot = ScanSnapshot {
-        processes: &processes,
+        processes,
         windows: &windows,
         steam_app_ids: &steam_app_ids,
         window_titles: &window_titles,

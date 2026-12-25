@@ -5,6 +5,11 @@
 //! ([`Command::Listen`]). From then on it reports by itself: `initialDelivery` once, `infoDelivery` for everything that
 //! changes (the time about twice a second), `apiInfoDelivery` for the captions, and the events subscribed to
 //! ([`EVENTS`]).
+//!
+//! What that API has no word for is said by our own script inside the player's page (`youtube_frame`), in messages
+//! that carry `gravecord: 1`: [`Report::Details`] and the commands from [`Command::Tell`] on. They come from the same
+//! page as the player's own, and are trusted as little: every length is bounded here, and what does not read is left
+//! out.
 
 use serde_json::{Value, json};
 
@@ -23,6 +28,12 @@ pub const EVENTS: [&str; 6] = [
     "onError",
     "onApiChange",
     "onAutoplayBlocked",
+];
+
+/// The keys of the player's page that our script tells of.
+pub const KEYS: [&str; 23] = [
+    "space", "left", "right", "up", "down", "k", "j", "l", "m", "c", "f", "<", ">", "0", "1", "2", "3", "4", "5",
+    "6", "7", "8", "9",
 ];
 
 /// A caption track the player offers.
@@ -55,6 +66,60 @@ pub struct Info {
     pub live: Option<bool>,
 }
 
+/// A quality the player offers for its video.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quality {
+    /// The player's name of it (`hd1080`), which it is chosen by.
+    pub level: String,
+    /// What YouTube's menu calls it ("1080p60", "1440p60 HDR").
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioTrack {
+    pub id: String,
+    pub name: String,
+    pub chosen: bool,
+}
+
+/// A language the captions can be translated to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Language {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chapter {
+    /// Where it starts, in milliseconds.
+    pub at: u64,
+    pub title: String,
+}
+
+/// What our script says of the player's video. A piece the page does not have is empty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details {
+    pub video: Option<String>,
+    pub qualities: Vec<Quality>,
+    /// The quality chosen last, in this video or one before it: a level, or `auto`.
+    pub wish: Option<String>,
+    /// The level that plays now, and the size of its picture.
+    pub quality: Option<String>,
+    pub size: Option<(u64, u64)>,
+    pub audio: Vec<AudioTrack>,
+    pub languages: Vec<Language>,
+    /// The size of the captions' text, in steps of a quarter from the usual one.
+    pub text: Option<i64>,
+    /// Whether the volume is kept even, when the video has such a sound.
+    pub stable: Option<bool>,
+    pub looped: Option<bool>,
+    /// Whether "Stats for nerds" show.
+    pub stats: Option<bool>,
+    /// Where the pictures of the video's moments are, as the player describes it.
+    pub board: Option<String>,
+    pub chapters: Vec<Chapter>,
+}
+
 /// What a message of the player says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Report {
@@ -68,6 +133,9 @@ pub enum Report {
     AdState(i64),
     /// The caption tracks of what plays: none while an advertisement does.
     Captions(Vec<Track>),
+    Details(Box<Details>),
+    /// A key was pressed in the player's page: one of [`KEYS`].
+    Key(&'static str),
     /// The browser did not let the video start by itself.
     AutoplayBlocked,
     /// 2, 5, 100, 101, 150 or 153: it cannot play here.
@@ -115,6 +183,74 @@ fn tracks(list: &Value) -> Vec<Track> {
         .collect()
 }
 
+/// `value` when it is a text that has something in it and is at most `most` characters long.
+fn text(value: &Value, most: usize) -> Option<String> {
+    let text = value.as_str()?.trim();
+    (!text.is_empty() && text.len() <= most * 4 && text.chars().count() <= most)
+        .then(|| text.to_owned())
+}
+
+/// `value` when it is made of letters, digits and `extra` alone.
+fn word(value: &Value, most: usize, extra: &str) -> Option<String> {
+    let known = |c: char| c.is_ascii_alphanumeric() || extra.contains(c);
+    text(value, most).filter(|word| word.chars().all(known))
+}
+
+/// The first `most` entries of a list that `read` can read.
+fn list<T>(value: &Value, most: usize, read: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+    let entries = value.as_array().into_iter().flatten();
+    entries.take(most).filter_map(read).collect()
+}
+
+fn details(said: &Value) -> Details {
+    const NAME: usize = 200;
+    let mut qualities: Vec<Quality> = Vec::new();
+    for quality in list(&said["qualities"], 32, |quality| {
+        Some(Quality {
+            level: word(&quality[0], 16, "")?,
+            label: text(&quality[1], 32)?,
+        })
+    }) {
+        // One level can come in two forms, the better one for members only.
+        if !qualities.iter().any(|known| known.level == quality.level) {
+            qualities.push(quality);
+        }
+    }
+    let mut chapters = list(&said["chapters"], 500, |chapter| {
+        Some(Chapter {
+            at: chapter[0].as_u64()?,
+            title: text(&chapter[1], NAME)?,
+        })
+    });
+    chapters.sort_by_key(|chapter| chapter.at);
+    Details {
+        video: word(&said["video"], 16, "-_"),
+        qualities,
+        wish: word(&said["wish"], 16, ""),
+        quality: word(&said["quality"], 16, ""),
+        size: said["size"][0].as_u64().zip(said["size"][1].as_u64()),
+        audio: list(&said["audio"], 100, |track| {
+            Some(AudioTrack {
+                id: text(&track[0], NAME)?,
+                name: text(&track[1], NAME)?,
+                chosen: track[2].as_bool()?,
+            })
+        }),
+        languages: list(&said["languages"], 400, |language| {
+            Some(Language {
+                code: word(&language[0], 32, "-_")?,
+                name: text(&language[1], NAME)?,
+            })
+        }),
+        text: said["text"].as_i64().filter(|text| (-3..=12).contains(text)),
+        stable: said["stable"].as_bool(),
+        looped: said["loop"].as_bool(),
+        stats: said["stats"].as_bool(),
+        board: text(&said["board"], 4096),
+        chapters,
+    }
+}
+
 /// The site `origin` is, when it is one of the player's.
 pub fn site(origin: &str) -> Option<&'static str> {
     ORIGINS.into_iter().find(|known| *known == origin)
@@ -131,6 +267,15 @@ pub fn report(origin: &str, data: &Value) -> Option<Report> {
         }
         other => other,
     };
+    if message["gravecord"] == 1 {
+        if let Some(key) = message["key"].as_str() {
+            return KEYS.into_iter().find(|known| *known == key).map(Report::Key);
+        }
+        let said = &message["details"];
+        return said
+            .is_object()
+            .then(|| Report::Details(Box::new(details(said))));
+    }
     let said = &message["info"];
     Some(match message["event"].as_str()? {
         "readyToListen" => Report::Asks,
@@ -164,13 +309,32 @@ pub enum Command {
     Rate(f64),
     /// Shows a track, or none.
     Captions(Option<Value>),
+    /// Asks our script for [`Report::Details`], which every command after this one is answered with as well.
+    Tell,
+    /// A level the player offers, or `auto`.
+    Quality(String),
+    /// An audio track, by its id.
+    Audio(String),
+    /// The size of the captions' text ([`Details::text`]).
+    Text(i64),
+    Stable(bool),
+    Loop(bool),
+    Stats(bool),
 }
 
 impl Command {
     /// The message, as [`crate::WebHost::post`] takes it.
     pub fn message(&self) -> Value {
         let call = |func: &str, args: Value| json!({"event": "command", "func": func, "args": args});
+        let own = |act: &str, value: Value| json!({"gravecord": 1, "do": act, "value": value});
         let mut message = match self {
+            Command::Tell => return own("tell", Value::Null),
+            Command::Quality(level) => return own("quality", json!(level)),
+            Command::Audio(id) => return own("audio", json!(id)),
+            Command::Text(size) => return own("text", json!(size)),
+            Command::Stable(on) => return own("stable", json!(on)),
+            Command::Loop(on) => return own("loop", json!(on)),
+            Command::Stats(on) => return own("stats", json!(on)),
             Command::Listen => json!({"event": "listening"}),
             Command::Subscribe(event) => call("addEventListener", json!([event])),
             Command::Play => call("playVideo", json!([])),
@@ -278,6 +442,92 @@ mod tests {
         assert_eq!(tracks[0].track, german);
         let none = json!({"event": "apiInfoDelivery", "info": {"namespaces": ["ad"]}});
         assert_eq!(said(none), Some(Report::Captions(Vec::new())));
+    }
+
+    #[test]
+    fn our_scripts_details_are_read_from_the_players_sites_alone() {
+        // Recorded from a player, shortened.
+        let message = json!({"gravecord": 1, "details": {
+            "video": "aircAruvnKk",
+            "qualities": [["hd1080", "1080p60"], ["hd1080", "1080p60 Premium"], ["large", "480p"]],
+            "wish": "auto", "quality": "large", "size": [854, 480],
+            "audio": [["fr.3", "French", false], ["en-US.4", "English (US) original", true]],
+            "languages": [["zh-Hans", "Chinese (Simplified)"]],
+            "text": -2, "stable": false, "loop": true, "stats": false,
+            "board": "https://i.ytimg.com/sb/x/storyboard3_L$L/$N.jpg|48#27#100#10#10#0#default#rs",
+            "chapters": [[67000, "Series preview"], [0, "Introduction"]]
+        }});
+        for origin in ["https://discord.com", "https://www.youtube.com.example.com", "null"] {
+            assert_eq!(report(origin, &message), None, "{origin}");
+        }
+        for origin in ORIGINS {
+            let Some(Report::Details(said)) = report(origin, &message) else {
+                panic!("not read");
+            };
+            assert_eq!(said.video.as_deref(), Some("aircAruvnKk"));
+            let labels: Vec<_> = said.qualities.iter().map(|quality| &quality.label).collect();
+            assert_eq!(labels, ["1080p60", "480p"], "each level once");
+            assert_eq!(said.wish.as_deref(), Some("auto"));
+            assert_eq!((said.quality.as_deref(), said.size), (Some("large"), Some((854, 480))));
+            assert_eq!((said.audio.len(), said.audio[1].chosen), (2, true));
+            assert_eq!(said.languages[0].code, "zh-Hans");
+            assert_eq!(said.text, Some(-2));
+            assert_eq!((said.stable, said.looped, said.stats), (Some(false), Some(true), Some(false)));
+            assert!(said.board.is_some());
+            let starts: Vec<_> = said.chapters.iter().map(|chapter| chapter.at).collect();
+            assert_eq!(starts, [0, 67000]);
+        }
+    }
+
+    #[test]
+    fn only_the_cards_own_keys_are_heard() {
+        let key = |key: &str| said(json!({"gravecord": 1, "key": key}));
+        assert_eq!(key("k"), Some(Report::Key("k")));
+        assert_eq!(key("<"), Some(Report::Key("<")));
+        for other in ["", "a", "K", "escape", "ctrl-k", "spacebar"] {
+            assert_eq!(key(other), None, "{other}");
+        }
+        let elsewhere = json!({"gravecord": 1, "key": "k"});
+        assert_eq!(report("https://discord.com", &elsewhere), None);
+    }
+
+    #[test]
+    fn details_that_do_not_read_are_left_out() {
+        let read = |details: Value| match said(json!({"gravecord": 1, "details": details})) {
+            Some(Report::Details(details)) => *details,
+            other => panic!("{other:?}"),
+        };
+        for broken in [json!({}), json!({"video": 7, "qualities": {"a": 1}, "size": [1],
+            "audio": [[1, 2, 3], ["id"], null, "x"], "languages": [["e n", "English"], [[], []]],
+            "text": 4000, "stable": "yes", "loop": 1, "board": ["https://i.ytimg.com/"],
+            "chapters": [[-5, "before"], ["1", "text"], [3]], "wish": "hd 1080", "quality": "<b>"})] {
+            assert_eq!(read(broken), Details::default());
+        }
+        for message in [json!({"gravecord": 1}), json!({"gravecord": 1, "details": [1]}),
+            json!({"gravecord": 2, "details": {}})] {
+            assert_eq!(said(message), None);
+        }
+        // However much a page says, only so much is kept.
+        let long = "x".repeat(5000);
+        let many: Vec<Value> = (0..5000).map(|at| json!([at, "A chapter"])).collect();
+        let details = read(json!({"chapters": many, "board": long, "audio": [["1", long, true]]}));
+        assert_eq!(details.chapters.len(), 500);
+        assert_eq!((details.board, details.audio), (None, Vec::new()));
+    }
+
+    #[test]
+    fn a_command_to_our_script_is_marked_as_ours() {
+        for (command, act, value) in [
+            (Command::Tell, "tell", Value::Null),
+            (Command::Quality("hd720".into()), "quality", json!("hd720")),
+            (Command::Audio("fr.3".into()), "audio", json!("fr.3")),
+            (Command::Text(2), "text", json!(2)),
+            (Command::Stable(true), "stable", json!(true)),
+            (Command::Loop(false), "loop", json!(false)),
+            (Command::Stats(true), "stats", json!(true)),
+        ] {
+            assert_eq!(command.message(), json!({"gravecord": 1, "do": act, "value": value}));
+        }
     }
 
     #[test]

@@ -55,7 +55,8 @@ pub(super) enum Silence {
     NowRecordingUnknown(String),
     /// The game is known and its recording had not started: it starts now.
     NowRecording(String),
-    ExclusiveFullscreen(String),
+    /// Recording, but no picture of the game arrives.
+    NoPicture(String),
     /// Recording, with nothing to cut a clip from yet.
     JustStarted,
     /// The recording could not start, and why.
@@ -88,9 +89,9 @@ impl Silence {
                 format!("Recording {name} from now on"),
                 format!("The recording had not started yet. Press {keys} again to save a clip."),
             ),
-            Silence::ExclusiveFullscreen(name) => (
+            Silence::NoPicture(name) => (
                 nothing,
-                format!("{name} is in exclusive fullscreen, which cannot be recorded. Set it to borderless or windowed."),
+                format!("No picture of {name} arrives. Set the game to borderless or windowed and try again."),
             ),
             Silence::JustStarted => (
                 nothing,
@@ -111,8 +112,9 @@ pub(super) struct SilenceFacts<'a> {
     pub game: Option<&'a str>,
     /// `game` is on no list: the program in front, picked by this very key press.
     pub picked_now: bool,
-    pub exclusive_fullscreen: bool,
     pub recording: bool,
+    /// The recording should have a picture by now and has none, or was given up for that.
+    pub sees_nothing: bool,
     pub last_error: Option<&'a str>,
 }
 
@@ -123,6 +125,12 @@ pub(super) fn silence(facts: &SilenceFacts) -> Silence {
     if !facts.location_set {
         return Silence::NoFolder;
     }
+    if facts.sees_nothing
+        && !facts.streaming
+        && let Some(game) = facts.game
+    {
+        return Silence::NoPicture(game.to_owned());
+    }
     if facts.streaming || facts.recording {
         return Silence::JustStarted;
     }
@@ -132,9 +140,6 @@ pub(super) fn silence(facts: &SilenceFacts) -> Silence {
     let Some(game) = facts.game.map(str::to_owned) else {
         return Silence::NoGame;
     };
-    if facts.exclusive_fullscreen {
-        return Silence::ExclusiveFullscreen(game);
-    }
     if facts.picked_now {
         return Silence::NowRecordingUnknown(game);
     }
@@ -185,6 +190,9 @@ pub(in crate::ui) struct Engine {
     pub capture: Option<crate::clips_capture::GameCapture>,
     #[cfg(windows)]
     pub capture_starting: bool,
+    /// The last capture of this game ended without a single picture.
+    #[cfg(windows)]
+    saw_nothing: bool,
     /// What the capture runs with, so a change of the page's quality restarts it: height, frame rate, percent.
     #[cfg(windows)]
     pub capture_quality: Option<(u32, u32, u32)>,
@@ -706,6 +714,7 @@ impl Root {
                     != game.as_ref().map(|game| game.pid);
                 if new_process {
                     let now = std::time::Instant::now();
+                    self.clips.engine.saw_nothing = false;
                     self.clips.engine.game_since = Some(
                         game.as_ref()
                             .and_then(|game| self.clips.engine.detected.get(&game.pid).copied())
@@ -817,6 +826,16 @@ impl Root {
         let now = std::time::Instant::now();
         let game = engine.game.clone();
         let ended = engine.capture.as_ref().and_then(|capture| capture.ended());
+        if ended.is_some()
+            && let Some(capture) = &engine.capture
+        {
+            engine.saw_nothing = capture.sees_nothing();
+            if engine.saw_nothing {
+                // Try again in ten seconds, not at once.
+                engine.game_since = Some(now);
+                engine.game_delay = Duration::from_secs(10);
+            }
+        }
         let planned_game = engine.game_change_debounce.resolve(
             engine.capture.as_ref().map(|capture| &capture.game),
             ended.is_some(),
@@ -838,10 +857,6 @@ impl Root {
                 .zip(engine.capture_quality)
                 .map(|(capture, quality)| (&capture.game, quality, ended)),
             starting: engine.capture_starting,
-            exclusive_fullscreen: standalone
-                && !engine.test_game
-                && planned_game
-                    .is_some_and(|game| crate::clips_capture::exclusive_fullscreen(game.window)),
         });
         let mut capture_stopped = false;
         if let Some(why) = plan.stop
@@ -1133,16 +1148,21 @@ impl Root {
         let picked_now = false;
         let engine = &self.clips.engine;
         #[cfg(windows)]
-        let (game, recording, exclusive_fullscreen) = (
+        let (game, recording, sees_nothing) = (
             engine.game.as_ref().map(|game| game.name.as_str()),
             engine.capture.is_some(),
             engine
-                .game
+                .capture
                 .as_ref()
-                .is_some_and(|game| crate::clips_capture::exclusive_fullscreen(game.window)),
+                .map_or(engine.saw_nothing, |capture| capture.sees_nothing()),
         );
+        #[cfg(windows)]
+        if let Some(capture) = &engine.capture {
+            let (captured, encoded) = capture.counts();
+            tracing::info!("clip key: {captured} pictures captured, {encoded} encoded so far");
+        }
         #[cfg(not(windows))]
-        let (game, recording, exclusive_fullscreen) = (None, false, false);
+        let (game, recording, sees_nothing) = (None, false, false);
         let why = silence(&SilenceFacts {
             reason,
             location_set,
@@ -1150,14 +1170,17 @@ impl Root {
             decoupled,
             game,
             picked_now,
-            exclusive_fullscreen,
             recording,
+            sees_nothing,
             last_error: engine.last_error.as_deref(),
         });
         #[cfg(windows)]
         if matches!(
             why,
-            Silence::NowRecording(_) | Silence::NowRecordingUnknown(_) | Silence::Failed(_)
+            Silence::NowRecording(_)
+                | Silence::NowRecordingUnknown(_)
+                | Silence::NoPicture(_)
+                | Silence::Failed(_)
         ) {
             // A new game is left alone for its first seconds, and a failed start for ten; someone who wants a clip
             // of it does not wait.
@@ -1607,8 +1630,8 @@ mod tests {
             decoupled: true,
             game: Some("Outlast"),
             picked_now: false,
-            exclusive_fullscreen: false,
             recording: false,
+            sees_nothing: false,
             last_error: None,
         };
         let name = || "Outlast".to_owned();
@@ -1618,10 +1641,12 @@ mod tests {
             (SilenceFacts { game: None, ..facts() }, Silence::NoGame),
             (SilenceFacts { decoupled: false, game: None, ..facts() }, Silence::OnlyStreams),
             (SilenceFacts { location_set: false, game: None, ..facts() }, Silence::NoFolder),
+            // Neither the running capture nor the pause before the next one is "just started".
             (
-                SilenceFacts { exclusive_fullscreen: true, last_error: Some("x"), ..facts() },
-                Silence::ExclusiveFullscreen(name()),
+                SilenceFacts { reason: NoOp::RecordingNotReady, recording: true, sees_nothing: true, ..facts() },
+                Silence::NoPicture(name()),
             ),
+            (SilenceFacts { sees_nothing: true, ..facts() }, Silence::NoPicture(name())),
             (SilenceFacts { last_error: Some("x"), ..facts() }, Silence::Failed("x".into())),
             (
                 SilenceFacts { reason: NoOp::RecordingNotReady, recording: true, ..facts() },

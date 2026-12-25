@@ -1,7 +1,12 @@
 //! One playing of a video: what YouTube's player reported last and what it was asked to do. Nothing here draws or
 //! sends; `play.rs` carries the reports in and the commands out.
 
-use dc_webhost::youtube_player::{Command, EVENTS, Info, Report, Track};
+use super::menu::Act;
+use super::preview::{self, Board, Over};
+use dc_webhost::youtube_player::{
+    Command, Details, EVENTS, Info, Language, Quality, Report, Track,
+};
+use serde_json::Value;
 use std::time::{Duration, Instant};
 
 /// `listening` is posted this often until the player answers, as YouTube's own script does.
@@ -17,6 +22,11 @@ const OVER_AFTER: Duration = Duration::from_millis(900);
 const RUNS_ON: f64 = 1.5;
 /// The line moves in steps of this share of its length, so that a second of a long video does not redraw it.
 const STEPS: f64 = 1024.;
+
+/// The player's names of its qualities, the smallest first.
+const LEVELS: [&str; 10] = [
+    "tiny", "small", "medium", "large", "hd720", "hd1080", "hd1440", "hd2160", "hd2880", "highres",
+];
 
 const PLAYING: i64 = 1;
 const PAUSED: i64 = 2;
@@ -92,6 +102,15 @@ pub(super) struct Session {
     rates: Vec<f64>,
     tracks: Vec<Track>,
     track: Option<Track>,
+    /// The place of the track that showed last.
+    last_track: usize,
+    /// The language the captions are translated to.
+    translation: Option<Language>,
+    /// Something the menu shows is not as it was.
+    offers: bool,
+    /// What our script in the player's page said last, and the pictures of the video's moments it told of.
+    details: Details,
+    board: Option<Board>,
     /// The volume sent last, and whether the player is muted.
     volume: Option<u32>,
     muted: bool,
@@ -99,6 +118,26 @@ pub(super) struct Session {
     heard: (Option<f64>, Option<bool>),
     over: Option<Instant>,
     error: Option<i64>,
+}
+
+/// The place of the quality `wish` among those `offered`; the nearest smaller one where it is not offered, or the
+/// smallest there is, which is what the player goes to by itself. `None` for one that is left to the player.
+fn chosen(offered: &[Quality], wish: &str) -> Option<usize> {
+    let rank = |level: &str| LEVELS.iter().position(|known| *known == level);
+    let wished = rank(wish);
+    if let Some(at) = offered.iter().position(|quality| quality.level == wish) {
+        return (wish != "auto").then_some(at);
+    }
+    let wished = wished?;
+    let known = || {
+        let ranks = offered.iter().enumerate();
+        ranks.filter_map(|(at, quality)| Some((rank(&quality.level)?, at)))
+    };
+    known()
+        .filter(|(rank, _)| *rank < wished)
+        .max()
+        .or_else(|| known().min())
+        .map(|(_, at)| at)
 }
 
 impl Session {
@@ -125,6 +164,11 @@ impl Session {
             rates: Vec::new(),
             tracks: Vec::new(),
             track: None,
+            last_track: 0,
+            translation: None,
+            offers: false,
+            details: Details::default(),
+            board: None,
             volume: None,
             muted: muted || silent,
             heard: (None, None),
@@ -134,6 +178,15 @@ impl Session {
     }
 
     pub(super) fn hear(&mut self, site: &'static str, report: Report, now: Instant) {
+        // Our script speaks before the player was heard, and says nothing of whether that listens.
+        if let Report::Details(details) = report {
+            if details.board != self.details.board {
+                self.board = details.board.as_deref().and_then(Board::read);
+            }
+            self.details = *details;
+            self.offers = true;
+            return;
+        }
         if report == Report::Asks {
             // Another page of the player is there: it knows nothing of what the last one was told.
             self.site = None;
@@ -142,6 +195,8 @@ impl Session {
             self.ready = false;
             self.volume = None;
             self.tracks.clear();
+            self.details = Details::default();
+            self.board = None;
             return;
         }
         if self.site != Some(site) {
@@ -151,7 +206,7 @@ impl Session {
             self.out.splice(0..0, events);
         }
         match report {
-            Report::Asks => {}
+            Report::Asks | Report::Details(_) | Report::Key(_) => {}
             Report::Ready => self.ready = true,
             Report::Info(info) => {
                 self.ready = true;
@@ -171,10 +226,10 @@ impl Session {
                 if tracks != self.tracks {
                     // The player may start with captions of its own choice, and forgets ours over an advertisement.
                     if !tracks.is_empty() {
-                        let track = self.track.as_ref().map(|track| track.track.clone());
-                        self.out.push(Command::Captions(track));
+                        self.out.push(Command::Captions(self.caption()));
                     }
                     self.tracks = tracks;
+                    self.offers = true;
                 }
             }
             Report::AutoplayBlocked => self.wish = Some(false),
@@ -333,6 +388,14 @@ impl Session {
         });
     }
 
+    /// What shows over the line for the pointer at `share` of it; `None` where there is no line.
+    pub(super) fn peek(&self, share: f64, over: Over) -> Option<serde_json::Value> {
+        let length = self.length().filter(|_| self.look_line())?;
+        let at = share.clamp(0., 1.) * length;
+        let board = self.board.as_ref();
+        Some(preview::bubble(at, length, board, &self.details.chapters, over))
+    }
+
     /// Moves the line without moving the video, as long as the pointer holds it.
     pub(super) fn drag(&mut self, share: f64) {
         if self.look_line() {
@@ -369,8 +432,20 @@ impl Session {
         &self.rates
     }
 
-    pub(super) fn rate(&self) -> f64 {
-        self.rate
+    /// The next speed the player offers, or the one before.
+    pub(super) fn step_rate(&mut self, faster: bool) {
+        let now = self.rate;
+        let rates = self.rates.iter().copied();
+        let next = if faster {
+            rates.filter(|rate| *rate > now).reduce(f64::min)
+        } else {
+            rates.filter(|rate| *rate < now).reduce(f64::max)
+        };
+        // The player says its own speed a moment later: two presses go two steps.
+        if let Some(rate) = next.filter(|_| self.ad.is_none() && !self.live) {
+            self.set_rate(rate);
+            self.rate = rate;
+        }
     }
 
     pub(super) fn set_rate(&mut self, rate: f64) {
@@ -391,8 +466,145 @@ impl Session {
 
     pub(super) fn set_track(&mut self, index: Option<usize>) {
         self.track = index.and_then(|index| self.tracks.get(index).cloned());
-        let track = self.track.as_ref().map(|track| track.track.clone());
-        self.out.push(Command::Captions(track));
+        self.last_track = index.unwrap_or(self.last_track);
+        self.translation = None;
+        self.out.push(Command::Captions(self.caption()));
+    }
+
+    /// Shows the captions that showed last, or the first there are, or none again.
+    pub(super) fn toggle_captions(&mut self) {
+        if self.tracks.is_empty() {
+            return;
+        }
+        let next = match self.track {
+            Some(_) => None,
+            None => Some(self.last_track.min(self.tracks.len() - 1)),
+        };
+        self.set_track(next);
+    }
+
+    /// The captions as the player takes them: the track with the language it is translated to, or none.
+    fn caption(&self) -> Option<Value> {
+        let mut track = self.track.as_ref()?.track.clone();
+        if let (Some(language), Value::Object(track)) = (&self.translation, &mut track) {
+            let to = serde_json::json!({"languageCode": language.code, "languageName": language.name});
+            track.insert("translationLanguage".to_owned(), to);
+        }
+        Some(track)
+    }
+
+    /// The track a translation is made from: the one that shows, else the one in the language that is heard, else the
+    /// first that a person wrote.
+    fn translated_track(&self) -> Option<&Track> {
+        let able = |track: &&Track| track.track["is_translateable"] == true;
+        if let Some(track) = &self.track {
+            return Some(track).filter(able);
+        }
+        // An audio track is named like `en-US.4`.
+        let language = |code: &str| code.split(['-', '.']).next().map(str::to_owned);
+        let audio = self.details.audio.iter().find(|track| track.chosen);
+        let heard = audio.and_then(|track| language(&track.id));
+        let mut tracks = self.tracks.iter().filter(able);
+        let mut spoken = tracks.clone().filter(|track| {
+            let code = track.track["languageCode"].as_str().and_then(language);
+            code.is_some() && code == heard
+        });
+        spoken
+            .next()
+            .or_else(|| tracks.clone().find(|track| track.track["kind"] != "asr"))
+            .or_else(|| tracks.next())
+    }
+
+    /// Whether the player can translate the captions.
+    pub(super) fn translates(&self) -> bool {
+        !self.details.languages.is_empty() && self.translated_track().is_some()
+    }
+
+    pub(super) fn translation(&self) -> Option<&Language> {
+        self.translation.as_ref()
+    }
+
+    fn translate(&mut self, to: Option<Language>) {
+        if to.is_some() {
+            let Some(track) = self.translated_track().cloned() else {
+                return;
+            };
+            self.track = Some(track);
+        }
+        self.translation = to;
+        self.out.push(Command::Captions(self.caption()));
+    }
+
+    /// What our script said last.
+    pub(super) fn details(&self) -> &Details {
+        &self.details
+    }
+
+    /// Asks our script what the player offers.
+    pub(super) fn ask(&mut self) {
+        self.out.push(Command::Tell);
+    }
+
+    /// Whether the player offers something else than at the last call.
+    pub(super) fn take_offers(&mut self) -> bool {
+        std::mem::take(&mut self.offers)
+    }
+
+    /// The quality that was chosen, by its place among those offered; `None` when it is left to the player.
+    pub(super) fn quality(&self) -> Option<usize> {
+        chosen(&self.details.qualities, self.details.wish.as_deref()?)
+    }
+
+    /// What the quality that plays now is called.
+    pub(super) fn playing_quality(&self) -> Option<&str> {
+        let level = self.details.quality.as_deref()?;
+        let mut offered = self.details.qualities.iter();
+        offered
+            .find(|quality| quality.level == level)
+            .map(|quality| quality.label.as_str())
+    }
+
+    /// Asks the player for what a row of the menu says. The menu shows it at once; what the player makes of it comes
+    /// with its next report.
+    pub(super) fn act(&mut self, act: Act) {
+        let details = &mut self.details;
+        self.out.push(match act {
+            Act::Speed(rate) => return self.set_rate(rate),
+            Act::Captions(track) => return self.set_track(track),
+            Act::Translate(to) => return self.translate(to),
+            // Neither is for the player.
+            Act::CopyLink(_) | Act::Open(_) => return,
+            Act::Quality(level) => {
+                details.wish = Some(level.clone());
+                Command::Quality(level)
+            }
+            Act::TextSize(size) => {
+                details.text = Some(size);
+                Command::Text(size)
+            }
+            Act::Audio(id) => {
+                // The player loads the video again for the track it plays already.
+                if details.audio.iter().any(|track| track.chosen && track.id == id) {
+                    return;
+                }
+                for track in &mut details.audio {
+                    track.chosen = track.id == id;
+                }
+                Command::Audio(id)
+            }
+            Act::Stable(on) => {
+                details.stable = Some(on);
+                Command::Stable(on)
+            }
+            Act::Loop(on) => {
+                details.looped = Some(on);
+                Command::Loop(on)
+            }
+            Act::Stats(on) => {
+                details.stats = Some(on);
+                Command::Stats(on)
+            }
+        });
     }
 
     /// The volume and mute the player reported last.
@@ -452,7 +664,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dc_webhost::youtube_player::ORIGINS;
+    use dc_webhost::youtube_player::{AudioTrack, ORIGINS};
     use serde_json::json;
 
     const SITE: &str = ORIGINS[0];
@@ -742,6 +954,127 @@ mod tests {
         player.session.set_track(None);
         assert_eq!(player.commands(), [Command::Captions(None)]);
         assert_eq!(player.look().captions, Some(false));
+    }
+
+    #[test]
+    fn the_quality_chosen_before_falls_to_the_nearest_offered() {
+        let offered: Vec<Quality> = ["hd1080", "hd720", "large", "tiny"]
+            .map(|level| Quality {
+                level: level.to_owned(),
+                label: level.to_owned(),
+            })
+            .into();
+        for (wish, at) in [
+            ("hd1080", Some(0)),
+            ("large", Some(2)),
+            ("highres", Some(0)),
+            ("hd1440", Some(0)),
+            ("medium", Some(3)),
+            ("tiny", Some(3)),
+            ("auto", None),
+            ("something", None),
+        ] {
+            assert_eq!(chosen(&offered, wish), at, "{wish}");
+        }
+        // Smaller than everything there is: the smallest.
+        assert_eq!(chosen(&offered[..2], "tiny"), Some(1));
+        assert_eq!(chosen(&[], "hd720"), None);
+    }
+
+    #[test]
+    fn a_translation_goes_with_its_track_and_comes_back_after_an_advertisement() {
+        let mut player = Player::playing();
+        let track = |language: &str, kind: &str| Track {
+            name: language.to_owned(),
+            track: json!({"languageCode": language, "kind": kind, "is_translateable": true}),
+        };
+        let tracks = vec![track("en", "asr"), track("de", "")];
+        let turkish = Language {
+            code: "tr".to_owned(),
+            name: "Turkish".to_owned(),
+        };
+        player.hear(Report::Captions(tracks.clone()));
+        assert!(!player.session.translates(), "no languages were told");
+        player.hear(Report::Details(Box::new(Details {
+            languages: vec![turkish.clone()],
+            ..Details::default()
+        })));
+        assert!(player.session.translates());
+        player.commands();
+        player.session.act(Act::Translate(Some(turkish.clone())));
+        let sent = player.commands();
+        let mut asked = tracks[1].track.clone();
+        asked["translationLanguage"] = json!({"languageCode": "tr", "languageName": "Turkish"});
+        let translated = Command::Captions(Some(asked));
+        assert_eq!(sent, std::slice::from_ref(&translated), "from what a person wrote");
+        assert_eq!(player.session.track(), Some(1));
+        player.hear(Report::Captions(Vec::new()));
+        player.hear(Report::Captions(tracks.clone()));
+        assert_eq!(player.commands(), [translated]);
+        player.session.act(Act::Translate(None));
+        let plain = |at: usize| Command::Captions(Some(tracks[at].track.clone()));
+        assert_eq!(player.commands(), [plain(1)]);
+        // Another track starts without one.
+        player.session.act(Act::Translate(Some(turkish.clone())));
+        player.session.act(Act::Captions(Some(0)));
+        assert_eq!(player.commands()[1..], [plain(0)]);
+        assert_eq!(player.session.translation(), None);
+        // With none shown, from the language that is heard.
+        let audio = |id: &str, chosen| AudioTrack {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            chosen,
+        };
+        for (heard, at) in [("en-US.4", 0), ("de.3", 1), ("fr.3", 1)] {
+            player.hear(Report::Details(Box::new(Details {
+                languages: vec![turkish.clone()],
+                audio: vec![audio("en-GB.4", false), audio(heard, true)],
+                ..Details::default()
+            })));
+            player.session.act(Act::Captions(None));
+            player.session.act(Act::Translate(Some(turkish.clone())));
+            assert_eq!(player.session.track(), Some(at), "{heard}");
+        }
+        player.commands();
+        player.session.act(Act::Audio("fr.3".to_owned()));
+        assert_eq!(player.commands(), [], "it plays already");
+        player.session.act(Act::Audio("en-GB.4".to_owned()));
+        assert_eq!(player.commands(), [Command::Audio("en-GB.4".to_owned())]);
+    }
+
+    #[test]
+    fn the_keys_step_the_speed_and_turn_the_captions() {
+        let mut player = Player::playing();
+        for (faster, sent) in [(true, 2.), (false, 1.), (false, 0.5)] {
+            player.session.step_rate(faster);
+            assert_eq!(player.commands(), [Command::Rate(sent)]);
+        }
+        player.session.step_rate(false);
+        assert_eq!(player.commands(), [], "there is none slower");
+        player.session.toggle_captions();
+        assert_eq!(player.commands(), [], "there are no captions");
+        player.hear(Report::Captions(vec![track("en"), track("de")]));
+        player.session.set_track(Some(1));
+        player.session.toggle_captions();
+        assert_eq!(player.session.track(), None);
+        player.session.toggle_captions();
+        assert_eq!(player.session.track(), Some(1), "the one that showed last");
+    }
+
+    #[test]
+    fn a_page_that_is_new_forgets_what_the_last_one_offered() {
+        let mut player = Player::playing();
+        player.hear(Report::Details(Box::new(Details {
+            looped: Some(true),
+            ..Details::default()
+        })));
+        assert!(player.session.take_offers() && !player.session.take_offers());
+        player.hear(Report::Asks);
+        assert_eq!(player.session.details(), &Details::default());
+        // Our script's word is not the player's: that is still asked to listen.
+        let mut new = Player::new();
+        new.hear(Report::Details(Box::default()));
+        assert_eq!(new.commands(), [Command::Listen]);
     }
 
     #[test]

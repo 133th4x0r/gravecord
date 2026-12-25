@@ -6,7 +6,7 @@ use crate::inline::{BoxStyle, Direction, Inline, Piece, SharedSelection, inline}
 use crate::net::{Request, Requests, Update};
 use crate::parity::Parity;
 use chrono::Datelike;
-use dc_markdown::highlight::highlight;
+use dc_markdown::highlight::highlight_kept;
 use dc_markdown::{Block, Kind, Span, parse, parse_with};
 use dc_state::grouping::starts_group;
 use dc_state::member_list::Row as MemberRow;
@@ -88,6 +88,7 @@ pub(crate) mod checkpoint;
 mod checkpoint_data;
 mod clips;
 mod code_copy;
+mod color_memo;
 mod command_feedback;
 mod compact_header;
 mod components;
@@ -248,6 +249,7 @@ mod vad_permission;
 mod voice_message;
 mod web_frames;
 mod youtube_card;
+pub(crate) use voice_message::fetch as fetch_sound;
 #[cfg(feature = "capture")]
 pub(crate) use youtube_card::spot as youtube_spot;
 pub use logout::RootEvent;
@@ -1325,6 +1327,32 @@ pub(crate) fn color(name: &str) -> Rgba {
     }
     // Not in the pinned client: a plugin's colour scope (MessageLogger's deleted text, `plugin_hooks/message_logger.rs`).
     let name = plugin_hooks::scoped_token(name).unwrap_or(name);
+    // While a fetched stylesheet waits for the next compile, the next lookup is what compiles it.
+    let Some(css) = crate::themes::look() else {
+        return resolve_color(name);
+    };
+    let palette = theme();
+    let look = color_memo::Look {
+        css,
+        colour_theme: settings::client_theme::look(),
+        plugins: crate::plugins::revision(),
+        palette,
+        high_contrast: settings::client_theme::high_contrast_enabled(),
+        saturation: saturation().to_bits(),
+    };
+    let (colour, uncounted) = color_memo::get(look, name, |name| palette.known_name(name), || {
+        let acted = crate::plugins::acted();
+        let colour = resolve_color(name);
+        (colour, crate::plugins::acted() != acted)
+    });
+    if uncounted {
+        plugin_hooks::client_theme::count_overlay();
+    }
+    colour
+}
+
+/// [`color`] worked out from the themes, the contrast and the palette.
+fn resolve_color(name: &str) -> Rgba {
     let colour = crate::themes::color_override(name, theme())
         .or_else(|| settings::client_theme::overlay(name))
         .or_else(|| plugin_hooks::client_theme::overlay(name, theme()))
@@ -2072,7 +2100,7 @@ pub struct Root {
     /// local read marks. `Prepared` remembers the count each step last ran at, so a render that follows no change
     /// does not walk the member list or the feed again.
     data_revision: u64,
-    /// How many of those revisions left every unread count as it was (someone's presence or typing).
+    /// How many of those revisions left every unread count as it was (`notifications::event_keeps_counts`).
     count_free_revisions: u64,
     /// Gateway events held while the client is in the background, applied together (ackground_updates).
     held_updates: Vec<Update>,
@@ -4033,7 +4061,7 @@ impl Root {
             );
             crate::latency::update_applied(stage == Some("msgs_applied"), is_image, answer);
         }
-        // Someone's presence or typing changes no unread count: the badge and the tray stay as they are.
+        // Presences, typing and list pages change no unread count: the badge and the tray stay as they are.
         let counts_kept = matches!(
             &update,
             Update::Dispatch { name, .. } if notifications::event_keeps_counts(name)
@@ -4069,11 +4097,11 @@ impl Root {
         match update {
             Update::System(event) => self.system_event(event, cx),
             Update::GatewayReset => self.voice_gateway_reset(cx),
+            Update::ReadyAhead(ready) => self.stores.prepare(ready),
             Update::GatewayConnected(connected) => {
                 self.echo_watch_connection(connected);
                 if connected {
-                    let was_offline = self.vv.notices.reconnect_at.take().is_some();
-                    self.vv.notices.retrying_now = false;
+                    let was_offline = self.vv.notices.gateway_back();
                     self.vv.notices.reconnect_tick_gen =
                         self.vv.notices.reconnect_tick_gen.wrapping_add(1);
                     crate::retry_missing_core_fonts(cx);
@@ -4091,9 +4119,9 @@ impl Root {
                 self.detect_connection_changed(connected, cx);
             }
             Update::GatewayReconnecting { delay_ms } => {
-                let target = Instant::now() + std::time::Duration::from_millis(delay_ms);
-                self.vv.notices.reconnect_at = Some(target);
-                self.vv.notices.retrying_now = false;
+                let now = Instant::now();
+                let target = now + std::time::Duration::from_millis(delay_ms);
+                self.vv.notices.gateway_lost(target, now);
                 self.vv.notices.reconnect_tick_gen =
                     self.vv.notices.reconnect_tick_gen.wrapping_add(1);
                 let tick_gen = self.vv.notices.reconnect_tick_gen;
@@ -4358,6 +4386,11 @@ impl Root {
                         .map(|state| state.acked)
                 });
                 self.stores.dispatch(&name, &data);
+                if let Some(spent) = self.stores.take_spent() {
+                    cx.background_executor()
+                        .spawn(async move { drop(spent) })
+                        .detach();
+                }
                 // `CHANNEL_DELETE` and `THREAD_DELETE`, also those the stores send themselves (`DELETED_ENTITY_IDS`,
                 // the threads of a deleted channel).
                 let deleted = self.stores.take_deleted_channels();
@@ -8556,6 +8589,16 @@ impl Root {
                     );
                     let density = self.ui_density();
                     let height = density.member_row_height(activity.is_some()) - 2.;
+                    // Not in the pinned client: LastOnline (`plugin_hooks/last_online.rs`). Its line fits the plain
+                    // row's height.
+                    let activity = self.or_last_online(
+                        activity,
+                        user,
+                        status,
+                        plugin_hooks::last_online::List::Members,
+                        "--channels-default",
+                        cx,
+                    );
                     let row_w = density.member_row_width();
                     let has_nameplate =
                         user.nameplate.is_some() && !plugin_hooks::declutter::hides_nameplate();
@@ -18719,13 +18762,13 @@ impl Root {
                         if this.message_hover_locked() {
                             return;
                         }
-                        this.hovered = hover_bar::hover_after(
+                        let hovered = hover_bar::hover_after(
                             id,
                             *inside,
                             this.hovered,
                             window.mouse_position(),
                         );
-                        cx.notify();
+                        this.hover_row(hovered, cx);
                     }))
                     .when(!is_starter, |this| {
                         this.on_mouse_up(
@@ -19444,13 +19487,13 @@ impl Root {
                         if this.message_hover_locked() {
                             return;
                         }
-                        this.hovered = hover_bar::hover_after(
+                        let hovered = hover_bar::hover_after(
                             id,
                             *inside,
                             this.hovered,
                             window.mouse_position(),
                         );
-                        cx.notify();
+                        this.hover_row(hovered, cx);
                     }))
                     .on_mouse_up(
                         MouseButton::Right,
@@ -19982,13 +20025,12 @@ impl Root {
                 // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere outside
                 // its message ends it.
                 if *inside {
-                    this.hovered = Some(id);
+                    this.hover_row(Some(id), cx);
                 } else if this.hovered == Some(id)
                     && !hover_bar::row_contains(id, window.mouse_position())
                 {
-                    this.hovered = None;
+                    this.hover_row(None, cx);
                 }
-                cx.notify();
             }))
             .absolute()
             .top(px(top))
@@ -21118,6 +21160,11 @@ impl Root {
                             && schedule_bar.is_none()
                             && voice_bar.is_none()
                     });
+                let risen = if plus_shown {
+                    attach_rise(&self.composer_scroll, button_margin)
+                } else {
+                    0.
+                };
                 let bubble_border = bubbles
                     .and_then(|look| look.border_color)
                     .map_or_else(|| rgba(0), rgba);
@@ -21126,7 +21173,7 @@ impl Root {
                     .relative()
                     .children(
                         (composer_fill.is_none() && bubbles.is_none())
-                            .then(|| settings::client_theme::cover(8.))
+                            .then(|| settings::client_theme::cover(8., composer_border))
                             .flatten(),
                     )
                     .child(self.composer_box_probe(composer_border, anchor))
@@ -21209,6 +21256,7 @@ impl Root {
                                     .id("attach")
                                     .mt(px(button_margin))
                                     .relative()
+                                    .top(px(-risen))
                                     .when_some(bubbles, |this, look| {
                                         this.child(
                                             div()
@@ -21342,6 +21390,19 @@ impl Root {
                                         self.composer_caret_seen.clone(),
                                     )),
                             )
+                            .children(plus_shown.then(|| {
+                                let scroll = self.composer_scroll.clone();
+                                canvas(
+                                    move |_, window, _| {
+                                        if attach_rise(&scroll, button_margin) != risen {
+                                            regions::notify_root_next_frame(window);
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_0()
+                            }))
                             .child(
                                 div()
                                     .mt(px(button_margin))
@@ -21447,6 +21508,12 @@ fn title_clipped(text_right: f32, box_right: f32) -> bool {
 /// How much faster than the toolbar the header's title, status and topic give up width: they sit in
 /// `children_ybUK7Z` (`flex: 1 1 0`), so the toolbar keeps its width until they are gone.
 const TITLE_SHRINK: f32 = 10_000.;
+
+/// How far the attach button moves up once the text scrolls: `.attachButton_7TM4SO` sticks to the top of the text area
+/// (`position: sticky; top: 0`), so the `padding` over it scrolls away with the text and the button stops there.
+fn attach_rise(scroll: &gpui::ScrollHandle, padding: f32) -> f32 {
+    (-f32::from(scroll.offset().y)).clamp(0., padding.max(0.))
+}
 
 /// The composer's text row is at most `--custom-channel-textarea-text-area-max-height: 50vh` of a window `height` tall,
 /// inside the composer's 1px border (design/dom/channel/text: the 360px `scrollableContainer_2x8-Qn` at 384,655 in the
@@ -21830,7 +21897,7 @@ impl Root {
         code_font.features = kerning();
         code_font.letter_spacing = ui_letter_spacing();
         let shiki = plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
-        let highlighted = highlight(language, text);
+        let highlighted = highlight_kept(language, text);
         let mut pieces: Vec<Piece> = Vec::new();
         for (line_ix, line) in text.lines().enumerate() {
             if line_ix > 0 {
@@ -22569,18 +22636,12 @@ impl Render for Root {
             // mouseleave and its tooltip closes. gpui only rereads hover on a move, so the tooltip closes here.
             .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| {
                 this.note_input(cx);
-                let mut changed = false;
-                if this.hovered.is_some() && !this.message_hover_locked() {
-                    this.hovered = None;
-                    changed = true;
+                if !this.message_hover_locked() {
+                    this.hover_row(None, cx);
                 }
-                if this.tip.is_some() || this.tip_pending.is_some() {
-                    this.tip = None;
-                    this.tip_pending = None;
-                    changed = true;
-                }
-                if changed {
-                    cx.notify();
+                this.tip_pending = None;
+                if this.tip.take().is_some() {
+                    this.wake_tips(cx);
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
@@ -25992,6 +26053,16 @@ mod tests {
         assert_eq!(composer_max_height(1080.), 540.);
         // A window shorter than two composer rows keeps one row.
         assert_eq!(composer_max_height(100.), 56.);
+    }
+
+    #[test]
+    fn the_attach_button_loses_its_padding_to_scrolled_text() {
+        use super::attach_rise;
+        let scroll = gpui::ScrollHandle::new();
+        for (scrolled, rise) in [(0., 0.), (5., 5.), (12., 12.), (300., 12.)] {
+            scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-scrolled)));
+            assert_eq!(attach_rise(&scroll, 12.), rise);
+        }
     }
 
     #[test]

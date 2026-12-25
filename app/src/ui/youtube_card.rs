@@ -7,14 +7,17 @@
 //! row under it is the app's: it speaks to the player by the messages of its iframe API
 //! (`dc_webhost::youtube_player`) and shows what the player answers (`session.rs`). `play.rs` carries the messages,
 //! keeps one thing playing at a time and holds the volume the app's media share; `view.rs` draws the card and its full
-//! screen.
+//! screen, `menu.rs` what the player can be set to.
 //!
 //! The player is a window of its own above everything the app draws, so nothing here lies over the video: the row, its
-//! line and the menus are under it.
+//! line and the menus are under it. The one thing over it, the picture of the moment under the pointer, is drawn by the
+//! player's page (`preview.rs`).
 
 #[cfg(feature = "capture")]
 mod demo;
+mod menu;
 mod play;
+mod preview;
 #[cfg(all(test, windows, feature = "capture"))]
 mod root_tests;
 mod session;
@@ -100,17 +103,24 @@ struct Playing {
     session: Session,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MenuKind {
-    Speed,
-    Captions,
-}
-
 /// The full screen of the card that plays.
 #[derive(Clone, Copy, Debug)]
 struct Full {
     /// The window was made full screen for it, and goes back with it.
     window: bool,
+}
+
+/// The picture of the moment under the pointer.
+#[derive(Default)]
+struct Peek {
+    /// The share of the line the pointer is at, while it is on it.
+    share: Option<f64>,
+    /// What the player's page was told last; empty while it shows nothing.
+    told: String,
+    /// The page was told a moment ago and is told again a moment later, not for every move of the pointer.
+    rests: bool,
+    /// The page has the app's font.
+    font: bool,
 }
 
 #[derive(Default)]
@@ -123,13 +133,19 @@ pub(super) struct Cards {
     /// The cards whose video played to its end, and those YouTube did not let play here.
     over: HashSet<String>,
     refused: HashSet<String>,
-    menu: Option<MenuKind>,
+    menu: Option<menu::Menu>,
     full: Option<Full>,
     /// Escape was pressed in the player's page.
     leave_full: bool,
+    /// The card's keys pressed there, which wait for the window.
+    keys: Vec<&'static str>,
     /// Where the line was drawn last, and whether the pointer is over it.
     line: Bounds<Pixels>,
     line_over: bool,
+    /// Whether the pointer was in the window when the line was drawn last, and the window's scale.
+    inside: bool,
+    scale: f32,
+    peek: Peek,
     /// The views that drew the card that plays since the last wake; `None` is the main view.
     drawn: HashSet<Option<EntityId>>,
     /// What the views show of it.
@@ -174,7 +190,9 @@ impl Cards {
         self.menu = None;
         self.shown = None;
         self.line_over = false;
+        self.peek = Peek::default();
         self.sounded = false;
+        self.keys.clear();
         self.leave_full = self.full.is_some();
     }
 }

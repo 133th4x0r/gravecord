@@ -1260,6 +1260,7 @@ mod window_tests {
                             }
                         }
                     }),
+                    Vec::new(),
                     cx,
                 );
             });
