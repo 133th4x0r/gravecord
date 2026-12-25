@@ -915,6 +915,28 @@ fn page_around(root: &mut Root, channel: Id, at: Id, cx: &mut gpui::Context<Root
 }
 
 /// The answer to `spec`: 30 messages ending at `newest`.
+/// The answer of an edit, a hidden message and a changed relationship build the rows again: the reader stays in place.
+#[test]
+fn a_change_of_the_rows_keeps_a_scrolled_up_view_where_it_is() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        read_dm(&root, cx);
+        scroll_up_to_message(&root, cx, LAST - 40);
+        root.update(cx, |root, cx| {
+            let place = root.scroll_anchor();
+            assert_eq!(place.map(|(message, _)| message), Some(LAST - 40));
+            let saved = json!({"ok": true, "status": 200, "body": message(LAST - 38, DM, ME)});
+            root.edit_answered(&format!("{DM}:{}", LAST - 38), &saved, cx);
+            assert_eq!(root.scroll_anchor(), place, "an edit saved");
+            let refused = json!({"ok": false, "status": 400, "body": {"code": 200000}});
+            root.edit_answered(&format!("{DM}:{}", LAST - 38), &refused, cx);
+            assert_eq!(root.scroll_anchor(), place, "an edit refused");
+            root.set_relationship(OTHER + 50, true, cx);
+            assert_eq!(root.scroll_anchor(), place, "somebody blocked");
+        });
+    });
+}
+
 fn page_lands(
     root: &mut Root,
     spec: dc_state::message_window::FetchSpec,

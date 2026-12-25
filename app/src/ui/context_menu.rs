@@ -7150,7 +7150,7 @@ impl Root {
         super::plugin_hooks::unread_count_badge::on_local_ack(channel, latest);
         self.data_revision += 1;
         if self.channel == Some(channel) {
-            self.rebuild_rows();
+            self.rebuild_rows_in_place();
         }
         let _ = self.requests.send(Request::Ack {
             channel,
@@ -7500,13 +7500,13 @@ impl Root {
             }
             (Act::PluginSilenceUser, Target::User { user, .. }) => {
                 super::plugin_hooks::silence_users::toggle_silenced(user);
-                self.rebuild_rows();
+                self.rebuild_rows_in_place();
                 cx.notify();
             }
             (Act::PluginSilenceUser, Target::Dm(channel)) => {
                 if let Some(user) = self.dm_user(channel) {
                     super::plugin_hooks::silence_users::toggle_silenced(user);
-                    self.rebuild_rows();
+                    self.rebuild_rows_in_place();
                     cx.notify();
                 }
             }

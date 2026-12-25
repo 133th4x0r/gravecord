@@ -702,7 +702,7 @@ impl Root {
             self.stores.relationships.remove(&user);
         }
         self.stores.clear_relationship_request_flags(user);
-        self.rebuild_rows();
+        self.rebuild_rows_in_place();
         cx.notify();
     }
 

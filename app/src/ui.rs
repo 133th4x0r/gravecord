@@ -19907,7 +19907,7 @@ impl Root {
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
                         this.tip = None;
                         plugin_hooks::hide_messages::hide_message(id);
-                        this.rebuild_rows();
+                        this.rebuild_rows_in_place();
                         cx.notify();
                     })))
                 }
