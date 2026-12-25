@@ -319,8 +319,10 @@ impl Root {
                     .flex_col()
                     // The Markdown view is not clamped to the collapsed lines (`KQ` only without it).
                     .when(!markdown && opened.is_none(), |code| code.h(px(height)))
-                    .when(opened.is_some(), |code| {
-                        code.min_h(px(118.)).max_h(px(OPENED_HEIGHT))
+                    .when_some(opened.clone(), |code, scroll| {
+                        code.min_h(px(118.))
+                            .max_h(px(OPENED_HEIGHT))
+                            .on_scroll(super::scrollbar::keep_wheel(attachment.id, scroll))
                     })
                     .overflow_hidden()
                     .rounded_t(px(crate::ui::theme_radius(8.)))
@@ -973,6 +975,30 @@ mod preview_tests {
             });
             cx.run_until_parked();
             assert!(scroll.offset().y < px(0.), "{:?}", scroll.offset());
+            // And only the text: back up, where the chat has something above it to show too.
+            let chat = root.read_with(cx, |root, _| root.list.clone());
+            assert!(chat.max_offset_for_scrollbar().y > px(100.));
+            let place = chat.scroll_px_offset_for_scrollbar();
+            assert!(place.y < px(-60.), "{place:?}");
+            let turn = |by: f32, cx: &mut gpui::VisualTestContext| {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: scroll.bounds().center(),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(by))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+            };
+            turn(60., cx);
+            assert_eq!(scroll.offset().y, px(-40.));
+            assert_eq!(chat.scroll_px_offset_for_scrollbar(), place);
+            // The rest of a turn that brought it to its start stays with it.
+            turn(60., cx);
+            turn(60., cx);
+            assert_eq!(scroll.offset().y, px(0.));
+            assert_eq!(chat.scroll_px_offset_for_scrollbar(), place);
+            std::thread::sleep(std::time::Duration::from_millis(550));
+            turn(60., cx);
+            assert_ne!(chat.scroll_px_offset_for_scrollbar(), place, "a new turn moves the chat");
             let at = button(root, cx).unwrap().center();
             cx.simulate_click(at, gpui::Modifiers::none());
             cx.run_until_parked();
