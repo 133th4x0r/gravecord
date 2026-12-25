@@ -2385,7 +2385,12 @@ impl Root {
                 .border_1()
                 .border_l_0()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-surface-high"))
+                // `.custom-theme-background .embedFull_XyW1ZT`: a colour theme gives it the translucent layer.
+                .bg(color(if crate::ui::settings::client_theme::active().is_some() {
+                    "--background-mod-subtle"
+                } else {
+                    "--background-surface-high"
+                }))
                 .child(grid)
         };
         if hidden_spoiler {
