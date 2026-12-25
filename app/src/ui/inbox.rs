@@ -1038,7 +1038,7 @@ impl Root {
             Some(super::Reference::Loaded(target)) => {
                 let mention = message.mention_user_ids.contains(&target.author.id);
                 Some(
-                    self.reply_preview(message.id, &target, mention, false, None)
+                    self.reply_preview(message.id, &target, mention, false, None, None)
                         .into_any_element(),
                 )
             }

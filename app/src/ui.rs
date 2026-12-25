@@ -10496,6 +10496,8 @@ impl Root {
     /// `mention`: the reply pings the author it answers (module 697474: the reply's `mentions` hold that author), so
     /// the name reads `@name` (module 315934 `withMentionPrefix`: `"@" + nick` in the same span).
     /// `stamp`: ReplyTimestamp's time of the replied message, first after the spine (not in the pinned client).
+    /// `press`: the avatar and the name open the author's profile, and their menu on a right click (`onClickAvatar`,
+    /// `onClickUsername` and `onContextMenu` of module 448368).
     fn reply_preview(
         &self,
         row_id: Id,
@@ -10503,6 +10505,7 @@ impl Root {
         mention: bool,
         compact: bool,
         stamp: Option<String>,
+        mut press: Option<&mut Context<Self>>,
     ) -> impl IntoElement {
         let (margin_left, spine_left, spine_width) = self.reply_spine_geometry(compact);
         let avatar = self
@@ -10567,16 +10570,35 @@ impl Root {
                     .flex_none()
                     .child(icon("system_polls", 20., "--interactive-icon-default"))
             } else {
-                div()
+                let avatar = div()
                     .size(px(16.))
                     .flex_none()
                     .children(avatar.map(|image| {
                         img(image)
                             .size(px(16.))
                             .rounded(px(theme_radii().avatar_or(8.)))
-                    }))
+                    }));
+                match press.as_deref_mut() {
+                    Some(cx) => div().flex_none().child(self.message_author_trigger(
+                        format!("reply-avatar-{row_id}"),
+                        referenced,
+                        avatar,
+                        cx,
+                    )),
+                    None => avatar,
+                }
             })
             .when(!poll_result, |row| {
+                let name = self.author_name(format!("reply-{row_id}"), &referenced.author);
+                let name = match press {
+                    Some(cx) => self.message_author_trigger(
+                        format!("reply-name-{row_id}"),
+                        referenced,
+                        name,
+                        cx,
+                    ),
+                    None => name,
+                };
                 row.child(
                     div()
                         .ml(px(4.))
@@ -10594,7 +10616,7 @@ impl Root {
                         .when(mention && !self.smyn_hide_reply_at(), |name| {
                             name.child("@")
                         })
-                        .child(self.author_name(format!("reply-{row_id}"), &referenced.author)),
+                        .child(name),
                 )
             })
             .child(
@@ -18973,7 +18995,7 @@ impl Root {
                             message.local_time(),
                         );
                         let preview = self
-                            .reply_preview(id, &target, mention, compact, stamp)
+                            .reply_preview(id, &target, mention, compact, stamp, Some(cx))
                             .into_any_element();
                         let reply_id = message.id;
                         let reply_tip = self.reply_tooltip_for_message(&target);
