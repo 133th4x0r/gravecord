@@ -14,8 +14,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// `--custom-message-margin-compact-indent` (5rem) less the 1rem the header starts at.
-pub(super) const TEXT_START: f32 = 64.;
+// `--custom-message-margin-compact-indent` (5rem) less the 1rem the header starts at: 4rem.
 
 thread_local! {
     /// The painted width of each compact header, by message.
@@ -55,15 +54,17 @@ fn width(window: &Window, font: &Font, text: &str, size: f32, weight: f32) -> f3
     )
 }
 
-/// The header's width as shaped: the time box and its margin, the avatar, the name and its `0.25rem`.
+/// The header's width as shaped: the time box (`.6875rem` time) and its `0.25rem` margin, the avatar, the name
+/// and its `0.25rem`, all in chat `rem`.
 pub(super) fn estimate(window: &Window, lead: &Lead) -> f32 {
-    let time = width(window, &lead.font, &lead.time, 11., 500.).max(lead.time_min) + 4.;
+    let time = width(window, &lead.font, &lead.time, lead.size * 0.6875, 500.).max(lead.time_min)
+        + lead.size * 0.25;
     let avatar = lead.avatar.map_or(0., |size| size * 1.35);
-    let name = width(window, &lead.font, &lead.name, lead.size, 500.) + 4.;
+    let name = width(window, &lead.font, &lead.name, lead.size, 500.) + lead.size * 0.25;
     time + avatar + name
 }
 
-/// How far in the text's first line starts, from the 5rem line start.
+/// How far in the text's first line starts, from the 5rem line start (4rem after the header's 1rem inset).
 pub(super) fn indent(lead: Lead) -> FirstLineIndent {
     Rc::new(move |window: &Window| -> Pixels {
         let known = WIDTHS.with(|widths| widths.borrow().get(&lead.message).copied());
@@ -72,7 +73,7 @@ pub(super) fn indent(lead: Lead) -> FirstLineIndent {
             WIDTHS.with(|widths| widths.borrow_mut().insert(lead.message, shaped));
             shaped
         });
-        px((header - TEXT_START).max(0.))
+        px((header - lead.size * 4.).max(0.))
     })
 }
 
@@ -101,9 +102,9 @@ impl super::Root {
             font,
             time: super::settings::prefs::clock(&message.local_time()),
             time_min: if super::settings::prefs::clock_24() {
-                49.6
+                3.1 * size
             } else {
-                36.
+                2.25 * size
             },
             avatar: self
                 .pref_on("appearance_display_compact_avatars", true)

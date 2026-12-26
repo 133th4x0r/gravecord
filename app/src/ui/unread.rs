@@ -456,14 +456,14 @@ impl Root {
             .unwrap_or(1.);
         // Keep the centre of the 13px NEW pill at the original row position.
         let center = (width - 1.) * 0.5;
+        let spacing = self.chat_group_spacing();
         let (height, top) = if mid_group {
-            let spacing = self.message_group_spacing();
             (
                 mid_group_divider_height(spacing),
                 mid_group_divider_margins(spacing).0,
             )
         } else {
-            (0., before_group_divider_top(self.message_group_spacing()))
+            (0., before_group_divider_top(spacing))
         };
         div()
             .relative()

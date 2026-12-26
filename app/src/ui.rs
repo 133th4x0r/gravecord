@@ -17195,11 +17195,7 @@ impl Root {
 
     /// `h1`, `h2` and `h3` from the capture: size and line height per level, all bold.
     fn heading(&self, spans: &[Span], level: u8, key: (u64, u32), marks: &[ContentMark]) -> Inline {
-        let (size, line) = match level {
-            1 => (24., 33.),
-            2 => (20., 27.5),
-            _ => (16., 22.),
-        };
+        let (size, line) = chat_heading_metrics(self.chat_font_size(), level);
         // An official message's headings take its content colour (`:is(h1, ..., h6)`).
         let strong = self
             .official_text
@@ -17261,12 +17257,14 @@ impl Root {
             &split_spans
         };
         let spoilers = Self::spoiler_run_starts(spans);
+        let scale = chat_scale_at(self.chat_font_size());
+        let (size, line, emoji) = (14. * scale, 19.25 * scale, 19. * scale);
         let mut pieces: Vec<Piece> = spans
             .iter()
             .zip(&spoilers)
             .enumerate()
             .map(|(index, (span, start))| {
-                let mut piece = self.piece_with_spoiler(span, *start, key, muted, (14., 400., 19.));
+                let mut piece = self.piece_with_spoiler(span, *start, key, muted, (size, 400., emoji));
                 if matched.get(index).copied().unwrap_or(false) && piece.boxed.is_none() {
                     piece.highlight = Some(hsla_from(search::HIGHLIGHT));
                 }
@@ -17275,8 +17273,8 @@ impl Root {
             .collect();
         let mut extra_hovers = Vec::new();
         let edited_marks =
-            self.append_content_marks(&mut pieces, &mut extra_hovers, marks, 14., 19.);
-        let element = inline(pieces, px(19.25))
+            self.append_content_marks(&mut pieces, &mut extra_hovers, marks, size, emoji);
+        let element = inline(pieces, px(line))
             .selectable(key, self.selection.clone(), hsla_from(SELECTION))
             .direction(Direction::AutoLeft);
         let element = self.wire_inline_spans(element, spans, &spoilers, key, &extra_hovers, &[]);
@@ -18939,6 +18937,8 @@ impl Root {
                         .timestamp_alt_color
                         .map(rgba)
                         .unwrap_or_else(|| color("--text-muted"));
+                    let stamp_size = self.chat_font_size() * 0.6875;
+                    let stamp_line = chat_line(self.chat_font_size());
                     let time = pointer.then(|| {
                         self.with_tip(
                             format!("message-alt-time-{id}"),
@@ -18956,18 +18956,18 @@ impl Root {
                             .after(timestamps::DELAY_MS),
                             div()
                                 .w(px(56.))
-                                .h(px(22.))
+                                .h(px(stamp_line))
                                 .flex()
                                 .justify_end()
-                                .text_size(px(11.))
-                                .line_height(px(22.))
+                                .text_size(px(stamp_size))
+                                .line_height(px(stamp_line))
                                 .font_weight(FontWeight(500.))
                                 .text_color(alt_color)
                                 .child(self.selectable_timestamp(
                                     id,
                                     settings::prefs::clock(&message.local_time()),
-                                    11.,
-                                    22.,
+                                    stamp_size,
+                                    stamp_line,
                                     alt_color,
                                 )),
                             cx,
@@ -18980,6 +18980,9 @@ impl Root {
                         .child(body.children(time).child(content).children(toolbar))
                         .into_any_element();
                 }
+                let size = self.chat_font_size();
+                let line = chat_line(size);
+                let stamp_size = size * 0.75;
                 let avatar = self
                     .images
                     .get(&self.guild_avatar_source(&message.author).0)
@@ -19096,18 +19099,20 @@ impl Root {
                     // (`compact_header`); text that does not start with a paragraph, and the accessories, start on the
                     // line under the header.
                     let size = self.chat_font_size();
+                    let line = chat_line(size);
+                    let stamp_size = size * 0.6875;
                     let time_width = if settings::prefs::clock_24() {
-                        49.6
+                        3.1 * size
                     } else {
-                        36.
+                        2.25 * size
                     };
                     let show_avatar = self.pref_on("appearance_display_compact_avatars", true);
                     let decorations = self.header_decorations(message, cx);
                     let badges = self.header_badges(message, cx);
                     return row
-                        .pt(px(self.message_group_spacing()))
+                        .pt(px(self.chat_group_spacing()))
                         .child(
-                            body.pl(px(16.))
+                            body.pl(px(size))
                                 .children(preview)
                                 .children(command_bar)
                                 .child(
@@ -19115,9 +19120,9 @@ impl Root {
                                         .relative()
                                         .child(
                                             div()
-                                                .pl(px(compact_header::TEXT_START))
+                                                .pl(px(4. * size))
                                                 .when(!self.compact_lead_used.get(), |this| {
-                                                    this.pt(px((size * 1.375).round()))
+                                                    this.pt(px(line))
                                                 })
                                                 .child(content),
                                         )
@@ -19151,11 +19156,11 @@ impl Root {
                                                     div()
                                                         .flex_none()
                                                         .min_w(px(time_width))
-                                                        .mr(px(4.))
+                                                        .mr(px(0.25 * size))
                                                         .flex()
                                                         .justify_end()
-                                                        .text_size(px(11.))
-                                                        .line_height(px(22.))
+                                                        .text_size(px(stamp_size))
+                                                        .line_height(px(line))
                                                         // `.timestamp_2i8Bfm`: `--font-weight-medium`.
                                                         .font_weight(FontWeight(500.))
                                                         .text_color(compact_time_color)
@@ -19172,8 +19177,8 @@ impl Root {
                                                                         &message.local_time(),
                                                                     )
                                                                 }),
-                                                                11.,
-                                                                22.,
+                                                                stamp_size,
+                                                                line,
                                                                 compact_time_color,
                                                             ),
                                                         ),
@@ -19217,7 +19222,7 @@ impl Root {
                                                 .child(
                                                     div()
                                                         .flex_none()
-                                                        .h(px(22.))
+                                                        .h(px(line))
                                                         .flex()
                                                         .items_center()
                                                         .child(
@@ -19232,13 +19237,14 @@ impl Root {
                                                                         style.underline()
                                                                     })
                                                                     .font_weight(FontWeight(500.))
+                                                                    .text_size(px(size))
                                                                     .text_color(
                                                                         self.guild_author_color(
                                                                             message.author.id,
                                                                             "--text-strong",
                                                                         ),
                                                                     )
-                                                                    .line_height(px(22.))
+                                                                    .line_height(px(line))
                                                                     .child(self.selectable_author_name(message)),
                                                                 cx,
                                                             ),
@@ -19252,8 +19258,8 @@ impl Root {
                         )
                         .into_any_element();
                 }
-                // `messageGroupSpacing` (16px by default) and the 1px of the group's own border.
-                row.pt(px(self.message_group_spacing() + 1.))
+                // `messageGroupSpacing` (16px by default, in chat `rem`) and the 1px of the group's own border.
+                row.pt(px(self.chat_group_spacing() + 1.))
                     .child(
                         body.min_h(px(48. + reply_offset))
                             .children(preview)
@@ -19305,7 +19311,7 @@ impl Root {
                             // name leaves no room for them (and a name wider than the line breaks inside itself).
                             .child(
                                 div()
-                                    .min_h(px(22.))
+                                    .min_h(px(line))
                                     .flex()
                                     .flex_wrap()
                                     .items_center()
@@ -19349,11 +19355,12 @@ impl Root {
                                                     // `.username.clickable:hover` underlines the name (module 2i8Bfm).
                                                     .hover(|style| style.underline())
                                                     .font_weight(FontWeight(500.))
+                                                    .text_size(px(size))
                                                     .text_color(self.guild_author_color(
                                                         message.author.id,
                                                         "--text-strong",
                                                     ))
-                                                    .line_height(px(22.))
+                                                    .line_height(px(line))
                                                     .child(self.selectable_author_name(message)),
                                                 cx,
                                             ),
@@ -19383,8 +19390,8 @@ impl Root {
                                             // sets it; without one the stock colour stays.
                                             div()
                                                 .parity("message-timestamp")
-                                                .text_size(px(12.))
-                                                .line_height(px(22.))
+                                                .text_size(px(stamp_size))
+                                                .line_height(px(line))
                                                 .font_weight(FontWeight(500.))
                                                 .text_color(header_time_color)
                                                 .child(
@@ -19401,8 +19408,8 @@ impl Root {
                                                                 chrono::Local::now(),
                                                             )
                                                         }),
-                                                        12.,
-                                                        22.,
+                                                        stamp_size,
+                                                        line,
                                                         header_time_color,
                                                     ),
                                                 ),
@@ -19458,7 +19465,7 @@ impl Root {
         let over = color("--message-background-hover");
         div()
             .pt(px(if head {
-                self.message_group_spacing() + 1.
+                self.chat_group_spacing() + 1.
             } else {
                 0.
             }))
@@ -21667,6 +21674,26 @@ fn block_text(block: &Block) -> String {
         | Block::Heading { spans, .. }
         | Block::ListItem { spans, .. } => spans.iter().map(Span::source).collect(),
         Block::Code { text, .. } => text.clone(),
+    }
+}
+
+/// Scale of a chat length given in `rem` at the selected chat font size (16px by default).
+fn chat_scale_at(font_size: f32) -> f32 {
+    font_size / 16.
+}
+
+/// The chat text's line (`1.375rem`) at the selected chat font size.
+fn chat_line(font_size: f32) -> f32 {
+    (font_size * 1.375).round()
+}
+
+/// `.markup h1/h2/h3`: 1.5/1.25/1rem bold at a 1.375 line-height, scaling with the chat font.
+fn chat_heading_metrics(font_size: f32, level: u8) -> (f32, f32) {
+    let scale = chat_scale_at(font_size);
+    match level {
+        1 => (24. * scale, 33. * scale),
+        2 => (20. * scale, 27.5 * scale),
+        _ => (16. * scale, 22. * scale),
     }
 }
 
@@ -26000,7 +26027,7 @@ fn resolve_inline_emoji(
 
 #[cfg(test)]
 mod tests {
-    use super::{block_gaps, relative_time};
+    use super::{block_gaps, chat_heading_metrics, chat_line, chat_scale_at, relative_time};
     use dc_markdown::parse;
 
     #[test]
@@ -26100,6 +26127,24 @@ mod tests {
             dc_intl::humanize_rounded("tr", -90_000_000, true, false),
             "bir gün önce"
         );
+    }
+
+    #[test]
+    fn chat_text_metrics_scale_with_the_chat_font_size() {
+        // Default 16px: the captured values.
+        assert_eq!(chat_line(16.), 22.);
+        assert_eq!(chat_heading_metrics(16., 1), (24., 33.));
+        assert_eq!(chat_heading_metrics(16., 2), (20., 27.5));
+        assert_eq!(chat_heading_metrics(16., 3), (16., 22.));
+        // 18px chat font: 1rem = 18px, so every rem value follows it.
+        let scale = chat_scale_at(18.);
+        assert_eq!(chat_line(18.), 25.);
+        assert_eq!(16. * scale, 18.);
+        assert_eq!(12. * scale, 13.5);
+        assert_eq!(16. * 0.6875 * scale, 12.375);
+        assert_eq!(chat_heading_metrics(18., 1), (27., 37.125));
+        assert_eq!(chat_heading_metrics(18., 2), (22.5, 30.9375));
+        assert_eq!(chat_heading_metrics(18., 3), (18., 24.75));
     }
 
     #[test]

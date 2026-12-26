@@ -35,8 +35,8 @@ const BORDER: f32 = 1.;
 const GUTTER: f32 = 8.;
 /// `previewRight_TpS9Es`: three 32px avatars 6px apart, 20px, then the 32px button (160px in the capture).
 const RIGHT_COLUMN: f32 = 32. * 3. + 6. * 2. + 20. + 32.;
-/// A cozy message: 2px padding above and below, the 22px header and the content line (`cozyMessage_SY_P2T`).
-const COZY_FRAME: f32 = 2. + 22. + 2.;
+/// A cozy message: 2px padding above and below, the `1.375rem` header and the same content line
+/// (`cozyMessage_SY_P2T`).
 /// The reactions under a message's text: 4px, the 30px pills and the rest of the accessory block (86px message
 /// with them, 48px without, in accessibility-darker-cozy).
 const REACTIONS: f32 = 38.;
@@ -83,10 +83,11 @@ impl Layout {
 /// The height of the message list (`messages_TpS9Es`, `gap` the group spacing).
 fn messages_height(compact: bool, line: f32, spacing: f32, reactions: bool) -> f32 {
     let accessory = if reactions { REACTIONS } else { 0. };
+    let frame = 2. + line + 2.;
     if compact {
         2. * (line + 2.) + spacing + accessory
     } else {
-        (COZY_FRAME + line + accessory) + spacing + (COZY_FRAME + line)
+        (frame + line + accessory) + spacing + (frame + line)
     }
 }
 
@@ -146,7 +147,7 @@ impl Root {
             window.viewport_size().height.into(),
             self.compact_messages(),
             line,
-            self.message_group_spacing(),
+            self.chat_group_spacing(),
             self.preview_reactions(),
         )
     }
@@ -328,8 +329,8 @@ impl Root {
             })
             .child(
                 div()
-                    .text_size(px(16.))
-                    .line_height(px(22.))
+                    .text_size(px(self.chat_font_size()))
+                    .line_height(px((self.chat_font_size() * 1.375).round()))
                     .font_weight(FontWeight(500.))
                     .text_color(name)
                     .child(name_styles::name(
@@ -352,8 +353,9 @@ impl Root {
         let avatar = self.images.get(&avatar_source(&user).0).cloned();
         let size = self.chat_font_size();
         let line = (size * 1.375).round();
+        let frame = 2. + line + 2.;
         let compact = self.compact_messages();
-        let spacing = self.message_group_spacing();
+        let spacing = self.chat_group_spacing();
         let underline = self.underline_links();
         let reactions = self.preview_reactions();
         let time = format_timestamp(stamp, 't');
@@ -363,8 +365,8 @@ impl Root {
             &[("link", Arg::Str(Cow::Borrowed(LINK)))],
         ));
         let stamp_text = |this: gpui::Div| {
-            this.text_size(px(12.))
-                .line_height(px(22.))
+            this.text_size(px(size * 0.75))
+                .line_height(px(line))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--chat-text-muted"))
         };
@@ -447,7 +449,7 @@ impl Root {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(size * 0.25))
                     .child(stamp_text(div()).child(time.clone()))
                     .child(self.preview_name(&user))
             };
@@ -476,13 +478,13 @@ impl Root {
                 )
         } else {
             let second =
-                first_top + COZY_FRAME + line + spacing + if reactions { REACTIONS } else { 0. };
-            // The name's and `headerText`'s 4px end margins: 8px to the time.
+                first_top + frame + line + spacing + if reactions { REACTIONS } else { 0. };
+            // The name's and `headerText`'s `.25rem` end margins: `.5rem` to the time.
             let header = || {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(size * 0.5))
                     .child(self.preview_name(&user))
                     .child(stamp_text(div()).child(time.clone()))
             };
@@ -653,8 +655,8 @@ mod tests {
 
     #[test]
     fn messages_grow_past_the_right_column() {
-        // 24px chat text (33px lines) and 24px of group spacing: 59 + 38 + 24 + 59 = 180.
-        assert_eq!(layout(2000., false, 33., 24., true).content_height, 228.);
+        // 24px chat text (33px lines) and 24px of group spacing: 70 + 38 + 24 + 70 = 202.
+        assert_eq!(layout(2000., false, 33., 24., true).content_height, 250.);
         // Without reactions the right column sets the height.
         assert_eq!(layout(2000., false, 22., 16., false).content_height, 208.);
     }

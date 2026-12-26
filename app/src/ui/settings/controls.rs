@@ -205,6 +205,16 @@ impl Root {
         self.pref_number(FONT_SIZE, 16.)
     }
 
+    /// Scale of a chat length given in `rem`: 1 at the default 16px chat font.
+    pub(in crate::ui) fn chat_scale(&self) -> f32 {
+        self.chat_font_size() / 16.
+    }
+
+    /// The group spacing setting in chat `rem` (`.group-spacing-16`), so it follows the chat font size.
+    pub(in crate::ui) fn chat_group_spacing(&self) -> f32 {
+        self.message_group_spacing() * self.chat_scale()
+    }
+
     /// "Zoom level": the whole interface scaled like the official's page zoom, 50 to 200 percent (`ZOOMS`).
     pub(in crate::ui) fn zoom_factor(&self) -> f32 {
         (self.pref_number(ZOOM, 100.) / 100.).clamp(0.5, 2.0)
