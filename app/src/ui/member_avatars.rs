@@ -1214,6 +1214,8 @@ impl Root {
                     users.insert((recipient.id, Size::Member));
                     if self.channel == Some(channel.id) {
                         users.insert((recipient.id, Size::Profile));
+                        // The header is a region: a frame it is not drawn again in still shows its avatar.
+                        users.insert((recipient.id, Size::Small20));
                     }
                     members.push((recipient.id, self.equipped_decoration_in(recipient, None).cloned()));
                 }
@@ -1801,7 +1803,10 @@ impl Root {
         let user_id = user.id;
         let scope = opts.tile_scope;
         let mut status = Status::parse(opts.status, self.stores.presence.is_mobile_online(user_id));
-        if status != Status::Offline
+        // The 20px avatars (the DM header 849205, the Quick Switcher 320264, a DM in the favorites 814690) take the
+        // plain status: `STREAMING` is set by the larger ones' callers.
+        if opts.size != Size::Small20
+            && status != Status::Offline
             && status != Status::Hidden
             && self
                 .stores
@@ -2205,6 +2210,20 @@ impl Cache {
 
     pub(super) fn decoded_count_for_test(&self) -> usize {
         self.decoded.len()
+    }
+
+    /// The status shape last painted for `user` at `size` on the surface `scope`.
+    #[cfg(feature = "capture")]
+    pub(super) fn painted_status_for_test(
+        &self,
+        user: Id,
+        size: Size,
+        scope: &'static str,
+    ) -> Option<&'static str> {
+        self.frames
+            .iter()
+            .find(|((id, at, on, ..), _)| *id == user && *at == size && *on == scope)
+            .map(|(_, frame)| frame.spec.status.shape_tag())
     }
 
     #[cfg(feature = "capture")]

@@ -30,7 +30,7 @@ const INPUT_ACTIVITY_THROTTLE_MS: u64 = 500;
 
 pub(super) struct Games {
     pub(super) spotify_running: bool,
-    runtime: games::Runtime,
+    pub(super) runtime: games::Runtime,
     pub(super) store: RunningGames,
     pub(super) non_games: Vec<Game>,
     /// The activities the last presence update carried.
@@ -399,6 +399,7 @@ impl Root {
         }
         self.stream_follow_running_games(cx);
         self.refresh_own_presence();
+        self.schedule_game_time(cx);
         cx.notify();
     }
 
@@ -506,6 +507,7 @@ impl Root {
     /// `SelfPresenceStore` and `ConnectionStore`: the account's own presence follows the visible game, and a
     /// changed activity list goes to the gateway as op 3 (never in a harness run, see `Request::Presence`).
     pub(super) fn refresh_own_presence(&mut self) {
+        self.sync_game_time();
         let show = self.pref_on("activity_privacy_setting", true);
         // A status set for a time that has run out is online again, even when the server's update was missed.
         let status = self.stores.status_at(now_ms());
@@ -571,9 +573,11 @@ impl Root {
             self.detect.retry_at = None;
             return;
         }
-        if !self.detect.limiter.allow(now_ms()) {
+        let small = self.detect.sent_idle == idle
+            && games::small_presence_change(&self.detect.sent, &wire, &activities);
+        if !self.detect.limiter.allow(now_ms(), small) {
             // Module 225123: the refused update goes out once a slot is free (`schedule_presence_retry`).
-            self.detect.retry_at = Some(now_ms() + self.detect.limiter.wait_ms(now_ms()));
+            self.detect.retry_at = Some(now_ms() + self.detect.limiter.wait_ms(now_ms(), small));
             return;
         }
         self.detect.retry_at = None;
@@ -620,6 +624,7 @@ impl Root {
     /// noticed on the same beat.
     pub(super) fn idle_beat(&mut self, system_idle_ms: u64, cx: &mut Context<Self>) {
         self.better_sessions_poll_tick();
+        self.schedule_game_time(cx);
         self.idle_auto_restart_check(system_idle_ms, cx);
         self.passcode_idle_check(system_idle_ms, cx);
         let now = now_ms();

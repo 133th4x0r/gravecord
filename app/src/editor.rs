@@ -491,6 +491,19 @@ impl Laid {
         None
     }
 
+    /// The x of `offset` on the row at `y`, one of the two rows that meet at `offset`.
+    fn x_on_row(&self, offset: usize, y: Pixels) -> Pixels {
+        let tops = self.paragraph_tops();
+        let index = tops.iter().rposition(|top| y >= *top).unwrap_or(0);
+        match self.lines.get(index) {
+            Some((Line::Rich(rich), start)) if offset >= *start => {
+                let row = ((y - tops[index]) / self.line_height()).round() as usize;
+                rich.caret_x(row, offset - start)
+            }
+            _ => px(0.),
+        }
+    }
+
     fn index_at(&self, position: Point<Pixels>) -> usize {
         let tops = self.paragraph_tops();
         let index = tops.iter().rposition(|top| position.y >= *top).unwrap_or(0);
@@ -1322,7 +1335,7 @@ impl Editor {
         };
         if !outside && target.y != y {
             // A soft-wrap boundary belongs to both rows; index lookup prefers the preceding row.
-            target = point(px(0.), y);
+            target = point(laid.x_on_row(at, y), y);
         }
         self.vertical = Some(VerticalMove {
             x: if outside { target.x } else { x },
@@ -1335,6 +1348,21 @@ impl Editor {
         } else {
             self.buffer.set_caret(at);
         }
+    }
+
+    /// Whether the caret's paragraph runs right to left.
+    fn caret_runs_right_to_left(&self, voids: &[Atom]) -> bool {
+        let text = self.buffer.text();
+        let caret = self.buffer.caret();
+        let start = text[..caret].rfind('\n').map_or(0, |at| at + 1);
+        let end = text[caret..].find('\n').map_or(text.len(), |at| caret + at);
+        let voids: Vec<Range<usize>> = voids
+            .iter()
+            .filter(|atom| start <= atom.range.start && atom.range.end <= end)
+            .map(|atom| atom.range.start - start..atom.range.end - start)
+            .collect();
+        !self.masked
+            && crate::bidi::starts_rtl(&rich::direction_text(&text[start..end], voids.iter()))
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1386,6 +1414,12 @@ impl Editor {
                 _ => None,
             })
             .flatten();
+        // The arrows move the way they point: in a paragraph that runs right to left, left is forward.
+        let key = match stroke.key.as_str() {
+            "left" if self.caret_runs_right_to_left(&voids) => "right",
+            "right" if self.caret_runs_right_to_left(&voids) => "left",
+            key => key,
+        };
         let buffer = &mut self.buffer;
         let move_to = |buffer: &mut TextBuffer, at: usize| {
             if shift {
@@ -1394,7 +1428,7 @@ impl Editor {
                 buffer.set_caret(at);
             }
         };
-        match stroke.key.as_str() {
+        match key {
             "enter" if !buffer.is_single_line() && (shift || enter_inserts_newline) => {
                 buffer.insert("\n");
             }
@@ -2107,7 +2141,8 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
                 Some((atom.range.start - offset..atom.range.end - offset, look))
             })
             .collect();
-        if !here.is_empty() || !codes.is_empty() || !boxes.is_empty() {
+        let boxed = !here.is_empty() || !codes.is_empty() || !boxes.is_empty();
+        if boxed || crate::bidi::has_rtl(&shown) {
             let code = (!codes.is_empty()).then(|| {
                 let (ascent, descent) = metrics(window, &style.font, px(style.size));
                 let (code_ascent, code_descent) = metrics(window, &code_font, code_size);
@@ -2125,7 +2160,14 @@ fn shape(editor: &Editor, width: Option<Pixels>, window: &Window) -> Vec<(Line, 
                 }
             });
             let code = code.map(|look| (codes.as_slice(), look));
-            let rich = rich::rich_line(paragraph, &here, code, &boxes, &runs, style, width, window);
+            let text = if boxed {
+                (px(style.size), px(0.))
+            } else {
+                (size, shift)
+            };
+            let rich = rich::rich_line(
+                paragraph, &here, code, &boxes, &runs, text, style, width, window,
+            );
             lines.push((Line::Rich(rich), offset));
             offset += paragraph.len() + 1;
             continue;
@@ -3226,6 +3268,113 @@ mod navigation_tests {
             .unwrap();
     }
 
+    fn press(
+        editor: &mut Editor,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) {
+        editor.on_key(
+            &KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            },
+            window,
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn right_to_left_text_starts_at_the_right_edge(cx: &mut gpui::TestAppContext) {
+        let window = cx.open_window(size(px(360.), px(300.)), |_, cx| Editor::new(style(), cx));
+        let height = px(22.);
+        window
+            .update(cx, |editor, window, _| {
+                let text = "שלום Discord (טוב) 2026!";
+                editor.set_text(text);
+                let lines = shape(editor, Some(px(1000.)), window);
+                let [(line, 0)] = lines.as_slice() else {
+                    panic!("one paragraph");
+                };
+                let x = |at: usize| line.position(at, height).unwrap().x;
+                // The caret before the first letter is at the right edge, inside the field, and the one after the
+                // last character is left of everything.
+                assert_eq!(x(0), px(999.));
+                let left = px(1000.) - line.width(height);
+                assert_eq!(x(text.len()), left);
+                assert!(x("שלום".len()) < x("של".len()));
+                // The Latin word inside reads left to right.
+                assert!(x("שלום Di".len()) < x("שלום Disc".len()));
+                // A press beside the text lands on the nearer end.
+                assert_eq!(line.closest(point(px(1200.), px(5.)), height), 0);
+                assert_eq!(line.closest(point(px(3.), px(5.)), height), text.len());
+                // Selecting everything covers the text once.
+                let covered = line
+                    .rects(0, text.len(), height)
+                    .iter()
+                    .fold(px(0.), |sum, rect| sum + rect.size.width);
+                assert!((covered - line.width(height)).abs() < px(0.1));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn wrapped_right_to_left_text_reads_from_the_first_row_down(cx: &mut gpui::TestAppContext) {
+        let window = cx.open_window(size(px(360.), px(300.)), |_, cx| Editor::new(style(), cx));
+        let height = px(22.);
+        window
+            .update(cx, |editor, window, _| {
+                let text = "שלום עולם ".repeat(12);
+                let text = text.trim_end();
+                editor.set_text(text);
+                let lines = shape(editor, Some(px(200.)), window);
+                let [(line, 0)] = lines.as_slice() else {
+                    panic!("one paragraph");
+                };
+                let rows = (line.height(height) / height).round() as usize;
+                assert!(rows > 2, "{rows} rows");
+                assert_eq!(
+                    line.position(0, height),
+                    Some(point(px(199.), px(0.)))
+                );
+                let end = line.position(text.len(), height).unwrap();
+                assert_eq!(end.y, height * (rows - 1) as f32);
+                let mut last = px(0.);
+                for (at, _) in text.char_indices() {
+                    let y = line.position(at, height).unwrap().y;
+                    assert!(y >= last, "offset {at} is above the one before it");
+                    last = y;
+                }
+                // Only a space may hang past the left edge.
+                for (at, character) in text.char_indices().filter(|(_, c)| *c != ' ') {
+                    for rect in line.rects(at, at + character.len_utf8(), height) {
+                        assert!(rect.left() > px(-0.1) && rect.right() < px(200.1));
+                    }
+                }
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_left_arrow_moves_forward_in_right_to_left_text(cx: &mut gpui::TestAppContext) {
+        let window = cx.open_window(size(px(360.), px(300.)), |_, cx| Editor::new(style(), cx));
+        window
+            .update(cx, |editor, window, cx| {
+                editor.set_text("שלום\nabc");
+                editor.buffer.set_caret(0);
+                press(editor, "left", window, cx);
+                assert_eq!(editor.buffer.caret(), "ש".len());
+                press(editor, "right", window, cx);
+                assert_eq!(editor.buffer.caret(), 0);
+                let latin = "שלום\n".len();
+                editor.buffer.set_caret(latin);
+                press(editor, "right", window, cx);
+                assert_eq!(editor.buffer.caret(), latin + 1);
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn long_inline_code_wraps_in_the_field_and_grows_it(cx: &mut gpui::TestAppContext) {
         crate::markup_preview::set_enabled(true);
@@ -3288,22 +3437,6 @@ mod navigation_tests {
                     assert_eq!(laid.position(row_start).unwrap().y, end.y, "{text}");
                     drop(laid);
                     // Up from the end goes to the row above; down comes back to the end.
-                    fn press(
-                        editor: &mut Editor,
-                        key: &'static str,
-                        window: &mut Window,
-                        cx: &mut Context<Editor>,
-                    ) {
-                        editor.on_key(
-                            &KeyDownEvent {
-                                keystroke: gpui::Keystroke::parse(key).unwrap(),
-                                is_held: false,
-                                prefer_character_input: false,
-                            },
-                            window,
-                            cx,
-                        );
-                    }
                     editor.buffer.set_caret(text.len());
                     press(editor, "up", window, cx);
                     let caret = editor.buffer.caret();
@@ -3323,22 +3456,6 @@ mod navigation_tests {
         cx.run_until_parked();
         window
             .update(cx, |editor, window, cx| {
-                fn press(
-                    editor: &mut Editor,
-                    key: &'static str,
-                    window: &mut Window,
-                    cx: &mut Context<Editor>,
-                ) {
-                    editor.on_key(
-                        &KeyDownEvent {
-                            keystroke: gpui::Keystroke::parse(key).unwrap(),
-                            is_held: false,
-                            prefer_character_input: false,
-                        },
-                        window,
-                        cx,
-                    );
-                }
                 editor.set_text("abcdefghij\nx\nabcdefghij");
                 editor.buffer.set_caret(20);
                 press(editor, "up", window, cx);

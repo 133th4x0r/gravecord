@@ -2127,6 +2127,7 @@ name = "dc-media"
 version = "0.0.0"
 dependencies = [
  "async-io",
+ "dc-winaudio",
  "futures-lite",
  "futures-util",
  "gstreamer",
@@ -3876,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "gravecord"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3908,7 +3909,6 @@ dependencies = [
  "futures-util",
  "gpui",
  "gpui_platform",
- "iana-time-zone",
  "icu_segmenter",
  "image",
  "ksni",

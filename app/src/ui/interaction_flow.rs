@@ -358,7 +358,7 @@ impl Root {
                     {
                         self.request_command_index();
                     }
-                    self.refresh_command_mentions();
+                    self.load_command_mentions();
                 }
             }
             "USER_APPLICATION_UPDATE" | "USER_APPLICATION_REMOVE" => {
@@ -367,7 +367,7 @@ impl Root {
                 if self.slash.list.is_some() || self.slash.launcher.is_some() {
                     self.request_user_command_index();
                 }
-                self.refresh_command_mentions();
+                self.load_command_mentions();
                 cx.notify();
             }
             "CHANNEL_DELETE" => {

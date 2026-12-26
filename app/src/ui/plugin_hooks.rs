@@ -241,7 +241,7 @@ pub(in crate::ui) use gif_provider_switcher::{
 mod global_badges;
 mod greet_sticker_picker;
 pub(in crate::ui) mod home_typing;
-mod ignore_activities;
+pub(in crate::ui) mod ignore_activities;
 mod image_filename;
 pub(in crate::ui) mod jump_to;
 pub(in crate::ui) use image_filename::image_filename_tip;

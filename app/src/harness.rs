@@ -2775,7 +2775,6 @@ pub async fn run(
             // product is read with a GET): `profile-effect <sku> [at <ms>]`, `profile-effect off`, `profile-effect state`.
             // Capture only: `sticker clock <ms>|off` freezes every playing sticker at that time, `sticker state` prints
             // what the sticker player holds.
-            // Capture only: `messages demo <set>` puts message kinds the fixture server lacks into the open channel (memory only).
             // Capture only: animated attachments, DM messages and typing notices in memory (`Root::script_media`).
             ["media", rest @ ..] => {
                 let line = root.update(cx, |root, cx| {
@@ -2785,6 +2784,21 @@ pub async fn run(
                 });
                 let _ = writeln!(output, "media: {line}");
             }
+            // Capture only: custom typing indicators in the chat row and in the settings (`Root::script_typing_style`,
+            // `Root::script_typing_settings`).
+            ["typing-style", rest @ ..] => {
+                let line = root.update(cx, |root, cx| root.script_typing_style(rest, cx));
+                let _ = writeln!(output, "typing-style: {line}");
+            }
+            ["typing-settings", rest @ ..] => {
+                let result = cx.update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        root.update(cx, |root, cx| root.script_typing_settings(rest, window, cx))
+                    })
+                });
+                let _ = writeln!(output, "typing-settings: {result:?}");
+            }
+            // Capture only: `messages demo <set>` puts message kinds the fixture server lacks into the open channel (memory only).
             ["messages", rest @ ..] => {
                 let line = root.update(cx, |root, cx| root.script_messages(rest, cx));
                 let _ = writeln!(output, "{line}");

@@ -24,6 +24,7 @@ pub mod folders;
 pub mod forum_counts;
 pub mod frecency;
 pub mod game_relationships;
+pub mod game_time;
 mod gateway_extra;
 pub mod gift_codes;
 pub mod grouping;
@@ -75,6 +76,7 @@ pub mod thread_member_list;
 pub mod thread_members;
 pub mod thread_messages;
 pub mod thread_previews;
+pub mod typing_style;
 pub mod unread;
 pub mod unread_notice;
 
@@ -2919,6 +2921,8 @@ pub struct Account {
     pub age_verification_status: Option<u64>,
     /// `READY.age_gated_features` bitmask (module 687123 `t`, bit 128 = `STAGE_SPEAKING`).
     pub age_gated_features: u64,
+    /// The account's own `typing_indicator_style`.
+    pub typing_style: Option<typing_style::TypingStyle>,
 }
 
 impl Account {
@@ -2946,6 +2950,7 @@ impl Account {
             premium_type: value["premium_type"].as_u64().filter(|kind| *kind > 0),
             age_verification_status: value["age_verification_status"].as_u64(),
             age_gated_features: 0,
+            typing_style: typing_style::TypingStyle::from_value(&value["typing_indicator_style"]),
         }
     }
 
@@ -3180,6 +3185,8 @@ pub struct Stores {
     users_revision: u64,
     /// Channel to who is typing and when that notice ends.
     pub typing: HashMap<Id, Vec<(Id, Instant)>>,
+    /// The custom indicators of the people who type (`typing_style`).
+    typing_styles: HashMap<Id, std::sync::Arc<typing_style::TypingStyle>>,
     /// Channels whose typing was ever asked for (`typing_users`); a notice anywhere else changes nothing on screen.
     typing_asked: std::sync::Mutex<std::collections::HashSet<Id>>,
     /// User id to relationship type.
@@ -3781,7 +3788,9 @@ impl Stores {
                     }
                     let list = self.typing.entry(channel).or_default();
                     list.retain(|(known, _)| *known != user);
-                    list.push((user, Instant::now() + TYPING_DURATION));
+                    let now = Instant::now();
+                    list.push((user, now + TYPING_DURATION));
+                    self.note_typing_style(user, &data["typing_indicator_style"], now);
                 }
             }
             "MESSAGE_ACK" => self.read_states.ack(data),
@@ -6151,15 +6160,10 @@ impl Stores {
                 entry.insert(state.user_id);
             }
         }
-        for &guild in &pins.active_guilds {
-            if let Some(list) = self.member_lists.get(&guild) {
-                let entry = guild_member_pins.entry(guild).or_default();
-                for row in list.rows.populated_values() {
-                    if let member_list::Row::Member { user, .. } = row {
-                        entry.insert(user.id);
-                    }
-                }
-            }
+        // A member list keeps its rows while another channel or server is shown, and the gateway does not send them
+        // again: the members of every kept row stay, or the row and its popout lose their roles and nickname.
+        for (guild, user) in self.member_lists.populated_members() {
+            guild_member_pins.entry(guild).or_default().insert(user);
         }
         let mut user_pins = global_pins.clone();
         for preview in self.previews.values() {
@@ -9630,6 +9634,57 @@ mod tests {
         assert!(stores.users.contains_key(&500));
         assert!(stores.users.contains_key(&9000));
         assert!(stores.users.contains_key(&9001));
+    }
+
+    /// The rows of a member list stay when another server is shown, so the members they name stay too: the gateway does
+    /// not send a row a second time.
+    #[test]
+    fn the_members_of_a_kept_member_list_keep_their_roles_when_another_server_is_shown() {
+        let mut stores = Stores::default();
+        for guild in [100u64, 200] {
+            stores.dispatch(
+                "GUILD_CREATE",
+                &json!({"id": guild.to_string(), "name": "g", "channels": [
+                    {"id": (guild + 1).to_string(), "type": 0, "name": "c"}]}),
+            );
+            let items: Vec<Value> = (0..10)
+                .map(|at| {
+                    json!({"member": {
+                        "user": {"id": (guild * 10 + at).to_string(), "username": "u"},
+                        "nick": "Nick", "roles": ["7"]
+                    }})
+                })
+                .collect();
+            stores.dispatch(
+                "GUILD_MEMBER_LIST_UPDATE",
+                &json!({"guild_id": guild.to_string(), "id": "everyone", "member_count": 10, "online_count": 10,
+                        "groups": [{"id": "online", "count": 10}],
+                        "ops": [{"op": "SYNC", "range": [0, 99], "items": items}]}),
+            );
+        }
+        // Known, on no screen and in no list.
+        for user in 5000..5030u64 {
+            stores.members.apply_member(
+                200,
+                &json!({"roles": []}),
+                Some(&json!({"id": user.to_string(), "username": "u"})),
+            );
+        }
+        let budget = StoreBudget {
+            max_members: 5,
+            ..StoreBudget::NORMAL
+        };
+        let pins = StorePins {
+            active_guilds: HashSet::from([200]),
+            ..StorePins::default()
+        };
+        let report = stores.enforce_budget(&budget, &pins);
+        assert_eq!(report.members_evicted, 30);
+        for user in 1000..1010 {
+            let member = stores.members.get(100, user).expect("a listed member");
+            assert_eq!(member.nick.as_deref(), Some("Nick"));
+            assert_eq!(member.roles, [7]);
+        }
     }
 
     #[test]

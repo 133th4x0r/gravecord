@@ -5,7 +5,7 @@
 //! then close (`174768`, `793322`, `997625`, `787578`, `989133`, `910839`, `320264`).
 
 use super::actions::FRECENCY_KEY;
-use super::{Root, avatar_source, channel_icon, color, editor_style, icon, status_dot_small};
+use super::{Root, avatar_source, channel_icon, color, editor_style, icon};
 use crate::editor::{Editor, EditorEvent};
 use crate::parity::Parity;
 use crate::ui::motion::Posed as _;
@@ -1968,11 +1968,6 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let now = chrono::Utc::now();
-        let ring = if selected {
-            "--interactive-background-selected"
-        } else {
-            "--background-surface-high"
-        };
 
         let mut unread = false;
         let mut mentions: u64 = 0;
@@ -1988,22 +1983,30 @@ impl Root {
                     let dm = find_dm_for_user(&self.stores, uid);
                     mentions = dm.map_or(0, |ch| self.stores.read_states.mentions(ch.id));
                     unread = mentions > 0;
-                    let picture = user.and_then(|u| self.images.get(&avatar_source(u).0).cloned());
                     let status = self.stores.status(uid);
                     let friend_nick = self.nickname_for(uid);
                     let display = user
                         .map(|u| user_display_nickname(u, friend_nick, comparator))
                         .unwrap_or_else(|| uid.to_string());
                     let handle = user.map(|u| u.username.clone());
-                    let avatar_el = div()
-                        .relative()
-                        .size(px(20.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(color("--background-mod-subtle"))
-                        .children(picture.map(|pic| img(pic).size(px(20.)).rounded_full()))
-                        .child(status_dot_small(status, ring))
-                        .into_any_element();
+                    // Module 320264 `renderIcon`: `SIZE_20` with `status` and `isMobile`.
+                    let avatar_el = match user {
+                        Some(user) => self
+                            .status_avatar(
+                                user,
+                                status,
+                                super::member_avatars::Size::Small20,
+                                "quickswitcher",
+                                cx,
+                            )
+                            .into_any_element(),
+                        None => div()
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(color("--background-mod-subtle"))
+                            .into_any_element(),
+                    };
                     username = handle;
                     (avatar_el, display, None, None)
                 }

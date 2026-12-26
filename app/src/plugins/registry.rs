@@ -4395,6 +4395,30 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: true },
             },
             Setting {
+                key: "removeGifButton",
+                label: "Remove GIF Button",
+                description: "Remove GIF button from the message box.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeStickerButton",
+                label: "Remove Sticker Button",
+                description: "Remove sticker button from the message box.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeEmojiButton",
+                label: "Remove Emoji Button",
+                description: "Remove emoji button from the message box.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "removeAppsButton",
+                label: "Remove Apps Button",
+                description: "Remove apps button from the message box.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
                 key: "removeUnavailableEmojiPicker",
                 label: "Remove Unavailable Emojis",
                 description: "Remove unavailable categories from the emoji picker.",

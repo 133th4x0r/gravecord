@@ -44,6 +44,8 @@ pub(in crate::ui) enum Layer {
     AddGame,
     SettingsSelect,
     EmojiPopout,
+    /// The popout of a custom typing indicator (`custom_typing.rs`).
+    TypingViewer,
     StickerPopout,
     RolePopout,
     CommandPopout,
@@ -90,6 +92,7 @@ pub(in crate::ui) const ALL: &[Layer] = &[
     Layer::AddGame,
     Layer::SettingsSelect,
     Layer::EmojiPopout,
+    Layer::TypingViewer,
     Layer::StickerPopout,
     Layer::RolePopout,
     Layer::CommandPopout,
@@ -134,6 +137,7 @@ impl Layer {
             | Layer::AddGame
             | Layer::SettingsSelect
             | Layer::EmojiPopout
+            | Layer::TypingViewer
             | Layer::StickerPopout
             | Layer::RolePopout
             | Layer::CommandPopout
@@ -339,6 +343,7 @@ impl Root {
             Layer::AddGame => self.add_popout_is_open(),
             Layer::SettingsSelect => self.settings_select_is_open(),
             Layer::EmojiPopout => self.emoji_popout.is_some(),
+            Layer::TypingViewer => self.typing_viewer.is_some(),
             Layer::StickerPopout => self.sticker_popout.is_some(),
             Layer::RolePopout => self.role_popout.is_some(),
             Layer::CommandPopout => self.command_popout.is_some(),
@@ -411,6 +416,7 @@ impl Root {
             Layer::AddGame => self.close_add_popout(cx),
             Layer::SettingsSelect => self.close_settings_selects(),
             Layer::EmojiPopout => self.close_emoji_popout(cx),
+            Layer::TypingViewer => self.close_typing_viewer(cx),
             Layer::StickerPopout => self.close_sticker_popout(cx),
             Layer::RolePopout => self.close_role_popout(cx),
             Layer::CommandPopout => self.close_command_popout(cx),
@@ -496,6 +502,7 @@ impl Root {
             Layer::ProfileMenu,
             Layer::Picker,
             Layer::EmojiPopout,
+            Layer::TypingViewer,
             Layer::StickerPopout,
             Layer::ComponentSelect,
         ] {
@@ -858,7 +865,7 @@ mod tests {
         }
         // `kind`'s match is exhaustive, so a variant left out of `ALL` is the only way to forget one: this is the
         // number of variants.
-        assert_eq!(ALL.len(), 38);
+        assert_eq!(ALL.len(), 39);
     }
 
     #[test]

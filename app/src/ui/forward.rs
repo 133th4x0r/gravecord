@@ -2639,12 +2639,6 @@ impl Root {
 
     /// `preview_0XXhWj`: the shared user, avatar 40 with status, display name and tag.
     fn profile_preview(&self, user: &dc_state::User, cx: &mut Context<Self>) -> AnyElement {
-        let (avatar_key, avatar_url) = avatar_source(user);
-        let picture = self.images.get(&avatar_key).cloned();
-        if picture.is_none() {
-            self.want_image(avatar_key, avatar_url, cx);
-        }
-        let loading_avatar = picture.is_none();
         let presence = self
             .stores
             .known_status(user.id)
@@ -2654,17 +2648,14 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(
-                div()
-                    .relative()
-                    .size(px(40.))
-                    .rounded_full()
-                    .when(loading_avatar, |this| {
-                        this.bg(color("--background-mod-subtle"))
-                    })
-                    .children(picture.map(|picture| img(picture).size(px(40.)).rounded_full()))
-                    .child(super::status_dot_40(&presence, "--background-surface-high")),
-            )
+            // Module 627664: the avatar of module 718019, which has the phone of `isMobileOnline`.
+            .child(self.status_avatar(
+                user,
+                &presence,
+                super::member_avatars::Size::Chat,
+                "share-profile",
+                cx,
+            ))
             .child(
                 div()
                     .flex()

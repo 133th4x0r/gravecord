@@ -1157,7 +1157,7 @@ fn forget_cut_length(url: &str) {
 /// connection closed may have been cut there: it is a failure too unless the picture's own ending is there
 /// (`image_retry::complete`) or it comes back the same length (`same_length_again`). So nothing partial reaches the
 /// memory or disk caches. A signed attachment link that expired is signed again once.
-async fn download_image(
+async fn download_image_file(
     client: &dc_http::Client,
     key: &str,
     url: &str,
@@ -1223,6 +1223,30 @@ async fn download_image(
         Ok(fetched)
     } else {
         Err((format!("body cut short at {} bytes", fetched.len()), 0))
+    }
+}
+
+/// [`download_image_file`], and once more as WebP for an AVIF that came under another name.
+async fn download_image(
+    client: &dc_http::Client,
+    key: &str,
+    url: &str,
+    #[cfg(feature = "capture")] asked: std::time::Instant,
+) -> Result<Vec<u8>, (String, u16)> {
+    let mut address = std::borrow::Cow::Borrowed(url);
+    loop {
+        let bytes = download_image_file(
+            client,
+            key,
+            &address,
+            #[cfg(feature = "capture")]
+            asked,
+        )
+        .await?;
+        match crate::ui::media_image::webp_of_avif(&address, &bytes) {
+            Some(webp) if !is_picker_image(key) => address = webp.into(),
+            _ => return Ok(bytes),
+        }
     }
 }
 
@@ -1728,6 +1752,8 @@ fn account_route(route: &str) -> bool {
         || path == "/guilds/automations/email-domain-lookup"
         || path.starts_with("/guilds/automations/email-domain-lookup/")
         || path == "/hub-waitlist/signup"
+        // Tracking events: the play time a game leaves on the account, and the overlay's problem report.
+        || path == "/science"
 }
 
 /// What an inert run (`GRAVECORD_INERT=1`, capture feature) does with a request from the UI.
@@ -5021,7 +5047,17 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 let flight = InFlight::start();
                 tokio::spawn(async move {
                     let _flight = flight;
-                    match client.get(&route).await {
+                    let answer = if route.ends_with(COMMAND_INDEX_ROUTE) {
+                        command_index(
+                            || client.get(&route),
+                            &route,
+                            std::time::Duration::from_secs(5),
+                        )
+                        .await
+                    } else {
+                        client.get(&route).await
+                    };
+                    match answer {
                         Ok(mut body) => {
                             if route == BOOKMARKS_ROUTE {
                                 let mut seen = std::collections::HashSet::new();
@@ -6091,6 +6127,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             } else {
                                 cached_image_bytes(&key, false, cached.bytes)
                             };
+                            // An AVIF kept before the app asked for those as WebP is fetched again.
+                            let decoded = decoded.filter(|bytes| {
+                                crate::ui::media_image::webp_of_avif(&url, bytes).is_none()
+                            });
                             if let Some(bytes) = decoded {
                                 if lottie_still {
                                     let still_at = url.clone();
@@ -6470,6 +6510,36 @@ pub(crate) fn expected_empty_reply(method: &reqwest::Method, route: &str, status
                 "application-command-index"
             ]
     )
+}
+
+const COMMAND_INDEX_ROUTE: &str = "/application-command-index";
+
+/// The commands of a server, a bot's DM, the account or an application, as module 577700 `E` asks for them: Discord
+/// answers 202 without them while it puts them together, so they are asked for again after `wait`, three times in all.
+async fn command_index<F>(
+    ask: impl Fn() -> F,
+    route: &str,
+    wait: std::time::Duration,
+) -> Result<Value, dc_http::Error>
+where
+    F: std::future::Future<Output = Result<Value, dc_http::Error>>,
+{
+    let mut asked = 0;
+    loop {
+        let body = ask().await?;
+        asked += 1;
+        if body["application_commands"].is_array() {
+            return Ok(body);
+        }
+        if asked == 3 {
+            return Err(dc_http::Error::Status {
+                route: route.to_owned(),
+                status: reqwest::StatusCode::ACCEPTED,
+                body,
+            });
+        }
+        tokio::time::sleep(wait).await;
+    }
 }
 
 fn fetch_error_parts(error: &dc_http::Error) -> (u16, Value) {
@@ -9623,6 +9693,38 @@ mod fetch_failure_tests {
             fetch_failure("profile:fixture", &error(40007))["status"],
             403
         );
+    }
+}
+
+#[cfg(test)]
+mod command_index_tests {
+    use super::*;
+
+    async fn ask_with(answers: Vec<Value>) -> (Result<Value, dc_http::Error>, usize) {
+        let asked = std::cell::Cell::new(0);
+        let answer = command_index(
+            || {
+                let answer = answers[asked.get()].clone();
+                asked.set(asked.get() + 1);
+                std::future::ready(Ok(answer))
+            },
+            "/guilds/1/application-command-index",
+            std::time::Duration::ZERO,
+        )
+        .await;
+        (answer, asked.get())
+    }
+
+    /// Module 577700: a 202 has no commands yet, and three of them are a failure.
+    #[tokio::test]
+    async fn commands_discord_is_still_putting_together_are_asked_for_again() {
+        let ready = json!({"applications": [], "application_commands": []});
+        let (answer, asked) = ask_with(vec![Value::Null, ready.clone()]).await;
+        assert_eq!((answer.unwrap(), asked), (ready, 2));
+        let wait = json!({"message": "Index not yet available", "code": 110000});
+        let (answer, asked) = ask_with(vec![wait.clone(), wait.clone(), wait]).await;
+        assert_eq!(asked, 3);
+        assert_eq!(fetch_error_parts(&answer.unwrap_err()).0, 202);
     }
 }
 

@@ -102,12 +102,17 @@ mod context_menu;
 mod deletion;
 #[cfg(all(test, feature = "capture"))]
 mod deletion_tests;
+#[cfg(all(test, feature = "capture"))]
+mod popout_member_tests;
+#[cfg(all(test, feature = "capture"))]
+mod status_form_tests;
 mod desktop_tabs;
 #[cfg(feature = "capture")]
 mod crawl_reset;
 mod create_channel;
 #[cfg(feature = "capture")]
 mod crowd_fixture;
+mod custom_typing;
 mod dangerous_link;
 #[cfg(windows)]
 pub(crate) mod render_health;
@@ -161,6 +166,7 @@ mod game_communities;
 mod game_gift_redeem;
 mod game_org_invite;
 mod game_similar;
+mod game_time;
 mod games_spec;
 mod gateway_screens;
 mod gdm_cleanup;
@@ -297,7 +303,7 @@ mod inline_video;
 mod invite_accept;
 mod jump;
 mod launcher_home;
-mod media_image;
+pub(crate) mod media_image;
 pub(crate) mod mem_report;
 mod member_avatars;
 mod member_filters;
@@ -2162,6 +2168,8 @@ pub struct Root {
     notification_runtime: crate::notifications::Runtime,
     /// Game detection and the Registered Games page (`running_games`).
     detect: running_games::Games,
+    /// "Report game time to Discord" (`game_time`).
+    game_time: game_time::Reporter,
     /// The game overlay window and what it follows (`overlay`).
     overlay: overlay::Overlay,
     tray_runtime: crate::tray::Runtime,
@@ -2572,6 +2580,8 @@ pub struct Root {
     /// Text files whose Render Markdown was turned off (module 383055 keeps it on at first).
     file_markdown_off: HashSet<Id>,
     file_language: HashMap<Id, String>,
+    /// The text files opened in their card (`expanded` of module 383055), with where each one is scrolled to.
+    file_opened: HashMap<Id, gpui::ScrollHandle>,
     file_expanded: Option<dc_state::Attachment>,
     /// The lines of the open whole-file dialog (`file_text.rs`).
     file_viewer: RefCell<Option<file_text::ViewerList>>,
@@ -2749,9 +2759,9 @@ pub struct Root {
     /// Invite codes already resolved or on their way.
     requested_invites: HashSet<String>,
     expanded_invites: HashSet<String>,
-    /// The command mentions of the loaded messages that are links here (module 990474), by id and name; worked out
-    /// when the messages or the command index change, never while painting.
-    command_mentions: Vec<(u64, String)>,
+    /// The command mentions drawn so far and whether they are links (module 990474); forgotten when the messages or
+    /// the command index change.
+    command_mentions: std::cell::RefCell<Vec<slash::KnownMention>>,
     /// Images this client draws itself (invite banners), by key.
     generated_images: std::cell::RefCell<HashMap<String, std::sync::Arc<gpui::Image>>>,
     /// Fixed-size synchronous voice backdrop textures cached by surface key.
@@ -2990,6 +3000,8 @@ pub struct Root {
     /// The popout a sticker in a message opens.
     sticker_popout: Option<sticker_popout::StickerPopout>,
     emoji_popout: Option<emoji_popout::EmojiPopout>,
+    /// The popout of a custom typing indicator, while open.
+    typing_viewer: Option<custom_typing::Viewer>,
     /// Clean Up Inactive Group DMs (module 877760), while open.
     gdm_cleanup: Option<gdm_cleanup::GdmCleanup>,
     role_popout: Option<role_popout::RolePopout>,
@@ -3055,6 +3067,7 @@ impl Root {
     ) -> Self {
         // `beforeunload` (module 84046): quitting saves the open channel's text at once.
         cx.on_app_quit(|this, cx| {
+            this.end_game_time();
             this.clips_end_session();
             this.flush_draft(cx);
             this.flush_audio_sync();
@@ -3207,6 +3220,7 @@ impl Root {
             official_messages: official_messages::OfficialMessages::default(),
             notification_runtime: crate::notifications::Runtime::new(updates.clone()),
             detect: running_games::Games::new(updates.clone()),
+            game_time: game_time::Reporter::default(),
             overlay: overlay::Overlay::default(),
             tray_runtime: crate::tray::Runtime::new(updates.clone()),
             #[cfg(feature = "capture")]
@@ -3457,6 +3471,7 @@ impl Root {
             file_unwrapped: HashSet::new(),
             file_markdown_off: HashSet::new(),
             file_language: HashMap::new(),
+            file_opened: HashMap::new(),
             file_expanded: None,
             file_viewer: RefCell::new(None),
             save_prompt: Rc::new(save_as::NativeSavePrompt::new(cx.to_async())),
@@ -3584,7 +3599,7 @@ impl Root {
             profile_editor: None,
             requested_invites: HashSet::new(),
             expanded_invites: HashSet::new(),
-            command_mentions: Vec::new(),
+            command_mentions: std::cell::RefCell::default(),
             generated_images: std::cell::RefCell::new(HashMap::new()),
             voice_backdrops: std::cell::RefCell::new(HashMap::new()),
             guild_stack_pending: std::cell::RefCell::new(HashSet::new()),
@@ -3733,6 +3748,7 @@ impl Root {
             inventory_popout: inventory_popout::State::default(),
             sticker_popout: None,
             emoji_popout: None,
+            typing_viewer: None,
             gdm_cleanup: None,
             role_popout: None,
             command_popout: None,
@@ -4512,6 +4528,7 @@ impl Root {
                 }
                 self.spotify_devices_changed(cx);
                 self.spotify_loading_changed();
+                self.refresh_popout_name(cx);
                 if name == "READY" {
                     self.blocked_in_voice.reset();
                     self.switcher_member_searches.clear();
@@ -4606,9 +4623,11 @@ impl Root {
                     self.kb_sync_hooks();
                     self.invalidate_all_command_indexes();
                     self.voice_after_dispatch(&name, cx);
+                    self.load_command_mentions();
                     self.rejoin_call_after_update(cx);
                     self.voice_rejoin_on_ready(cx);
                     self.inventory_connection_open();
+                    self.game_time_token(&data);
                     self.detect_ready();
                     self.quests_connection_open();
                     self.clips_connection_open(cx);
@@ -5624,6 +5643,10 @@ impl Root {
                     self.handle_raid_alert_response(&key, &body, cx);
                     return;
                 }
+                if key == settings::typing_indicator::SAVE_KEY {
+                    self.typing_style_saved(&body, cx);
+                    return;
+                }
                 if key == nitro_resubscribe::RESUBSCRIBE_KEY {
                     self.handle_nitro_resubscribe_response(&body, cx);
                     return;
@@ -6397,6 +6420,7 @@ impl Root {
                 if let Some(user) = profile {
                     let payload = self.fetched[&key]["user"].clone();
                     self.stores.merge_user(&payload);
+                    self.refresh_popout_name(cx);
                     let open = self.profile_surface_open_for(user);
                     if open
                         || self
@@ -9318,20 +9342,7 @@ impl Root {
         self.request_invites();
         self.request_coded_links();
         self.request_gift_codes();
-        // A command mention needs the channel's command index to know whether it is a link (module 990474).
-        if self
-            .channel
-            .and_then(|channel| self.stores.messages.get(&channel))
-            .is_some_and(|messages| {
-                messages
-                    .iter()
-                    .flat_map(slash::mention_texts)
-                    .any(|text| text.contains("</"))
-            })
-        {
-            self.request_command_index();
-        }
-        self.refresh_command_mentions();
+        self.load_command_mentions();
         self.rows.clear();
         // Before the first page, what the gateway brought is not listed: the loading placeholders show instead.
         let gateway_only = self.chat_gateway_only();
@@ -10168,11 +10179,21 @@ impl Root {
         let mut users = tweaks
             .clone()
             .unwrap_or_else(|| self.stores.typing_users(channel, Instant::now()));
+        // The popout of someone's indicator keeps them in the row (module 405651).
+        let viewed = self.typing_viewed(channel);
+        if let Some((user, _)) = &viewed {
+            users = vec![*user];
+        }
         // Not in the pinned client: SilentTyping's `hideChatBoxTypingIndicators` leaves the line empty.
         if plugin_hooks::silent_typing_hides_chat_bar() {
             users.clear();
         }
         users.retain(|uid| !self.is_blocked(*uid) && !self.stores.is_ignored(*uid));
+        let style = match viewed {
+            Some((_, style)) => Some(style),
+            None => self.typing_row_style(channel, &users),
+        };
+        let style = motion::typing::row_style(channel, !users.is_empty(), style);
         // Not in the pinned client: the row fades in and out (`motion/typing.rs`), keeping its names while it goes.
         let (users, opacity) = motion::typing::row(channel, users)?;
         // TypingTweaks draws its line from the same people, the remembered ones while the row fades out.
@@ -10193,14 +10214,66 @@ impl Root {
         // Module 620014 `X`: one, two and three names, else "Several people"; the names in bold. The full sentence is
         // measured against the row and one to three names that do not fit read "Multiple people".
         let full = slowmode::typing_runs(&names, false)?;
-        let runs = if tweaks.is_none() && slowmode::typing_overflow() {
+        // One person's custom indicator has its own sentence, which is cut where it does not fit.
+        let runs = if let Some(style) = &style {
+            custom_typing::sentence(style.text, &names[0])
+        } else if tweaks.is_none() && slowmode::typing_overflow() {
             slowmode::typing_runs(&names, true)?
         } else {
             full.clone()
         };
         // `.inTextChannel_U9Tvvz.base_U9Tvvz`: `--space-md` (16) in, `--text-subtle`; `typingDots_U9Tvvz` 8px in; the
         // dots are module 128539's CSS dots under the experiment, else module 863610's (`typing_avatar`); the text
-        // `--space-md + --space-8` after them (the capture `pt-activities` computes it to 24px).
+        // `--space-md + --space-8` after them (the capture `pt-activities` computes it to 24px). The emoji of a custom
+        // indicator lie in a 40px box from the edge, the text 16px after it (module 654006).
+        let emojis = style
+            .as_ref()
+            .and_then(|style| self.typing_row_emojis(channel, style));
+        let text_gap = if emojis.is_some() { 16. } else { 24. };
+        let glyph = match emojis {
+            Some(emojis) => div().flex_none().child(emojis),
+            None => div()
+                .flex_none()
+                .ml(px(8.))
+                .child(typing_avatar::chat_dots(typing_avatar::css_dots(
+                    &self.stores.experiments,
+                ))),
+        };
+        let has_tweaks = tweaks.is_some();
+        let text = div()
+            .ml(px(text_gap))
+            // `.base_U9Tvvz .text_U9Tvvz`: `min-width: 0; overflow: hidden; text-overflow: ellipsis;
+            // white-space: nowrap`: a long line of names is cut, never pushed past the row.
+            .min_w(px(0.))
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .map(|this| match tweaks {
+                Some(users) => this
+                    .flex()
+                    .children(self.typing_tweaks_line(&users, runs, cx)),
+                None => this.child(slowmode::typing_text(runs)),
+            });
+        // A click on a custom indicator opens its popout. The names of TypingTweaks' line have clicks of their own.
+        let parts = match &style {
+            None => [glyph.into_any_element(), text.into_any_element()],
+            Some(style) if has_tweaks => [
+                self.typing_viewer_opener(channel, &users, &names[0], style, glyph, cx),
+                text.into_any_element(),
+            ],
+            Some(style) => {
+                let whole = div()
+                    .flex()
+                    .items_center()
+                    .min_w(px(0.))
+                    .child(glyph)
+                    .child(text);
+                [
+                    self.typing_viewer_opener(channel, &users, &names[0], style, whole, cx),
+                    gpui::Empty.into_any_element(),
+                ]
+            }
+        };
         Some(
             div()
                 .opacity(opacity)
@@ -10211,34 +10284,17 @@ impl Root {
                 .flex()
                 .flex_1()
                 .min_w(px(0.))
-                .overflow_hidden()
+                // A moving emoji may leave the row's box.
+                .when(style.is_none(), |row| row.overflow_hidden())
                 .items_center()
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-subtle"))
-                .when(tweaks.is_none(), |row| {
+                .when(!has_tweaks && style.is_none(), |row| {
                     row.child(slowmode::typing_measure(full))
                 })
-                .child(div().flex_none().ml(px(8.)).child(typing_avatar::chat_dots(
-                    typing_avatar::css_dots(&self.stores.experiments),
-                )))
-                .child(
-                    div()
-                        .ml(px(24.))
-                        // `.base_U9Tvvz .text_U9Tvvz`: `min-width: 0; overflow: hidden; text-overflow: ellipsis;
-                        // white-space: nowrap`: a long line of names is cut, never pushed past the row.
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .map(|this| match tweaks {
-                            Some(users) => this
-                                .flex()
-                                .children(self.typing_tweaks_line(&users, runs, cx)),
-                            None => this.child(slowmode::typing_text(runs)),
-                        }),
-                )
+                .children(parts)
                 .into_any_element(),
         )
     }
@@ -10550,6 +10606,8 @@ impl Root {
     /// `mention`: the reply pings the author it answers (module 697474: the reply's `mentions` hold that author), so
     /// the name reads `@name` (module 315934 `withMentionPrefix`: `"@" + nick` in the same span).
     /// `stamp`: ReplyTimestamp's time of the replied message, first after the spine (not in the pinned client).
+    /// `press`: the avatar and the name open the author's profile, and their menu on a right click (`onClickAvatar`,
+    /// `onClickUsername` and `onContextMenu` of module 448368).
     fn reply_preview(
         &self,
         row_id: Id,
@@ -10557,6 +10615,7 @@ impl Root {
         mention: bool,
         compact: bool,
         stamp: Option<String>,
+        mut press: Option<&mut Context<Self>>,
     ) -> impl IntoElement {
         let (margin_left, spine_left, spine_width) = self.reply_spine_geometry(compact);
         let avatar = self
@@ -10621,16 +10680,35 @@ impl Root {
                     .flex_none()
                     .child(icon("system_polls", 20., "--interactive-icon-default"))
             } else {
-                div()
+                let avatar = div()
                     .size(px(16.))
                     .flex_none()
                     .children(avatar.map(|image| {
                         img(image)
                             .size(px(16.))
                             .rounded(px(theme_radii().avatar_or(8.)))
-                    }))
+                    }));
+                match press.as_deref_mut() {
+                    Some(cx) => div().flex_none().child(self.message_author_trigger(
+                        format!("reply-avatar-{row_id}"),
+                        referenced,
+                        avatar,
+                        cx,
+                    )),
+                    None => avatar,
+                }
             })
             .when(!poll_result, |row| {
+                let name = self.author_name(format!("reply-{row_id}"), &referenced.author);
+                let name = match press {
+                    Some(cx) => self.message_author_trigger(
+                        format!("reply-name-{row_id}"),
+                        referenced,
+                        name,
+                        cx,
+                    ),
+                    None => name,
+                };
                 row.child(
                     div()
                         .ml(px(4.))
@@ -10648,7 +10726,7 @@ impl Root {
                         .when(mention && !self.smyn_hide_reply_at(), |name| {
                             name.child("@")
                         })
-                        .child(self.author_name(format!("reply-{row_id}"), &referenced.author)),
+                        .child(name),
                 )
             })
             .child(
@@ -15388,15 +15466,17 @@ impl Root {
                 )
             })
             .when_some(dm_user.clone().filter(|_| !system_dm), |this, user| {
-                // `avatar_z_gUBg`: 20px with the status cut into its corner (`svg-mask-avatar-status-round-20`).
+                // `avatar_z_gUBg` (module 849205): 20px with the status, or the phone of `isMobileOnline`, cut into
+                // its corner.
                 let presence = self.stores.status(user.id).to_owned();
-                let picture = self.images.get(&avatar_source(&user).0).cloned();
                 let user_id = user.id;
-                let avatar = div()
-                    .relative()
-                    .size(px(20.))
-                    .children(picture.map(|picture| img(picture).size(px(20.)).rounded_full()))
-                    .child(status_dot_small(&presence, "--background-base-lower"));
+                let avatar = self.status_avatar(
+                    &user,
+                    &presence,
+                    member_avatars::Size::Small20,
+                    "dm-header",
+                    cx,
+                );
                 this.child(
                     self.with_tip(
                         "dm-header-avatar",
@@ -19030,7 +19110,7 @@ impl Root {
                             message.local_time(),
                         );
                         let preview = self
-                            .reply_preview(id, &target, mention, compact, stamp)
+                            .reply_preview(id, &target, mention, compact, stamp, Some(cx))
                             .into_any_element();
                         let reply_id = message.id;
                         let reply_tip = self.reply_tooltip_for_message(&target);
@@ -19888,7 +19968,7 @@ impl Root {
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
                         this.tip = None;
                         plugin_hooks::hide_messages::hide_message(id);
-                        this.rebuild_rows();
+                        this.rebuild_rows_in_place();
                         cx.notify();
                     })))
                 }
@@ -21348,6 +21428,8 @@ impl Root {
                                     .child(
                                         div()
                                             .flex_1()
+                                            // `.slateTextArea_q99V_-`: `inset-inline: 0 10px`.
+                                            .pr(px(10.))
                                             // The text area has no minimum of its own (`.textArea_2x8-Qn` fills the
                                             // scroller): a narrow window clips the hint under the buttons instead of
                                             // pushing it over them. After a command's chip the editor keeps 80px so
@@ -21459,12 +21541,24 @@ impl Root {
                                                 |this| this.child(gift_button),
                                             )
                                             .when(!docked && !condensed, |this| {
-                                                this.child(gif_button).child(sticker_button)
+                                                this.when(
+                                                    !plugin_hooks::declutter::hides_gif_button(),
+                                                    |this| this.child(gif_button),
+                                                )
+                                                .when(
+                                                    !plugin_hooks::declutter::hides_sticker_button(),
+                                                    |this| this.child(sticker_button),
+                                                )
                                             })
-                                            .child(emoji_button)
-                                            .when(!button_style.composer_apps_hidden, |this| {
-                                                this.child(apps_button)
-                                            })
+                                            .when(
+                                                !plugin_hooks::declutter::hides_emoji_button(),
+                                                |this| this.child(emoji_button),
+                                            )
+                                            .when(
+                                                !button_style.composer_apps_hidden
+                                                    && !plugin_hooks::declutter::hides_apps_button(),
+                                                |this| this.child(apps_button),
+                                            )
                                     })
                                     .children(self.message_fetch_timer_badge(cx))
                                     .children(hide_chat_button)
@@ -23637,6 +23731,9 @@ impl Render for Root {
                 } else if event.keystroke.key == "escape" && this.emoji_popout.is_some() {
                     this.close_emoji_popout(cx);
                     cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.typing_viewer.is_some() {
+                    this.close_typing_viewer(cx);
+                    cx.stop_propagation();
                 // Dialogs over the page, top first, under the menus and popouts that open over them.
                 } else if event.keystroke.key == "escape" && this.file_expanded.is_some() {
                     this.close_file_viewer();
@@ -23946,6 +24043,7 @@ impl Render for Root {
             .children(self.permissions_viewer_popout(window, cx))
             .children(self.sticker_popout_layer(cx))
             .children(self.emoji_popout_layer(cx))
+            .children(self.typing_viewer_layer(cx))
             .children(self.shop_modal(window, cx))
             .children(self.shop_game_servers_modal_layer(cx))
             .children(self.discover_layers(window, cx))
@@ -25287,39 +25385,6 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
         )
 }
 
-/// The status of a 20px avatar (`svg-mask-avatar-status-round-20`): a 6px dot at (14, 14) in a 10px hole.
-fn status_dot_small(status: &str, ring: &str) -> impl IntoElement {
-    let square = theme_radii().square_status;
-    let tint = match status {
-        "dnd" => "--red-new-46",
-        "idle" => "--yellow-new-30",
-        "invisible" | "offline" => "--neutral-34",
-        _ => "--green-new-38",
-    };
-    div()
-        .absolute()
-        .left(px(12.))
-        .top(px(12.))
-        .size(px(10.))
-        .rounded(px(if square { 0. } else { 5. }))
-        .bg(color(ring))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .size(px(6.))
-                .rounded(px(if square { 0. } else { 3. }))
-                .bg(color(tint))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(status == "dnd" && !square, |this| {
-                    this.child(div().w(px(4.)).h(px(1.)).rounded(px(0.5)).bg(color(ring)))
-                }),
-        )
-}
-
 fn status_dot(status: &str, ring: &str) -> impl IntoElement {
     status_dot_sized(status, ring, 10., 3.)
 }
@@ -25372,6 +25437,27 @@ pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> An
 /// A status dot of `dot` px in a ring-colored hole reaching `out` px past the avatar corner; the dnd bar,
 /// offline hole and idle bite scale with the dot (masks `svg-mask-status-*`).
 fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoElement {
+    status_dot_over(
+        status,
+        color(ring),
+        &|radius| settings::client_theme::token_cover(ring, radius),
+        dot,
+        out,
+    )
+}
+
+/// The same on a surface of one plain colour, which the hole and the cuts take.
+fn status_dot_on(status: &str, surface: Rgba, dot: f32, out: f32) -> impl IntoElement {
+    status_dot_over(status, surface, &|_| None, dot, out)
+}
+
+fn status_dot_over(
+    status: &str,
+    ring: Rgba,
+    cover: &dyn Fn(f32) -> Option<AnyElement>,
+    dot: f32,
+    out: f32,
+) -> impl IntoElement + use<> {
     let square = theme_radii().square_status;
     let hole = dot + if dot >= 12. { 4. } else { 6. };
     div()
@@ -25380,19 +25466,21 @@ fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoEl
         .bottom(px(-out))
         .size(px(hole))
         .rounded(px(if square { 0. } else { hole / 2. }))
-        .bg(color(ring))
+        .bg(ring)
         .flex()
         .items_center()
         .justify_center()
-        .children(settings::client_theme::token_cover(
-            ring,
-            if square { 0. } else { hole / 2. },
-        ))
-        .child(status_dot_inner(status, ring, dot))
+        .children(cover(if square { 0. } else { hole / 2. }))
+        .child(status_dot_inner(status, ring, cover, dot))
 }
 
 /// The dot itself, `dot` px: the dnd bar, offline hole and idle bite cut in the ring colour.
-fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
+fn status_dot_inner(
+    status: &str,
+    ring: Rgba,
+    cover: &dyn Fn(f32) -> Option<AnyElement>,
+    dot: f32,
+) -> gpui::Div {
     let square = theme_radii().square_status;
     let tint = match status {
         "dnd" => "--red-new-46",
@@ -25434,8 +25522,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .w(px(dot * 0.6))
                     .h(px(dot * 0.2))
                     .rounded(px(dot * 0.1))
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.1)),
+                    .bg(ring)
+                    .children(cover(dot * 0.1)),
             )
         })
         // `svg-mask-status-streaming`: the play triangle cut out of the dot.
@@ -25447,7 +25535,7 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .left_0()
                     .top_0()
                     .size(px(dot))
-                    .text_color(color(ring)),
+                    .text_color(ring),
             )
         })
         // `svg-mask-status-offline`: a hole of half the dot's size.
@@ -25456,8 +25544,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                 div()
                     .size(px(dot * 0.5))
                     .rounded_full()
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.25)),
+                    .bg(ring)
+                    .children(cover(dot * 0.25)),
             )
         })
         // `svg-mask-status-idle`: the dot less a circle of radius 0.375 centred at a quarter.
@@ -25469,8 +25557,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .top(px(-dot * 0.125))
                     .size(px(dot * 0.75))
                     .rounded_full()
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.375)),
+                    .bg(ring)
+                    .children(cover(dot * 0.375)),
             )
         })
 }
@@ -25559,7 +25647,12 @@ fn status_dot_large(status: &str, ring: &str) -> impl IntoElement {
                 .child(div().w(px(10.)).h(px(3.)).rounded(px(1.5)).bg(color(ring)))
         } else {
             // Offline keeps a hole and idle its bite, as the smaller dots do.
-            status_dot_inner(status, ring, 16.)
+            status_dot_inner(
+                status,
+                color(ring),
+                &|radius| settings::client_theme::token_cover(ring, radius),
+                16.,
+            )
         })
 }
 

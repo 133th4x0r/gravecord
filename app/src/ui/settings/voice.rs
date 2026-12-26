@@ -2240,15 +2240,11 @@ impl Root {
         badge: bool,
         description: Runs,
         marks: &'static [(&'static str, f32)],
-        _default_mark: Option<usize>,
+        default_mark: Option<usize>,
         width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fraction = self.slider_fraction(key);
-        // The marker the grabber rests on is the one drawn green (`markValue` of the selected value).
-        let current = marks
-            .iter()
-            .position(|(_, at)| (at - fraction).abs() < 0.002);
         let dragging = self.voice.drag.as_ref().is_some_and(|drag| drag.key == key);
         let focus = self
             .voice
@@ -2328,7 +2324,7 @@ impl Root {
                     .relative()
                     .w_full()
                     .h(px(48.))
-                    .child(super::render::slider(marks, current, fraction, width))
+                    .child(super::render::slider(marks, default_mark, fraction, width))
                     .child(bar),
             )
             .into_any_element()
