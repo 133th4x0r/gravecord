@@ -71,7 +71,19 @@ impl Root {
                     .map(|(_, count)| count)
                     .sum()
             });
-        let online = listed.or_else(|| self.stores.member_counts.get_online_count(guild));
+        let online = listed
+            .or_else(|| self.stores.member_counts.get_online_count(guild))
+            .map(|count| {
+                if self.stores.presence.has_hidden_users()
+                    && let Some(list) = self.stores.member_lists.get(&guild)
+                {
+                    return count.saturating_sub(super::super::member_order::hidden_online_count(
+                        list,
+                        |id| !self.shows_presence(id),
+                    ));
+                }
+                count
+            });
         let voice = if voice && !tooltip {
             let channels: Vec<dc_state::Channel> = self
                 .stores

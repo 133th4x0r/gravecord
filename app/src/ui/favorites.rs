@@ -1878,10 +1878,11 @@ impl Root {
             FontWeight(500.)
         };
         let status = self.display_status(recipient.id, None);
-        let typing = self
-            .stores
-            .typing_users(id, std::time::Instant::now())
-            .contains(&recipient.id);
+        let typing = self.shows_presence(recipient.id)
+            && self
+                .stores
+                .typing_users(id, std::time::Instant::now())
+                .contains(&recipient.id);
         let label = if nickname.is_empty() {
             self.private_channel_name(dm)
         } else {

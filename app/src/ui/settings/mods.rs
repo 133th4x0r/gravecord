@@ -1692,7 +1692,11 @@ impl Root {
         for (row_index, entry) in rows.iter().enumerate() {
             let is_trailing_empty =
                 trailing_empty && row_index >= stored_len && list_row_empty(fields, entry);
-            let row_title = list_row_title(fields, object_key, entry, row_index, is_trailing_empty);
+            let row_title = if id == "HideUserPresence" && key == "hiddenUsers" {
+                self.hidden_presence_title(entry, is_trailing_empty)
+            } else {
+                list_row_title(fields, object_key, entry, row_index, is_trailing_empty)
+            };
             let mut card = div()
                 .p(px(12.))
                 .rounded(px(8.))
@@ -2464,6 +2468,10 @@ mod tests {
 
     #[test]
     fn the_search_reads_names_descriptions_authors_tags_and_settings() {
+        let local = plugins::def("HideUserPresence").unwrap();
+        assert!(matches(local, "hide user presence"));
+        assert!(matches(local, "HideUserPresence"));
+        assert!(matches(local, "hidden users"));
         let def = plugins::def("MessageClickActions").unwrap();
         assert!(matches(def, ""));
         assert!(matches(def, "messageclick"));

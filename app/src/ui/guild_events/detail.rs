@@ -506,12 +506,9 @@ impl Root {
                             .size(px(24.))
                             .flex_none()
                             .child(self.event_avatar(user.as_ref(), 24.))
-                            .child(status_dot_sized(
-                                &status,
-                                "--background-surface-high",
-                                8.,
-                                3.,
-                            )),
+                            .children(self.shows_presence(answer.user_id).then(|| {
+                                status_dot_sized(&status, "--background-surface-high", 8., 3.)
+                            })),
                     )
                     .child(
                         div()

@@ -518,6 +518,8 @@ pub(super) enum Act {
     PluginReplaceGoogleSearch,
     /// Not in the pinned client: SilenceUsers' "Silence User"/"Unsilence User" (`plugin_hooks/silence_users.rs`).
     PluginSilenceUser,
+    /// Local toggle for the selected user or direct message.
+    PluginHideUserPresence,
     /// Not in the pinned client: StickerBlocker's "Block Sticker"/"Unblock Sticker" (`plugin_hooks/sticker_blocker.rs`).
     PluginBlockSticker,
     /// Not in the pinned client: FriendTags' "Tag" submenu (`plugin_hooks/friend_tags.rs`).
@@ -663,7 +665,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 270] = [
+    pub(super) const ALL: [Act; 271] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -934,6 +936,7 @@ impl Act {
         Act::CloseOtherChannelTabs,
         Act::CloseChannelTabsRight,
         Act::MemberRole(0),
+        Act::PluginHideUserPresence,
     ];
 
     #[cfg(test)]
@@ -1209,6 +1212,7 @@ impl Act {
             Act::CloseOtherChannelTabs => 267,
             Act::CloseChannelTabsRight => 268,
             Act::MemberRole(_) => 269,
+            Act::PluginHideUserPresence => 270,
         }
     }
 }
@@ -1323,6 +1327,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginDuplicateCategory
         | Act::PluginReplaceGoogleSearch
         | Act::PluginSilenceUser
+        | Act::PluginHideUserPresence
         | Act::PluginBlockSticker
         | Act::PluginFriendTags
         | Act::PluginJumpToFirst
@@ -6894,6 +6899,7 @@ impl Root {
         let items = self.with_hide_server_row(items, target);
         // Not in the pinned client: ClientSideBlock's row (`plugin_hooks/client_side_block.rs`).
         let items = self.with_client_side_block_row(items, target);
+        let items = self.with_hide_user_presence_row(items, target);
         // Not in the pinned client: CleanChannelName's row (`plugin_hooks/clean_channel_name.rs`).
         let items = self.with_clean_channel_name_row(items, target);
         // Not in the pinned client: CopyProfileColors' rows (`plugin_hooks/copy_profile_colors.rs`).
@@ -7434,6 +7440,9 @@ impl Root {
             // Not in the pinned client: HideServers (`plugin_hooks/hide_servers.rs`).
             (Act::PluginHideServer, Target::Guild(guild)) => {
                 self.hide_server_action(guild, cx);
+            }
+            (Act::PluginHideUserPresence, target) => {
+                self.toggle_hidden_presence(target, cx);
             }
             // Not in the pinned client: ClientSideBlock (`plugin_hooks/client_side_block.rs`).
             (Act::PluginClientSideBlock, target) => {

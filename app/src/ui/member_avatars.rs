@@ -1712,11 +1712,16 @@ impl Root {
     fn decorated_avatar_gated(
         &self,
         user: &User,
-        opts: AvatarOptions<'_>,
+        mut opts: AvatarOptions<'_>,
         hover_veil: Option<(&'static str, bool)>,
         plays: Option<bool>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        // Suppress the mask as well as the badge, including mobile and animated avatars.
+        if !self.shows_presence(user.id) {
+            opts.status = HIDDEN_STATUS;
+            opts.typing = false;
+        }
         let geometry = opts.size.geometry();
         let guild = opts.guild;
         let hovered = opts.hovered;
@@ -2680,6 +2685,30 @@ mod tests {
         };
         assert_eq!(status_cutout(20.4, 15.4, spec, false, 0.01), 1.);
         assert_eq!(status_cutout(20.4, 15.4, spec, true, 0.01), 0.);
+    }
+
+    #[test]
+    fn hidden_status_leaves_the_avatar_and_decoration_intact() {
+        let avatar = RgbaImage::from_pixel(32, 32, Rgba([255, 0, 0, 255]));
+        let decoration = RgbaImage::from_pixel(32, 32, Rgba([0, 255, 0, 255]));
+        let spec = Spec {
+            size: Size::Member,
+            pixels: 384,
+            pad_pixels: None,
+            status: Status::parse(HIDDEN_STATUS, true),
+            tint: [0, 0, 255, 255],
+            ring: None,
+            square_avatar: false,
+            square_status_border: None,
+        };
+        let plain = compose(&avatar, None, spec);
+        let decorated = compose(&avatar, Some(&decoration), spec);
+        for y in [242, 262] {
+            assert_eq!(plain.get_pixel(302, y).0, [255, 0, 0, 255]);
+            assert_eq!(decorated.get_pixel(302, y).0, [0, 255, 0, 255]);
+        }
+        assert_eq!(decorated.get_pixel(302, 302).0, [0, 255, 0, 255]);
+        assert_eq!(mask_decoration_frame(decoration.clone(), spec), decoration);
     }
 
     #[test]

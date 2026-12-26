@@ -6382,6 +6382,43 @@ pub(crate) const DEFS: &[Def] = &[
         }],
     },
     Def {
+        id: "HideUserPresence",
+        name: "HideUserPresence",
+        description: "Show selected users as offline and hide their activities on your device. Right-click a user to hide or show their presence.",
+        origin: Origin::Gravecord,
+        source: "",
+        authors: &["Saicooh"],
+        default_on: false,
+        settings: &[
+            Setting {
+                key: "showPresenceButton",
+                label: "Show Presence Button",
+                description: "Display \"Show Presence\" when you right-click a hidden user or their DM. You can always remove them from Hidden Users.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "hiddenUsers",
+                label: "Hidden Users",
+                description: "Choose Hide Presence from a user's menu or paste a Discord user ID below. Remove a row to see their status again. This only affects your view.",
+                kind: Kind::List {
+                    fields: &[ListField {
+                        key: "userId",
+                        label: "User ID",
+                        description: "",
+                        kind: ListFieldKind::Text {
+                            default: "",
+                            max_len: 64,
+                            placeholder: "Paste a Discord user ID",
+                        },
+                    }],
+                    defaults: &[],
+                    trailing_empty: true,
+                    object_key: None,
+                },
+            },
+        ],
+    },
+    Def {
         id: "HomeTyping",
         name: "HomeTyping",
         description: "Changes the home button to a typing indicator if someone in your dms is typing",

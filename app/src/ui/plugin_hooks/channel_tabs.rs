@@ -776,19 +776,24 @@ impl Root {
                                 let dm_status = (cfg.show_status_indicators
                                     && tab.guild_id.is_none())
                                 .then(|| {
-                                    let online = self
+                                    let recipient = self
                                         .stores
                                         .private_channels
                                         .iter()
                                         .find(|d| d.id == tab.channel_id)
-                                        .and_then(|d| self.stores.dm_recipient(d))
+                                        .and_then(|d| self.stores.dm_recipient(d));
+                                    if recipient.is_some_and(|u| !self.shows_presence(u.id)) {
+                                        return None;
+                                    }
+                                    let online = recipient
                                         .is_some_and(|u| self.stores.status(u.id) != "offline");
-                                    div().size(px(6.)).rounded_full().bg(color(if online {
+                                    Some(div().size(px(6.)).rounded_full().bg(color(if online {
                                         "--status-positive"
                                     } else {
                                         "--text-muted"
-                                    }))
-                                });
+                                    })))
+                                })
+                                .flatten();
                                 let expand_hover = compact && cfg.compact_auto_expand_on_hover;
                                 div()
                                     .id(SharedString::from(format!("channel-tab-{tid}")))

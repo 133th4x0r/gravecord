@@ -168,6 +168,19 @@ impl Root {
         }
     }
 
+    /// Re-evaluate after a plugin import, a master switch change or a replaced store.
+    pub(super) fn sync_presence_plugin(&mut self) {
+        let hidden = super::plugin_hooks::hide_user_presence::selection();
+        if self.stores.presence.set_hidden_users(hidden) {
+            self.member_window.seen = None;
+            self.member_window.due = None;
+        }
+    }
+
+    pub(super) fn shows_presence(&self, user: Id) -> bool {
+        self.stores.presence.shows(user)
+    }
+
     pub(super) fn presence_line(
         &self,
         user: &User,
@@ -186,7 +199,10 @@ impl Root {
     /// Whether `presence_line` has a line for this person, without building it (the member list needs the row's
     /// height, which depends on it). The conditions are those `presence_line_with` returns `None` on.
     pub(super) fn has_presence_line(&self, user: &User, guild: Option<Id>) -> bool {
-        if self.is_blocked(user.id) || self.stores.is_ignored(user.id) {
+        if !self.shows_presence(user.id)
+            || self.is_blocked(user.id)
+            || self.stores.is_ignored(user.id)
+        {
             return false;
         }
         let voice = self.voice_activity(user.id, guild);
@@ -219,6 +235,9 @@ impl Root {
     /// - in a guild (`Some(guild)`): "In voice" (`msxteM`) or "In a stage" (`QygGCN`);
     /// - outside a guild (`None`, DM list and Friends list): "In a call" (`9FaEzi`) when in an active DM/group call.
     pub(super) fn voice_activity(&self, user: Id, guild: Option<Id>) -> Option<VoiceStatus> {
+        if !self.shows_presence(user) {
+            return None;
+        }
         let Some(guild) = guild else {
             let state = self
                 .stores
@@ -318,7 +337,10 @@ impl Root {
         voice_override: Option<VoiceStatus>,
         sharing_override: bool,
     ) -> Option<AnyElement> {
-        if self.is_blocked(user.id) || self.stores.is_ignored(user.id) {
+        if !self.shows_presence(user.id)
+            || self.is_blocked(user.id)
+            || self.stores.is_ignored(user.id)
+        {
             return None;
         }
         let presence = self

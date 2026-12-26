@@ -313,7 +313,7 @@ impl Root {
                 .stores
                 .typing_users(id, std::time::Instant::now())
                 .iter()
-                .any(|user| Some(*user) != me);
+                .any(|user| Some(*user) != me && self.shows_presence(*user));
         let online = channel
             .recipients
             .iter()

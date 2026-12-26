@@ -1261,7 +1261,11 @@ impl Root {
                         this.rounded_full().bg(color("--background-mod-subtle"))
                     })
                     .children(picture.map(|picture| img(picture).size(px(32.)).rounded_full()))
-                    .child(status_dot(&presence, "--background-surface-high"))
+                    .children(
+                        user.as_ref()
+                            .is_none_or(|person| self.shows_presence(person.id))
+                            .then(|| status_dot(&presence, "--background-surface-high")),
+                    )
                     .into_any_element();
                 (
                     icon,
