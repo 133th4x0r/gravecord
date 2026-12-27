@@ -2333,8 +2333,11 @@ fn a_shift_click_on_a_name_mentions_the_author_at_the_caret() {
         root.update(cx, |root, cx| {
             root.stores.load_messages(DM, &page(DM, 1));
             root.select_home(Some(DM));
-            root.composer.update(cx, |composer, cx| composer.insert("hey ", cx));
             cx.notify();
+        });
+        run_frames(cx);
+        root.update(cx, |root, cx| {
+            root.composer.update(cx, |composer, cx| composer.insert("hey ", cx));
         });
         run_frames(cx);
         let shift = gpui::Modifiers {

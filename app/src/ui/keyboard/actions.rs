@@ -201,7 +201,10 @@ impl Root {
                 }
             }
             Action::MarkChannelRead => {
-                self.escape_chain(window, cx);
+                // Mod View's own Escape is global while the panel shows, the message box focused or not.
+                if !self.mod_view_escape(window, cx) {
+                    self.escape_chain(window, cx);
+                }
             }
             Action::MarkServerRead => self.mark_server_read(cx),
             Action::ToggleChannelPins => {
