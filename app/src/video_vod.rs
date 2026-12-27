@@ -2625,7 +2625,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
         extra_data: track.extra_data(),
     };
     let mut colour = dc_media::Colour::default();
-    update_h264_colour(config.codec, &config.extra_data, &mut colour);
+    update_colour(config.codec, &config.extra_data, &mut colour);
     let adapter_luid = sync
         .shared
         .lock()
@@ -2961,7 +2961,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     match read_unit(&track, sample.index, active_gen) {
                         Ok(au) => {
                             if sample.is_sync {
-                                update_h264_colour(track.codec(), &au, &mut colour);
+                                update_colour(track.codec(), &au, &mut colour);
                             }
                             decoder.decode(&au, sample.pts_100ns, sample.is_sync)
                         }
@@ -3118,7 +3118,7 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             match read_unit(&track, sample.index, active_gen) {
                 Ok(au) => {
                     if sample.is_sync {
-                        update_h264_colour(track.codec(), &au, &mut colour);
+                        update_colour(track.codec(), &au, &mut colour);
                     }
                     decoder.decode(&au, sample.pts_100ns, sample.is_sync)
                 }
@@ -3256,14 +3256,24 @@ fn resumes_toward(
         && last_out_100ns.is_some_and(|last| last < target_100ns)
 }
 
-fn update_h264_colour(codec: VideoCodec, data: &[u8], colour: &mut dc_media::Colour) {
-    if codec != VideoCodec::H264 || data.is_empty() {
-        return;
-    }
-    if let Some(sps) =
-        dc_media::h264::nals(data).find(|nal| nal[0] & 31 == dc_media::h264::NAL_SPS)
-    {
-        *colour = dc_media::Colour::from_signal(dc_media::h264::video_signal(sps));
+fn update_colour(codec: VideoCodec, data: &[u8], colour: &mut dc_media::Colour) {
+    use dc_media::{h264, hevc};
+    let mut nals = h264::nals(data);
+    match codec {
+        VideoCodec::H264 => {
+            if let Some(sps) = nals.find(|nal| nal[0] & 31 == h264::NAL_SPS) {
+                *colour = dc_media::Colour::from_signal(h264::video_signal(sps));
+            }
+        }
+        VideoCodec::Hevc if cfg!(windows) => {
+            if let Some(sps) = nals.find(|nal| hevc::nal_type(nal) == Some(hevc::NAL_SPS)) {
+                // PQ (16) and HLG (18) pictures arrive tone-mapped, in the default colour.
+                let signal =
+                    hevc::video_signal(sps).filter(|s| !matches!(s.transfer, Some(16 | 18)));
+                *colour = dc_media::Colour::from_signal(signal);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3452,6 +3462,33 @@ pub(crate) fn synthetic_mp4(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn hevc_pictures_are_drawn_in_the_colour_of_their_stream() {
+        // 1280x720 sequences, each behind a start code: Main with BT.709, and Main 10 with BT.2020 and PQ.
+        let bt709 = [
+            0x00, 0x00, 0x01, //
+            0x42, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00,
+            0x00, 0x03, 0x00, 0x5d, 0xa0, 0x02, 0x80, 0x80, 0x2d, 0x16, 0x51, 0x5e, 0xa4, 0x49,
+            0xae, 0x6a, 0x02, 0x02, 0x02, 0x00, 0x40,
+        ];
+        let pq = [
+            0x00, 0x00, 0x01, //
+            0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00,
+            0x00, 0x03, 0x00, 0x5d, 0xa0, 0x02, 0x80, 0x80, 0x2d, 0x13, 0x65, 0x15, 0xea, 0x44,
+            0x9a, 0xe6, 0xa1, 0x22, 0x01, 0x20, 0x04,
+        ];
+        let mut colour = dc_media::Colour::default();
+        update_colour(VideoCodec::Hevc, &bt709, &mut colour);
+        assert!(colour.bt709 && !colour.full_range);
+        // An access unit without a sequence changes nothing.
+        update_colour(VideoCodec::Hevc, &[0, 0, 1, 0x26, 1, 0x80], &mut colour);
+        assert!(colour.bt709);
+        // Tone-mapped pictures come in the default colour.
+        update_colour(VideoCodec::Hevc, &pq, &mut colour);
+        assert_eq!(colour, dc_media::Colour::default());
+    }
 
     /// The sound engine's playhead as the player reads it: the speaker callback takes 10 ms blocks, the engine's loop
     /// publishes every 5 ms, and the sound card's crystal runs `skew` fast against the wall clock.
