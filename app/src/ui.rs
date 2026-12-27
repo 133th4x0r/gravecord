@@ -25226,7 +25226,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         })
         .detach();
     });
-    memory_release::watch_window(root, window);
+    memory_release::watch_window(root, window, cx);
 }
 
 /// Built-in sections; anything else is a hoisted role, named from the guild's roles.

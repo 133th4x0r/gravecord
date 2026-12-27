@@ -1,8 +1,16 @@
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 75da2eb..b644a21 100644
+index 75da2eb..427a6b2 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
-@@ -983,6 +983,8 @@ pub struct App {
+@@ -963,6 +963,7 @@ pub struct App {
+         FxHashMap<EntityId, FxHashMap<WindowId, WindowInvalidator>>,
+     pub(crate) tracked_entities: FxHashMap<WindowId, FxHashSet<EntityId>>,
+     pub(crate) current_window_by_entity: FxHashMap<EntityId, WindowId>,
++    pub(crate) home_window_by_entity: FxHashMap<EntityId, WindowId>,
+     #[cfg(any(feature = "inspector", debug_assertions))]
+     pub(crate) inspector_renderer: Option<crate::InspectorRenderer>,
+     #[cfg(any(feature = "inspector", debug_assertions))]
+@@ -983,6 +984,8 @@ pub struct App {
      pub(crate) accessibility_force_disabled: bool,
      pending_updates: usize,
      quit_mode: QuitMode,
@@ -11,7 +19,15 @@ index 75da2eb..b644a21 100644
      quitting: bool,
  
      // We need to ensure the leak detector drops last, after all tasks, callbacks and things have been dropped.
-@@ -1084,6 +1086,8 @@ impl App {
+@@ -1057,6 +1060,7 @@ impl App {
+                 tracked_entities: FxHashMap::default(),
+                 window_invalidators_by_entity: FxHashMap::default(),
+                 current_window_by_entity: FxHashMap::default(),
++                home_window_by_entity: FxHashMap::default(),
+                 event_listeners: SubscriberSet::new(),
+                 release_listeners: SubscriberSet::new(),
+                 keystroke_observers: SingleSubscriberSet::new(),
+@@ -1084,6 +1088,8 @@ impl App {
                  #[cfg(any(feature = "inspector", debug_assertions))]
                  inspector_element_registry: InspectorElementRegistry::default(),
                  quit_mode: QuitMode::default(),
@@ -20,7 +36,7 @@ index 75da2eb..b644a21 100644
                  quitting: false,
                  cursor_hide_mode: CursorHideMode::default(),
                  reduce_motion: false,
-@@ -1093,8 +1097,8 @@ impl App {
+@@ -1093,8 +1099,8 @@ impl App {
  
                  #[cfg(any(test, feature = "test-support", debug_assertions))]
                  name: None,
@@ -31,7 +47,7 @@ index 75da2eb..b644a21 100644
  
                  #[cfg(any(test, gpui_leak_detection))]
                  _ref_counts,
-@@ -1341,9 +1345,23 @@ impl App {
+@@ -1341,9 +1347,23 @@ impl App {
  
      /// Gracefully quit the application via the platform's standard routine.
      pub fn quit(&self) {
@@ -55,7 +71,7 @@ index 75da2eb..b644a21 100644
      /// Switches the platform between headless and windowed modes.
      ///
      /// On Linux, headless means no display server: windows opened afterwards lay out and handle
-@@ -1417,10 +1435,37 @@ impl App {
+@@ -1417,10 +1437,37 @@ impl App {
  
      /// Schedules all windows in the application to be redrawn. This can be called
      /// multiple times in an update cycle and still result in a single redraw.
@@ -93,7 +109,7 @@ index 75da2eb..b644a21 100644
      #[inline(always)]
      pub(crate) fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
          self.start_update();
-@@ -1624,6 +1669,11 @@ impl App {
+@@ -1624,6 +1671,11 @@ impl App {
                      // where DispatchTree::root_node_id asserts on empty nodes
                      let clear = window.draw(cx);
                      clear.clear(cx);
@@ -105,7 +121,7 @@ index 75da2eb..b644a21 100644
  
                      cx.window_handles.insert(id, window.handle);
                      cx.windows.get_mut(id).unwrap().replace(Box::new(window));
-@@ -1866,6 +1916,9 @@ impl App {
+@@ -1866,6 +1918,9 @@ impl App {
  
      /// Writes data to the platform clipboard.
      pub fn write_to_clipboard(&self, item: ClipboardItem) {
@@ -115,7 +131,7 @@ index 75da2eb..b644a21 100644
          self.platform.write_to_clipboard(item)
      }
  
-@@ -1942,7 +1995,11 @@ impl App {
+@@ -1942,7 +1997,11 @@ impl App {
      }
  
      /// Directs the platform's default browser to open the given URL.
@@ -128,7 +144,7 @@ index 75da2eb..b644a21 100644
          self.platform.open_url(url);
      }
  
-@@ -2033,6 +2090,11 @@ impl App {
+@@ -2033,6 +2092,11 @@ impl App {
          &self,
          options: PathPromptOptions,
      ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
@@ -140,7 +156,7 @@ index 75da2eb..b644a21 100644
          self.platform.prompt_for_paths(options)
      }
  
-@@ -2047,16 +2109,27 @@ impl App {
+@@ -2047,16 +2111,27 @@ impl App {
          directory: &Path,
          suggested_name: Option<&str>,
      ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
@@ -168,7 +184,15 @@ index 75da2eb..b644a21 100644
          self.platform.open_with_system(path)
      }
  
-@@ -2281,12 +2354,17 @@ impl App {
+@@ -2219,6 +2294,7 @@ impl App {
+                 self.event_listeners.remove(&entity_id);
+                 self.window_invalidators_by_entity.remove(&entity_id);
+                 self.current_window_by_entity.remove(&entity_id);
++                self.home_window_by_entity.remove(&entity_id);
+                 for release_callback in self.release_listeners.remove(&entity_id) {
+                     release_callback(entity.as_mut(), self);
+                 }
+@@ -2281,12 +2357,17 @@ impl App {
      }
  
      fn apply_refresh_effect(&mut self) {
@@ -186,7 +210,30 @@ index 75da2eb..b644a21 100644
      }
  
      fn apply_notify_global_observers_effect(&mut self, type_id: TypeId) {
-@@ -3126,12 +3204,50 @@ impl App {
+@@ -2338,11 +2419,21 @@ impl App {
+         entity_id: EntityId,
+         f: impl FnOnce(&mut Window, &mut App) -> R,
+     ) -> Option<R> {
+-        let window_id = *self.current_window_by_entity.get(&entity_id)?;
++        let window_id = *self
++            .home_window_by_entity
++            .get(&entity_id)
++            .or_else(|| self.current_window_by_entity.get(&entity_id))?;
+         self.update_window_id(window_id, |_, window, cx| f(window, cx))
+             .ok()
+     }
+ 
++    /// Makes `window` the one [`Self::with_window`] gives for the entity for as long as it is open, whichever window
++    /// draws the entity. Without it, a second window that also shows the entity takes over what the first one
++    /// deferred, observed or subscribed to.
++    pub fn set_home_window(&mut self, entity_id: EntityId, window: WindowId) {
++        self.home_window_by_entity.insert(entity_id, window);
++    }
++
+     fn ensure_window(&mut self, entity_id: EntityId, window: WindowId) {
+         self.current_window_by_entity
+             .entry(entity_id)
+@@ -3126,12 +3217,50 @@ impl App {
          self.loading_assets.remove(&asset_id);
      }
  
@@ -239,7 +286,7 @@ index 75da2eb..b644a21 100644
      }
  
      /// Starts loading an uncached asset and returns its result once available.
-@@ -3163,7 +3279,14 @@ impl App {
+@@ -3163,7 +3292,14 @@ impl App {
      }
  
      /// Tell GPUI that an entity has changed and observers of it should be notified.
@@ -254,7 +301,7 @@ index 75da2eb..b644a21 100644
          let window_invalidators = mem::take(
              self.window_invalidators_by_entity
                  .entry(entity_id)
-@@ -3210,6 +3333,28 @@ impl App {
+@@ -3210,6 +3346,28 @@ impl App {
          self.platform.can_select_mixed_files_and_dirs()
      }
  
@@ -283,7 +330,15 @@ index 75da2eb..b644a21 100644
      /// Removes an image from the sprite atlas on all windows.
      ///
      /// If the current window is being updated, it will be removed from `App.windows`, you can use `current_window` to specify the current window.
-@@ -3888,3 +4033,50 @@ mod test {
+@@ -3273,6 +3431,7 @@ impl App {
+                     cx.end_platform_drag(window_id);
+                     cx.window_handles.remove(&window_id);
+                     cx.windows.remove(window_id);
++                    cx.home_window_by_entity.retain(|_, home| *home != window_id);
+                     if let Some(tracked) = cx.tracked_entities.remove(&window_id) {
+                         for entity_id in tracked {
+                             if let Some(windows) =
+@@ -3888,3 +4047,50 @@ mod test {
          MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
      }
  }

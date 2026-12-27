@@ -183,11 +183,10 @@ impl Root {
         }
     }
 
-    /// The heart of a card (module 301198): `md` on the 133px cards, `xs` on the 90px ones.
+    /// The heart of a card (module 301198): `md` on the 133px cards of the wished items, `xs` on the 90px suggestions.
     fn wishlist_heart_overlay(
         &self,
         id_prefix: &str,
-        large: bool,
         group_name: SharedString,
         sku: String,
         wished: bool,
@@ -201,6 +200,7 @@ impl Root {
         } else {
             Tip::text(dc_intl::t!("19b82d"), Side::Top)
         };
+        let large = wished;
         let target_sku = sku.clone();
         let button = div()
             .id(SharedString::from(format!("{id_prefix}-heart-{sku}")))
@@ -302,7 +302,6 @@ impl Root {
         let group_name = SharedString::from(format!("profile-editor-wishlist-hearted-{sku}"));
         let heart = self.wishlist_heart_overlay(
             "pe-wl-h",
-            true,
             group_name.clone(),
             sku.to_owned(),
             true,
@@ -363,7 +362,6 @@ impl Root {
             SharedString::from(format!("profile-editor-wishlist-suggest-{target_sku}"));
         let heart = self.wishlist_heart_overlay(
             "pe-wl-s",
-            false,
             group_name.clone(),
             target_sku.to_owned(),
             false,
