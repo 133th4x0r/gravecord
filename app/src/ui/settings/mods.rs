@@ -1289,12 +1289,7 @@ impl Root {
         let toggle = render::plugin_switch(
             SharedString::from(format!("plugin-switch-{id}")),
             enabled,
-            move |this, on| {
-                plugins::update(|state| state.set_enabled(id, on));
-                if matches!(id, "NoPendingCount" | "NoSystemBadge") {
-                    this.refresh_notification_badge();
-                }
-            },
+            move |this, on| this.switch_plugin(id, on),
             cx,
         )
         // Its own switch does nothing while the one over all plugins is off.
@@ -2148,6 +2143,17 @@ impl Root {
         self.plugins_remeasure_card(def.id);
     }
 
+    /// Turns one plugin on or off, with what has to follow at once.
+    pub(in crate::ui) fn switch_plugin(&mut self, id: &str, on: bool) {
+        plugins::update(|state| state.set_enabled(id, on));
+        match id {
+            "NoPendingCount" | "NoSystemBadge" => self.refresh_notification_badge(),
+            // Its bar stands in the place of the app's own tabs and hides with them.
+            "ChannelTabs" if on => self.show_tabs_for_plugin(),
+            _ => {}
+        }
+    }
+
     /// The harness's `plugin` step: `state`, `master on|off`, `on <id>`, `off <id>`, `set <id> <key> <json>`,
     /// `import <path>`, `fold <id>`.
     #[cfg(feature = "capture")]
@@ -2160,7 +2166,7 @@ impl Root {
             }
             [switch @ ("on" | "off"), id] => match plugins::def(id) {
                 Some(def) => {
-                    plugins::update(|state| state.set_enabled(def.id, *switch == "on"));
+                    self.switch_plugin(def.id, *switch == "on");
                     format!("{} {switch}", def.id)
                 }
                 None => format!("no plugin {id}"),
