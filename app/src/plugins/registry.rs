@@ -4419,6 +4419,12 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
             Setting {
+                key: "removeServerCallIcons",
+                label: "Remove Call Icons on Servers",
+                description: "Remove the voice, stream and event icons from the server list, except for your own call.",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
                 key: "removeUnavailableEmojiPicker",
                 label: "Remove Unavailable Emojis",
                 description: "Remove unavailable categories from the emoji picker.",
