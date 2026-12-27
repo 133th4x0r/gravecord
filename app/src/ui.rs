@@ -8554,11 +8554,12 @@ impl Root {
                     premium_since,
                     ..
                 } => {
-                    let status = self
-                        .stores
-                        .presence
-                        .get(user.id, self.guild)
-                        .map_or(status.as_str(), |p| p.status.as_str());
+                    let status = if self.shows_presence(user.id) {
+                        self.stores.presence.get(user.id, self.guild)
+                            .map_or(status.as_str(), |p| p.status.as_str())
+                    } else {
+                        "offline"
+                    };
                     let name = self
                         .smyn_first_name(
                             user,
@@ -22182,6 +22183,7 @@ fn avatar_source_at(user: &User, side: u32) -> (String, String) {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_presence_plugin();
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if plugin_hooks::passcode_lock::locked() {

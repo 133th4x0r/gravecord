@@ -92,6 +92,9 @@ impl Root {
         status: &str,
         has_line: bool,
     ) -> Option<(Settings, DateTime<Local>)> {
+        if !self.shows_presence(user) {
+            return None;
+        }
         if has_line || !matches!(status, "offline" | "invisible") {
             return None;
         }
