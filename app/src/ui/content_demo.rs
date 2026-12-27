@@ -1,8 +1,8 @@
 //! Capture only: `content demo <set>` puts messages whose content opens popouts (a role mention, a code block, a server
 //! tag, a bot tag, a role icon, attachments, embeds) into the open channel, in memory only. Nothing is sent anywhere.
-//! Sets: `roles`, `code`, `header`, `files`, `embeds`, `reply`, `links`, `reactions`, `events`, `app-emoji`;
-//! `event-list`, `event-detail` and `event-detail-missing` open the Events modal, or the detail of the demo event with a
-//! cover or of the one whose cover is missing.
+//! Sets: `roles`, `code`, `code-colors`, `header`, `files`, `embeds`, `reply`, `links`, `reactions`, `events`,
+//! `app-emoji`; `event-list`, `event-detail` and `event-detail-missing` open the Events modal, or the detail of the
+//! demo event with a cover or of the one whose cover is missing.
 
 use super::Root;
 use dc_state::members::Member;
@@ -73,6 +73,22 @@ impl Root {
                     "a line of `inline code` first\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\nand after it",
                     json!({}),
                 );
+            }
+            // The languages with colours of their own, a block that starts inside a line, and the places that hold one.
+            "code-colors" => {
+                for content in [
+                    "```ansi\n\u{1b}[1;31mred\u{1b}[0m \u{1b}[4;32mgreen\u{1b}[0m \u{1b}[30;47mblack on white\u{1b}[0m \u{1b}[1;30;4mgrey\n\u{1b}[0;38;5;208m256 colours \u{1b}[38;2;90;160;255m24 bits\u{1b}[0m plain\n```",
+                    "```md\n# Heading\n> quote with `code`\n- item\n1. [text](https://example.com)\n\n[label]: https://example.com\n\n    indented\n```",
+                    "```diff\ndiff --git a/x b/x\n@@ -1,2 +1,2 @@\n same\n- old line\n+ new line\n! other\n# note\n```",
+                    "```lua\nlocal total = 1 -- one\nfunction add(a, b) return a + b end\nprint(\"sum\", add(total, 2))\n```",
+                    "\u{2068}\u{2068}\u{2068}```ansi\n\u{1b}[1;30;4mafter invisible characters\n```",
+                    "maybe something like ```lua\nprint(1)\n``` and on",
+                    "> a quote with ```js\n> const x = 1;\n> ``` in it",
+                    "hidden: ||```js\nconst x = 1;\n```||",
+                    "never closed ```ansi",
+                ] {
+                    push(person(900, "ada"), content, json!({}));
+                }
             }
             "reactions" => {
                 push(

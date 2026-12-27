@@ -805,14 +805,39 @@ impl Root {
                             )
                             .into_any_element()
                     }
-                    Block::Code { language, text } => {
+                    Block::Code {
+                        language,
+                        text,
+                        quoted,
+                    } => {
                         let gap = if index == 0 { 2. } else { 6. };
                         let text = if crate::plugin_on!("Unindent") {
                             crate::plugins::outgoing_text::unindent(&text)
                         } else {
                             text
                         };
-                        self.code_block(block_key, gap, language.as_deref(), &text)
+                        if !quoted {
+                            return self.code_block(block_key, gap, language.as_deref(), &text);
+                        }
+                        div()
+                            .mt(px(if index == 0 { 0. } else { 4. }))
+                            .flex()
+                            .child(crate::ui::quote_bar())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .max_w(gpui::relative(0.95))
+                                    .pl(px(10.))
+                                    .pr(px(4.))
+                                    .child(self.code_block(
+                                        block_key,
+                                        gap,
+                                        language.as_deref(),
+                                        &text,
+                                    )),
+                            )
+                            .into_any_element()
                     }
                 }
             }))

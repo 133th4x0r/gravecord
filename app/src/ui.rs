@@ -18150,13 +18150,7 @@ impl Root {
                     Block::Quote(spans) => div()
                         .mt(px(gap))
                         .flex()
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(4.))
-                                .rounded(px(4.))
-                                .bg(color("--spine-default")),
-                        )
+                        .child(quote_bar())
                         .child(
                             // `.markup blockquote`: as wide as its text, at most 90% of the container.
                             div()
@@ -18172,7 +18166,11 @@ impl Root {
                                 )),
                         )
                         .into_any_element(),
-                    Block::Code { language, text } => {
+                    Block::Code {
+                        language,
+                        text,
+                        quoted,
+                    } => {
                         // Not in the pinned client: Unindent draws the block without its shared
                         // indentation (`plugins/outgoing_text.rs`).
                         let text = if crate::plugin_on!("Unindent") {
@@ -18180,7 +18178,24 @@ impl Root {
                         } else {
                             text
                         };
-                        self.code_block(key, gap, language.as_deref(), &text)
+                        if !quoted {
+                            return self.code_block(key, gap, language.as_deref(), &text);
+                        }
+                        // `pre { margin-top: 6px }` stays inside the quote.
+                        div()
+                            .mt(px(gap))
+                            .flex()
+                            .child(quote_bar())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .max_w(gpui::relative(0.9))
+                                    .pl(px(12.))
+                                    .pr(px(8.))
+                                    .child(self.code_block(key, 6., language.as_deref(), &text)),
+                            )
+                            .into_any_element()
                     }
                 }
             })
@@ -21390,18 +21405,27 @@ fn block_text(block: &Block) -> String {
     }
 }
 
+/// The bar at the left of a quote.
+fn quote_bar() -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(4.))
+        .rounded(px(4.))
+        .bg(color("--spine-default"))
+}
+
 /// The space above each block. CSS margins collapse, so a pair of neighbors takes the larger of its two.
 fn block_gaps(blocks: &[Block]) -> Vec<f32> {
     let top = |block: &Block| match block {
         Block::Heading { level: 1, .. } => 8.,
         Block::Heading { .. } => 16.,
-        Block::Quote(_) | Block::ListItem { .. } => 4.,
+        Block::Quote(_) | Block::ListItem { .. } | Block::Code { quoted: true, .. } => 4.,
         Block::Code { .. } => 6.,
         Block::Paragraph(_) | Block::Subtext(_) => 0.,
     };
     let bottom = |block: &Block| match block {
         Block::Heading { .. } => 8.,
-        Block::Quote(_) | Block::ListItem { .. } => 4.,
+        Block::Quote(_) | Block::ListItem { .. } | Block::Code { quoted: true, .. } => 4.,
         _ => 0.,
     };
     blocks

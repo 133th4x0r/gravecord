@@ -73,3 +73,10 @@ fn a_changed_line_has_its_background_and_a_heading_is_bold() {
     assert!(piece(Token::Link).underline);
     assert_eq!(piece(Token::String).highlight, None);
 }
+
+#[test]
+fn a_code_block_in_a_quote_keeps_the_margins_of_the_quote() {
+    let gaps = |source: &str| super::block_gaps(&dc_markdown::parse(source));
+    assert_eq!(gaps("> a\n> ```x```\n> b"), [4., 4., 4.]);
+    assert_eq!(gaps("a\n```x```\nb"), [0., 6., 0.]);
+}
