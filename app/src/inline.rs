@@ -192,12 +192,11 @@ pub const PROFILE_BLOCK_OFFSET: u32 = 0x4800_0000;
 pub const PROFILE_SURFACE_STRIDE: u32 = 0x1000;
 /// The surface of [`PROFILE_BLOCK_OFFSET`].
 pub const PROFILE_SCOPE: u8 = 6;
-/// The profile surfaces: the full profile, the popout, the DM side panel, the bot profile and the profile editor.
+/// The profile surfaces: the full profile, the popout, the DM side panel and the profile editor.
 pub const PROFILE_MODAL: u32 = 0;
 pub const PROFILE_POPOUT: u32 = 1;
 pub const PROFILE_DM: u32 = 2;
-pub const PROFILE_BOT: u32 = 3;
-pub const PROFILE_EDITOR: u32 = 4;
+pub const PROFILE_EDITOR: u32 = 3;
 /// The selectable parts of a profile, in reading order: the custom status (in the header, before the names; its
 /// lines under an emoji are the next field), the display name, the username, the pronouns, the bio's blocks from
 /// [`PROFILE_BIO`] and the connections' account names from [`PROFILE_CONNECTION`].
