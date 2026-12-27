@@ -147,6 +147,28 @@ fn somebody_who_left_is_not_a_member_again_in_their_profile() {
     });
 }
 
+/// The own popout lists the roles as everybody's does, in the colours of the profile.
+#[test]
+fn the_own_popout_draws_the_same_role_chips() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        open_popout(&root, cx);
+        root.update(cx, |root, cx| {
+            let me = root.stores.current_user.as_ref().unwrap().id;
+            root.stores.dispatch(
+                "GUILD_MEMBER_ADD",
+                &json!({"guild_id": GUILD.to_string(), "roles": [ROLE.to_string()],
+                        "user": {"id": me.to_string(), "username": "me"}}),
+            );
+            root.open_profile(me, gpui::Bounds::default(), false, cx);
+        });
+        passes(cx, Duration::from_secs(1));
+        root.update(cx, |root, _| {
+            assert!(root.tip_anchors.borrow().contains_key(format!("profile-role-{ROLE}").as_str()));
+        });
+    });
+}
+
 fn mod_view_button(root: &Root) -> Option<gpui::Point<gpui::Pixels>> {
     root.tip_anchors
         .borrow()

@@ -8167,15 +8167,17 @@ impl Root {
         if !self.role_names_colored() {
             return None;
         }
-        role_color.map(|role| {
-            let colour = gpui::rgb(role);
-            // "Apply saturation setting to custom colors" (`desaturateUserColors`).
-            if self.pref_on("desaturate_custom_colors", false) && saturation() < 1. {
-                desaturated(colour, saturation())
-            } else {
-                colour
-            }
-        })
+        role_color.map(|role| self.custom_color(role))
+    }
+
+    /// A role's colour (0xRRGGBB) as it is drawn: "Apply saturation setting to custom colors" (`desaturateUserColors`).
+    fn custom_color(&self, rgb: u32) -> Rgba {
+        let colour = gpui::rgb(rgb);
+        if self.pref_on("desaturate_custom_colors", false) && saturation() < 1. {
+            desaturated(colour, saturation())
+        } else {
+            colour
+        }
     }
 
     fn guild_author_color_opt(&self, user: Id, member_list: bool) -> Option<Rgba> {
