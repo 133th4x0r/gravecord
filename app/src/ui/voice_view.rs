@@ -2817,7 +2817,7 @@ impl Root {
                                 .child(dc_intl::t("4i2vj+"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.launch_activity(&join_app, cx);
+                                    this.launch_activity_at(guild, channel, &join_app, cx);
                                 })),
                         )
                     }),

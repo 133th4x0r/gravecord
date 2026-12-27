@@ -4812,21 +4812,7 @@ impl Root {
                     self.refresh_quick_switcher();
                 }
                 self.soundboard_dispatch(&name, &data, cx);
-                match name.as_str() {
-                    "EMBEDDED_ACTIVITY_UPDATE_V2" => self.activity_instance_update(&data, cx),
-                    "READY_SUPPLEMENTAL" => {
-                        for guild in data["guilds"].as_array().into_iter().flatten() {
-                            for instance in
-                                guild["activity_instances"].as_array().into_iter().flatten()
-                            {
-                                let mut instance = instance.clone();
-                                instance["guild_id"] = guild["id"].clone();
-                                self.activity_instance_update(&instance, cx);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                self.activity_dispatched(&name, &data, cx);
                 self.stream_dispatch(&name, &data, cx);
                 if name == "VOICE_STATE_UPDATE" {
                     let (others, streamers) = voice_before.unwrap_or_default();
@@ -13048,7 +13034,7 @@ impl Root {
                                 extra_h += members_h;
                                 children.extend(members);
                             }
-                            let activity_rows = self.voice_activity_rows(row.id, cx);
+                            let activity_rows = self.voice_activity_rows(guild.id, row.id, cx);
                             extra_h += 32. * (activity_rows.len() as f32);
                             children.extend(activity_rows);
                             if !collapsed

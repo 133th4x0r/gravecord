@@ -1874,6 +1874,7 @@ impl Root {
     /// the member rows' 32px and type (DOM.md has none for activities).
     pub(super) fn voice_activity_rows(
         &self,
+        guild: Id,
         channel: Id,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1958,7 +1959,7 @@ impl Root {
                                     if mine {
                                         this.leave_activity_by_hand(cx);
                                     } else {
-                                        this.launch_activity(&app, cx);
+                                        this.launch_activity_at(guild, channel, &app, cx);
                                     }
                                 })),
                         )
