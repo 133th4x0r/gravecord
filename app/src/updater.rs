@@ -690,6 +690,11 @@ async fn fetch_release_within(
                 wait_to_retry(attempt).await;
                 client = build_client(feed, policy)?;
             }
+            // The API's host may be out of reach (a filtered network, a bad route) where GitHub's own is not.
+            Err(error) if unanswered(&error) => match read_copy(&client, feed, stall).await {
+                Some(body) => break Some(body),
+                None => return Err(error),
+            },
             Err(error) => return Err(error),
         }
     };
@@ -703,6 +708,27 @@ fn broke_off(error: &anyhow::Error) -> bool {
         || error
             .downcast_ref::<reqwest::Error>()
             .is_some_and(|error| !(error.is_connect() || error.is_redirect() || error.is_builder()))
+}
+
+/// Whether no whole answer came: no connection, or one that kept breaking off.
+fn unanswered(error: &anyhow::Error) -> bool {
+    broke_off(error)
+        || error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_connect)
+}
+
+/// The release's copy of the feed ([`feed_copy`]), `None` when there is none or it cannot be read either.
+async fn read_copy(client: &reqwest::Client, feed: &Url, stall: Duration) -> Option<Vec<u8>> {
+    let copy = feed_copy(feed)?;
+    let response = tokio::time::timeout(stall, client.get(copy).send())
+        .await
+        .ok()?
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    read_limited(response, MAX_FEED_BYTES, stall).await.ok()
 }
 
 /// A failed check for Settings: a network failure in plain words, anything else as it is.
@@ -754,13 +780,10 @@ async fn fetch_feed(
     {
         body
     } else {
-        if matches!(status.as_u16(), 403 | 429)
-            && let Some(copy) = feed_copy(feed)
-        {
+        if matches!(status.as_u16(), 403 | 429) {
             tracing::debug!(%status, "the update feed refused, reading its copy");
-            let response = tokio::time::timeout(stall, client.get(copy).send()).await??;
-            if response.status().is_success() {
-                return Ok(Some(read_limited(response, MAX_FEED_BYTES, stall).await?));
+            if let Some(body) = read_copy(client, feed, stall).await {
+                return Ok(Some(body));
             }
             bail!("GitHub takes no more requests from your network for now, the next check is in a while");
         }

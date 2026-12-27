@@ -820,6 +820,26 @@ async fn a_refused_feed_is_read_from_its_copy() {
 }
 
 #[tokio::test]
+async fn a_feed_that_never_answers_is_read_from_its_copy() {
+    const API: &str = "/repos/o/r/releases/latest";
+    let json = feed_json("0.5.0", "gravecord-setup.exe", b"setup");
+    let server = Server::start(HashMap::from([
+        (API, Route::Truncated(json.clone().into_bytes(), 10)),
+        ("/o/r/releases/latest/download/feed.json", Route::Body(json.into_bytes())),
+    ]));
+    let feed = server.url(API);
+    let found = check(
+        &client_for(&feed),
+        &feed,
+        Policy::loopback_for_tests(),
+        &version("0.0.1"),
+    )
+    .await;
+    assert!(matches!(found, Ok(Check::Available(_))));
+    assert_eq!(server.requests().len(), FEED_TRIES + 1);
+}
+
+#[tokio::test]
 async fn a_bad_feed_from_the_server_is_rejected() {
     let server = Server::start(HashMap::from([(
         "/update.json",
