@@ -1,7 +1,9 @@
 //! Message markdown. Port of the rules in modules 605275, 223637 (heading), 683412 (subtext) and 873879 (list), on the
 //! simple-markdown engine in 478676. Rust `regex` has no lookaround, so matchers are written by hand.
 
+pub mod ansi;
 pub mod highlight;
+mod languages;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {

@@ -6,7 +6,7 @@ use crate::inline::{BoxStyle, Direction, Inline, Piece, SharedSelection, inline}
 use crate::net::{Request, Requests, Update};
 use crate::parity::Parity;
 use chrono::Datelike;
-use dc_markdown::highlight::highlight_kept;
+use dc_markdown::highlight::{Code, Token, highlight_kept, shown};
 use dc_markdown::{Block, Kind, Span, parse, parse_with};
 use dc_state::grouping::starts_group;
 use dc_state::local_time::local_now;
@@ -102,6 +102,8 @@ mod conjure_workspace;
 mod content_demo;
 mod context_menu;
 mod deletion;
+#[cfg(all(test, feature = "capture"))]
+mod code_color_tests;
 #[cfg(all(test, feature = "capture"))]
 mod deletion_tests;
 #[cfg(all(test, feature = "capture"))]
@@ -9338,7 +9340,10 @@ impl Root {
             | Block::ListItem { spans, .. } => {
                 spans.iter().map(|span| self.span_label(span)).collect()
             }
-            Block::Code { text, .. } => text.lines().collect::<Vec<_>>().join("\n"),
+            Block::Code { language, text, .. } => shown(language.as_deref(), text)
+                .lines()
+                .collect::<Vec<_>>()
+                .join("\n"),
         }
     }
 
@@ -21381,7 +21386,7 @@ fn block_text(block: &Block) -> String {
         | Block::Subtext(spans)
         | Block::Heading { spans, .. }
         | Block::ListItem { spans, .. } => spans.iter().map(Span::source).collect(),
-        Block::Code { text, .. } => text.clone(),
+        Block::Code { language, text, .. } => shown(language.as_deref(), text).into_owned(),
     }
 }
 
@@ -21593,6 +21598,53 @@ fn plain_code_piece(code_font: &Font, color: Hsla, text: String) -> Piece {
     }
 }
 
+/// A piece of code in its token's colour: the plugin's when its theme colours code, the client's otherwise.
+fn token_piece(
+    code_font: &Font,
+    theme: Option<&plugin_hooks::shiki_codeblocks::CodeBlockTheme>,
+    token: Token,
+    text: String,
+) -> Piece {
+    let themed = theme.filter(|theme| theme.use_shiki_tokens);
+    let color = themed
+        .map(|theme| plugin_hooks::shiki_codeblocks::token_hsla(theme, token))
+        .unwrap_or_else(|| hsla(token.css_name()));
+    let mut piece = plain_code_piece(code_font, color, text);
+    if token.bold() {
+        piece.font.weight = FontWeight::BOLD;
+    }
+    piece.underline = token.underline();
+    if themed.is_none() {
+        piece.highlight = token.background().map(hsla);
+    }
+    piece
+}
+
+/// A piece of an `ansi` block (`OT` of module 768947).
+fn ansi_piece(
+    code_font: &Font,
+    foreground: Hsla,
+    style: dc_markdown::ansi::Style,
+    text: String,
+) -> Piece {
+    use dc_markdown::ansi::Color;
+    let color = |color: Color| match color {
+        Color::Token(name) => hsla(name),
+        Color::Rgb(value) => gpui::rgb(value).into(),
+    };
+    let mut piece = plain_code_piece(code_font, style.foreground.map_or(foreground, color), text);
+    if style.bold {
+        piece.font.weight = FontWeight::BOLD;
+    }
+    if style.italic {
+        piece.font.style = FontStyle::Italic;
+    }
+    piece.underline = style.underline;
+    piece.strike = style.strike;
+    piece.highlight = style.background.map(color);
+    piece
+}
+
 impl Root {
     fn selectable_code(&self, language: Option<&str>, text: &str, key: (u64, u32)) -> Inline {
         let code_family =
@@ -21601,47 +21653,40 @@ impl Root {
         code_font.features = kerning();
         code_font.letter_spacing = ui_letter_spacing();
         let shiki = plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
-        let highlighted = highlight_kept(language, text);
+        let foreground = shiki
+            .as_ref()
+            .map(|theme| theme.foreground)
+            .unwrap_or_else(|| hsla("--text-code"));
         let mut pieces: Vec<Piece> = Vec::new();
-        for (line_ix, line) in text.lines().enumerate() {
-            if line_ix > 0 {
-                pieces.push(plain_code_piece(
-                    &code_font,
-                    shiki
-                        .as_ref()
-                        .map(|t| t.foreground)
-                        .unwrap_or_else(|| hsla("--text-code")),
-                    "\n".to_owned(),
-                ));
-            }
-            let spans = highlighted.get(line_ix).map(Vec::as_slice).unwrap_or(&[]);
-            let mut pos = 0;
-            for &(len, token) in spans {
-                let end = (pos + len).min(line.len());
-                if end <= pos || !line.is_char_boundary(pos) || !line.is_char_boundary(end) {
-                    continue;
+        match &*highlight_kept(language, text) {
+            Code::Lines(lines) => {
+                for (line_ix, line) in text.lines().enumerate() {
+                    if line_ix > 0 {
+                        pieces.push(plain_code_piece(&code_font, foreground, "\n".to_owned()));
+                    }
+                    let spans = lines.get(line_ix).map(Vec::as_slice).unwrap_or(&[]);
+                    let mut pos = 0;
+                    for &(len, token) in spans {
+                        let end = (pos + len).min(line.len());
+                        if end <= pos || !line.is_char_boundary(pos) || !line.is_char_boundary(end)
+                        {
+                            continue;
+                        }
+                        let text = line[pos..end].to_owned();
+                        pieces.push(token_piece(&code_font, shiki.as_ref(), token, text));
+                        pos = end;
+                    }
+                    if pos < line.len() {
+                        let text = line[pos..].to_owned();
+                        pieces.push(plain_code_piece(&code_font, foreground, text));
+                    }
                 }
-                let tok_color = shiki
-                    .as_ref()
-                    .filter(|t| t.use_shiki_tokens)
-                    .map(|t| plugin_hooks::shiki_codeblocks::token_hsla(t, token))
-                    .unwrap_or_else(|| hsla(token.css_name()));
-                pieces.push(plain_code_piece(
-                    &code_font,
-                    tok_color,
-                    line[pos..end].to_owned(),
-                ));
-                pos = end;
             }
-            if pos < line.len() {
-                pieces.push(plain_code_piece(
-                    &code_font,
-                    shiki
-                        .as_ref()
-                        .map(|t| t.foreground)
-                        .unwrap_or_else(|| hsla("--text-code")),
-                    line[pos..].to_owned(),
-                ));
+            Code::Ansi(runs) => {
+                pieces.extend(runs.iter().map(|(range, style)| {
+                    let text = text[range.clone()].to_owned();
+                    ansi_piece(&code_font, foreground, *style, text)
+                }));
             }
         }
         inline(pieces, px(18.)).selectable(key, self.selection.clone(), hsla_from(SELECTION))

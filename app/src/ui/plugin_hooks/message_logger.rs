@@ -973,8 +973,8 @@ impl Root {
                 });
             }
             match block {
-                dc_markdown::Block::Code { text, .. } => spans.push(dc_markdown::Span {
-                    text: text.clone(),
+                dc_markdown::Block::Code { language, text, .. } => spans.push(dc_markdown::Span {
+                    text: dc_markdown::highlight::shown(language.as_deref(), text).into_owned(),
                     style: dc_markdown::Style {
                         code: true,
                         ..dc_markdown::Style::default()

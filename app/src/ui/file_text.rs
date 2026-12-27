@@ -11,7 +11,7 @@
 //! lines come out as they are. Ctrl+A in the dialog selects all of its text (`selectNodeContents` on the text, unless
 //! a text field has focus).
 
-use super::{MONO, Root, hsla, hsla_from, kerning, plain_code_piece, plugin_hooks};
+use super::{MONO, Root, hsla, hsla_from, kerning, plain_code_piece, plugin_hooks, token_piece};
 use crate::inline::{
     FILE_PREVIEW_SCOPE, FILE_VIEWER_BLOCK_OFFSET, FILE_VIEWER_SCOPE, Piece, Position,
     SharedSelection, block_scope, inline,
@@ -173,14 +173,6 @@ impl LineStyle {
             .unwrap_or_else(|| hsla("--text-code"))
     }
 
-    fn token(&self, token: Token) -> gpui::Hsla {
-        self.theme
-            .as_ref()
-            .filter(|theme| theme.use_shiki_tokens)
-            .map(|theme| plugin_hooks::shiki_codeblocks::token_hsla(theme, token))
-            .unwrap_or_else(|| hsla(token.css_name()))
-    }
-
     pub(super) fn pieces(
         &self,
         line: &str,
@@ -194,9 +186,10 @@ impl LineStyle {
             if end <= at || !line.is_char_boundary(at) || !line.is_char_boundary(end) {
                 continue;
             }
-            pieces.push(plain_code_piece(
+            pieces.push(token_piece(
                 &self.font,
-                self.token(token),
+                self.theme.as_ref(),
+                token,
                 line[at..end].to_owned(),
             ));
             at = end;
