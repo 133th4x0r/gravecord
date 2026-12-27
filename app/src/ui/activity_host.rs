@@ -2890,10 +2890,15 @@ mod call_tests {
                 root.update(cx, |root, cx| enter(root, guild, channel, cx));
                 assert_eq!(stage(cx, &root), None, "{channel}: no activity yet");
                 root.update(cx, |root, cx| root.script_activity_demo("", cx));
-                let [_, _, width, height] =
+                let [left, _, width, height] =
                     stage(cx, &root).unwrap_or_else(|| panic!("{channel}: no stage"));
                 assert!(width > 300. && height > 100., "{channel}: {width}x{height}");
                 root.read_with(cx, |root, _| {
+                    // A group's member list is under the call area, not beside it.
+                    assert_eq!(root.group_members_shown(), channel == GROUP);
+                    let middle = (root.combined_sidebar_width() + root.viewport.0) / 2.;
+                    let off = left + width / 2. - middle;
+                    assert!(off.abs() < 1., "{channel}: {off}px off the middle");
                     assert!(!root.activities.pip, "{channel}: picture-in-picture");
                 });
                 // On another page the activity is the floating window; opening it goes back to its call.

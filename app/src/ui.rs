@@ -3860,17 +3860,25 @@ impl Root {
         theme_layout().map_or(1., |layout| layout.gap)
     }
 
-    fn chat_column_width(&self, include_dm_profile: bool, extra_right: f32) -> f32 {
+    /// The width of the main column. `beside_messages` takes off the panels that share the row of the messages (the
+    /// search results, the member list and the profile of a DM); the call area of a private channel is above that row.
+    fn chat_column_width(&self, beside_messages: bool, extra_right: f32) -> f32 {
         let left_w = self.combined_sidebar_width();
         let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
         let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
-        let search_w = if search_open { side_panel_width(419.) } else { 0. };
+        let search_w = if beside_messages && search_open {
+            side_panel_width(419.)
+        } else {
+            0.
+        };
         let sidebar_chat_w = if plugin_hooks::sidebar_chat::active_sidebar_channel().is_some() {
             crate::plugins::sidebar_chat::current_width()
         } else {
             0.
         };
-        let members_w = if !members_collapsed
+        let members_w = if !beside_messages {
+            0.
+        } else if !members_collapsed
             && self.guild.is_some()
             && self.show_members
             && self.new_thread.is_none()
@@ -3879,12 +3887,9 @@ impl Root {
         {
             self.member_list_width() + Self::member_list_separation()
         } else if !members_collapsed && self.current_dm().is_some() {
-            let dm_profile = if include_dm_profile {
-                self.dm_profile_region_width(self.viewport.0, self.viewport.1)
-                    .unwrap_or(0.)
-            } else {
-                0.
-            };
+            let dm_profile = self
+                .dm_profile_region_width(self.viewport.0, self.viewport.1)
+                .unwrap_or(0.);
             let group_members = if self.group_members_shown() {
                 self.member_list_width() + Self::member_list_separation()
             } else {
