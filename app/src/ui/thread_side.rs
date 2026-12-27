@@ -696,15 +696,20 @@ impl Root {
         }
     }
 
-    /// Escape in a view's composer takes the files waiting there away. False when it holds none or has no focus.
-    pub(super) fn clear_side_files(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> bool {
+    /// Escape in a view's composer takes the files waiting there away, then the reply. False when it holds neither or
+    /// has no focus.
+    pub(super) fn side_composer_escape(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> bool {
         let Some(side) = self.side_views_mut().find(|side| {
-            !side.draft.pending_files.is_empty()
+            (!side.draft.pending_files.is_empty() || side.draft.replying.is_some())
                 && gpui::Focusable::focus_handle(side.composer.read(cx), cx).is_focused(window)
         }) else {
             return false;
         };
-        side.draft.pending_files.clear();
+        if side.draft.pending_files.is_empty() {
+            side.draft.replying = None;
+        } else {
+            side.draft.pending_files.clear();
+        }
         cx.notify();
         true
     }

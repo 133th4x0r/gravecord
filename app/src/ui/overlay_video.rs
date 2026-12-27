@@ -306,7 +306,7 @@ impl Root {
                         .voice_members(guild, channel)
                         .into_iter()
                         .find(|state| state.user_id == user)?;
-                    self.overlay_video_pill(&state, guild, locked, size.0)
+                    self.overlay_video_pill(state, guild, locked, size.0)
                 });
                 div()
                     .relative()

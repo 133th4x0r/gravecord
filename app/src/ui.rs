@@ -9924,7 +9924,7 @@ impl Root {
         let clears_files =
             keys.key == "escape" && plain && !is_held && !self.any_layer_open();
         if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
-            return clears_files && self.clear_side_files(window, cx);
+            return clears_files && self.side_composer_escape(window, cx);
         }
         if self.slash_key(keys, window, cx) {
             return true;
