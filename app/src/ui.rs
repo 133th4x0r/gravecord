@@ -4454,6 +4454,7 @@ impl Root {
                 self.streaks_dispatch(&name, &data, cx);
                 self.better_backreading_on_dispatch(&name, &data);
                 self.unread_notice_event(&name, &data);
+                self.profile_reads_event(&name, &data);
                 match name.as_str() {
                     "READY" => crate::start_trace::took("dur_ready_dispatch", dispatching),
                     "READY_SUPPLEMENTAL" => {

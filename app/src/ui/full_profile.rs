@@ -312,20 +312,6 @@ pub(in crate::ui) fn profile_date(value: &str) -> Option<String> {
     Some(local.format("%b %-d, %Y").to_string())
 }
 
-/// Whether `body["guild_member"]` belongs to `open_guild` and should be merged into `MemberStore`.
-/// A member without a Nitro per-server profile has `guild_member_profile: null`, so `guild_id` is checked only when present.
-fn should_apply_guild_member(open_guild: Option<Id>, body: &Value) -> bool {
-    let Some(guild) = open_guild else {
-        return false;
-    };
-    if !body["guild_member"].is_object() {
-        return false;
-    }
-    body["guild_member_profile"]["guild_id"]
-        .as_str()
-        .is_none_or(|id| id == guild.to_string().as_str())
-}
-
 fn encode_uri_segment(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -1384,8 +1370,8 @@ impl Root {
         if app {
             self.request_command_index();
         }
+        self.read_user_profile(user, profile_route(user, self.guild));
         for (key, route) in [
-            (format!("profile:{user}"), profile_route(user, self.guild)),
             (
                 format!("outbox:{user}"),
                 format!("/content-inventory/users/{user}/outbox"),
@@ -1482,14 +1468,6 @@ impl Root {
                     None
                 }
             };
-            if let Some(guild) = open_guild
-                && let Some(body) = self.fetched.get(key)
-                && should_apply_guild_member(open_guild, body)
-            {
-                self.stores
-                    .members
-                    .apply_member(guild, &body["guild_member"], Some(&body["user"]));
-            }
             if let Some(parsed_user) = parsed_user {
                 let (image, url) = self.guild_avatar_source_in(&parsed_user, open_guild);
                 self.request_image(image, url);
@@ -4586,7 +4564,7 @@ mod tests {
         connection_metadata, full_profile_modal_geometry, mutual_counts,
         mutual_empty_text, mutual_friend_label, mutual_friends_label, mutual_servers_label,
         parse_connected_accounts, profile_date, profile_route, profile_tabs,
-        should_apply_guild_member, status_label, wishlist_is_private,
+        status_label, wishlist_is_private,
     };
 
     /// ShowConnections reads the theme's SVG and `verified` from the same table and parser as the profile.
@@ -4744,29 +4722,6 @@ mod tests {
         let (heading, line) = mutual_empty_text(true, 7);
         assert!(!heading.is_empty() && !line.is_empty());
         assert_eq!(mutual_empty_text(false, 7), mutual_empty_text(false, 12));
-    }
-
-    #[test]
-    fn guild_member_merges_when_per_server_profile_is_null_or_matches_open_guild() {
-        let without_server_profile = json!({
-            "guild_member_profile": null,
-            "guild_member": {"roles": ["10", "20"], "joined_at": "2022-01-01T00:00:00Z"}
-        });
-        assert!(should_apply_guild_member(Some(99), &without_server_profile));
-        assert!(!should_apply_guild_member(None, &without_server_profile));
-
-        let matching_server_profile = json!({
-            "guild_member_profile": {"guild_id": "99", "bio": "server bio"},
-            "guild_member": {"roles": ["10"]}
-        });
-        assert!(should_apply_guild_member(
-            Some(99),
-            &matching_server_profile
-        ));
-        assert!(!should_apply_guild_member(
-            Some(100),
-            &matching_server_profile
-        ));
     }
 
     #[test]
