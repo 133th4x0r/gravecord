@@ -118,6 +118,14 @@ pub(super) fn profile_tabs(body: Option<&Value>, other: bool) -> Vec<Tab> {
     tabs
 }
 
+fn visible_tabs(body: Option<&Value>, other: bool, hidden: bool) -> Vec<Tab> {
+    let mut tabs = profile_tabs(body, other);
+    if hidden && other {
+        tabs.retain(|tab| *tab != Tab::Activity);
+    }
+    tabs
+}
+
 /// The tab `o7` mounts on: the first of the tabs the profile has at that moment.
 fn initial_tab(body: Option<&Value>, other: bool) -> Tab {
     profile_tabs(body, other)
@@ -1084,7 +1092,8 @@ impl Root {
                 let channel_id = group.id;
                 let title =
                     super::plugin_hooks::mutual_group_dms::group_label(&self.stores, &group);
-                let member_count = group.recipients.len();
+                // The recipients are everyone but the account.
+                let member_count = group.recipients.len() + 1;
                 let icon_url = group.icon.as_ref().map(|hash| {
                     format!(
                         "https://cdn.discordapp.com/channel-icons/{channel_id}/{hash}.png?size=64"
@@ -1349,7 +1358,15 @@ impl Root {
         // `o7`: the tab is chosen once, as the modal mounts, from the tabs the profile then has (`useState`). A profile
         // not read yet has no Board, so the modal opens on Activity and stays there when the Board arrives.
         let other = self.stores.current_user.as_ref().map(|me| me.id) != Some(user);
-        let first = initial_tab(self.fetched.get(&format!("profile:{user}")), other);
+        let body = self.fetched.get(&format!("profile:{user}"));
+        let first = if self.shows_presence(user) {
+            initial_tab(body, other)
+        } else {
+            visible_tabs(body, other, true)
+                .first()
+                .copied()
+                .unwrap_or(Tab::Board)
+        };
         self.full_profile = Some(FullProfile {
             user,
             guild: self.guild,
@@ -1379,7 +1396,7 @@ impl Root {
             ),
             (format!("note:{user}"), format!("/users/@me/notes/{user}")),
         ] {
-            if app && key.starts_with("outbox:") {
+            if (app || !self.shows_presence(user)) && key.starts_with("outbox:") {
                 continue;
             }
             let _ = self.requests.send(Request::Fetch { key, route });
@@ -2399,6 +2416,7 @@ impl Root {
                 .copied()
                 .find(|game| game["id"].as_str() == Some(id))
         };
+        let has_profile = |id: &str| game(id).is_some_and(super::game_profile::has_profile);
         let tile_bg = palette.tile_background(false);
         let visitor = !me;
         let content_width = super::profile_board::FULL_PROFILE_CARD_CONTENT;
@@ -2454,6 +2472,7 @@ impl Root {
                                     &key,
                                     entry,
                                     game_name(&entry.game_id),
+                                    has_profile(&entry.game_id),
                                     content_width,
                                     palette,
                                     window,
@@ -2487,11 +2506,15 @@ impl Root {
                             .gap(px(8.))
                             .child(div().flex().flex_wrap().gap(px(gap)).children(
                                 games.iter().take(shown).map(|entry| {
-                                    self.board_game_cover(
+                                    self.board_game_cover_link(
+                                        &key,
                                         &entry.game_id,
                                         &game_name(&entry.game_id),
+                                        true,
+                                        has_profile(&entry.game_id),
                                         cover,
                                         palette,
+                                        cx,
                                     )
                                 }),
                             ))
@@ -3004,10 +3027,10 @@ impl Root {
                     .children(heart_overlay)
                     .children(cta_btn)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.full_profile = None;
                         if show_details_cta {
                             this.shop_open_product(&sku_card, cx);
                         } else {
-                            this.full_profile = None;
                             this.shop_open_wishlist_gift(&sku_card, user, cx);
                         }
                     }))
@@ -3274,7 +3297,7 @@ impl Root {
         let me_id = self.stores.current_user.as_ref().map(|known| known.id);
         let me = me_id == Some(open_user);
         let profile_body = self.fetched.get(&format!("profile:{open_user}"));
-        let mut tab_list = profile_tabs(profile_body, !me);
+        let mut tab_list = visible_tabs(profile_body, !me, !self.shows_presence(open_user));
         let mutual_group_list = if !me
             && !profile_body.is_some_and(stub_profile)
             && super::plugin_hooks::mutual_group_dms::on()
@@ -4005,7 +4028,9 @@ impl Root {
             .when(tab_list.contains(&Tab::Board), |this| {
                 this.child(tab_item(Tab::Board, dc_intl::t!("laViwx").to_owned()))
             })
-            .child(tab_item(Tab::Activity, dc_intl::t!("chq59f").to_owned()))
+            .when(tab_list.contains(&Tab::Activity), |this| {
+                this.child(tab_item(Tab::Activity, dc_intl::t!("chq59f").to_owned()))
+            })
             .when(tab_list.contains(&Tab::Wishlist), |this| {
                 this.child(tab_item(Tab::Wishlist, dc_intl::t!("7lZ31J").to_owned()))
             })
@@ -4072,6 +4097,7 @@ impl Root {
         });
         let tile_bg = palette.tile_background(false);
         let panel: AnyElement = match tab {
+            _ if tab_list.is_empty() => div().into_any_element(),
             Tab::Board => self.full_profile_board(id, me, &palette, window, cx),
             Tab::Wishlist => wishlist_panel.unwrap_or_else(|| div().into_any_element()),
             Tab::Activity => {
@@ -4579,6 +4605,19 @@ mod tests {
         assert_eq!(held[1], plain[1]);
     }
     use serde_json::json;
+
+    #[test]
+    fn hide_user_presence_excludes_only_selected_users_activity() {
+        assert_eq!(
+            super::visible_tabs(None, true, true),
+            [Tab::Friends, Tab::Servers]
+        );
+        assert_eq!(
+            super::visible_tabs(None, false, true),
+            [Tab::Board, Tab::Activity, Tab::Wishlist]
+        );
+        assert!(super::visible_tabs(None, true, false).contains(&Tab::Activity));
+    }
 
     #[test]
     fn board_and_wishlist_tabs_always_show_on_own_profile_and_respect_content_on_others() {

@@ -1182,6 +1182,7 @@ impl Root {
                     if !keep {
                         this.vv.ticking = false;
                     }
+                    crate::keep_awake::hold(this.call_shows_video());
                     cx.notify();
                     keep
                 }) else {
@@ -1193,6 +1194,19 @@ impl Root {
             }
         })
         .detach();
+    }
+
+    /// Whether a camera is on in the call, or a stream is sent or watched (module 451099's `h`).
+    fn call_shows_video(&self) -> bool {
+        self.call.as_ref().is_some_and(|call| {
+            call.camera
+                || self.video.sends_or_watches_a_stream()
+                || self
+                    .stores
+                    .voice_members(call.guild, call.channel)
+                    .iter()
+                    .any(|state| state.self_video)
+        })
     }
 
     /// `onActive` of the call's root (module 156652, a move or a press): the controls show, and the view goes idle
@@ -1492,14 +1506,10 @@ impl Root {
         }
     }
 
-    /// Nitro profile theme gradient for voice/video tiles (modules 697682 and 991988 `VIDEO_TILE_BACKGROUND`):
-    /// `linear-gradient(mix(primary 20%, modal_bg), mix(secondary 60%, modal_bg))`.
+    /// The gradient of a call tile whose person has profile colours (modules 697682 and 991988).
     fn tile_theme_gradient(&self, user: &User) -> Option<gpui::Background> {
         let body = self.fetched.get(&format!("profile:{}", user.id))?;
-        let colors = body["user_profile"]["theme_colors"].as_array()?;
-        let primary = colors.first()?.as_u64()? as u32;
-        let secondary = colors.get(1)?.as_u64()? as u32;
-        let (top, bottom) = video_tile_theme_stops(primary, secondary, mid("--modal-background"));
+        let (top, bottom) = super::profile_theme::video_tile_stops(body, self.guild)?;
         Some(linear_gradient(
             180.,
             linear_color_stop(top, 0.),
@@ -1987,10 +1997,11 @@ impl Root {
         )
     }
 
-    /// Whether the call has its whole area to itself (`NO_CHAT`, `FULL_SCREEN`, a server's voice channel) and not
-    /// the upper part of a direct message's column (`MINIMUM`, `NORMAL`).
+    /// Whether the call has its whole area to itself (`NO_CHAT`, `FULL_SCREEN`, a server's voice channel, its own
+    /// window) and not the upper part of a direct message's column (`MINIMUM`, `NORMAL`).
     fn call_layout_is_full(&self) -> bool {
         self.vv.fullscreen
+            || self.vv.popout_render
             || self.dmc.no_chat
             || self.call.as_ref().is_some_and(|call| call.guild != 0)
     }
@@ -6247,27 +6258,6 @@ fn scale_rgb_saturation(rgb: [u8; 3], factor: f32) -> Rgba {
     }
 }
 
-/// `.user-profile-video-tile-background.background_SZIJT_` (modules 697682 and 991988):
-/// `linear-gradient(color-mix(primary 20%, modal_bg), color-mix(secondary 60%, modal_bg))`.
-fn video_tile_theme_stops(primary: u32, secondary: u32, modal_bg: Rgba) -> (Rgba, Rgba) {
-    let from_hex = |hex: u32| Rgba {
-        r: ((hex >> 16) & 0xff) as f32 / 255.,
-        g: ((hex >> 8) & 0xff) as f32 / 255.,
-        b: (hex & 0xff) as f32 / 255.,
-        a: 1.,
-    };
-    let mix = |a: Rgba, b: Rgba, weight: f32| Rgba {
-        r: a.r * weight + b.r * (1. - weight),
-        g: a.g * weight + b.g * (1. - weight),
-        b: a.b * weight + b.b * (1. - weight),
-        a: 1.,
-    };
-    (
-        mix(from_hex(primary), modal_bg, 0.20),
-        mix(from_hex(secondary), modal_bg, 0.60),
-    )
-}
-
 /// Module 987933 (`554146.M.SOUNDBOARD_DESKTOP_NUX = 805`): dismissible content bit for Soundboard Desktop NUX.
 pub(crate) const SOUNDBOARD_DESKTOP_NUX: u16 = 805;
 
@@ -6674,16 +6664,11 @@ mod tests {
     }
 
     #[test]
-    fn avatar_color_desaturates_toward_lightness_and_theme_stops_mix_into_modal_bg() {
+    fn avatar_color_desaturates_toward_lightness() {
         let full = scale_rgb_saturation([0x58, 0x65, 0xf2], 1.0);
         assert!((full.b - 0xf2 as f32 / 255.).abs() < 1e-3);
         let gray = scale_rgb_saturation([0x58, 0x65, 0xf2], 0.0);
         assert!((gray.r - gray.g).abs() < 1e-4 && (gray.g - gray.b).abs() < 1e-4);
-
-        let bg = rgba(0x101014ff);
-        let (top, bottom) = video_tile_theme_stops(0xff0000, 0x0000ff, bg);
-        assert!(top.r > bg.r && top.r < 0.3);
-        assert!(bottom.b > 0.55 && bottom.b < 0.7);
     }
 
     #[test]

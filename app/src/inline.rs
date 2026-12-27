@@ -116,6 +116,19 @@ pub enum Direction {
     AutoStart,
 }
 
+/// `object-fit: contain`: the largest box of the picture's own shape in `area`, in its middle.
+pub(crate) fn contained(area: Bounds<Pixels>, picture: gpui::Size<gpui::DevicePixels>) -> Bounds<Pixels> {
+    let (width, height) = (picture.width.0 as f32, picture.height.0 as f32);
+    if width <= 0. || height <= 0. || width == height {
+        return area;
+    }
+    let scale = (f32::from(area.size.width) / width).min(f32::from(area.size.height) / height);
+    let fitted = size(px(width * scale), px(height * scale));
+    let left = area.origin.x + (area.size.width - fitted.width) / 2.;
+    let top = area.origin.y + (area.size.height - fitted.height) / 2.;
+    Bounds::new(point(left, top), fitted)
+}
+
 #[derive(Clone)]
 pub struct Piece {
     pub text: String,
@@ -2781,6 +2794,7 @@ impl Element for Inline {
                     // Chromium snaps replaced images to whole pixels.
                     let area =
                         Bounds::new(point(left.round(), top.round()), gpui::size(*size, *size));
+                    let area = contained(area, data.size(0));
                     let frame = crate::ui::frame_clock::frame_index(&data, window, cx);
                     let _ = window.paint_image(area, area, Corners::default(), data, frame, false);
                 }
@@ -3333,6 +3347,22 @@ impl Laid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_emoji_keeps_its_shape() {
+        use gpui::{Bounds, DevicePixels, point, size};
+        let area = Bounds::new(point(px(10.), px(20.)), size(px(48.), px(48.)));
+        let picture = |width, height| size(DevicePixels(width), DevicePixels(height));
+        assert_eq!(super::contained(area, picture(96, 96)), area);
+        assert_eq!(
+            super::contained(area, picture(96, 48)),
+            Bounds::new(point(px(10.), px(32.)), size(px(48.), px(24.)))
+        );
+        assert_eq!(
+            super::contained(area, picture(24, 96)),
+            Bounds::new(point(px(28.), px(20.)), size(px(12.), px(48.)))
+        );
+    }
+
     use super::{
         Laid, Position, Selection, line_positions, one_line, rtl_caret_positions,
         spread_ligatures, visible_width, words,

@@ -46,6 +46,7 @@ mod app_storefront;
 mod app_sub_cancel;
 mod applications;
 mod apps;
+mod asset_pictures;
 mod attachment_modal;
 mod audio_attachment;
 mod audio_menu;
@@ -2170,6 +2171,7 @@ pub struct Root {
     detect: running_games::Games,
     /// "Report game time to Discord" (`game_time`).
     game_time: game_time::Reporter,
+    category_save: Option<gpui::Task<()>>,
     /// The game overlay window and what it follows (`overlay`).
     overlay: overlay::Overlay,
     tray_runtime: crate::tray::Runtime,
@@ -3069,6 +3071,7 @@ impl Root {
         cx.on_app_quit(|this, cx| {
             this.end_game_time();
             this.clips_end_session();
+            this.save_categories();
             this.flush_draft(cx);
             this.flush_audio_sync();
             crate::storage::flush();
@@ -3221,6 +3224,7 @@ impl Root {
             notification_runtime: crate::notifications::Runtime::new(updates.clone()),
             detect: running_games::Games::new(updates.clone()),
             game_time: game_time::Reporter::default(),
+            category_save: None,
             overlay: overlay::Overlay::default(),
             tray_runtime: crate::tray::Runtime::new(updates.clone()),
             #[cfg(feature = "capture")]
@@ -5319,6 +5323,10 @@ impl Root {
                 if self.last_active_answered(&key, &body, cx) {
                     return;
                 }
+                if let Some(id) = key.strip_prefix(violation_appeal::APPEAL_KEY) {
+                    self.violation_appeal_answered(id, &body, cx);
+                    return;
+                }
                 if self.handle_squad_invite_cancel_fetched(&key, &body, cx) {
                     return;
                 }
@@ -6283,6 +6291,9 @@ impl Root {
                     body
                 };
                 self.fetched.insert(key.clone(), body);
+                if key == settings::SAFETY_HUB_KEY {
+                    self.standing_answered(cx);
+                }
                 // A profile's `/games` answer names the icons of its collection breadcrumb: ask for them while a
                 // surface showing that profile is open (the popouts draw it without asking again on render).
                 if let Some(user) = dm_profile::profile_games_user(&key)
@@ -8587,11 +8598,12 @@ impl Root {
                     premium_since,
                     ..
                 } => {
-                    let status = self
-                        .stores
-                        .presence
-                        .get(user.id, self.guild)
-                        .map_or(status.as_str(), |p| p.status.as_str());
+                    let status = if self.shows_presence(user.id) {
+                        self.stores.presence.get(user.id, self.guild)
+                            .map_or(status.as_str(), |p| p.status.as_str())
+                    } else {
+                        "offline"
+                    };
                     let name = self
                         .smyn_first_name(
                             user,
@@ -8973,11 +8985,12 @@ impl Root {
                         .children(slide.probe())
                         .pt(px(1.))
                         .pl(px(8.))
-                        .child(self.profile_trigger_side(
+                        .child(self.mention_trigger(
                             format!("member-{}", user.id),
                             user.id,
                             item,
                             true,
+                            self.channel,
                             cx,
                         ))
                         .into_any_element()
@@ -9961,14 +9974,22 @@ impl Root {
         {
             return true;
         }
-        if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
-            return false;
-        }
         let plain = !(keys.modifiers.control
             || keys.modifiers.alt
             || keys.modifiers.shift
             || keys.modifiers.platform);
+        let clears_files =
+            keys.key == "escape" && plain && !is_held && !self.any_layer_open();
+        if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
+            return clears_files && self.side_composer_escape(window, cx);
+        }
         if self.slash_key(keys, window, cx) {
+            return true;
+        }
+        // Module 5206 `handleKeyDown`: Escape with files waiting takes them all away (`clearAll`) and does nothing else.
+        if clears_files && !self.pending_files.is_empty() {
+            self.pending_files.clear();
+            cx.notify();
             return true;
         }
         // Ctrl+V with a picture or files on the clipboard attaches them; text is the field's own paste.
@@ -12121,7 +12142,7 @@ impl Root {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(guild) = guild {
-                        this.toggle_category(guild, category);
+                        this.toggle_category(guild, category, cx);
                     }
                     cx.notify();
                 }))
@@ -22258,6 +22279,7 @@ fn avatar_source_at(user: &User, side: u32) -> (String, String) {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_presence_plugin();
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if plugin_hooks::passcode_lock::locked() {
@@ -22325,6 +22347,7 @@ impl Render for Root {
         motion::set_window_active(window.is_window_active());
         motion::set_window_visible(window_visible);
         self.sync_gravecord_memory_timer(window_visible, cx);
+        self.pump_event_requests(cx);
         dc_http::set_focused(window.is_window_active());
         self.video_note_window(window, cx);
         // Not in the pinned client: VoiceStats follows its own switch (`plugin_hooks/voice_stats.rs`).
@@ -23719,7 +23742,10 @@ impl Render for Root {
                     }
                     cx.notify();
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.profile_editor.is_some() {
+                } else if event.keystroke.key == "escape"
+                    && this.profile_editor.is_some()
+                    && this.shop.modal.is_none()
+                {
                     // An inline edit gets the first Escape, leaving the profile open.
                     if !this.profile_editor_inline_focused(window, cx) {
                         this.profile_editor_escape(cx);
@@ -25315,7 +25341,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         })
         .detach();
     });
-    memory_release::watch_window(root, window);
+    memory_release::watch_window(root, window, cx);
 }
 
 /// Built-in sections; anything else is a hoisted role, named from the guild's roles.

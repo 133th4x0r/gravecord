@@ -6130,6 +6130,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                             // An AVIF kept before the app asked for those as WebP is fetched again.
                             let decoded = decoded.filter(|bytes| {
                                 crate::ui::media_image::webp_of_avif(&url, bytes).is_none()
+                                    && !crate::ui::media_image::still_of_clip(&key, bytes)
                             });
                             if let Some(bytes) = decoded {
                                 if lottie_still {
