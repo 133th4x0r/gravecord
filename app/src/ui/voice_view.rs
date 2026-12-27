@@ -519,9 +519,8 @@ pub(super) struct State {
     pub(super) grids: [Grid; 2],
     /// The people whose camera's tile the grid has scrolled out of view.
     pub(super) offscreen_cameras: HashSet<Id>,
-    /// The red button of the tray shows Stop Watching, not Disconnect (`D` of `eT` in module 105225: it changes
-    /// once the button has shrunk).
-    pub end_shows_stream: std::cell::Cell<bool>,
+    /// What the red button of the tray shows (`D` of `eT` in module 105225: it changes once the button has shrunk).
+    pub end_shows: std::cell::Cell<EndButton>,
     /// `controlsBottom` of the focused tile (module 699707): how far the call bar reaches into it.
     pub controls_bottom: std::cell::Cell<f32>,
     /// The call view is being built for a call this account has not joined (`inCall` is false): every participant
@@ -549,6 +548,30 @@ pub(super) struct State {
     /// The tip was drawn last frame: it holds the call's idle off (`preventIdle("popup")`, module 246356).
     pub soundboard_nux_up: std::cell::Cell<bool>,
     pub(super) background: super::call_background::State,
+}
+
+/// The red button of the call tray (`M` of `eT` in module 105225): what it leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EndButton {
+    /// Leave Activity: the selected participant is the activity this session has open.
+    Activity,
+    /// Stop Watching: it is someone else's stream this client watches.
+    Stream,
+    /// Disconnect.
+    Call,
+}
+
+/// The icon colour and the fill of the call bar's activity button: `greenGlow` (`fill`) while this session is in an
+/// activity (`isActive` of module 543274).
+fn activity_button_look(
+    in_activity: bool,
+    fill: gpui::Rgba,
+) -> (&'static str, Option<gpui::Rgba>) {
+    if in_activity {
+        ("--green-300", Some(fill))
+    } else {
+        ("--white", None)
+    }
 }
 
 /// The call whose grid was drawn last (guild, channel), and how far it is scrolled.
@@ -584,7 +607,7 @@ impl Default for State {
             popout_on_top: false,
             outside: false,
             pointer_in: false,
-            end_shows_stream: std::cell::Cell::new(false),
+            end_shows: std::cell::Cell::new(EndButton::Call),
             controls_bottom: std::cell::Cell::new(0.),
             shown_call: (0, 0),
             grids: Default::default(),
@@ -1862,6 +1885,17 @@ impl Root {
             .children(cameras)
             .children(strip)
             .into_any_element()
+    }
+
+    /// What the red button of the call in `channel` leaves; `watching`: the selected tile is a stream of someone else.
+    pub(super) fn end_button(&self, channel: Id, watching: bool) -> EndButton {
+        if self.activity_focused_in(channel) {
+            EndButton::Activity
+        } else if watching {
+            EndButton::Stream
+        } else {
+            EndButton::Call
+        }
     }
 
     /// Whether the member strip shows under the focused tile: `showParticipants` of module 540462
@@ -4788,6 +4822,8 @@ impl Root {
                 .bg(mid("--background-surface-high"))
                 .children(children)
         };
+        let (activity_tint, activity_fill) =
+            activity_button_look(self.activities.running.is_some(), active_fill);
         let more_open = self.vv.menu == Some(Menu::More);
         let more = self
             .bar_opener(
@@ -4930,14 +4966,16 @@ impl Root {
                                 self.with_tip(
                                     "call-activity-tip",
                                     Tip::text(dc_intl::tr("Start An Activity"), Side::Top),
-                                    // Module 168754: the hover events, and `play()` (the `click` marker) on click.
+                                    // Module 168754: the hover events, and `play()` (the `click` marker) on click;
+                                    // green (`greenGlow`) while this session is in an activity (`k` of 543274).
                                     animated(
                                         "call-activity",
                                         &activity_id,
                                         Anim::Activity,
                                         None,
-                                        "--white",
+                                        activity_tint,
                                     )
+                                    .when_some(activity_fill, |this, fill| this.bg(fill))
                                     .on_click({
                                         let id = activity_id.clone();
                                         cx.listener(move |this, _, window, cx| {
@@ -5000,8 +5038,8 @@ impl Root {
                 .collect(),
             ))
             .child({
-                // `eT` of module 105225: Stop Watching while the focused tile is a stream of someone else that this
-                // client watches, else Disconnect. On a change the button shrinks to 0.7 and fades to 0.2 (spring:
+                // `eT` of module 105225: Leave Activity while the open activity is the selected participant, Stop
+                // Watching while a stream of someone else that this client watches is, else Disconnect. On a change the button shrinks to 0.7 and fades to 0.2 (spring:
                 // mass 2, tension 600, friction 45, clamped), swaps, and comes back (tension 1000).
                 let watched = self.vv.focus.tile.and_then(|(user, kind)| {
                     (kind == TileKind::Stream
@@ -5010,9 +5048,8 @@ impl Root {
                             .is_some_and(|info| info.role == dc_voice::streams::Role::Watch))
                     .then_some(user)
                 });
-                let wanted = watched.is_some();
-                let shown_stream = self.vv.end_shows_stream.get();
-                let changing = wanted != shown_stream;
+                let wanted = self.end_button(channel, watched.is_some());
+                let changing = wanted != self.vv.end_shows.get();
                 let key = super::motion::key(&"call-end-swap");
                 let mut config =
                     super::motion::SpringConfig::new(if changing { 600. } else { 1000. }, 45.);
@@ -5021,7 +5058,7 @@ impl Root {
                 config.precision = Some(0.01);
                 let t = super::motion::spring_value(key, if changing { 0. } else { 1. }, config);
                 if changing && super::motion::settled(&[key]) {
-                    self.vv.end_shows_stream.set(wanted);
+                    self.vv.end_shows.set(wanted);
                     cx.notify();
                 }
                 let scale = if super::motion::reduced() {
@@ -5029,11 +5066,14 @@ impl Root {
                 } else {
                     0.7 + 0.3 * t
                 };
-                let stream = self.vv.end_shows_stream.get();
+                let end = self.vv.end_shows.get();
+                let stream = end == EndButton::Stream;
                 let others = self.watched_streams().len();
                 // Module 984624: Disconnect gets the chevron of Disconnect Actions while a running event of this
                 // channel can be managed by this account.
-                let exit_event = (!stream).then(|| self.call_manageable_event()).flatten();
+                let exit_event = (end == EndButton::Call)
+                    .then(|| self.call_manageable_event())
+                    .flatten();
                 let nub_shown = others > usize::from(stream) || exit_event.is_some();
                 let button = div()
                     .id("call-disconnect")
@@ -5053,12 +5093,14 @@ impl Root {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // What the button shows decides, also while it is swapping.
-                        if this.vv.end_shows_stream.get() {
-                            if let Some(owner) = watched {
-                                this.unwatch_stream_of(owner, cx);
+                        match this.vv.end_shows.get() {
+                            EndButton::Activity => this.leave_activity_by_hand(cx),
+                            EndButton::Stream => {
+                                if let Some(owner) = watched {
+                                    this.unwatch_stream_of(owner, cx);
+                                }
                             }
-                        } else {
-                            this.disconnect_from_call(cx);
+                            EndButton::Call => this.disconnect_from_call(cx),
                         }
                     }))
                     // Stop Watching is 958449 with `streamActive` (`useScreenshareLottie("disable")`), Disconnect
@@ -5073,7 +5115,16 @@ impl Root {
                     ))
                     .child({
                         let tint = color("--control-critical-primary-text-default");
-                        if stream {
+                        if end == EndButton::Activity {
+                            // 383831: `DoorExitIcon`, still.
+                            lottie_icon::forget(&disconnect_id);
+                            lottie_icon::forget(&stop_watching_id);
+                            gpui::svg()
+                                .path("icons/activity_leave.svg")
+                                .size(px(20. * scale))
+                                .text_color(tint)
+                                .into_any_element()
+                        } else if stream {
                             lottie_icon::forget(&disconnect_id);
                             lottie_icon::icon(
                                 &stop_watching_id,
@@ -5144,11 +5195,11 @@ impl Root {
                     .child(self.with_tip(
                         "call-disconnect-tip",
                         Tip::text(
-                            dc_intl::tr(if stream {
-                                "Stop Watching"
-                            } else {
-                                "Disconnect"
-                            }),
+                            match end {
+                                EndButton::Activity => dc_intl::t("R/FK4A"),
+                                EndButton::Stream => dc_intl::tr("Stop Watching"),
+                                EndButton::Call => dc_intl::tr("Disconnect"),
+                            },
                             Side::Top,
                         ),
                         button,
@@ -6575,6 +6626,16 @@ fn focus_toggle_top(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_activity_button_glows_green_while_this_session_is_in_an_activity() {
+        let green = gpui::rgba(0x00854520);
+        assert_eq!(
+            super::activity_button_look(true, green),
+            ("--green-300", Some(green))
+        );
+        assert_eq!(super::activity_button_look(false, green), ("--white", None));
+    }
+
     #[test]
     fn a_stream_tile_leaves_its_preview_when_watch_stream_is_pressed() {
         use super::{StreamTilePhase as Phase, stream_tile_phase as phase};

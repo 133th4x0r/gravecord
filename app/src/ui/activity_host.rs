@@ -2858,6 +2858,30 @@ mod call_tests {
     }
 
     #[test]
+    fn the_red_button_leaves_the_selected_activity_then_the_call() {
+        use super::super::voice_view::EndButton;
+        with_stack(|| {
+            let mut app = TestAppContext::single();
+            let (root, cx) = root(&mut app);
+            root.update(cx, |root, cx| {
+                enter(root, 0, DM, cx);
+                assert_eq!(root.end_button(DM, false), EndButton::Call);
+                root.script_activity_demo("others", cx);
+                assert_eq!(root.end_button(DM, false), EndButton::Call);
+                root.script_activity_demo("", cx);
+                assert_eq!(root.end_button(DM, false), EndButton::Activity);
+                // Another participant is selected: the button is the call's, or the watched stream's.
+                root.vv.focus.grid();
+                assert_eq!(root.end_button(DM, false), EndButton::Call);
+                assert_eq!(root.end_button(DM, true), EndButton::Stream);
+                root.show_running_activity(cx);
+                root.leave_activity(cx);
+                assert_eq!(root.end_button(DM, false), EndButton::Call);
+            });
+        });
+    }
+
+    #[test]
     fn a_running_activity_is_on_the_stage_of_its_call() {
         with_stack(|| {
             for (guild, channel) in [(0, DM), (0, GROUP), (500, VOICE)] {
