@@ -309,6 +309,7 @@ pub(crate) mod mem_report;
 mod member_avatars;
 mod member_filters;
 mod member_onboarding;
+mod member_row;
 pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
 mod menu;
@@ -2144,6 +2145,7 @@ pub struct Root {
     hovered_nameplate: Option<Id>,
     /// The group DM member list row under the pointer.
     hovered_group_member: Option<Id>,
+    group_members_scroll: group_manage::MembersScroll,
     /// The invite settings revoke button under the pointer (`revokeInvite_k0kUi1`, module 422542).
     hovered_invite_revoke: Option<SharedString>,
     /// The pointer is over the bottom-left user panel row (renders animated nameplate + username roll).
@@ -3209,6 +3211,7 @@ impl Root {
             onboarding_prompts: Default::default(),
             hovered_nameplate: None,
             hovered_group_member: None,
+            group_members_scroll: Default::default(),
             hovered_invite_revoke: None,
             account_panel_hovered: false,
             hovered_welcome: false,
@@ -8559,387 +8562,33 @@ impl Root {
                     ..
                 } => {
                     let status = if self.shows_presence(user.id) {
-                        self.stores.presence.get(user.id, self.guild)
+                        self.stores
+                            .presence
+                            .get(user.id, self.guild)
                             .map_or(status.as_str(), |p| p.status.as_str())
                     } else {
                         "offline"
                     };
-                    let name = self
-                        .smyn_first_name(
+                    self.member_row(
+                        member_row::MemberLine {
                             user,
-                            self.guild,
-                            plugin_hooks::show_me_your_name::Place::MemberList,
-                        )
-                        .unwrap_or_else(|| {
-                            nick.clone()
-                                .unwrap_or_else(|| user.display_name().to_owned())
-                        });
-                    // Module 110574 draws module 342312's `ActivityStatus` here (BetterActivities patches it).
-                    let activity = self.activity_status_line(
-                        user,
-                        self.guild,
-                        16.,
-                        "--channels-default",
-                        "member",
+                            name: nick
+                                .clone()
+                                .unwrap_or_else(|| user.display_name().to_owned()),
+                            status,
+                            owner: (owner == Some(user.id)).then(|| dc_intl::t("pclUFJ")),
+                            premium_since: premium_since.as_deref(),
+                            typing: false,
+                            probes: member_row::Probes {
+                                activity: first_activity == Some(user.id),
+                                nameplate: first_nameplate == Some(user.id),
+                                styled: first_styled == Some(user.id),
+                                decoration: first_decoration == Some(user.id),
+                            },
+                            list: member_row::MemberList::Server,
+                        },
                         cx,
-                    );
-                    let density = self.ui_density();
-                    let height = density.member_row_height(activity.is_some()) - 2.;
-                    // Not in the pinned client: LastOnline (`plugin_hooks/last_online.rs`). Its line fits the plain
-                    // row's height.
-                    let activity = self.or_last_online(
-                        activity,
-                        user,
-                        status,
-                        plugin_hooks::last_online::List::Members,
-                        "--channels-default",
-                        cx,
-                    );
-                    let row_w = density.member_row_width();
-                    let has_nameplate =
-                        user.nameplate.is_some() && !plugin_hooks::declutter::hides_nameplate();
-                    let text_width = Rc::new(std::cell::Cell::new(0.));
-                    let measured_width = text_width.clone();
-                    let suppress_nameplate =
-                        self.banners_everywhere_suppresses_nameplate(user, self.guild);
-                    let nameplate = (!suppress_nameplate)
-                        .then(|| {
-                            self.member_nameplate(user, text_width, first_nameplate == Some(user.id))
-                        })
-                        .flatten();
-                    let member_selected = self
-                        .profile
-                        .as_ref()
-                        .is_some_and(|profile| profile.user == user.id);
-                    let member_banner = self.banners_everywhere_layer(
-                        user,
-                        self.guild,
-                        self.hovered_nameplate == Some(user.id),
-                        member_selected,
-                        cx,
-                    );
-                    let member_user = user.id;
-                    let slide = theme_interactions::slide(theme_interactions::Row::Member, member_user);
-                    let member_row_group =
-                        SharedString::from(format!("member-row-grp-{member_user}"));
-                    let custom_member_color = self.guild_author_color_opt(user.id, true);
-                    let dimmed = member_avatars::member_row_dimmed(status, member_selected);
-                    let item = plugin_hooks::dragify::wrap_user_drag(
-                        div().id(SharedString::from(format!("member-item-{member_user}"))),
-                        member_user,
-                        name.clone(),
                     )
-                        .group(member_row_group.clone())
-                        .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                            this.nameplate_hover(member_user, *inside, cx)
-                        }))
-                        .relative()
-                        .h(px(height))
-                        .w(px(row_w))
-                        .pl(px(density.space_xs() + slide.offset))
-                        .pr(px(if has_nameplate { 32. } else { 8. }))
-                        .rounded(px(theme_radii().sm_or(8.)))
-                        .flex()
-                        .items_center()
-                        .when(dimmed, |this| {
-                            this.opacity(member_avatars::OFFLINE_MEMBER_OPACITY)
-                        })
-                        .hover(|style| {
-                            style.opacity(1.0).bg(color("--interactive-background-hover"))
-                        })
-                        // `.clickable_J1Adu_:active .childContainer_J1Adu_` (56606): the pressed row.
-                        .active(|style| style.bg(color("--interactive-background-active")))
-                        .when(
-                            member_selected,
-                            |this| this.bg(color("--interactive-background-selected")),
-                        )
-                        .children(member_banner)
-                        .children(nameplate)
-                        .child(self.member_avatar(
-                            user,
-                            member_avatars::member_row_avatar_status(status),
-                            first_decoration == Some(user.id),
-                            member_avatars::member_row_decoration_hovered(
-                                self.hovered_nameplate == Some(user.id),
-                                member_selected,
-                            ),
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .relative()
-                                .ml(px(12.))
-                                .min_w(px(0.))
-                                .max_w(px(if has_nameplate {
-                                    row_w - 84.
-                                } else {
-                                    row_w - 60.
-                                }))
-                                .flex()
-                                .flex_col()
-                                .items_start()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .min_w(px(0.))
-                                        // `username_Iy0c7A`: `max-width: 100%`, so a long name is cut at the column.
-                                        .max_w_full()
-                                        .h(px(20.))
-                                        // "Next to names" (`roleStyle` "dot"): the role's dot before the name, 4px
-                                        // clear of it (`.roleDot` 790340).
-                                        .children(
-                                            self.role_dots_shown()
-                                                .then(|| self.role_color_of(user.id))
-                                                .flatten()
-                                                .map(|rgb| {
-                                                    div()
-                                                        .flex_none()
-                                                        .size(px(20.))
-                                                        .mr(px(4.))
-                                                        .rounded(px(4.))
-                                                        .bg(color("--background-mod-normal"))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        // Not in the pinned client: BetterRoleDot copies
-                                                        // the colour (`plugin_hooks/better_role_dot.rs`).
-                                                        .child(self.role_dot_copy(
-                                                            format!("member-{}", user.id),
-                                                            rgb,
-                                                            self.role_dot_of(user.id, rgb),
-                                                            cx,
-                                                        ))
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w(px(0.))
-                                                .when(first_styled == Some(user.id), |this| {
-                                                    this.parity("member-name-styled")
-                                                })
-                                                // `content_J1Adu_`: `white-space: nowrap; text-overflow: ellipsis`.
-                                                .truncate()
-                                                .line_height(px(20.))
-                                                .font_weight(FontWeight(500.))
-                                                .text_color(custom_member_color.unwrap_or_else(|| {
-                                                    color(if member_selected {
-                                                        "--interactive-text-active"
-                                                    } else {
-                                                        "--channels-default"
-                                                    })
-                                                }))
-                                                .when(
-                                                    custom_member_color.is_none()
-                                                        && !member_selected,
-                                                    |this| {
-                                                        this.group_hover(
-                                                            member_row_group,
-                                                            |style| {
-                                                                style.text_color(color(
-                                                                    "--interactive-text-hover",
-                                                                ))
-                                                            },
-                                                        )
-                                                    },
-                                                )
-                                                .child({
-                                                    let allow_styles = !plugin_hooks::declutter::hides_display_name_styles();
-                                                    match self
-                                                        .role_gradient_of(user)
-                                                        .filter(|_| {
-                                                            allow_styles
-                                                                && self
-                                                                    .irc_color_for(
-                                                                        user.id,
-                                                                        self.role_color_of(user.id),
-                                                                        true,
-                                                                    )
-                                                                    .is_none()
-                                                                && self
-                                                                    .name_styles(user, self.guild)
-                                                                    .is_none()
-                                                        }) {
-                                                        // 463930: the gradient slides while the
-                                                        // pointer is on the row.
-                                                        Some(colors) => role_gradient::name(
-                                                            name.clone(),
-                                                            colors,
-                                                        )
-                                                        .animate(
-                                                            self.hovered_nameplate == Some(user.id)
-                                                                // Not in the pinned client: AlwaysAnimate.
-                                                                || plugin_hooks::always_animate(
-                                                                    plugin_hooks::AnimatePart::ChatAndMemberGradients,
-                                                                ),
-                                                        )
-                                                        .into_any_element(),
-                                                        None => name_styles::name(
-                                                            format!("member-{}", user.id),
-                                                            name,
-                                                            allow_styles
-                                                                .then(|| {
-                                                                    self.name_styles(
-                                                                        user,
-                                                                        self.guild,
-                                                                    )
-                                                                })
-                                                                .flatten()
-                                                                .as_ref(),
-                                                            // 110574: without a guild (a group DM's
-                                                            // list) the full effect shows, animated
-                                                            // under the row's pointer.
-                                                            if !allow_styles || self.guild.is_some() {
-                                                                name_styles::Display::Font
-                                                            } else if self.hovered_nameplate
-                                                                == Some(user.id)
-                                                                || plugin_hooks::always_animate(
-                                                                    plugin_hooks::AnimatePart::ChatAndMemberGradients,
-                                                                )
-                                                            {
-                                                                name_styles::Display::Animated
-                                                            } else {
-                                                                name_styles::Display::Static
-                                                            },
-                                                        )
-                                                        .into_any_element(),
-                                                    }
-                                                }),
-                                        )
-                                        .children(user.tag.as_ref().map(|tag| {
-                                            self.server_tag_chip(tag).ml(px(4.)).flex_none()
-                                        }))
-                                        .children({
-                                            let kind = if user.system {
-                                                Some(message_header::AppTag::Official)
-                                            } else if user.bot
-                                                && !plugin_hooks::more_user_tags_hides_bot_tag()
-                                            {
-                                                Some(message_header::AppTag::App {
-                                                    verified: user.verified_bot(),
-                                                })
-                                            } else {
-                                                None
-                                            };
-                                            kind.map(|kind| {
-                                                self.app_tag_px(
-                                                    kind,
-                                                    format!("member-verified-{member_user}"),
-                                                    cx,
-                                                )
-                                                .ml(px(4.))
-                                            })
-                                        })
-                                        .when(owner == Some(user.id), |this| {
-                                            this.child(self.with_tip(
-                                                format!("member-owner-{member_user}"),
-                                                Tip::text(dc_intl::t("pclUFJ"), Side::Top),
-                                                div().ml(px(4.)).flex_none().child(icon(
-                                                    "owner_crown",
-                                                    14.,
-                                                    "--text-feedback-warning",
-                                                )),
-                                                cx,
-                                            ))
-                                        })
-                                        .children({
-                                            let boost_since =
-                                                premium_since.as_deref().or_else(|| {
-                                                    self.guild
-                                                        .and_then(|g| {
-                                                            self.stores.members.get(g, user.id)
-                                                        })
-                                                        .and_then(|m| m.premium_since.as_deref())
-                                                });
-                                            boost_since.map(|since| {
-                                                let date_label =
-                                                    chrono::DateTime::parse_from_rfc3339(since)
-                                                        .map(|dt| {
-                                                            let local =
-                                                                dt.with_timezone(&chrono::Local);
-                                                            format!(
-                                                                "{} {}, {}",
-                                                                local.format("%b"),
-                                                                local.day(),
-                                                                local.year()
-                                                            )
-                                                        })
-                                                        .unwrap_or_else(|_| since.to_owned());
-                                                self.with_tip(
-                                                    format!("member-boost-{member_user}"),
-                                                    Tip::body(
-                                                        Body::Text(
-                                                            dc_intl::format(
-                                                                "IWkAq7",
-                                                                &[("date", date_label.into())],
-                                                            )
-                                                            .into(),
-                                                        ),
-                                                        Side::Top,
-                                                    ),
-                                                    div().ml(px(4.)).flex_none().child(icon(
-                                                        "boost_gem",
-                                                        14.,
-                                                        "--guild-boosting-pink",
-                                                    )),
-                                                    cx,
-                                                )
-                                            })
-                                        })
-                                        // Not in the pinned client: MoreUserTags
-                                        // (`plugin_hooks/more_user_tags.rs`).
-                                        .children(self.more_user_tags_member_tag(user))
-                                        // Not in the pinned client: PlatformIndicators
-                                        // (`plugin_hooks/platform_indicators.rs`).
-                                        .children(self.platform_icons(
-                                            user.id,
-                                            plugin_hooks::PlatformPlace::MemberList,
-                                            cx,
-                                        ))
-                                        // Not in the pinned client: UserVoiceShow
-                                        // (`plugin_hooks/user_voice_show.rs`).
-                                        .children(self.user_voice_indicator(
-                                            user.id,
-                                            plugin_hooks::VoicePlace::MemberList,
-                                            cx,
-                                        )),
-                                )
-                                .children(activity.map(|line| {
-                                    presence::sub_text()
-                                        .when(first_activity == Some(user.id), |this| {
-                                            this.parity("presence-line")
-                                        })
-                                        .child(line)
-                                }))
-                                .child(
-                                    gpui::canvas(
-                                        move |bounds, _, _| {
-                                            measured_width.set(f32::from(bounds.size.width))
-                                        },
-                                        |_, _, _, _| {},
-                                    )
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full(),
-                                ),
-                        );
-                    div()
-                        .flex_none()
-                        .h(px(height + 2.))
-                        .relative()
-                        .children(slide.probe())
-                        .pt(px(1.))
-                        .pl(px(8.))
-                        .child(self.mention_trigger(
-                            format!("member-{}", user.id),
-                            user.id,
-                            item,
-                            true,
-                            self.channel,
-                            cx,
-                        ))
-                        .into_any_element()
                 }
                 MemberRow::Unknown => Self::member_placeholder_row(row_index),
             }})
