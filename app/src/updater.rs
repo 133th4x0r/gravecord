@@ -4,7 +4,7 @@
 //! then every hour (`setInterval(checkForUpdates, HOUR)`); an error (`UPDATE_ERROR`) shows nothing. The title bar's
 //! button is in `ui.rs`; its click is `AUTO_UPDATER_QUIT_AND_INSTALL`.
 //!
-//! gravecord has no Squirrel and puts no file of its own in a release. As P.T.'s updater does, it asks GitHub's REST API
+//! gravecord has no Squirrel. As P.T.'s updater does, it asks GitHub's REST API
 //! for the release (`/repos/{owner}/{repo}/releases/latest`; the Nightly channel that tester builds follow reads the
 //! rolling `nightly` pre-release at `/releases/tags/nightly`) and takes its `gravecord-setup.exe` asset with GitHub's
 //! upload digest. The repository is the workspace's unless the build names another (`GRAVECORD_UPDATE_REPOSITORY`;
@@ -53,10 +53,9 @@ pub const DEFAULT_FEED: &str =
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Nightly builds publish more frequently, so check every 10 minutes while idle.
 pub const NIGHTLY_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
-/// Once an update is already staged on disk, re-check every 3 minutes (ETag `If-None-Match` makes
-/// unchanged 304 responses free against GitHub's rate limit) so a newer nightly or hotfix silently
-/// replaces the staged installer before the user restarts.
-pub const STAGED_CHECK_INTERVAL: Duration = Duration::from_secs(3 * 60);
+/// Once an update is staged on disk, on either channel: a newer nightly or hotfix replaces the staged installer before
+/// the user restarts. Every check counts against GitHub's 60 requests an hour, unchanged answers too.
+pub const STAGED_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// How long the background updater sleeps before checking again.
 pub(crate) fn next_check_interval(channel: Channel, has_staged: bool) -> Duration {
@@ -113,7 +112,7 @@ impl Channel {
     }
 
     /// The release of this channel in `repository` (`https://github.com/<owner>/<repo>`), asked of GitHub's REST API as
-    /// P.T.'s updater does: no file of our own sits in the release. `latest` never resolves to a pre-release, so the
+    /// P.T.'s updater does ([`feed_copy`] is the way out when the API refuses). `latest` never resolves to a pre-release, so the
     /// nightly channel names its fixed tag.
     pub fn feed(self, repository: &str) -> String {
         let repository = repository.trim_end_matches('/');
@@ -314,6 +313,23 @@ impl Policy {
         }
         Ok(url)
     }
+}
+
+/// The copy of the API's answer among the release's own files, which GitHub serves without counting requests. `None` for
+/// a feed that is no release of the API.
+fn feed_copy(feed: &Url) -> Option<Url> {
+    let (repository, release) = feed.path().strip_prefix("/repos/")?.split_once("/releases/")?;
+    let files = match release.strip_prefix("tags/") {
+        Some(tag) => format!("download/{tag}"),
+        None if release == "latest" => "latest/download".to_owned(),
+        None => return None,
+    };
+    let mut copy = feed.clone();
+    if feed.host_str() == Some("api.github.com") {
+        copy.set_host(Some("github.com")).ok()?;
+    }
+    copy.set_path(&format!("/{repository}/releases/{files}/feed.json"));
+    Some(copy)
 }
 
 /// Whether `candidate` is the feed's own host, or for a feed on GitHub (the REST API at api.github.com, or github.com)
@@ -714,8 +730,8 @@ async fn fetch_feed(
     feed: &Url,
     stall: Duration,
 ) -> Result<Option<Vec<u8>>> {
-    // GitHub answers an unchanged release with 304, which does not count against the 60 requests an hour an address
-    // may make without signing in.
+    // An unchanged release is a 304 without a body. It counts like any other answer against the 60 requests an hour that
+    // GitHub's API takes from one address without a sign-in, an address many people may share.
     let cached = LAST_FEED
         .lock()
         .ok()
@@ -738,6 +754,16 @@ async fn fetch_feed(
     {
         body
     } else {
+        if matches!(status.as_u16(), 403 | 429)
+            && let Some(copy) = feed_copy(feed)
+        {
+            tracing::debug!(%status, "the update feed refused, reading its copy");
+            let response = tokio::time::timeout(stall, client.get(copy).send()).await??;
+            if response.status().is_success() {
+                return Ok(Some(read_limited(response, MAX_FEED_BYTES, stall).await?));
+            }
+            bail!("GitHub takes no more requests from your network for now, the next check is in a while");
+        }
         if !status.is_success() {
             bail!("the update feed answered {status}");
         }
@@ -2062,8 +2088,7 @@ fn not_uploading(file: &Version, release: &Version) -> Result<()> {
 /// `cargo xtask package` with the release key: the Ed25519 signature against `public_key`, then that the manifest
 /// names `version` and the SHA-256 and size of the bytes before it. An Authenticode signature after the manifest is
 /// left out, and the two header fields it rewrites are read as zeros (`dc_release::authenticode`), so the same
-/// manifest verifies before and after the setup is signed. As P.T.'s updater does, the release itself carries
-/// no file of ours; a release swapped for another build, or one an outsider uploads, fails here.
+/// manifest verifies before and after the setup is signed. A release swapped for another build, or one an outsider uploads, fails here.
 pub fn verify_signed(path: &Path, version: &Version, public_key: &[u8; 32]) -> Result<()> {
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
     let file = std::fs::read(path).context("could not read the downloaded file")?;
