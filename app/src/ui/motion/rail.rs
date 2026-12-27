@@ -138,6 +138,12 @@ pub(in crate::ui) fn pill_pose(row: &str, mark: Mark) -> (f32, f32, f32) {
     (height, opacity, shift)
 }
 
+/// `.item__o8_Xq` writes its corner as `0 4px 4px 0`, not as `--radius-xs`, so a theme's value for that variable
+/// leaves the pill alone. An important rule on every box does change it.
+fn pill_radius(radii: dc_themes::ThemeRadii) -> f32 {
+    radii.universal.unwrap_or(4.)
+}
+
 /// The pill of the row named `row`, drawn at its current point in the transition. The row is 40px high; the pill
 /// sits in an 8px wide box clipped at the row's left edge, so only its right half (4px) shows.
 pub(in crate::ui) fn pill(row: &str, selected: bool, unread: bool) -> AnyElement {
@@ -176,7 +182,7 @@ pub(in crate::ui) fn pill(row: &str, selected: bool, unread: bool) -> AnyElement
             4.,
             mark.left(px(shift))
                 .w(px(4.))
-                .rounded_r(px(crate::ui::theme_radii().xs_or(4.))),
+                .rounded_r(px(pill_radius(crate::ui::theme_radii()))),
         ),
     };
     div()
@@ -230,6 +236,17 @@ mod tests {
         assert_eq!(Mark::Selected.target()[0], 40.);
         // Hidden: transparent and a whole 4px left of its place.
         assert_eq!(Mark::Hidden.target()[1..3], [0., -4.]);
+    }
+
+    #[test]
+    fn a_themes_radius_variables_leave_the_pill_alone() {
+        let mut radii = dc_themes::ThemeRadii {
+            xs: Some(1.),
+            ..Default::default()
+        };
+        assert_eq!(pill_radius(radii), 4.);
+        radii.universal = Some(0.);
+        assert_eq!(pill_radius(radii), 0.);
     }
 
     #[test]
