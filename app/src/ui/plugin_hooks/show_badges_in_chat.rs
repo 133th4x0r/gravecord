@@ -45,7 +45,7 @@ pub(super) const DISCORD_BADGES: &[(u8, &str, &str)] = &[
     (22, "Active Developer", "6bdc42827a38498929a4920da12695d9"),
 ];
 
-const NITRO_HASH: &str = "2ba85e8026a8614b640c2837bcdfe56b";
+const NITRO_HASH: &str = "2ba85e8026a8614b640c2837bcdfe21b";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Settings {

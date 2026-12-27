@@ -537,7 +537,10 @@ fn paint_atom(
         if let Some(data) = image.clone().use_render_image(window, cx) {
             // `vertical-align: bottom` on the row; Chromium snaps replaced images to whole pixels.
             let at = point(left.round(), (top + line_height - *side).round());
-            let area = Bounds::new(at, size(*side, *side));
+            let area = crate::inline::contained(
+                Bounds::new(at, size(*side, *side)),
+                data.size(0),
+            );
             let frame = crate::ui::frame_clock::frame_index(&data, window, cx);
             let _ = window.paint_image(area, area, Corners::default(), data, frame, false);
         }
