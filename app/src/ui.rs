@@ -22240,6 +22240,7 @@ impl Render for Root {
         motion::set_window_active(window.is_window_active());
         motion::set_window_visible(window_visible);
         self.sync_gravecord_memory_timer(window_visible, cx);
+        self.pump_event_requests(cx);
         dc_http::set_focused(window.is_window_active());
         self.video_note_window(window, cx);
         // Not in the pinned client: VoiceStats follows its own switch (`plugin_hooks/voice_stats.rs`).
