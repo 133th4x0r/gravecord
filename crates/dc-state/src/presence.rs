@@ -398,10 +398,6 @@ impl PresenceStore {
         changed
     }
 
-    pub fn has_hidden_users(&self) -> bool {
-        !self.hidden_users.is_empty()
-    }
-
     pub fn shows(&self, user: Id) -> bool {
         self.me == Some(user) || self.hidden_users.is_empty() || !self.hidden_users.contains(&user)
     }
@@ -538,8 +534,9 @@ impl PresenceStore {
         self.spotify_activity_for_sync(user)
     }
 
-    /// A display preference must not pause or end an existing Listen Along session.
-    pub(crate) fn spotify_activity_for_sync(&self, user: Id) -> Option<(Option<Id>, &Value)> {
+    /// Listen Along playback and invite messages need the host's real activity even
+    /// when the local presence filter hides it on their profile.
+    pub fn spotify_activity_for_sync(&self, user: Id) -> Option<(Option<Id>, &Value)> {
         self.mark_asked(user);
         fn find_spotify(presence: &Presence) -> Option<&Value> {
             if !presence
@@ -637,7 +634,7 @@ impl PresenceStore {
             members.push(me);
         }
         for (&(_, user), presence) in &self.entries {
-            if !self.shows(user) || (self.me == Some(user) && self.own.is_some()) {
+            if self.me == Some(user) && self.own.is_some() {
                 continue;
             }
             if has_party(presence) && !members.contains(&user) {
@@ -1177,13 +1174,26 @@ mod tests {
         assert!(!store.set_hidden_users(hidden));
         assert!(store.get(2, None).is_none());
         assert!(store.spotify_activity_merged(2).is_none());
-        assert!(store.party_members("spotify:2").is_empty());
+        assert_eq!(store.party_members("spotify:2"), [2]);
         assert_eq!(store.for_start_cache(2, None).unwrap().status, "online");
         assert!(!store.is_user_offline(2));
-        assert!(store.spotify_activity_for_sync(2).is_some());
+        store.dispatch(
+            "PRESENCE_UPDATE",
+            &serde_json::json!({
+                "user": {"id": "2"}, "status": "online",
+                "activities": [{"type": 2, "name": "Spotify", "party": {"id": "spotify:2"},
+                    "sync_id": "next", "session_id": "session", "metadata": {"type": "playlist"}}]
+            }),
+        );
+        assert!(store.spotify_activity_merged(2).is_none());
+        let (_, next) = store.spotify_activity_for_sync(2).unwrap();
+        assert_eq!(next["sync_id"], "next");
+        assert_eq!(next["metadata"]["type"], "playlist");
         assert!(store.set_hidden_users(Default::default()));
-        assert!(store.spotify_activity_merged(2).is_some());
-        assert_eq!(store.party_members("spotify:2"), [2]);
+        assert_eq!(
+            store.spotify_activity_merged(2).unwrap().1["sync_id"],
+            "next"
+        );
     }
 
     /// A friend changes the song: the friend list hears of it at once, and a shared server then still delivers the

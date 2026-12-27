@@ -1245,12 +1245,12 @@ impl Root {
                                     .map(|image| img(image.clone()).size(px(24.)).rounded_full()),
                             ),
                     )
-                    .children(self.shows_presence(user.id).then_some(status_dot_sized(
+                    .child(status_dot_sized(
                         &status,
                         "--background-surface-high",
                         8.,
                         3.,
-                    )));
+                    ));
                 (
                     8.,
                     self.row_content(

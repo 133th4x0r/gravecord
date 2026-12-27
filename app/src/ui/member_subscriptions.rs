@@ -236,19 +236,7 @@ impl Root {
     fn member_ranges_in_view(&self) -> Vec<Range> {
         let guild = self.guild;
         let list = guild.and_then(|guild| self.stores.member_lists.get(&guild));
-        let ordered = list
-            .filter(|_| self.stores.presence.has_hidden_users())
-            .and_then(|list| {
-                let kept = self.client_side_block_member_indices(&list.rows, self.guild);
-                self.private_member_layout(list, kept.as_deref())
-            });
-        let regular;
-        let heights = if let Some(view) = &ordered {
-            &view.heights
-        } else {
-            regular = self.member_row_heights(list);
-            &regular
-        };
+        let heights = self.member_row_heights(list);
         let scroll = &self.member_window.scroll;
         let laid_out = f32::from(scroll.bounds().size.height);
         let view = if laid_out > 0. {
@@ -265,12 +253,8 @@ impl Root {
         let top = -f32::from(scroll.offset().y);
         let y = (top - before).max(0.);
         let height = (view - (before - top).max(0.)).max(0.);
-        let offset = |y| match &ordered {
-            Some(view) => view.source_offset(y),
-            None => member_window::official_offset(heights, y),
-        };
-        let first = offset(y);
-        let last = offset(y + height);
+        let first = member_window::official_offset(&heights, y);
+        let last = member_window::official_offset(&heights, y + height);
         guild_subscriptions::ranges_for(first, last - first, member_window::OFFICIAL_ROW)
     }
 

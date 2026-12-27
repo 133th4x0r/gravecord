@@ -658,8 +658,7 @@ impl Root {
         let tint = look.row;
         let row_height = self.dm_row_height();
         // Not in the pinned client: SilentTyping's `hideDmListTypingIndicators` (`plugin_hooks/silent_typing.rs`).
-        let typing = self.shows_presence(recipient.id)
-            && !super::plugin_hooks::silent_typing_hides_dm_list()
+        let typing = !super::plugin_hooks::silent_typing_hides_dm_list()
             && self
                 .stores
                 .typing_users(id, std::time::Instant::now())

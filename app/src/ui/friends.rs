@@ -1064,27 +1064,19 @@ impl Root {
                                         )
                                     }),
                             )
-                            .when(
-                                kind != RELATIONSHIP_FRIEND || self.shows_presence(id),
-                                |row| {
-                                    row.child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .line_height(px(17.5))
-                                            .font_weight(FontWeight(500.))
-                                            .text_color(color("--text-muted"))
-                                            .child(if kind == RELATIONSHIP_FRIEND {
-                                                self.presence_line(user, None, false)
-                                                    .unwrap_or_else(|| {
-                                                        div()
-                                                            .child(subtitle.clone())
-                                                            .into_any_element()
-                                                    })
-                                            } else {
-                                                div().child(subtitle).into_any_element()
-                                            }),
-                                    )
-                                },
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .line_height(px(17.5))
+                                    .font_weight(FontWeight(500.))
+                                    .text_color(color("--text-muted"))
+                                    .child(if kind == RELATIONSHIP_FRIEND {
+                                        self.presence_line(user, None, false).unwrap_or_else(|| {
+                                            div().child(subtitle.clone()).into_any_element()
+                                        })
+                                    } else {
+                                        div().child(subtitle).into_any_element()
+                                    }),
                             ),
                     )
                     .child(div().flex_1())

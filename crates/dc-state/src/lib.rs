@@ -7342,6 +7342,8 @@ mod tests {
             }),
         );
         assert_eq!(stores.status(20), "offline");
+        stores.dispatch("TYPING_START", &json!({"channel_id":"30","user_id":"20"}));
+        assert_eq!(stores.typing_users(30, std::time::Instant::now()), [20]);
         assert_eq!(stores.status(21), "online");
         assert!(stores.presence.is_mobile_online(21));
         assert_eq!(stores.presence.get(21, None).unwrap().activities.len(), 1);

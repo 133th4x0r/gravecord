@@ -4148,10 +4148,7 @@ impl Root {
                                 .size(px(40.))
                                 .rounded(px(radii.avatar_or(20.)))
                         }))
-                        .children(
-                            self.shows_presence(friend.id)
-                                .then(|| super::status_dot_40_mobile(&status, mobile, dot_cutout)),
-                        )
+                        .child(super::status_dot_40_mobile(&status, mobile, dot_cutout))
                         .into_any_element();
                     let friend_id = friend.id;
                     let friend_user = friend.clone();
@@ -4159,7 +4156,7 @@ impl Root {
                     // Module 503062: "{name}, {presence}, view profile" (no presence for a bot that is not a user).
                     let label = mutual_friend_label(
                         friend.display_name(),
-                        (!friend.bot && self.shows_presence(friend.id))
+                        (!friend.bot)
                             .then(|| status_label(&status, mobile))
                             .flatten(),
                     );

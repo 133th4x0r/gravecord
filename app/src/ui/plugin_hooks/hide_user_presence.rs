@@ -320,8 +320,9 @@ mod root_tests {
                     assert_eq!(root.friends_tab, FriendsTab::Online);
                     assert_eq!(root.stores.online_friends().len(), 1);
                     assert_eq!(
-                        root.hidden_presence_title(&json!({"userId":"20"}), false),
-                        "Ivy (@ivy)"
+                        root.plugin_list_row_title(ID, "hiddenUsers", &json!({"userId":"20"}), false)
+                            .as_deref(),
+                        Some("Ivy (@ivy)")
                     );
                     assert_eq!(menu(root, Target::Dm(30)).as_deref(), Some("Show Presence"));
                     root.script_plugin(&["set", ID, "showPresenceButton", "false"], cx);

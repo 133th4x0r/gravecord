@@ -1331,6 +1331,19 @@ pub(in crate::ui) fn list_row_error(
 }
 
 impl super::Root {
+    pub(in crate::ui) fn plugin_list_row_title(
+        &self,
+        id: &str,
+        key: &str,
+        row: &serde_json::Value,
+        empty: bool,
+    ) -> Option<String> {
+        match (id, key) {
+            ("HideUserPresence", "hiddenUsers") => Some(self.hidden_presence_title(row, empty)),
+            _ => None,
+        }
+    }
+
     /// A loaded page of a channel's messages before the stores see it (`LOAD_MESSAGES_SUCCESS`): KeywordNotify marks
     /// its matches, MessageLoggerEnhanced puts its logged deleted messages back. `start`: the page reaches the
     /// channel's newest message; `end`: its first.

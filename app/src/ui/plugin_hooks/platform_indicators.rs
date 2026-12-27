@@ -103,9 +103,6 @@ impl Root {
     /// The clients of a person and their statuses (`PresenceStore.getClientStatus`); for yourself the presence the
     /// account set, as this desktop client when the server sent no list (`useEnsureOwnStatus` reads the sessions).
     fn client_statuses(&self, user: Id) -> Vec<(String, String)> {
-        if !self.shows_presence(user) {
-            return Vec::new();
-        }
         let presence = self.stores.presence.get(user, None);
         let mut out: Vec<(String, String)> = presence
             .map(|presence| {

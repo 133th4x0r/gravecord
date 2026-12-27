@@ -703,10 +703,7 @@ impl Root {
                     .size(px(32.))
                     .flex_none()
                     .children(picture.map(|picture| img(picture).size(px(32.)).rounded_full()))
-                    .children(
-                        self.shows_presence(id)
-                            .then(|| super::super::status_dot(&status, "--background-base-low")),
-                    ),
+                    .child(super::super::status_dot(&status, "--background-base-low")),
             )
             .child(
                 div()

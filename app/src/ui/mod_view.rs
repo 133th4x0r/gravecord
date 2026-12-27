@@ -2066,10 +2066,7 @@ impl Root {
                             .size(px(48.))
                             .flex_none()
                             .children(avatar.map(|image| img(image).size(px(48.)).rounded_full()))
-                            .children(
-                                self.shows_presence(user_id)
-                                    .then(|| card_status_dot(&presence)),
-                            ),
+                            .child(card_status_dot(&presence)),
                     )
                     .child(
                         // `memberNameAndTagContainer_ebzPvR`: its top is the avatar's (names at y 52 and 76).

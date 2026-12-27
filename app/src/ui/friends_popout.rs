@@ -323,14 +323,14 @@ impl Root {
                                                     .truncate()
                                                     .child(name),
                                             )
-                                            .when(self.shows_presence(uid) || kind != 1, |row| row.child(
+                                            .child(
                                                 div()
                                                     .text_size(px(12.))
                                                     .line_height(px(16.))
                                                     .text_color(color("--text-muted"))
                                                     .truncate()
                                                     .child(sub),
-                                            ))
+                                            ),
                                     ),
                             )
                             .child(if kind == 3 {
