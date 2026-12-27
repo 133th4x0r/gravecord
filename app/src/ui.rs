@@ -20056,6 +20056,73 @@ impl Root {
         self.composer_bar_in(false, cx)
     }
 
+    /// The send button of a composer (`eu`, module 4025): a 1px separator and a 32px button after the other buttons,
+    /// drawn when `AccessibilityStore.isSubmitButtonEnabled` is on and disabled while there is no text, upload or
+    /// sticker (`.button_plpOf8`, `.activeButtonChild_plpOf8`: `--text-brand`, `--icon-muted` when disabled).
+    pub(super) fn composer_send_button(
+        &self,
+        id: &'static str,
+        empty: bool,
+        submit: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Div> {
+        if !self.pref_on("enable_send_button_outside_experiment", false) {
+            return None;
+        }
+        let light = matches!(theme(), Theme::Light);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(1.))
+                        .h(px(22.))
+                        .mr(px(8.))
+                        .bg(color("--border-normal")),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .size(px(32.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .when(empty, |button| {
+                            button
+                                .cursor_not_allowed()
+                                .text_color(color("--icon-muted"))
+                        })
+                        .when(!empty, |button| {
+                            button
+                                .cursor_pointer()
+                                .text_color(color("--text-brand"))
+                                .hover(|style| {
+                                    style
+                                        .bg(color("--interactive-background-selected"))
+                                        .text_color(color(if light {
+                                            "--brand-560"
+                                        } else {
+                                            "--brand-430"
+                                        }))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    submit(this, cx);
+                                    cx.notify();
+                                }))
+                        })
+                        .child(
+                            svg()
+                                .path("icons/send_message.svg")
+                                .size(px(20.))
+                                .flex_none(),
+                        ),
+                ),
+        )
+    }
+
     /// The composer; `overlay` for the one the overlay's Chat widget draws in its own window. That one measures its
     /// box under its own anchor, so each condenses its buttons by its own width (each `ChannelTextAreaContainer`
     /// observes its own text area, module 255397 in live-1204), and leaves the main view's composer region alone.
@@ -20739,67 +20806,17 @@ impl Root {
             lottie_icon::click("composer-apps-lottie");
             this.open_launcher(window, cx);
         }));
-        // The send button (`eu`, module 4025): a 1px separator and a 32px button after the other buttons, drawn when
-        // `AccessibilityStore.isSubmitButtonEnabled` is on and disabled while there is no text, upload or sticker
-        // (`.button_plpOf8`, `.activeButtonChild_plpOf8`: `--text-brand`, `--icon-muted` when disabled).
-        let send_button = self
-            .pref_on("enable_send_button_outside_experiment", false)
-            .then(|| {
-                // `disabled: C || G` of module 4025: a read-only composer's button stays, disabled.
-                let empty = disabled
-                    || (self.composer.read(cx).text().is_empty() && self.pending_files.is_empty());
-                let light = matches!(theme(), Theme::Light);
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(22.))
-                            .mr(px(8.))
-                            .bg(color("--border-normal")),
-                    )
-                    .child(
-                        div()
-                            .id("composer-send")
-                            .size(px(32.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(8.))
-                            .when(empty, |button| {
-                                button
-                                    .cursor_not_allowed()
-                                    .text_color(color("--icon-muted"))
-                            })
-                            .when(!empty, |button| {
-                                button
-                                    .cursor_pointer()
-                                    .text_color(color("--text-brand"))
-                                    .hover(|style| {
-                                        style
-                                            .bg(color("--interactive-background-selected"))
-                                            .text_color(color(if light {
-                                                "--brand-560"
-                                            } else {
-                                                "--brand-430"
-                                            }))
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.autocomplete.open = None;
-                                        this.composer.update(cx, |editor, cx| editor.submit(cx));
-                                        cx.notify();
-                                    }))
-                            })
-                            .child(
-                                svg()
-                                    .path("icons/send_message.svg")
-                                    .size(px(20.))
-                                    .flex_none(),
-                            ),
-                    )
-            });
+        // `disabled: C || G` of module 4025: a read-only composer's button stays, disabled.
+        let send_button = self.composer_send_button(
+            "composer-send",
+            disabled
+                || (self.composer.read(cx).text().is_empty() && self.pending_files.is_empty()),
+            |this, cx| {
+                this.autocomplete.open = None;
+                this.composer.update(cx, |editor, cx| editor.submit(cx));
+            },
+            cx,
+        );
         let layout = theme_layout();
         let detached = self.detached_input(layout);
         let inner_height = layout.and_then(|l| l.shell.input_height).unwrap_or(56.);
