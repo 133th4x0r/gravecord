@@ -2072,6 +2072,20 @@ mod tests {
         set_theme(Theme::Darker);
     }
 
+    /// The chat under a full profile does not show through the window of somebody without profile colours.
+    #[test]
+    fn the_full_profile_window_is_opaque_under_a_colour_theme() {
+        let _guard = HIGH_CONTRAST_TEST_LOCK.lock().unwrap();
+        let _themes = crate::themes::test_theme_lock();
+        crate::ui::leave_login_theme();
+        show_preset(Some(0));
+        let layer = color("--background-base-lower");
+        let window = crate::ui::full_profile::plain_modal_fill();
+        reset_for_login();
+        assert!(layer.a < 1.);
+        assert_eq!(window.a, 1.);
+    }
+
     static HIGH_CONTRAST_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]

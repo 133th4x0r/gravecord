@@ -25,6 +25,13 @@ use serde_json::Value;
 /// `UserProfileModalV2`'s editing experiment (module 591179).
 const WYSIWYG_EDITING: &str = "2026-03-wysiwyg-user-profile-editing";
 
+/// `:where(.outer_P1YEjQ).user-profile-modal-v2`: `background: var(--background-base-lower)`, for a profile without
+/// colours of its own. A colour theme mixes its base into that token and leaves it opaque; what lies under the window
+/// must not show through it.
+pub(super) fn plain_modal_fill() -> gpui::Rgba {
+    super::settings::client_theme::solid("--background-base-lower")
+}
+
 /// `.backgroundImage_s3DB6Y` (module 927071 `u6`): top 280px blurred banner backdrop with vertical fade,
 /// shared by the full profile modal and the profile editor stage.
 pub(super) fn modal_banner_backdrop(
@@ -37,7 +44,7 @@ pub(super) fn modal_banner_backdrop(
 ) -> gpui::Div {
     let modal_bg = palette
         .theme
-        .map_or_else(|| color("--background-base-lower"), |t| t.modal_background);
+        .map_or_else(plain_modal_fill, |t| t.modal_background);
     let modal_fade_end = palette.theme.map_or(modal_bg, |t| {
         super::profile_theme::blend_over(t.modal_background, t.modal_inner_stops().1)
     });
@@ -4325,7 +4332,7 @@ impl Root {
             );
         let modal_bg = palette
             .theme
-            .map_or_else(|| color("--background-base-lower"), |t| t.modal_background);
+            .map_or_else(plain_modal_fill, |t| t.modal_background);
         let modal_radius = if geo.radius > 0. {
             radii.lg_or(geo.radius)
         } else {
