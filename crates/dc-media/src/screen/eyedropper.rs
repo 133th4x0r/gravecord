@@ -143,6 +143,27 @@ mod win {
 
     impl Screens {
         fn capture() -> Result<Self> {
+            Self::filled(|screen, device, (x, y, width, height)| {
+                // SAFETY: copies between two device contexts that `filled` holds.
+                unsafe {
+                    BitBlt(
+                        device,
+                        0,
+                        0,
+                        width,
+                        height,
+                        Some(screen),
+                        x,
+                        y,
+                        SRCCOPY | CAPTUREBLT,
+                    )
+                }
+                .is_ok()
+            })
+        }
+
+        /// A bitmap as large as the displays together, which `fill` draws into.
+        fn filled(fill: impl FnOnce(HDC, HDC, (i32, i32, i32, i32)) -> bool) -> Result<Self> {
             // SAFETY: plain GDI calls; every handle made here is released on the way out or by `Drop`, and the bits
             // belong to the bitmap, which lives as long as `Self`.
             unsafe {
@@ -177,17 +198,7 @@ mod win {
                     }
                 };
                 let old = SelectObject(device, bitmap.into());
-                let copied = BitBlt(
-                    device,
-                    0,
-                    0,
-                    width,
-                    height,
-                    Some(screen),
-                    x,
-                    y,
-                    SRCCOPY | CAPTUREBLT,
-                );
+                let copied = fill(screen, device, (x, y, width, height));
                 ReleaseDC(None, screen);
                 let screens = Self {
                     device,
@@ -199,8 +210,11 @@ mod win {
                     width,
                     height,
                 };
-                copied.map_err(|_| Error::unavailable("no picture of the screen"))?;
-                Ok(screens)
+                if copied {
+                    Ok(screens)
+                } else {
+                    Err(Error::unavailable("no picture of the screen"))
+                }
             }
         }
 
@@ -262,7 +276,10 @@ mod win {
     }
 
     pub(super) fn pick() -> Result<Option<[u8; 3]>> {
-        let screens = Screens::capture()?;
+        pick_from(Screens::capture()?)
+    }
+
+    fn pick_from(screens: Screens) -> Result<Option<[u8; 3]>> {
         // SAFETY: window calls on the thread that owns the window; the class and its procedure live as long as the
         // process.
         unsafe {
@@ -460,9 +477,13 @@ mod win {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+        use windows::Win32::{
+            Foundation::COLORREF,
+            Graphics::Gdi::SetPixelV,
+            UI::WindowsAndMessaging::{FindWindowW, PostMessageW},
+        };
 
-        /// Opens the picker for real; run it on the hidden desktop only.
+        /// Opens the picker for real; run it on the hidden desktop only, which gives no picture of itself.
         #[test]
         #[ignore = "covers the screen: run on the hidden desktop"]
         fn a_click_takes_the_pixel_and_escape_ends_it() {
@@ -493,12 +514,17 @@ mod win {
                 (WM_LBUTTONDOWN, 1, AT),
                 (WM_LBUTTONUP, 0, AT),
             ]);
-            let expected = Screens::capture().unwrap().colour((30, 20));
-            assert_eq!(pick().unwrap(), expected);
-            assert!(expected.is_some());
+            let dotted = || {
+                Screens::filled(|_, device, _| {
+                    // SAFETY: draws one pixel into the bitmap being filled.
+                    unsafe { SetPixelV(device, 30, 20, COLORREF(0x33_66_cc)) }.is_ok()
+                })
+                .unwrap()
+            };
+            assert_eq!(pick_from(dotted()).unwrap(), Some([0xcc, 0x66, 0x33]));
             click.join().unwrap();
             let escape = send(&[(WM_KEYDOWN, ESCAPE, 0)]);
-            assert_eq!(pick().unwrap(), None);
+            assert_eq!(pick_from(dotted()).unwrap(), None);
             escape.join().unwrap();
         }
     }
