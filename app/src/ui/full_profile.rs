@@ -3004,10 +3004,10 @@ impl Root {
                     .children(heart_overlay)
                     .children(cta_btn)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.full_profile = None;
                         if show_details_cta {
                             this.shop_open_product(&sku_card, cx);
                         } else {
-                            this.full_profile = None;
                             this.shop_open_wishlist_gift(&sku_card, user, cx);
                         }
                     }))

@@ -23627,7 +23627,10 @@ impl Render for Root {
                     }
                     cx.notify();
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.profile_editor.is_some() {
+                } else if event.keystroke.key == "escape"
+                    && this.profile_editor.is_some()
+                    && this.shop.modal.is_none()
+                {
                     // An inline edit gets the first Escape, leaving the profile open.
                     if !this.profile_editor_inline_focused(window, cx) {
                         this.profile_editor_escape(cx);
