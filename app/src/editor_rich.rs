@@ -535,6 +535,7 @@ fn paint_atom(
 ) {
     if let Some((image, side)) = &look.image {
         if let Some(data) = image.clone().use_render_image(window, cx) {
+            gpui::note_painted_image(window, image, &data);
             // `vertical-align: bottom` on the row; Chromium snaps replaced images to whole pixels.
             let at = point(left.round(), (top + line_height - *side).round());
             let area = crate::inline::contained(

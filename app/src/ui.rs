@@ -46,6 +46,7 @@ mod app_storefront;
 mod app_sub_cancel;
 mod applications;
 mod apps;
+mod asset_pictures;
 mod attachment_modal;
 mod audio_attachment;
 mod audio_menu;
