@@ -13660,17 +13660,11 @@ impl Root {
             .flatten()
             .and_then(|plate| plate.background(light))
             .map(|rgb| gpui::rgba((rgb << 8) | 0x33));
-        let nameplate_neutral = if light {
-            gpui::rgba(0xffffff38)
-        } else {
-            gpui::rgba(0x00000038)
-        };
         let nameplate_neutral_hover = if light {
             gpui::rgba(0xffffff54)
         } else {
             gpui::rgba(0x00000054)
         };
-        let plate_pair_hover = nameplate_neutral;
         let plate_item_hover = nameplate_hover.unwrap_or(nameplate_neutral_hover);
         let panel_icon_tint = if has_panel_nameplate {
             if light {
@@ -13726,45 +13720,32 @@ impl Root {
         // pair both take `--background-mod-muted`, the one under it `--interactive-background-selected` and the hovered
         // text colour; when muted (`redGlow_Y-8oZW`) the hovered one is `--opacity-red-24` instead. Open audio
         // popouts keep `.popoutOpen_gKpIZP` applied on both the pair and the chevron (993382 / 718878).
+        // `audio_menu::button_fills` has the colours over a nameplate.
         let audio_look = move |this: gpui::Stateful<gpui::Div>,
                                muted: bool,
                                parent: &'static str,
                                open: bool,
                                is_chevron: bool| {
-            if muted {
+            let fills = audio_menu::button_fills(
+                muted,
+                open,
+                is_chevron,
+                has_panel_nameplate.then_some((light, plate_item_hover)),
+            );
+            this.when_some(fills.rest, |button, rest| button.bg(rest))
                 // `718878`: `.high-contrast-mode button.button_Y-8oZW.redGlow_Y-8oZW` adds a 1px `--opacity-red-52` border.
-                this.bg(color("--background-voice-muted"))
-                    .when(settings::client_theme::high_contrast_enabled(), |btn| {
-                        btn.border_1().border_color(color("--opacity-red-52"))
-                    })
-                    .hover(|style| style.bg(color("--opacity-red-24")))
-            } else if has_panel_nameplate {
-                if open {
-                    this.bg(if is_chevron {
-                        plate_item_hover
-                    } else {
-                        plate_pair_hover
-                    })
-                    .hover(move |style| style.bg(plate_item_hover))
-                } else {
-                    this.group_hover(parent, move |style| style.bg(plate_pair_hover))
-                        .hover(move |style| style.bg(plate_item_hover))
-                }
-            } else if open {
-                this.bg(color(if is_chevron {
-                    "--interactive-background-selected"
-                } else {
-                    "--background-mod-muted"
-                }))
-                .hover(|style| style.bg(color("--interactive-background-selected")))
-            } else {
-                this.group_hover(parent, |style| style.bg(color("--background-mod-muted")))
-                    .hover(|style| style.bg(color("--interactive-background-selected")))
-            }
-            .transition(
-                motion::Props::BACKGROUND,
-                motion::css(200., motion::Ease::Ease),
-            )
+                .when(
+                    muted && settings::client_theme::high_contrast_enabled(),
+                    |btn| btn.border_1().border_color(color("--opacity-red-52")),
+                )
+                .when_some(fills.pair, |button, pair| {
+                    button.group_hover(parent, move |style| style.bg(pair))
+                })
+                .hover(move |style| style.bg(fills.hover))
+                .transition(
+                    motion::Props::BACKGROUND,
+                    motion::css(200., motion::Ease::Ease),
+                )
         };
         // Module 993382 draws `useMicrophoneLottie(muted ? "unmute" : "mute")` and
         // `useDeafenLottie(deafened ? "undeafen" : "deafen")` (348858), the hover events on the button.
@@ -13839,10 +13820,10 @@ impl Root {
                 color("--icon-voice-muted")
             } else if open {
                 color("--interactive-text-hover")
-            } else if has_panel_nameplate {
-                panel_icon_tint
             } else {
-                theme_icon_box_color(dc_themes::IconBox::AccountButton).unwrap_or(panel_icon_tint)
+                // The chevron does not take `iconForeground_g6VwXp`, which whitens the other icons over a nameplate.
+                theme_icon_box_color(dc_themes::IconBox::AccountButton)
+                    .unwrap_or_else(|| color("--icon-subtle"))
             };
             audio_look(div().id(probe), muted, parent, open, true)
                 .relative()
