@@ -12,6 +12,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, div, prelude::*, px,
 };
 use std::cell::RefCell;
+use std::sync::{Mutex, PoisonError};
 
 const ID: &str = "CustomSounds";
 const STORAGE_KEY: &str = "plugin-custom-sounds";
@@ -22,8 +23,11 @@ struct CardUi {
     _sub: Option<Subscription>,
 }
 
+/// The chosen files, one copy for the process: a sound can be started away from the window's thread, and a copy of its
+/// own would keep the files that were chosen when it was first read.
+static DATA: Mutex<Option<CustomSoundsData>> = Mutex::new(None);
+
 thread_local! {
-    static DATA: RefCell<Option<CustomSoundsData>> = const { RefCell::new(None) };
     static CARD: RefCell<CardUi> = RefCell::new(CardUi::default());
 }
 
@@ -52,16 +56,12 @@ fn read_pack(state: &State) -> Option<String> {
 }
 
 fn ensure_data<R>(f: impl FnOnce(&mut CustomSoundsData) -> R) -> R {
-    DATA.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            let loaded = crate::storage::get(STORAGE_KEY)
-                .and_then(|v| serde_json::from_value::<CustomSoundsData>(v).ok())
-                .unwrap_or_default();
-            *slot = Some(loaded);
-        }
-        f(slot.as_mut().expect("initialized"))
-    })
+    let mut slot = DATA.lock().unwrap_or_else(PoisonError::into_inner);
+    f(slot.get_or_insert_with(|| {
+        crate::storage::get(STORAGE_KEY)
+            .and_then(|v| serde_json::from_value::<CustomSoundsData>(v).ok())
+            .unwrap_or_default()
+    }))
 }
 
 fn save_data(data: &CustomSoundsData) {
@@ -350,5 +350,28 @@ mod tests {
         assert!(read_pack(&state).is_none());
         state.set_enabled(ID, true);
         assert_eq!(read_pack(&state).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_file_chosen_in_the_window_is_heard_from_any_thread() {
+        const SOUND: &str = "test-any-thread";
+        let known = |sound: &str| ensure_data(|data| data.overrides.contains_key(sound));
+        let (chosen, wait) = std::sync::mpsc::channel::<()>();
+        let (ready, loaded) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            // This thread has read the choices before the new one is made.
+            ready.send(known(SOUND)).unwrap();
+            wait.recv().unwrap();
+            known(SOUND)
+        });
+        assert!(!loaded.recv().unwrap());
+        ensure_data(|data| {
+            data.overrides
+                .insert(SOUND.to_owned(), SoundOverride::default())
+        });
+        chosen.send(()).unwrap();
+        let heard = other.join().unwrap();
+        ensure_data(|data| data.overrides.remove(SOUND));
+        assert!(heard);
     }
 }
