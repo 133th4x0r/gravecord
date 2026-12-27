@@ -21,6 +21,9 @@ const STORAGE_KEY: &str = "plugin-custom-sounds";
 struct CardUi {
     search: Option<Entity<Editor>>,
     _sub: Option<Subscription>,
+    /// Where the list of sounds is scrolled to. Kept here, it outlives the card: the plugins page draws only the cards
+    /// on screen and forgets what the others had.
+    scroll: gpui::ScrollHandle,
 }
 
 /// The chosen files, one copy for the process: a sound can be started away from the window's thread, and a copy of its
@@ -133,6 +136,7 @@ impl Root {
             card.search = Some(ed.clone());
             ed
         });
+        let scroll = CARD.with(|cell| cell.borrow().scroll.clone());
         let query = search_ed.read(cx).text().trim().to_lowercase();
         let rows: Vec<_> = ensure_data(|data| {
             SOUND_CATALOG
@@ -181,11 +185,15 @@ impl Root {
                             })),
                     ),
             )
-            .child(
+            .child(div().relative().child(
                 div()
                     .id("custom-sounds-scroll")
+                    .debug_selector(|| "custom-sounds-scroll".into())
                     .max_h(px(260.))
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    // The scroll bar's gutter.
+                    .pr(px(16.))
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -251,6 +259,7 @@ impl Root {
                                             ov.enabled,
                                             false,
                                         )
+                                        .debug_selector(|| format!("cs-tog-{sid}"))
                                         .on_click(
                                             cx.listener(move |_, _, _, cx| {
                                                 ensure_data(|data| {
@@ -336,7 +345,72 @@ impl Root {
                             )
                     })),
             )
+            .child(crate::ui::settings::auto_scrollbar(scroll)))
             .into_any_element()
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::{Root, ensure_data};
+    use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div};
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px};
+
+    /// The plugin's section, while its card is on screen.
+    struct Card(Entity<Root>, bool);
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let section = self
+                .1
+                .then(|| self.0.update(cx, |root, cx| root.custom_sounds_settings(cx)));
+            div().w(px(600.)).children(section)
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_stays_where_it_was_scrolled_to(cx: &mut gpui::TestAppContext) {
+        const ROW: &str = "cs-tog-call_ringing";
+        const SOUND: &str = "call_ringing";
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (card, cx) = cx.add_window_view(|_, cx| {
+            Card(cx.new(|cx| Root::new(requests, updates, cx)), true)
+        });
+        cx.run_until_parked();
+        let list = cx.debug_bounds("custom-sounds-scroll").expect("the list");
+        assert_eq!(list.size.height, px(260.));
+        let first = cx.debug_bounds(ROW).expect("the switch");
+        cx.simulate_event(ScrollEvent {
+            position: list.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let scrolled = cx.debug_bounds(ROW).expect("the switch");
+        assert_eq!(scrolled.top(), first.top() - px(300.));
+        assert!(list.contains(&scrolled.center()), "{scrolled:?} in {list:?}");
+
+        let on = || {
+            ensure_data(|data| data.overrides.get(SOUND).is_some_and(|known| known.enabled))
+        };
+        assert!(!on());
+        cx.simulate_click(scrolled.center(), Modifiers::none());
+        cx.run_until_parked();
+        let switched = on();
+        ensure_data(|data| data.overrides.remove(SOUND));
+        assert!(switched);
+        assert_eq!(cx.debug_bounds(ROW).expect("the switch").top(), scrolled.top());
+
+        // The card goes off the page and comes back.
+        for shown in [false, true] {
+            card.update(cx, |card, cx| {
+                card.1 = shown;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.debug_bounds(ROW).expect("the switch").top(), scrolled.top());
     }
 }
 
