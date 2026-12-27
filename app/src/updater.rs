@@ -916,6 +916,7 @@ impl Pace {
 
     /// Waits after `bytes` were read. Not reading on is what slows the server down.
     async fn read(&self, bytes: usize) {
+        dc_http::traffic::add(dc_http::traffic::Kind::Update, bytes);
         if !self.game.load(AtomicOrdering::Relaxed) {
             return;
         }

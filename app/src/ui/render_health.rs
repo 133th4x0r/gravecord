@@ -339,6 +339,7 @@ pub(crate) fn start(window: AnyWindowHandle, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut watchdog = Watchdog::default();
         let mut line_from = gpui_platform::render_health();
+        let mut received_from = dc_http::traffic::received();
         let mut dispatches_from = crate::net::GATEWAY_DISPATCHES.load(Ordering::Relaxed);
         let mut looks = 0u64;
         loop {
@@ -372,7 +373,7 @@ pub(crate) fn start(window: AnyWindowHandle, cx: &mut App) {
                 target: "gravecord::health",
                 "health: frames requested={} drawn={} presented={} failed={} in the last minute; \
                  window focused={} visible={} minimized={} occluded={} pending_frame={}; \
-                 private={} MiB threads={} handles={} gdi={} user={}; {held}; gateway {} dispatches={}; uptime={}s; {}",
+                 private={} MiB threads={} handles={} gdi={} user={}; {held}; gateway {} dispatches={}; downloaded {}; uptime={}s; {}",
                 health.frames_requested - line_from.frames_requested,
                 health.draws - line_from.draws,
                 health.frames_presented - line_from.frames_presented,
@@ -389,11 +390,13 @@ pub(crate) fn start(window: AnyWindowHandle, cx: &mut App) {
                 process.user_objects,
                 gateway_state(),
                 dispatches - dispatches_from,
+                dc_http::traffic::describe_since(received_from),
                 started.elapsed().as_secs(),
                 describe(&health),
             );
             line_from = health;
             dispatches_from = dispatches;
+            received_from = dc_http::traffic::received();
         }
     })
     .detach();
