@@ -578,6 +578,41 @@ pub(super) fn image_url(base: &str, animated: bool, width: u32, height: u32) -> 
     url.into()
 }
 
+/// Module 803316 `XW`: the picture as it was uploaded, for the address of a copy of it the media proxy made for the
+/// screen. `None` when `shown` does not come from the proxy: it is the picture itself then.
+pub(super) fn original_url(shown: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(shown).ok()?;
+    if !is_media_proxy_host(&url) {
+        return None;
+    }
+    let retained: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_ref(),
+                "" | "width" | "height" | "size" | "quality" | "format" | "animated"
+            )
+        })
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    if url.host_str() == Some("media.discordapp.net") {
+        url.set_host(Some("cdn.discordapp.com")).ok()?;
+    }
+    let named = url
+        .path()
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| (1..=5).contains(&extension.len()));
+    url.set_query(None);
+    if !named || !retained.is_empty() {
+        let mut query = url.query_pairs_mut();
+        query.extend_pairs(retained);
+        if !named {
+            query.append_pair("format", "png");
+        }
+    }
+    Some(url.into())
+}
+
 impl Root {
     /// Module 619517 `S`: an animated picture plays while `autoPlay` ("Play GIFs when Discord is focused", turned off
     /// by reduced motion, module 955572) or the pointer is on it, and while it is on screen; else its still frame
@@ -1735,6 +1770,24 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_copy_leads_back_to_the_uploaded_picture() {
+        let proxy = "https://media.discordapp.net/attachments/1/2/image.png?ex=6a&is=6b&hm=6c&";
+        let uploaded = "https://cdn.discordapp.com/attachments/1/2/image.png?ex=6a&is=6b&hm=6c";
+        assert_eq!(original_url(&image_url(proxy, false, 550, 223)).as_deref(), Some(uploaded));
+        let outside = "https://images-ext-1.discordapp.net/external/abc/https/example.test/picture";
+        assert_eq!(
+            original_url(&image_url(&format!("{outside}.webp"), true, 400, 300)),
+            Some(format!("{outside}.webp"))
+        );
+        assert_eq!(
+            original_url(&image_url(outside, false, 400, 300)),
+            Some(format!("{outside}?format=png"))
+        );
+        assert_eq!(original_url(uploaded), None);
+        assert_eq!(original_url("https://example.test/image.png?width=5"), None);
+    }
 
     #[test]
     fn unloaded_message_assets_include_files_embeds_and_forwarded_pictures() {
