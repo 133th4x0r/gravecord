@@ -470,10 +470,31 @@ fn wants_lossless_webp(url: &reqwest::Url) -> bool {
     path.ends_with(".png") || path.ends_with(".avif")
 }
 
+/// Whether an ISO media file names AVIF among its brands. An MP4 begins with the same box.
+fn is_avif(bytes: &[u8]) -> bool {
+    if bytes.get(4..8) != Some(b"ftyp") {
+        return false;
+    }
+    let end = bytes
+        .first_chunk()
+        .map_or(0, |size| u32::from_be_bytes(*size) as usize)
+        .min(bytes.len());
+    // The major brand, its version (no brand reads like that), then the compatible ones.
+    bytes
+        .get(8..end)
+        .is_some_and(|brands| brands.as_chunks::<4>().0.iter().any(|brand| matches!(brand, b"avif" | b"avis")))
+}
+
+/// Whether a kept copy of `key` is a still picture where a silent clip belongs: some builds asked the proxy for clips as
+/// WebP and kept what came.
+pub(crate) fn still_of_clip(key: &str, bytes: &[u8]) -> bool {
+    key.starts_with(super::inline_video::PREFIX) && bytes.get(8..12) == Some(b"WEBP")
+}
+
 /// Where to ask for a picture again whose file `bytes` is an AVIF: one uploaded as `.gif` or `.png` comes from the media
 /// proxy as it is, which a browser shows and `image` cannot read. The proxy converts it as it does one named `.avif`.
 pub(crate) fn webp_of_avif(url: &str, bytes: &[u8]) -> Option<String> {
-    if bytes.get(4..8) != Some(b"ftyp") {
+    if !is_avif(bytes) {
         return None;
     }
     let mut url = reqwest::Url::parse(url).ok()?;
@@ -1860,7 +1881,7 @@ mod tests {
 
     #[test]
     fn an_avif_under_another_name_is_asked_for_as_webp() {
-        let avif = b"\0\0\0\x20ftypavis\0\0\0\0";
+        let avif = b"\0\0\0\x10ftypavis\0\0\0\0";
         let gif = "https://media.discordapp.net/attachments/1/2/dance.gif?ex=a&is=b&hm=c&width=400&height=300";
         assert_eq!(
             webp_of_avif(gif, avif).as_deref(),
@@ -1870,6 +1891,20 @@ mod tests {
         // Asked for as WebP already, or from a host that does not convert.
         assert_eq!(webp_of_avif(&format!("{gif}&format=webp"), avif), None);
         assert_eq!(webp_of_avif("https://example.com/dance.gif", avif), None);
+        let named_later = b"\0\0\0\x1cftypmif1\0\0\0\0mif1avifmiaf";
+        assert!(webp_of_avif(gif, named_later).is_some());
+    }
+
+    /// A GIFV clip is an MP4 from the same proxy, which would answer with a still picture.
+    #[test]
+    fn a_clip_is_not_asked_for_as_a_picture() {
+        let clip = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41\0\0\x05\xd9moov";
+        let url = "https://images-ext-1.discordapp.net/external/a/https/static.klipy.com/a.mp4";
+        assert_eq!(webp_of_avif(url, clip), None);
+        let still = b"RIFF\xec\0\0\0WEBPVP8 ";
+        assert!(still_of_clip("gifv:1:0:ab", still));
+        assert!(!still_of_clip("gifv:1:0:ab", clip));
+        assert!(!still_of_clip("embed:1:0:thumbnail", still));
     }
 
     #[test]
