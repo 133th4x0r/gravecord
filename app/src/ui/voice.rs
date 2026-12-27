@@ -685,7 +685,7 @@ impl Root {
         self.vv.members_hidden = false;
         self.vv.invite_suggestions.clear();
         self.call_controls_moved();
-        self.vv.focus.tile = None;
+        self.vv.focus = Default::default();
         // The popped-out window and what was dragged belong to the call, whether or not the main window draws.
         self.call_popout_frame(cx);
         self.close_rtc_debug(cx);

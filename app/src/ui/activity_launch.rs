@@ -186,6 +186,14 @@ impl Activities {
             .collect()
     }
 
+    /// Whether an activity runs in `channel`, this session's or someone else's (`hasEmbeddedActivity` of module 628983).
+    pub(super) fn any_in(&self, channel: Id) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|running| running.channel == channel)
+            || !self.in_channel(channel).is_empty()
+    }
+
     /// Whether `participant` is this account in this gateway session.
     fn is_me(participant: &Participant, me: Id, session: &str) -> bool {
         participant.user_id == me.to_string() && participant.session_id == session
@@ -840,6 +848,7 @@ impl Root {
                 let app = instance.application_id.clone();
                 self.activities.text_stage_minimized = false;
                 self.activities.pip_hidden = false;
+                self.vv.focus.activity();
                 self.activities.running = Some(Running {
                     application_id: app.clone(),
                     name,
