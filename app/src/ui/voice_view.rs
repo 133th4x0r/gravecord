@@ -1182,6 +1182,7 @@ impl Root {
                     if !keep {
                         this.vv.ticking = false;
                     }
+                    crate::keep_awake::hold(this.call_shows_video());
                     cx.notify();
                     keep
                 }) else {
@@ -1193,6 +1194,19 @@ impl Root {
             }
         })
         .detach();
+    }
+
+    /// Whether a camera is on in the call, or a stream is sent or watched (module 451099's `h`).
+    fn call_shows_video(&self) -> bool {
+        self.call.as_ref().is_some_and(|call| {
+            call.camera
+                || self.video.sends_or_watches_a_stream()
+                || self
+                    .stores
+                    .voice_members(call.guild, call.channel)
+                    .iter()
+                    .any(|state| state.self_video)
+        })
     }
 
     /// `onActive` of the call's root (module 156652, a move or a press): the controls show, and the view goes idle
@@ -1987,10 +2001,11 @@ impl Root {
         )
     }
 
-    /// Whether the call has its whole area to itself (`NO_CHAT`, `FULL_SCREEN`, a server's voice channel) and not
-    /// the upper part of a direct message's column (`MINIMUM`, `NORMAL`).
+    /// Whether the call has its whole area to itself (`NO_CHAT`, `FULL_SCREEN`, a server's voice channel, its own
+    /// window) and not the upper part of a direct message's column (`MINIMUM`, `NORMAL`).
     fn call_layout_is_full(&self) -> bool {
         self.vv.fullscreen
+            || self.vv.popout_render
             || self.dmc.no_chat
             || self.call.as_ref().is_some_and(|call| call.guild != 0)
     }
