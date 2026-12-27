@@ -1283,7 +1283,7 @@ with open(OUT, 'w', encoding='utf-8', newline='\n') as out:
     out.write('port in a native client, or was removed upstream.\n\n')
     out.write('gravecord\'s own plugins have no original and are not in the list: PasscodeLock (`app/src/plugins/passcode_lock.rs`\n')
     out.write('and `app/src/ui/plugin_hooks/passcode_lock.rs`, tests in both) asks for a 6 digit PIN before the app can be used.\n\n')
-    out.write('HideUserPresence (`app/src/ui/plugin_hooks/hide_user_presence.rs` and `app/src/ui/member_order.rs`, tests in both)\n')
+    out.write('HideUserPresence (`app/src/ui/plugin_hooks/hide_user_presence.rs`, tests in it)\n')
     out.write('shows selected users as offline locally and hides their activities. The user and DM menus share the Hidden Users\n')
     out.write('list. Turning off Show Presence Button leaves the list editable in the plugin settings.\n\n')
     out.write('Not in the list either, as it is a user plugin outside that checkout: LastOnline (`app/src/ui/plugin_hooks/last_online.rs`\n')

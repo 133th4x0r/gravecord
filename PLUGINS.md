@@ -22,7 +22,7 @@ port in a native client, or was removed upstream.
 gravecord's own plugins have no original and are not in the list: PasscodeLock (`app/src/plugins/passcode_lock.rs`
 and `app/src/ui/plugin_hooks/passcode_lock.rs`, tests in both) asks for a 6 digit PIN before the app can be used.
 
-HideUserPresence (`app/src/ui/plugin_hooks/hide_user_presence.rs` and `app/src/ui/member_order.rs`, tests in both)
+HideUserPresence (`app/src/ui/plugin_hooks/hide_user_presence.rs`, tests in it)
 shows selected users as offline locally and hides their activities. The user and DM menus share the Hidden Users
 list. Turning off Show Presence Button leaves the list editable in the plugin settings.
 

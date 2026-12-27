@@ -1,4 +1,4 @@
-//! HideUserPresence — a local list of user IDs. Only the display changes.
+//! HideUserPresence: a local list of user IDs. Only the display changes.
 use super::super::{
     Root,
     context_menu::{Act, Entry, Row, Target},
