@@ -8926,11 +8926,12 @@ impl Root {
                         .children(slide.probe())
                         .pt(px(1.))
                         .pl(px(8.))
-                        .child(self.profile_trigger_side(
+                        .child(self.mention_trigger(
                             format!("member-{}", user.id),
                             user.id,
                             item,
                             true,
+                            self.channel,
                             cx,
                         ))
                         .into_any_element()
