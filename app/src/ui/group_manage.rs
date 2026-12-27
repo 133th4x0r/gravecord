@@ -373,6 +373,7 @@ impl Root {
             .flex_none()
             .relative()
             .h(px(row_height))
+            .child(super::home::dm_pointer_probe(id, cx))
             .pt(px(1.))
             .pl(px(9.))
             .cursor_pointer()

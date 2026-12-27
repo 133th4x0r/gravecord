@@ -59,6 +59,47 @@ thread_local! {
     static HOME_DM_ROWS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Makes the conversation the pointer rests on the hovered one. `on_hover` follows mouse moves, so a list that shifts
+/// under a still pointer (the row above was closed, a new message reorders it) left the row now under it without its
+/// close button. The row that takes the hover this way also lets go of it itself: its `on_hover` never saw the pointer
+/// arrive, so it does not see it leave.
+pub(super) fn dm_pointer_probe(id: Id, cx: &gpui::Context<Root>) -> AnyElement {
+    let root = cx.weak_entity();
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, cx| {
+            if !hitbox.is_hovered(window) || cx.has_active_drag() {
+                return;
+            }
+            let entering = root.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = entering.update(cx, |this, cx| {
+                    if this.hovered_dm != Some(id) {
+                        this.hovered_dm = Some(id);
+                        cx.notify();
+                    }
+                });
+            });
+            window.on_mouse_event(move |_: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase != gpui::DispatchPhase::Capture || hitbox.is_hovered(window) {
+                    return;
+                }
+                let _ = root.update(cx, |this, cx| {
+                    if this.hovered_dm == Some(id) {
+                        this.hovered_dm = None;
+                        cx.notify();
+                    }
+                });
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
 const HOME_LINK_HEIGHT: f32 = 40.;
 
 /// 121046 .layout_TBNqol: the inner DM row is 38, 42 or 48 pixels,
@@ -726,6 +767,7 @@ impl Root {
                 .relative()
                 .h(px(row_height))
                 .children(slide.probe())
+                .child(dm_pointer_probe(id, cx))
                 .pt(px(1.))
                 .pl(px(9.))
                 .cursor_pointer()

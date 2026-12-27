@@ -1893,6 +1893,7 @@ impl Root {
                 .flex_none()
                 .relative()
                 .h(px(34.))
+                .child(super::home::dm_pointer_probe(id, cx))
                 .pt(px(1.))
                 .pl(px(8.))
                 .children(unread_important.then(|| {
