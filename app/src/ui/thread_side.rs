@@ -674,6 +674,19 @@ impl Root {
         }
     }
 
+    /// Escape in a view's composer takes the files waiting there away. False when it holds none or has no focus.
+    pub(super) fn clear_side_files(&mut self, window: &gpui::Window, cx: &mut Context<Self>) -> bool {
+        let Some(side) = self.side_views_mut().find(|side| {
+            !side.draft.pending_files.is_empty()
+                && gpui::Focusable::focus_handle(side.composer.read(cx), cx).is_focused(window)
+        }) else {
+            return false;
+        };
+        side.draft.pending_files.clear();
+        cx.notify();
+        true
+    }
+
     pub(super) fn thread_side_resize_move(&mut self, x: f32, cx: &mut Context<Self>) {
         let page = self.page_width_for(self.viewport.0);
         let Some(side) = self.thread_side.as_mut() else {

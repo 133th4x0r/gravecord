@@ -9914,14 +9914,22 @@ impl Root {
         {
             return true;
         }
-        if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
-            return false;
-        }
         let plain = !(keys.modifiers.control
             || keys.modifiers.alt
             || keys.modifiers.shift
             || keys.modifiers.platform);
+        let clears_files =
+            keys.key == "escape" && plain && !is_held && !self.any_layer_open();
+        if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
+            return clears_files && self.clear_side_files(window, cx);
+        }
         if self.slash_key(keys, window, cx) {
+            return true;
+        }
+        // Module 5206 `handleKeyDown`: Escape with files waiting takes them all away (`clearAll`) and does nothing else.
+        if clears_files && !self.pending_files.is_empty() {
+            self.pending_files.clear();
+            cx.notify();
             return true;
         }
         // Ctrl+V with a picture or files on the clipboard attaches them; text is the field's own paste.
