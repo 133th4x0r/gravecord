@@ -1222,7 +1222,7 @@ impl Root {
                                         ),
                                 )
                                 .child(icon(
-                                    "chevron_right_20",
+                                    "plugin_chevron_right",
                                     16.,
                                     "--interactive-icon-default",
                                 ))
