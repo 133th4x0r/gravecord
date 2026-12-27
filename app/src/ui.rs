@@ -2171,6 +2171,7 @@ pub struct Root {
     detect: running_games::Games,
     /// "Report game time to Discord" (`game_time`).
     game_time: game_time::Reporter,
+    category_save: Option<gpui::Task<()>>,
     /// The game overlay window and what it follows (`overlay`).
     overlay: overlay::Overlay,
     tray_runtime: crate::tray::Runtime,
@@ -3070,6 +3071,7 @@ impl Root {
         cx.on_app_quit(|this, cx| {
             this.end_game_time();
             this.clips_end_session();
+            this.save_categories();
             this.flush_draft(cx);
             this.flush_audio_sync();
             crate::storage::flush();
@@ -3222,6 +3224,7 @@ impl Root {
             notification_runtime: crate::notifications::Runtime::new(updates.clone()),
             detect: running_games::Games::new(updates.clone()),
             game_time: game_time::Reporter::default(),
+            category_save: None,
             overlay: overlay::Overlay::default(),
             tray_runtime: crate::tray::Runtime::new(updates.clone()),
             #[cfg(feature = "capture")]
@@ -12085,7 +12088,7 @@ impl Root {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(guild) = guild {
-                        this.toggle_category(guild, category);
+                        this.toggle_category(guild, category, cx);
                     }
                     cx.notify();
                 }))

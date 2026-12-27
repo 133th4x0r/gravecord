@@ -815,7 +815,7 @@ impl Root {
             })
             .collect();
         for category in categories_to_toggle(&categories) {
-            self.toggle_category(guild, category);
+            self.toggle_category(guild, category, cx);
         }
         cx.notify();
     }
