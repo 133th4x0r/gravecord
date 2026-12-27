@@ -1082,7 +1082,7 @@ impl Root {
                         .bg(motion::rail::tile_background(
                             row_key,
                             selected,
-                            "--background-mod-subtle",
+                            motion::rail::tile_token(),
                         ))
                         .flex()
                         .items_center()

@@ -362,7 +362,7 @@ impl Root {
                 }
                 Some(crate::themes::HomeBackground::Image(image)) => (gpui::rgba(0), Some(image)),
                 None => (
-                    motion::rail::tile_background(row_key, selected, "--background-mod-subtle"),
+                    motion::rail::tile_background(row_key, selected, motion::rail::tile_token()),
                     None,
                 ),
             };

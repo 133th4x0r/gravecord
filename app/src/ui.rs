@@ -11248,7 +11248,7 @@ impl Root {
                     .bg(motion::rail::tile_background(
                         &row_key,
                         selected,
-                        "--background-mod-subtle",
+                        motion::rail::tile_token(),
                     ))
                     .text_size(px(font_size))
                     .line_height(px(font_size * 1.2))
@@ -11302,7 +11302,7 @@ impl Root {
                 .flex_none()
                 .size(px(40.))
                 .rounded(px(rail_icon_radius))
-                .bg(color("--background-mod-subtle"))
+                .bg(color(motion::rail::tile_token()))
                 // `circleIconButton_g8YUxD`: brand coloured on hover, over .15s ease-out.
                 .hover(|style| style.bg(color("--background-brand")))
                 .rule(motion::Rule::CircleIconButton)

@@ -196,6 +196,21 @@ pub(in crate::ui) fn pill(row: &str, selected: bool, unread: bool) -> AnyElement
         .into_any_element()
 }
 
+/// The resting background of a tile without a picture: `.circleIconButton_g8YUxD`, `.childWrapperNoHoverBg_JJ-hgR` and
+/// `.folderPreviewWrapper_RTMSuZ` are `--background-mod-subtle`, and `--background-mod-strong` under
+/// `.custom-theme-background`.
+pub(in crate::ui) fn tile_token() -> &'static str {
+    tile_token_under(crate::ui::settings::client_theme::active().is_some())
+}
+
+fn tile_token_under(colour_theme: bool) -> &'static str {
+    if colour_theme {
+        "--background-mod-strong"
+    } else {
+        "--background-mod-subtle"
+    }
+}
+
 /// The tile's background while the row is hovered or selected (`.wrapper:hover .childWrapper`), moving between
 /// `rest` and `--background-brand` over .15s.
 pub(in crate::ui) fn tile_background(row: &str, selected: bool, rest: &str) -> Rgba {
@@ -247,6 +262,12 @@ mod tests {
         assert_eq!(pill_radius(radii), 4.);
         radii.universal = Some(0.);
         assert_eq!(pill_radius(radii), 0.);
+    }
+
+    #[test]
+    fn a_colour_theme_gives_the_bare_tiles_the_stronger_layer() {
+        assert_eq!(tile_token_under(false), "--background-mod-subtle");
+        assert_eq!(tile_token_under(true), "--background-mod-strong");
     }
 
     #[test]
