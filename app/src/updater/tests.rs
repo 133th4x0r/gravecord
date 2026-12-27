@@ -5,6 +5,25 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
+/// While a game runs four connections together stay under the rate; without one nothing waits.
+#[tokio::test]
+async fn a_running_game_slows_the_download() {
+    let pace = Pace::new();
+    let started = std::time::Instant::now();
+    pace.read(100 * GAME_RATE as usize).await;
+    assert!(started.elapsed() < Duration::from_millis(100));
+    pace.game.store(true, AtomicOrdering::Relaxed);
+    let read = async || {
+        for _ in 0..4 {
+            pace.read(GAME_RATE as usize / 40).await;
+        }
+    };
+    let started = std::time::Instant::now();
+    tokio::join!(read(), read(), read(), read());
+    // Sixteen parts of 25 ms.
+    assert!(started.elapsed() >= Duration::from_millis(390));
+}
+
 #[cfg(windows)]
 #[test]
 fn a_setup_started_from_the_background_runs_at_normal_priority() {

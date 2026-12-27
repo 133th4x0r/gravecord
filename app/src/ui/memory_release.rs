@@ -1075,6 +1075,7 @@ impl Root {
 
     /// Shortens an active hidden-purge timer to [`HIDDEN_PURGE_GAME_AFTER`] when a game launches while hidden.
     pub(crate) fn on_game_mode_changed(&mut self, playing: bool, cx: &mut Context<Self>) {
+        crate::updater::set_game_running(playing);
         if !playing || SHOWN.get() || !enabled() {
             return;
         }

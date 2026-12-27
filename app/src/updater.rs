@@ -893,6 +893,49 @@ pub async fn download(
     Ok(done)
 }
 
+/// A setup downloads no faster than this (bytes a second) while a game runs: 4 Mbit/s, so an online game keeps its
+/// connection. A 50 MB setup takes under two minutes.
+const GAME_RATE: u64 = 512 * 1024;
+
+/// Holds downloads to [`GAME_RATE`], all connections of one together.
+struct Pace {
+    game: AtomicBool,
+    /// When the bytes read so far have been paid for.
+    paid: Mutex<Option<tokio::time::Instant>>,
+}
+
+static PACE: Pace = Pace::new();
+
+impl Pace {
+    const fn new() -> Self {
+        Self {
+            game: AtomicBool::new(false),
+            paid: Mutex::new(None),
+        }
+    }
+
+    /// Waits after `bytes` were read. Not reading on is what slows the server down.
+    async fn read(&self, bytes: usize) {
+        if !self.game.load(AtomicOrdering::Relaxed) {
+            return;
+        }
+        let until = {
+            let mut paid = self.paid.lock().unwrap_or_else(|e| e.into_inner());
+            let now = tokio::time::Instant::now();
+            let from = paid.map_or(now, |paid| paid.max(now));
+            let until = from + Duration::from_secs_f64(bytes as f64 / GAME_RATE as f64);
+            *paid = Some(until);
+            until
+        };
+        tokio::time::sleep_until(until).await;
+    }
+}
+
+/// A game started or the last one ended: downloads go slowly while one runs.
+pub fn set_game_running(running: bool) {
+    PACE.game.store(running, AtomicOrdering::Relaxed);
+}
+
 enum Fetch {
     /// The partial file cannot be continued: delete it and ask again from the start.
     Restart,
@@ -1011,6 +1054,7 @@ async fn read_range_body(
                     .fetch_add(chunk.len() as u64, AtomicOrdering::Relaxed)
                     + chunk.len() as u64;
                 progress(done.min(total_size), total_size);
+                PACE.read(chunk.len()).await;
             }
             Ok(None) => break,
             Err(error) => {
@@ -1247,6 +1291,7 @@ async fn stream(
             return Err(error.into());
         }
         progress(have, manifest.size);
+        PACE.read(chunk.len()).await;
     }
     writer.flush()?;
     Ok(())
