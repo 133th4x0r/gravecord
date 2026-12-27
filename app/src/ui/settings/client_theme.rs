@@ -1090,11 +1090,6 @@ const TEXT_AMOUNT: f32 = 38.;
 /// `--custom-theme-border-color-amount: 5%` of a custom theme (module 162772 `u`).
 const CUSTOM_BORDER_AMOUNT: f32 = 5.;
 
-/// The border tokens every theme block writes as
-/// `color-mix(in oklab, <token> 100%, <base colour> var(--custom-theme-border-color-amount, var(--custom-theme-base-color-amount)))`
-/// (stylesheet 952007); the mix keeps the token's own alpha.
-const BORDER_TOKENS: [&str; 3] = ["--app-frame-border", "--border-muted", "--border-subtle"];
-
 /// The mix of the active theme, made once per theme.
 fn active_mix(swatch: &'static Swatch) -> std::rc::Rc<ThemeMix> {
     thread_local! {
@@ -1119,7 +1114,7 @@ fn mixed(name: &str, swatch: &'static Swatch) -> Option<Rgba> {
     } else {
         (tokens::BASE_DARK, tokens::TEXT_DARK)
     };
-    if BORDER_TOKENS.contains(&name) {
+    if tokens::BORDER.binary_search(&name).is_ok() {
         let mix = active_mix(swatch);
         return Some(mix_oklab(
             rgba(theme().color(name)),
@@ -1127,7 +1122,7 @@ fn mixed(name: &str, swatch: &'static Swatch) -> Option<Rgba> {
             mix.border_amount,
         ));
     }
-    let is_base = base.binary_search(&name).is_ok();
+    let is_base = base.binary_search(&name).is_ok() || tokens::TRANSLUCENT.binary_search(&name).is_ok();
     if !is_base && text.binary_search(&name).is_err() {
         return None;
     }
@@ -1772,9 +1767,29 @@ mod tests {
     }
 
     #[test]
+    fn a_translucent_token_takes_the_base_colour_and_keeps_its_alpha() {
+        // `.mentioned_SY_P2T` under a violet dark theme: `color-mix(in oklab, <yellow at 0.0392> 100%, <base at 0.0392>
+        // 50%)` is a dim brown, not the plain palette's yellow.
+        use super::super::theme_mix_tokens::{BORDER, TRANSLUCENT};
+        for name in [
+            "--message-mentioned-background-default",
+            "--message-mentioned-background-hover",
+            "--interactive-background-hover",
+            "--message-background-hover",
+        ] {
+            assert!(TRANSLUCENT.contains(&name), "{name}");
+        }
+        assert!(BORDER.contains(&"--border-normal") && !TRANSLUCENT.contains(&"--border-normal"));
+        let base: Rgba = Hsla { h: 248. / 360., s: 1., l: 0.05, a: 1. }.into();
+        let mixed = mix_oklab(rgba(0xf8a3000a), base, 50.);
+        assert_eq!(u32::from(mixed) >> 8, 0x986732);
+        assert_eq!(u32::from(mixed) & 0xff, 0x0a);
+    }
+
+    #[test]
     fn the_token_lists_are_sorted_for_the_search() {
         use super::super::theme_mix_tokens::*;
-        for list in [BASE_DARK, TEXT_DARK, BASE_LIGHT, TEXT_LIGHT] {
+        for list in [BASE_DARK, TEXT_DARK, BASE_LIGHT, TEXT_LIGHT, BORDER, TRANSLUCENT] {
             assert!(list.windows(2).all(|pair| pair[0] < pair[1]));
         }
         assert!(BASE_DARK.contains(&"--modal-background"));
