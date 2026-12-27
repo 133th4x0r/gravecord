@@ -920,6 +920,24 @@ impl Root {
                 .is_some_and(|profile| profile.user == uid);
             let dimmed = super::member_avatars::member_row_dimmed(&status, selected);
             let avatar_status = super::member_avatars::member_row_avatar_status(&status);
+            // Module 110574 draws module 342312's `ActivityStatus` here too (BetterActivities patches it).
+            let activity = self.activity_status_line(
+                user,
+                None,
+                16.,
+                "--channels-default",
+                "member",
+                cx,
+            );
+            let height = density.member_row_height(activity.is_some()) - 2.;
+            let activity = self.or_last_online(
+                activity,
+                user,
+                &status,
+                super::plugin_hooks::last_online::List::Members,
+                "--channels-default",
+                cx,
+            );
             // Module 110574 hands the row's avatar `animateOnHover: !(selected || hovered)`, as in a server's list.
             let decoration_hovered = super::member_avatars::member_row_decoration_hovered(
                 self.hovered_group_member == Some(uid),
@@ -928,13 +946,13 @@ impl Root {
             rows.push(
                 div()
                     .flex_none()
-                    .h(px(density.member_row_height(false)))
+                    .h(px(height + 2.))
                     .pt(px(1.))
                     .ml(px(8.))
                     .child(
                         div()
                             .id(SharedString::from(format!("group-member-{uid}")))
-                            .h(px(density.member_row_height(false) - 2.))
+                            .h(px(height))
                             .w(px(row_w))
                             .pl(px(space_xs))
                             .rounded(px(8.))
@@ -988,27 +1006,44 @@ impl Root {
                             ))
                             .child(
                                 div()
-                                    .text_size(px(16.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight(500.))
-                                    .text_color(color("--channels-default"))
-                                    .child(self.dm_display_name(user)),
-                            )
-                            .when(owner == Some(user.id), |this| {
-                                this.child(self.with_tip(
-                                    format!("group-owner-{uid}"),
-                                    super::tooltip::Tip::text(
-                                        dc_intl::t!("MRXZ+x"),
-                                        super::tooltip::Side::Top,
-                                    ),
-                                    div().ml(px(-8.)).child(icon(
-                                        "owner_crown",
-                                        14.,
-                                        "--status-warning",
-                                    )),
-                                    cx,
-                                ))
-                            }),
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .pr(px(8.))
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .min_w(px(0.))
+                                            .max_w_full()
+                                            .h(px(20.))
+                                            .text_size(px(16.))
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight(500.))
+                                            .text_color(color("--channels-default"))
+                                            .child(self.dm_display_name(user))
+                                            .when(owner == Some(user.id), |this| {
+                                                this.child(self.with_tip(
+                                                    format!("group-owner-{uid}"),
+                                                    super::tooltip::Tip::text(
+                                                        dc_intl::t!("MRXZ+x"),
+                                                        super::tooltip::Side::Top,
+                                                    ),
+                                                    div().ml(px(4.)).flex_none().child(icon(
+                                                        "owner_crown",
+                                                        14.,
+                                                        "--status-warning",
+                                                    )),
+                                                    cx,
+                                                ))
+                                            }),
+                                    )
+                                    .children(activity.map(|line| {
+                                        super::presence::sub_text().child(line)
+                                    })),
+                            ),
                     )
                     .into_any_element(),
             );
