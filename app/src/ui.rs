@@ -5319,6 +5319,10 @@ impl Root {
                 if self.last_active_answered(&key, &body, cx) {
                     return;
                 }
+                if let Some(id) = key.strip_prefix(violation_appeal::APPEAL_KEY) {
+                    self.violation_appeal_answered(id, &body, cx);
+                    return;
+                }
                 if self.handle_squad_invite_cancel_fetched(&key, &body, cx) {
                     return;
                 }
@@ -6283,6 +6287,9 @@ impl Root {
                     body
                 };
                 self.fetched.insert(key.clone(), body);
+                if key == settings::SAFETY_HUB_KEY {
+                    self.standing_answered(cx);
+                }
                 // A profile's `/games` answer names the icons of its collection breadcrumb: ask for them while a
                 // surface showing that profile is open (the popouts draw it without asking again on render).
                 if let Some(user) = dm_profile::profile_games_user(&key)
