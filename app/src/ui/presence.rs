@@ -81,6 +81,15 @@ pub(super) fn truncated(text: impl IntoElement) -> gpui::Div {
     div().min_w(px(0.)).truncate().child(text)
 }
 
+/// `text` as `white-space: nowrap` shows it: a line break is a space. gpui breaks the line there even in a nowrap text.
+fn one_line(text: &str) -> String {
+    text.split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// `subText_J1Adu_` (module 56606) under a list row's name: `margin-top: -2px; overflow: hidden; text-overflow:
 /// ellipsis; white-space: nowrap`, cut at the width of the name column (the member list and DM rows).
 pub(super) fn sub_text() -> gpui::Div {
@@ -417,7 +426,7 @@ impl Root {
                     super::plugin_hooks::show_song_name::override_activity_text(activity)
                         .or_else(|| activity_text(activity))
             {
-                row = row.child(truncated(text));
+                row = row.child(truncated(one_line(&text)));
                 has_content = true;
             }
         }
@@ -473,7 +482,7 @@ impl Root {
                 has_content = true;
             }
             if let Some(text) = custom_text {
-                row = row.child(truncated(text.to_owned()));
+                row = row.child(truncated(one_line(text)));
                 has_content = true;
             }
         }
@@ -579,6 +588,12 @@ mod tests {
             missing.is_empty(),
             "text_ellipsis without whitespace_nowrap, truncate or line_clamp: {missing:?}"
         );
+    }
+
+    #[test]
+    fn a_status_of_several_lines_reads_as_one() {
+        assert_eq!(super::one_line("one line"), "one line");
+        assert_eq!(super::one_line("first\nsecond \r\n\n third\n"), "first second third");
     }
 
     #[test]
