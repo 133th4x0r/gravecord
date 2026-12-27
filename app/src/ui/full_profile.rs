@@ -2399,6 +2399,7 @@ impl Root {
                 .copied()
                 .find(|game| game["id"].as_str() == Some(id))
         };
+        let has_profile = |id: &str| game(id).is_some_and(super::game_profile::has_profile);
         let tile_bg = palette.tile_background(false);
         let visitor = !me;
         let content_width = super::profile_board::FULL_PROFILE_CARD_CONTENT;
@@ -2454,6 +2455,7 @@ impl Root {
                                     &key,
                                     entry,
                                     game_name(&entry.game_id),
+                                    has_profile(&entry.game_id),
                                     content_width,
                                     palette,
                                     window,
@@ -2487,11 +2489,15 @@ impl Root {
                             .gap(px(8.))
                             .child(div().flex().flex_wrap().gap(px(gap)).children(
                                 games.iter().take(shown).map(|entry| {
-                                    self.board_game_cover(
+                                    self.board_game_cover_link(
+                                        &key,
                                         &entry.game_id,
                                         &game_name(&entry.game_id),
+                                        true,
+                                        has_profile(&entry.game_id),
                                         cover,
                                         palette,
+                                        cx,
                                     )
                                 }),
                             ))
