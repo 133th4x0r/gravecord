@@ -517,7 +517,7 @@ mod win {
             let dotted = || {
                 Screens::filled(|_, device, _| {
                     // SAFETY: draws one pixel into the bitmap being filled.
-                    unsafe { SetPixelV(device, 30, 20, COLORREF(0x33_66_cc)) }.is_ok()
+                    unsafe { SetPixelV(device, 30, 20, COLORREF(0x33_66_cc)) }.as_bool()
                 })
                 .unwrap()
             };
