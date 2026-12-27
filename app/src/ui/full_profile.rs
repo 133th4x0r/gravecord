@@ -1092,7 +1092,8 @@ impl Root {
                 let channel_id = group.id;
                 let title =
                     super::plugin_hooks::mutual_group_dms::group_label(&self.stores, &group);
-                let member_count = group.recipients.len();
+                // The recipients are everyone but the account.
+                let member_count = group.recipients.len() + 1;
                 let icon_url = group.icon.as_ref().map(|hash| {
                     format!(
                         "https://cdn.discordapp.com/channel-icons/{channel_id}/{hash}.png?size=64"
