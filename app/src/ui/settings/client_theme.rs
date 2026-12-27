@@ -679,6 +679,27 @@ fn cover_with(
     )
 }
 
+/// The corners the gradient of a cover at `bounds` is drawn with. gpui rounds the part of a picture that lies inside
+/// it, and the gradient ends at the window's edges: a card that ran past the window's bottom was rounded there, and
+/// its layer showed black in the two gaps. A corner loses as much of its radius as its sides reach past the window.
+fn corners_in_window(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    window: gpui::Size<gpui::Pixels>,
+    corners: gpui::Corners<gpui::Pixels>,
+) -> gpui::Corners<gpui::Pixels> {
+    let none = px(0.);
+    let left = (-bounds.left()).max(none);
+    let top = (-bounds.top()).max(none);
+    let right = (bounds.right() - window.width).max(none);
+    let bottom = (bounds.bottom() - window.height).max(none);
+    gpui::Corners {
+        top_left: (corners.top_left - left.max(top)).max(none),
+        top_right: (corners.top_right - right.max(top)).max(none),
+        bottom_right: (corners.bottom_right - right.max(bottom)).max(none),
+        bottom_left: (corners.bottom_left - left.max(bottom)).max(none),
+    }
+}
+
 fn cover_corners(
     corners: gpui::Corners<gpui::Pixels>,
     outset: f32,
@@ -699,7 +720,7 @@ fn cover_corners(
                 let _ = window.paint_image(
                     bounds,
                     gpui::Bounds::new(gpui::point(px(0.), px(0.)), size),
-                    corners,
+                    corners_in_window(bounds, size, corners),
                     picture,
                     0,
                     false,
@@ -1758,6 +1779,23 @@ mod tests {
         }
         assert!(BASE_DARK.contains(&"--modal-background"));
         assert!(TEXT_DARK.contains(&"--icon-default"));
+    }
+
+    #[test]
+    fn a_cover_cut_off_by_the_window_is_not_rounded_at_the_cut() {
+        let window = gpui::size(px(800.), px(600.));
+        let at = |x: f32, y: f32| {
+            let bounds =
+                gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(300.), px(100.)));
+            let of = corners_in_window(bounds, window, gpui::Corners::all(px(11.)));
+            [of.top_left, of.top_right, of.bottom_right, of.bottom_left].map(f32::from)
+        };
+        assert_eq!(at(20., 40.), [11.; 4]);
+        assert_eq!(at(20., 500.), [11.; 4]);
+        assert_eq!(at(20., 560.), [11., 11., 0., 0.]);
+        assert_eq!(at(20., 504.), [11., 11., 7., 7.]);
+        assert_eq!(at(-40., 40.), [0., 11., 11., 0.]);
+        assert_eq!(at(600., -20.), [0., 0., 0., 11.]);
     }
 
     #[test]
