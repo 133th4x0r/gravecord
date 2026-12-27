@@ -267,6 +267,19 @@ pub(super) fn attachment_obscure_kind(
     None
 }
 
+/// Whether the renderer blurs what is under an element: only the Windows one does. Elsewhere [`cover_color`] hides it.
+pub(super) const BLURS: bool = cfg!(target_os = "windows");
+
+/// The background of a cover whose blur hides what is under it: `tint`, or a solid one where nothing is blurred.
+pub(super) fn cover_color(tint: gpui::Rgba, blurs: bool) -> gpui::Rgba {
+    if blurs {
+        return tint;
+    }
+    let mut solid = color("--spoiler-hidden-background");
+    solid.a = 1.;
+    solid
+}
+
 /// The hidden spoiler of an `ObscureWrapper` of type `attachment` (module 302031 `S`, `880150.css`): a cover over the
 /// whole box (`spoilerContainer` with `--radius-sm` corners) holding the centred "SPOILER" warning, `padding: 8px 12px`,
 /// 20px corners, 15px semibold upper case on `--opacity-black-60` in `--primary-200`; under the pointer
@@ -292,7 +305,7 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
         if tint.a > 0.65 {
             tint.a = 0.45;
         }
-        cover.backdrop_blur(px(44.)).bg(tint)
+        cover.backdrop_blur(px(44.)).bg(cover_color(tint, BLURS))
     } else {
         cover
             .bg(color("--spoiler-hidden-background"))
@@ -868,7 +881,7 @@ impl Root {
                     .inset_0()
                     .rounded(px(crate::ui::theme_radius(8.)))
                     .backdrop_blur(px(44.))
-                    .bg(color("--spoiler-hidden-background"))
+                    .bg(cover_color(color("--spoiler-hidden-background"), BLURS))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
@@ -1893,6 +1906,14 @@ mod tests {
         assert_eq!(webp_of_avif("https://example.com/dance.gif", avif), None);
         let named_later = b"\0\0\0\x1cftypmif1\0\0\0\0mif1avifmiaf";
         assert!(webp_of_avif(gif, named_later).is_some());
+    }
+
+    /// Linux draws no blur: a spoiler there was only tinted, and the picture could be seen.
+    #[test]
+    fn a_cover_is_solid_where_nothing_is_blurred() {
+        let tint = gpui::rgba(0x00000040);
+        assert_eq!(cover_color(tint, true), tint);
+        assert_eq!(cover_color(tint, false).a, 1.);
     }
 
     /// A GIFV clip is an MP4 from the same proxy, which would answer with a still picture.

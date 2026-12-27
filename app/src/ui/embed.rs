@@ -1189,6 +1189,7 @@ impl Root {
             .inset_0()
             .rounded(px(radius))
             .backdrop_blur(px(44.))
+            .bg(super::media_image::cover_color(rgba(0), super::media_image::BLURS))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -1230,7 +1231,10 @@ impl Root {
             .inset_0()
             .rounded(px(radius))
             .backdrop_blur(px(44.))
-            .bg(rgba(0x000000eb))
+            .bg(super::media_image::cover_color(
+                rgba(0x000000eb),
+                super::media_image::BLURS,
+            ))
             .flex()
             .flex_col()
             .items_center()
