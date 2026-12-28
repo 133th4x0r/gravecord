@@ -566,9 +566,10 @@ impl Root {
                 None => "interaction: no command waiting".to_owned(),
             };
         }
-        if words == ["modal"] {
+        if let ["modal", kind @ ..] = words {
             let channel = self.channel.unwrap_or(0);
-            let data = super::interaction_modal::sample_modal(channel);
+            let kind = kind.first().copied().unwrap_or_default();
+            let data = super::interaction_modal::sample_modal(channel, kind);
             self.stores.dispatch("INTERACTION_MODAL_CREATE", &data);
             self.interaction_dispatched("INTERACTION_MODAL_CREATE", &data, cx);
             return "interaction: sample form opened".to_owned();

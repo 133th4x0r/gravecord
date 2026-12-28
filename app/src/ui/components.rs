@@ -674,7 +674,12 @@ impl Root {
                 cx,
             ),
             Component::Select(select) => self.component_select(message, component, select, cx),
-            Component::TextInput(_) | Component::Label { .. } => {
+            Component::TextInput(_)
+            | Component::Label { .. }
+            | Component::FileUpload(_)
+            | Component::RadioGroup(_)
+            | Component::CheckboxGroup(_)
+            | Component::Checkbox(_) => {
                 // These belong to a modal; in a message the official renderer shows its placeholder.
                 self.unsupported()
             }

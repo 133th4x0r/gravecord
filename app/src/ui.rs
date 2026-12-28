@@ -22003,7 +22003,6 @@ impl Render for Root {
         if autoscroll::active(&self.autoscroll) {
             self.hovered = None;
         }
-        self.interaction_modal_frame(window, cx);
         self.sync_timeout_banner(cx);
         let timeout_until = self.timeout_banner_until();
         let timeout_notice = self.timeout_notice(cx);
@@ -22106,6 +22105,8 @@ impl Render for Root {
             top.item_ix + usize::from(top.offset_in_item > px(0.)),
         );
         self.sync_focus(window, cx);
+        // After it, as a layer that opens takes the focus from the page below.
+        self.interaction_modal_frame(window, cx);
         self.passcode_frame(window, cx);
         self.composer_focus
             .set(self.composer.read(cx).focus_handle(cx).is_focused(window));
@@ -23235,6 +23236,7 @@ impl Render for Root {
                         return;
                     }
                 }
+                this.interaction_modal_key(event, window, cx);
                 if this.keyboard_key(event, window, cx) {
                     cx.stop_propagation();
                     return;
