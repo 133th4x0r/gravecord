@@ -2528,7 +2528,8 @@ pub(super) fn thumbnail_with_policy(
     match source {
         super::SourceId::Window(hwnd_raw) => {
             if super::enumerate::is_window_minimized_or_cloaked(hwnd_raw) {
-                return Err(Error::unavailable("minimized window has no live preview"));
+                return super::last_look::recall(hwnd_raw, max_width, max_height)
+                    .ok_or_else(|| Error::unavailable("minimized window has no live preview"));
             }
             let hwnd = HWND(hwnd_raw as usize as _);
             let expected_identity = gdi::window_identity(hwnd)
