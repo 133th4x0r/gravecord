@@ -1215,8 +1215,12 @@ pub(crate) mod tests {
                 engine.play("a", Arc::clone(&clip), 0.);
             }
             assert_eq!(clip.len(), exact);
-            engine.seek(exact as f64 / 48_000. - 0.2);
-            until("the end", || engine.status().ended);
+            // A seek alone would leave a sound that has ended paused.
+            let play = engine.play("a", Arc::clone(&clip), exact as f64 / 48_000. - 0.2);
+            until("the end", || {
+                let status = engine.status();
+                status.play_seq == play && status.ended
+            });
             assert_eq!(clip.len(), exact);
             assert!((engine.status().position - exact as f64 / 48_000.).abs() < 1e-6);
             // Played again, it starts over.
