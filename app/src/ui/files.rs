@@ -223,23 +223,27 @@ impl Root {
 
     fn plaintext_card(&self, attachment: &Attachment, cx: &mut Context<Self>) -> AnyElement {
         let key = text_key(attachment);
-        let text = self.texts.get(&key).cloned().unwrap_or_else(|| {
-            self.want_text(&key, &attachment.url);
-            String::new()
-        });
+        let text = self.texts.get(&key).map_or_else(
+            || {
+                self.want_text(&key, &attachment.url);
+                ""
+            },
+            String::as_str,
+        );
         let opened = self.file_opened.get(&attachment.id).cloned();
-        let all = super::file_text::lines(&text);
-        let count = all.len();
+        let count = text.bytes().filter(|byte| *byte == b'\n').count() + 1;
         let limit = if opened.is_some() {
             OPENED_LINES
         } else {
             COLLAPSED_LINES
         };
-        let shown: Vec<&str> = all.into_iter().take(limit).collect();
+        let shown = match text.match_indices('\n').nth(limit - 1) {
+            Some((end, _)) => &text[..end],
+            None => text,
+        };
         let language = self.file_language.get(&attachment.id).cloned();
         let resolved_lang = file_language(language.as_deref(), &attachment.filename);
         let wrap = !self.file_unwrapped.contains(&attachment.id);
-        let shown_text = shown.join("\n");
         let markdown = renders_markdown(
             &resolved_lang,
             !self.file_markdown_off.contains(&attachment.id),
@@ -255,54 +259,30 @@ impl Root {
             (attachment.clone(), attachment.clone(), attachment.clone());
         // `.collapsedTextContainer_BOOBu-`: `max(lines * 16px, 100px) + 26px`.
         let height = (COLLAPSED_LINES as f32 * 16.).max(100.) + 26.;
-        let line_style = super::file_text::LineStyle::new(
-            (!resolved_lang.is_empty()).then_some(resolved_lang.as_str()),
-            wrap,
-        );
-        let spans = super::file_text::spans(
-            attachment.id,
-            (!resolved_lang.is_empty()).then_some(resolved_lang.as_str()),
-            &shown_text,
-        );
-        let mut lines: Vec<AnyElement> = shown
-            .iter()
-            .enumerate()
-            .map(|(index, line)| {
-                line_style.line(
-                    line,
-                    spans.get(index).map_or(&[][..], Vec::as_slice),
-                    (index + 1 == shown.len())
-                        .then_some(notice.as_deref())
-                        .flatten(),
-                    (
-                        attachment.id,
-                        crate::inline::FILE_PREVIEW_BLOCK_OFFSET + index as u32,
-                    ),
-                    self.selection.clone(),
-                )
-            })
-            .collect();
-        if let Some(left) = lines_left.as_deref().filter(|_| !markdown) {
-            lines.push(line_style.line(
-                left,
-                &[],
-                None,
-                (
-                    attachment.id,
-                    crate::inline::FILE_PREVIEW_BLOCK_OFFSET + shown.len() as u32,
-                ),
-                self.selection.clone(),
-            ));
-        }
         let body = if markdown {
-            self.markdown_preview(attachment, &shown_text, notice.clone().or(lines_left))
+            self.markdown_preview(attachment, shown, notice.or(lines_left))
         } else {
+            let language = (!resolved_lang.is_empty()).then_some(resolved_lang.as_str());
+            let lines = super::file_lines::card_lines(
+                &super::file_lines::CardText {
+                    id: attachment.id,
+                    language,
+                    text: shown,
+                    tail: notice.as_deref(),
+                    below: lines_left.as_deref(),
+                    room: opened
+                        .is_none()
+                        .then(|| (height / super::file_text::LINE_HEIGHT).ceil() as usize),
+                },
+                super::file_text::LineStyle::new(language, wrap),
+                self.selection.clone(),
+            );
             div()
                 .mt(px(8.))
                 .mx(px(8.))
                 .p(px(8.))
                 .overflow_hidden()
-                .children(lines)
+                .child(lines)
                 .into_any_element()
         };
         // `v=i||E<x`: a file that fits in the collapsed lines has nothing to open.
@@ -960,14 +940,32 @@ mod preview_tests {
             root.read_with(cx, |root, _| {
                 assert!(root.file_opened.contains_key(&77));
                 let selection = root.selection.borrow();
-                assert!(selection.drawn_bounds(line(99)).is_some(), "a hundred lines");
-                assert!(selection.drawn_bounds(line(100)).is_some(), "and how many are left");
-                assert!(selection.drawn_bounds(line(101)).is_none());
+                assert!(selection.drawn_bounds(line(6)).is_some());
+                assert!(selection.drawn_bounds(line(60)).is_none(), "only what is in view is drawn");
             });
-            // The wheel over the open text moves the text.
             let scroll = root.read_with(cx, |root, _| root.file_opened[&77].clone());
-            assert!(scroll.max_offset().y > px(1000.), "{:?}", scroll.max_offset());
             assert_eq!(scroll.bounds().size.height, px(super::OPENED_HEIGHT - 2.));
+            // A hundred lines, one with how many are left, and 8 above and below; the margin above does not count.
+            let height = 101. * super::super::file_text::LINE_HEIGHT + 16.;
+            assert_eq!(scroll.max_offset().y, px(height) - scroll.bounds().size.height);
+            let go = |y: gpui::Pixels, cx: &mut gpui::VisualTestContext| {
+                scroll.set_offset(gpui::point(px(0.), y));
+                // What the frame before last drew is forgotten.
+                for _ in 0..2 {
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                }
+            };
+            go(-scroll.max_offset().y, cx);
+            root.read_with(cx, |root, _| {
+                let selection = root.selection.borrow();
+                assert_eq!(selection.drawn_lines(line(99)).unwrap(), ["line 99"]);
+                assert!(selection.drawn_bounds(line(100)).is_some());
+                assert!(selection.drawn_bounds(line(101)).is_none());
+                assert!(selection.drawn_bounds(line(6)).is_none());
+            });
+            go(px(0.), cx);
+            // The wheel over the open text moves the text.
             cx.simulate_event(gpui::ScrollEvent {
                 position: scroll.bounds().center(),
                 delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-100.))),

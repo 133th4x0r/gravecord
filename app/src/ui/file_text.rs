@@ -147,9 +147,9 @@ pub(super) fn whole_text(id: Id, text: &str) -> (Position, Position) {
 /// The code font and colors of one file's lines, shared by every line drawn.
 #[derive(Clone)]
 pub(super) struct LineStyle {
-    font: Font,
+    pub(super) font: Font,
     theme: Option<plugin_hooks::shiki_codeblocks::CodeBlockTheme>,
-    wrap: bool,
+    pub(super) wrap: bool,
 }
 
 impl LineStyle {
@@ -181,7 +181,12 @@ impl LineStyle {
             .unwrap_or_else(|| hsla(token.css_name()))
     }
 
-    fn pieces(&self, line: &str, spans: &[(usize, Token)], tail: Option<&str>) -> Vec<Piece> {
+    pub(super) fn pieces(
+        &self,
+        line: &str,
+        spans: &[(usize, Token)],
+        tail: Option<&str>,
+    ) -> Vec<Piece> {
         let mut pieces = Vec::new();
         let mut at = 0;
         for &(length, token) in spans {
@@ -234,13 +239,24 @@ impl LineStyle {
     }
 }
 
-type Spans = Rc<Vec<Vec<(usize, Token)>>>;
+pub(super) type Spans = Rc<Vec<Vec<(usize, Token)>>>;
 /// A highlighted file: attachment, language, text hash.
 type HighlightKey = (Id, String, u64);
 
+/// What the kept files may take together: one of 50 KB with a colour on every word takes about half a megabyte.
+const HIGHLIGHTED_BYTES: usize = 4 << 20;
+
+/// Roughly what a highlighted file takes.
+fn spans_bytes(spans: &Spans) -> usize {
+    spans
+        .iter()
+        .map(|line| size_of::<Vec<(usize, Token)>>() + line.len() * size_of::<(usize, Token)>())
+        .sum()
+}
+
 thread_local! {
-    /// The last files highlighted, by attachment, language and text: highlighting 50 KB again on every frame of a
-    /// scroll would cost more than drawing the lines in view.
+    /// The last files highlighted, by attachment, language and text, the latest at the end: highlighting 50 KB again
+    /// on every frame of a scroll would cost more than drawing the lines in view.
     static HIGHLIGHTED: RefCell<Vec<(HighlightKey, Spans)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -254,19 +270,22 @@ fn text_hash(text: &str) -> u64 {
 /// The highlighted runs of each line of `text`, kept for the next frames.
 pub(super) fn spans(id: Id, language: Option<&str>, text: &str) -> Spans {
     let key = (id, language.unwrap_or_default().to_owned(), text_hash(text));
-    if let Some(found) = HIGHLIGHTED.with_borrow(|cache| {
-        cache
-            .iter()
-            .find(|(known, _)| *known == key)
-            .map(|(_, spans)| spans.clone())
-    }) {
-        return found;
+    let known = HIGHLIGHTED.with_borrow_mut(|cache| {
+        let at = cache.iter().position(|(known, _)| *known == key)?;
+        let found = cache.remove(at);
+        let spans = found.1.clone();
+        cache.push(found);
+        Some(spans)
+    });
+    if let Some(known) = known {
+        return known;
     }
     let made: Spans = Rc::new(highlight(language, text));
     HIGHLIGHTED.with_borrow_mut(|cache| {
         cache.push((key, made.clone()));
-        if cache.len() > 4 {
-            cache.remove(0);
+        let mut kept: usize = cache.iter().map(|(_, spans)| spans_bytes(spans)).sum();
+        while kept > HIGHLIGHTED_BYTES && cache.len() > 1 {
+            kept -= spans_bytes(&cache.remove(0).1);
         }
     });
     made

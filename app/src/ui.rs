@@ -152,6 +152,7 @@ mod emoji_popout;
 mod emoticons;
 mod family_center;
 mod file_actions;
+mod file_lines;
 mod file_text;
 mod files;
 mod forward;
