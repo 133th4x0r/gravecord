@@ -204,6 +204,28 @@ fn a_search_that_failed_says_so_and_lets_the_next_one_start(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_results_stand_where_the_profile_of_a_direct_message_does(cx: &mut TestAppContext) {
+    let (root, mut queue, cx) = root(cx);
+    let profile = |root: &Root| root.dm_profile_region_width(1280., 720.).is_some();
+    root.update(cx, |root, _| {
+        (root.guild, root.channel) = (None, Some(DM));
+        root.show_dm_profile = true;
+        root.fetched.insert("profile:9".into(), json!({"user": {"id": "9"}}));
+        assert!(profile(root));
+    });
+    draw(&root, cx);
+    root.update(cx, |root, cx| root.run_search("words".into(), cx));
+    one_search(&mut queue);
+    root.update(cx, |root, cx| {
+        assert!(!profile(root));
+        root.show_dm_profile = root.toggled_beside_search(root.show_dm_profile, cx);
+        assert!(profile(root), "its button brings it back");
+        assert!(!root.search_results_open());
+        assert!(!root.toggled_beside_search(true, cx));
+    });
+}
+
+#[gpui::test]
 fn each_search_starts_with_the_newest(cx: &mut TestAppContext) {
     let (root, mut queue, cx) = root(cx);
     root.update(cx, |root, cx| root.run_search("first".into(), cx));

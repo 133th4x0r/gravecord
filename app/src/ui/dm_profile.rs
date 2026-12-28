@@ -2639,7 +2639,11 @@ impl Root {
         viewport_width: f32,
         viewport_height: f32,
     ) -> Option<f32> {
-        if viewport_width < 1132. || !self.show_dm_profile || self.dm_call_shown() {
+        if viewport_width < 1132.
+            || !self.show_dm_profile
+            || self.dm_call_shown()
+            || self.search_results_open()
+        {
             return None;
         }
         let channel = self.current_dm()?;

@@ -3319,20 +3319,24 @@ impl Root {
                         self.with_tip(
                             "forum-col-members",
                             super::tooltip::Tip::text(
-                                if self.show_members {
+                                if self.show_members && !self.search_results_open() {
                                     dc_intl::t("Axvx8c")
                                 } else {
                                     dc_intl::t("gxChDx")
                                 },
                                 super::tooltip::Side::Bottom,
                             ),
-                            glyph("forum-col-members-btn", "members", self.show_members),
+                            glyph(
+                                "forum-col-members-btn",
+                                "members",
+                                self.show_members && !self.search_results_open(),
+                            ),
                             cx,
                         )
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.tip = None;
-                            this.show_members = !this.show_members;
+                            this.show_members = this.toggled_beside_search(this.show_members, cx);
                             this.sections_toggled();
                             cx.notify();
                         })),

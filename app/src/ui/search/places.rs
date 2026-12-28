@@ -68,8 +68,7 @@ impl Root {
 
     /// Whether the shown search waits for its answer. No other one is started meanwhile (`K` of module 804227).
     pub(in crate::ui) fn is_searching(&self) -> bool {
-        let shown = self.search.as_ref().is_some_and(|search| search.shown.is_some());
-        shown && self.search_state() == State::Searching
+        self.search_results_open() && self.search_state() == State::Searching
     }
 
     /// Puts the search of the place left away and takes out the one of the place now open.

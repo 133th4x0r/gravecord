@@ -586,6 +586,21 @@ impl Root {
         }
     }
 
+    /// Whether the results are open. They stand where the member list or the profile does (`w` of module 799704).
+    pub(super) fn search_results_open(&self) -> bool {
+        self.search.as_ref().is_some_and(|search| search.shown.is_some())
+    }
+
+    /// Whether the panel the results stand in for is shown after a press of its button (`j` of module 799704): open
+    /// results give way to it (`SEARCH_RESULTS_CLOSE`), else it comes or goes.
+    pub(super) fn toggled_beside_search(&mut self, shown: bool, cx: &mut Context<Self>) -> bool {
+        if !self.search_results_open() {
+            return !shown;
+        }
+        self.clear_search(cx);
+        true
+    }
+
     pub(super) fn clear_search(&mut self, cx: &mut Context<Self>) {
         if let Some(search) = self.search.as_mut() {
             search.field.update(cx, |editor, _| editor.set_text(""));

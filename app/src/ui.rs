@@ -3881,7 +3881,7 @@ impl Root {
     fn chat_column_width(&self, beside_messages: bool, extra_right: f32) -> f32 {
         let left_w = self.combined_sidebar_width();
         let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
-        let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
+        let search_open = self.search_results_open();
         let search_w = if beside_messages && search_open {
             side_panel_width(419.)
         } else {
@@ -11659,7 +11659,7 @@ impl Root {
             && !plugin_hooks::collapsible_ui::members_list_collapsed()
             && self.new_thread.is_none()
             && self.thread_side.is_none()
-            && self.search.as_ref().is_none_or(|search| search.shown.is_none())
+            && !self.search_results_open()
     }
 
     /// `--custom-category-channel-space-before-category`: 16px, `--space-8` at Compact.
@@ -14750,7 +14750,7 @@ impl Root {
             }
             "pin" => self.pins_open.is_some(),
             "threads" => self.thread_browser.is_some(),
-            "members" => self.show_members,
+            "members" => self.show_members && !self.search_results_open(),
             _ => false,
         };
         // `hasUnreadPins`: the pin button carries the `unread` badge at the bottom (module 287074 -> 58736): an 8px
@@ -15219,7 +15219,7 @@ impl Root {
                 },
             ))
             .when(dm_user.is_some() && !system_dm, |this| {
-                let shown = self.show_dm_profile;
+                let shown = self.show_dm_profile && !self.search_results_open();
                 // `l2` of module 289287: the button is disabled while the call panel shows, joined or not, and in a
                 // window narrower than 1132px, and then says so (`iconDisabled_ybUK7Z`, opacity .6).
                 let profile_disabled = self.dm_call_shown() || self.viewport.0 < 1132.;
@@ -15311,7 +15311,7 @@ impl Root {
                                         .when(!profile_disabled, |this| {
                                             this.cursor_pointer().on_click(cx.listener(
                                                 |this, _, _, cx| {
-                                                    this.show_dm_profile = !this.show_dm_profile;
+                                                    this.show_dm_profile = this.toggled_beside_search(this.show_dm_profile, cx);
                                                     this.sections_toggled();
                                                     cx.notify();
                                                 },
@@ -15395,7 +15395,7 @@ impl Root {
                             self.header_stop(div().id("toggle-members"), "toggle-members", cx)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.group_members = !this.group_members;
+                                    this.group_members = this.toggled_beside_search(this.group_members, cx);
                                     cx.notify();
                                 }))
                                 .child(
@@ -15407,7 +15407,7 @@ impl Root {
                                         .child(icon(
                                             "members",
                                             20.,
-                                            if self.group_members {
+                                            if self.group_members && !self.search_results_open() {
                                                 "--text-strong"
                                             } else {
                                                 "--text-muted"
@@ -15515,7 +15515,7 @@ impl Root {
                                 self.with_tip(
                                     "toggle-members",
                                     Tip::text(
-                                        if self.show_members {
+                                        if self.show_members && !self.search_results_open() {
                                             dc_intl::t("Axvx8c")
                                         } else {
                                             dc_intl::t("gxChDx")
@@ -15531,7 +15531,7 @@ impl Root {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.tip = None;
-                                this.show_members = !this.show_members;
+                                this.show_members = this.toggled_beside_search(this.show_members, cx);
                                 this.sections_toggled();
                                 cx.notify();
                             })),
@@ -22286,7 +22286,7 @@ impl Render for Root {
         // The chat column less the message's 72px gutter and its 24 + 16px right padding.
         // The member list in a guild or group DM, the profile beside a 1:1 DM.
         let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
-        let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
+        let search_open = self.search_results_open();
         let sidebar_chat_w = if plugin_hooks::sidebar_chat::active_sidebar_channel().is_some() {
             crate::plugins::sidebar_chat::current_width()
         } else {

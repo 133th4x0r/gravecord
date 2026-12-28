@@ -644,9 +644,11 @@ impl Root {
         .into_any_element()
     }
 
-    /// Whether the member list shows beside a group DM (on by default, as in the official client).
+    /// Whether the member list shows beside a group DM (on by default, as in the official client). Search results take
+    /// its place.
     pub(super) fn group_members_shown(&self) -> bool {
         self.group_members
+            && !self.search_results_open()
             && self.current_dm().is_some_and(|channel| channel.kind == 3)
             && self.new_thread.is_none()
     }
