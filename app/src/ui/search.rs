@@ -18,6 +18,7 @@ mod history;
 mod popout;
 mod prefill;
 mod query;
+pub(super) mod stem;
 pub(super) mod suggest;
 pub(crate) mod tokens;
 
@@ -652,7 +653,6 @@ impl Root {
 
     /// A message's text with the searched words on the highlight colour.
     fn highlighted(&self, text: &str, words: &[String], size: f32, weight: f32) -> AnyElement {
-        let needles: Vec<&str> = words.iter().map(String::as_str).collect();
         let mut base = gpui::font(super::ui_font());
         base.weight = FontWeight(weight);
         base.letter_spacing = super::ui_letter_spacing();
@@ -666,7 +666,7 @@ impl Root {
         };
         let mut runs: Vec<TextRun> = Vec::new();
         let mut index = 0;
-        for found in match_ranges(text, &needles) {
+        for found in stem::marked(text, words) {
             if found.start > index {
                 runs.push(run(found.start - index, false));
             }
@@ -1099,12 +1099,7 @@ impl Root {
             .shown
             .as_ref()
             .or_else(|| search.last_shown.as_ref().filter(|_| closing))?;
-        let words: Vec<String> = search
-            .query
-            .content
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect();
+        let words = stem::stems(&search.query.content);
         let body = self.fetched.get(RESULTS_KEY).map(results_body);
         let total = body.and_then(|body| body["total_results"].as_u64());
         // `el` of module 252715: across all DMs the count gets "in all Direct Messages" under it (`tc619d`).

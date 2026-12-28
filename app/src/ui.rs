@@ -16267,13 +16267,8 @@ impl Root {
         Vec<Option<plugin_hooks::message_colors::SpanDecor>>,
         Vec<bool>,
     ) {
-        let needles: Vec<&str> = words
-            .iter()
-            .map(String::as_str)
-            .filter(|word| !word.is_empty())
-            .collect();
         let has_decor = !decor.is_empty();
-        if needles.is_empty() {
+        if words.is_empty() {
             return (spans.to_vec(), decor.to_vec(), vec![false; spans.len()]);
         }
         let mut out_spans = Vec::with_capacity(spans.len());
@@ -16286,7 +16281,7 @@ impl Root {
                 Kind::Text | Kind::Link(_) | Kind::AttachmentLink(_)
             );
             if !span.style.spoiler && split_kind {
-                let ranges = search::match_ranges(&span.text, &needles);
+                let ranges = search::stem::marked(&span.text, words);
                 if !ranges.is_empty() {
                     let mut index = 0;
                     for found in ranges {
