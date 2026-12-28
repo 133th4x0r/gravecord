@@ -1059,13 +1059,22 @@ void CWelsDecoder::BufferingReadyPicture (PWelsDecoderContext pCtx, unsigned cha
   if (m_iThreadCount >= 1) WelsMutexUnlock (&m_csDecoder);
 }
 
+// gravecord: the pool of the pictures waiting for output, for a flush, which has no context. m_pPicBuff is only set by
+// the threaded decoder. Without threads it stayed NULL, so a flushed picture was never given back: a stream that is not
+// baseline and has POC type 0 ran out of pictures after max_num_ref_frames + 2 of them and failed with dsOutOfMemory.
+PPicBuff CWelsDecoder::OutputPicBuff() const {
+  if (m_iThreadCount < 1 && m_pDecThrCtx != NULL && m_pDecThrCtx[0].pCtx != NULL)
+    return m_pDecThrCtx[0].pCtx->pPicBuff;
+  return m_pPicBuff;
+}
+
 void CWelsDecoder::ReleaseBufferedReadyPictureReorder (PWelsDecoderContext pCtx, unsigned char** ppDst,
     SBufferInfo* pDstInfo, bool isFlush) {
   // Serialize the full dequeue against the worker's
   // BufferingReadyPicture() publication on the shared m_sPictInfoList /
   // m_sReoderingStatus queue state.
   if (m_iThreadCount >= 1) WelsMutexLock (&m_csDecoder);
-  PPicBuff pPicBuff = pCtx ? pCtx->pPicBuff : m_pPicBuff;
+  PPicBuff pPicBuff = pCtx ? pCtx->pPicBuff : OutputPicBuff();
   if (pCtx == NULL && m_iThreadCount <= 1) {
     pCtx = m_pDecThrCtx[0].pCtx;
   }
@@ -1171,8 +1180,8 @@ void CWelsDecoder::ReleaseBufferedReadyPictureNoReorder(PWelsDecoderContext pCtx
     ppDst[1] = pDstInfo->pDst[1];
     ppDst[2] = pDstInfo->pDst[2];
     m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPOC = IMinInt32;
-    if (pCtx || m_pPicBuff) {
-      PPicBuff pPicBuff = pCtx ? pCtx->pPicBuff : m_pPicBuff;
+    PPicBuff pPicBuff = pCtx ? pCtx->pPicBuff : OutputPicBuff();
+    if (pPicBuff != NULL) {
       int32_t iPicBuffIdx = m_sPictInfoList[m_sReoderingStatus.iPictInfoIndex].iPicBuffIdx;
       if (pPicBuff != NULL && iPicBuffIdx >= 0 && iPicBuffIdx < pPicBuff->iCapacity) {
         PPicture pPic = pPicBuff->ppPic[iPicBuffIdx];
