@@ -8282,12 +8282,11 @@ impl Root {
         let taken = self
             .irc_color_for(user.id, self.role_color_of(user.id), member_list)
             .is_some()
-            || (!member_list
-                && plugin_hooks::custom_user_colors::chat_color_rgb(
-                    user.id,
-                    self.current_guild().is_some(),
-                )
-                .is_some());
+            || plugin_hooks::custom_user_colors::chat_color_rgb(
+                user.id,
+                self.current_guild().is_some(),
+            )
+            .is_some();
         (!taken).then_some(colors)
     }
 
