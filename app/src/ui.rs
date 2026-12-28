@@ -15069,6 +15069,12 @@ impl Root {
                     .ml(px(1.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
+                        if plugin_hooks::view_icons_on() {
+                            this.tip = None;
+                            this.view_icons_open_avatar(user_id, false, cx);
+                            return;
+                        }
                         this.open_full_profile(user_id, window, cx);
                     }))
                     .when_some(dm_channel, |d, channel| {

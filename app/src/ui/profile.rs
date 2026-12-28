@@ -522,7 +522,14 @@ impl Root {
                             .rounded_t(px((crate::ui::theme_radius(8.) - 2.).max(0.)))
                             .object_fit(gpui::ObjectFit::Cover)
                     }))
-                    .children(live_banner),
+                    .children(live_banner)
+                    // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
+                    .children(self.view_icons_banner(
+                        "self-popout-banner",
+                        user.id,
+                        self.guild,
+                        cx,
+                    )),
             )
             // `avatar_WRLIGC`: 80px, ringed by 6px of the card, its status dot at the lower right.
             .child(
@@ -549,6 +556,7 @@ impl Root {
                                 ),
                                 div()
                                     .id("self-popout-avatar")
+                                    .map(super::plugin_hooks::over_banner)
                                     .group("self-popout-avatar")
                                     .relative()
                                     .size(px(80.))
@@ -581,6 +589,7 @@ impl Root {
             });
         // The button on the banner is on the top layer, above the profile effect, so it is drawn after it.
         let more = div()
+            .map(super::plugin_hooks::over_banner)
             .absolute()
             .top(px(8.))
             .right(px(12.))

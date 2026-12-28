@@ -878,7 +878,9 @@ impl Root {
                             .rounded_t(px(6.))
                             .object_fit(gpui::ObjectFit::Cover)
                     }))
-                    .children(live_banner),
+                    .children(live_banner)
+                    // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
+                    .children(self.view_icons_banner("status-popout-banner", user.id, None, cx)),
             )
             .child(
                 div()
@@ -904,6 +906,7 @@ impl Root {
                                 ),
                                 div()
                                     .id("status-popout-avatar")
+                                    .map(super::plugin_hooks::over_banner)
                                     .group("status-popout-avatar")
                                     .relative()
                                     .size(px(80.))
@@ -1935,7 +1938,14 @@ impl Root {
                                 .size_full()
                                 .rounded_t(px(7.))
                                 .object_fit(gpui::ObjectFit::Cover)
-                        })),
+                        }))
+                        // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
+                        .children(self.view_icons_banner(
+                            "custom-status-banner",
+                            user.id,
+                            self.guild,
+                            cx,
+                        )),
                 )
                 .child(
                     div()

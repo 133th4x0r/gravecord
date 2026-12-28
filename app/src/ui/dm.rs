@@ -181,7 +181,21 @@ impl Root {
                                 tile_scope: "dm-welcome",
                             },
                             cx,
-                        ))
+                        )
+                        // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
+                        .when(super::plugin_hooks::view_icons_on(), |avatar| {
+                            let user = user.id;
+                            avatar.child(
+                                div()
+                                    .id("dm-welcome-avatar")
+                                    .absolute()
+                                    .inset_0()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.view_icons_open_avatar(user, true, cx);
+                                    })),
+                            )
+                        }))
                         .child(
                             div()
                                 .mt(px(8.))
