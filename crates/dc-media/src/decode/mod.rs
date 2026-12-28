@@ -2531,7 +2531,9 @@ mod tests {
                 .unwrap_or_else(|error| panic!("picture {index}: {error}"))
                 .unwrap_or_else(|| panic!("picture {index} came late"));
             let pixels = picture.materialize().unwrap().to_vec();
-            assert_ne!(pixels, last, "picture {index} is the one before");
+            // The stream itself repeats these two.
+            let repeated = matches!(index, 33 | 39);
+            assert_eq!(pixels == last, repeated, "picture {index}");
             last = pixels;
         }
     }
