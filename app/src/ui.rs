@@ -18235,8 +18235,12 @@ impl Root {
                             .items_center()
                             .justify_center()
                             // `.divider_4TfzT5` (`560338`): `border-top: thin solid var(--border-subtle)`, in
-                            // `--divider-color` with `.isUnread_4TfzT5`.
-                            .bg(if unread { red } else { color("--border-subtle") })
+                            // `--border-strong` under a colour theme and `--divider-color` with `.isUnread_4TfzT5`.
+                            .bg(if unread {
+                                red
+                            } else {
+                                color(settings::client_theme::menu_border())
+                            })
                             .when(unread, |line| {
                                 line.child(Self::new_pill((width - 1.) * 0.5, red))
                             })

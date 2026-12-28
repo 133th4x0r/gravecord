@@ -545,7 +545,8 @@ pub(in crate::ui) fn panels_border() -> &'static str {
 }
 
 /// `.custom-theme-background .menu_M3qk4j{border:1px solid var(--border-strong)}` (stylesheet 952007): a menu's
-/// border while a colour theme is on, `--border-subtle` (`.menu_M3qk4j`) otherwise.
+/// border while a colour theme is on, `--border-subtle` (`.menu_M3qk4j`) otherwise. The chat's date divider
+/// (`.custom-theme-background .divider_4TfzT5`, `560338`) changes between the same two.
 pub(in crate::ui) fn menu_border() -> &'static str {
     menu_border_for(active().is_some())
 }
