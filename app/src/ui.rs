@@ -1074,6 +1074,15 @@ impl Density {
         }
     }
 
+    /// `--space-xl` (stylesheet 952007): 20 / 24 / 30.
+    pub(in crate::ui) fn space_xl(self) -> f32 {
+        match self {
+            Self::Compact => 20.,
+            Self::Default => 24.,
+            Self::Spacious => 30.,
+        }
+    }
+
     /// `--space-md` (stylesheet 952007): 12 / 16 / 20.
     pub(in crate::ui) fn space_md(self) -> f32 {
         match self {

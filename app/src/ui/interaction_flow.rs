@@ -288,6 +288,7 @@ impl Root {
             return;
         }
         if body["ok"] == true {
+            self.interaction_modal_posted(nonce, cx);
             return;
         }
         let status = body["status"].as_u64().unwrap_or(0);
@@ -589,6 +590,15 @@ impl Root {
                 }
                 None => "interaction: nothing submitted".to_owned(),
             };
+        }
+        if let ["give", field, paths @ ..] = words {
+            let paths = paths.iter().map(std::path::PathBuf::from).collect();
+            self.add_form_files(field, paths, cx);
+            return format!("interaction: files given to {field}");
+        }
+        if words == ["submit"] {
+            self.submit_interaction_modal(cx);
+            return "interaction: form submitted".to_owned();
         }
         if words == ["fill"] {
             return self.fill_interaction_modal(cx);

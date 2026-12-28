@@ -11,7 +11,9 @@ use super::{Root, color, icon, keyboard, motion};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use dc_state::Id;
-use dc_state::components::{self as model, CheckboxGroup, Component, RadioGroup, Select};
+use dc_state::components::{
+    self as model, CheckboxGroup, Component, FileUpload, RadioGroup, Select,
+};
 use dc_state::interactions::{Kind as InteractionKind, ModalState};
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FontWeight, IntoElement, KeyDownEvent, KeyboardButton,
@@ -20,6 +22,8 @@ use gpui::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
+
+mod files;
 
 /// `Z.IN_FLIGHT` waits ten seconds (module 750128).
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -52,6 +56,11 @@ pub(super) enum Input {
     },
     /// One checkbox. It shows the label and the description of its field itself.
     Checkbox(bool),
+    /// The files given to the field, or `None` before the first one.
+    Files {
+        upload: FileUpload,
+        files: Option<Vec<files::FormFile>>,
+    },
     Display(String),
 }
 
@@ -72,6 +81,8 @@ pub(super) struct Form {
     pub focus_first: bool,
     /// Enter in a short field submits the form (`enter_submits`).
     pub enter_submits: bool,
+    /// How many files the form was given so far.
+    given_files: u64,
     pub _events: Vec<Subscription>,
 }
 
@@ -149,14 +160,18 @@ pub(super) fn form_values(
             Input::Checkbox(checked) => {
                 values.insert(field.id.clone(), json!(checked));
             }
+            Input::Files { .. } => {
+                errors.extend(choice_error(field).map(|error| (field.id.clone(), error)));
+                values.insert(field.id.clone(), files::places(fields, field));
+            }
             Input::Display(_) => {}
         }
     }
     (values, errors)
 }
 
-/// Why a radio group or a checkbox group does not validate (`eJEUvD`, `Jmwzdx`, `LDvfRP`; module 911408). One checkbox
-/// always does.
+/// Why a radio group, a checkbox group or a field for files does not validate (`eJEUvD`, `Jmwzdx`, `LDvfRP`; module
+/// 911408). One checkbox always does.
 fn choice_error(field: &Field) -> Option<String> {
     match &field.input {
         Input::Radio { chosen, .. } => {
@@ -167,6 +182,11 @@ fn choice_error(field: &Field) -> Option<String> {
             field.required,
             group.min_values.unwrap_or(0),
             group.max_values.unwrap_or(u64::MAX),
+        ),
+        Input::Files { upload, files } => files::files_error(
+            files.as_ref().map_or(0, Vec::len) as u64,
+            field.required,
+            upload,
         ),
         _ => None,
     }
@@ -259,6 +279,16 @@ fn field_of(
             description,
             required: false,
             input: Input::Checkbox(checkbox.default),
+        }),
+        Component::FileUpload(upload) => fields.push(Field {
+            id: upload.id.clone(),
+            label,
+            description,
+            required: upload.required,
+            input: Input::Files {
+                upload: upload.clone(),
+                files: None,
+            },
         }),
         Component::TextDisplay { id, content } => fields.push(Field {
             id: id.clone(),
@@ -445,6 +475,7 @@ impl Root {
             nonce: None,
             focus_first: true,
             enter_submits: enter_submits(&modal.components),
+            given_files: 0,
             _events: events,
         });
         cx.notify();
@@ -808,8 +839,21 @@ impl Root {
         self.stores.interactions.begin_modal_submit(&nonce);
         let session = self.stores.session_id.clone().unwrap_or_default();
         let body = modal_body(&nonce, self.guild, &modal, &session, &values);
+        let uploads = files::form_uploads(&form.fields);
+        let timeout = if uploads.is_empty() {
+            SUBMIT_TIMEOUT
+        } else {
+            files::UPLOAD_TIMEOUT
+        };
         if self.interaction_ui.hold_posts {
             self.interaction_ui.held.insert(nonce.clone());
+        } else if !uploads.is_empty() {
+            let _ = self.requests.send(Request::CommandWithFiles {
+                key: format!("interaction:{nonce}"),
+                channel: modal.channel_id,
+                body,
+                files: uploads,
+            });
         } else {
             let _ = self.requests.send(Request::Rest {
                 key: Some(format!("interaction:{nonce}")),
@@ -818,8 +862,24 @@ impl Root {
                 body: Some(body),
             });
         }
+        self.expire_submit(nonce, timeout, cx);
+        cx.notify();
+    }
+
+    /// The post of a submit was taken: a form whose files went up first has ten seconds from here (module 750128).
+    pub(super) fn interaction_modal_posted(&self, nonce: &str, cx: &mut Context<Self>) {
+        let uploaded = self.interaction_ui.form.as_ref().is_some_and(|form| {
+            form.nonce.as_deref() == Some(nonce) && !files::form_uploads(&form.fields).is_empty()
+        });
+        if uploaded {
+            self.expire_submit(nonce.to_owned(), SUBMIT_TIMEOUT, cx);
+        }
+    }
+
+    /// A submit that is still in flight `after` this long has failed.
+    fn expire_submit(&self, nonce: String, after: Duration, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SUBMIT_TIMEOUT).await;
+            cx.background_executor().timer(after).await;
             let _ = this.update(cx, |this, cx| {
                 if this.interaction_ui.held.contains(&nonce) {
                     return;
@@ -831,7 +891,6 @@ impl Root {
             });
         })
         .detach();
-        cx.notify();
     }
 
     /// A picked option of a select field.
@@ -869,7 +928,7 @@ impl Root {
         cx.notify();
     }
 
-    /// The answer of a radio group or a checkbox changes, and the field is validated again (module 911408).
+    /// The answer of a field that is not text changes, and the field is validated again (module 911408).
     fn modal_answer(
         &mut self,
         id: &str,
@@ -1132,6 +1191,10 @@ impl Root {
                     disabled: false,
                 };
                 self.modal_checkbox(tick, window, cx)
+            }
+            Input::Files { upload, files } => {
+                let files = files.as_deref().unwrap_or_default();
+                self.modal_files(&id, upload, files, error.is_some(), window, cx)
             }
             Input::Display(content) => div()
                 .text_size(px(14.))
@@ -1476,10 +1539,10 @@ impl Root {
         body = body.child(
             div()
                 .id("interaction-modal-fields")
-                // Room for a focus ring around the first and the last control.
-                .m(px(-6.))
-                .p(px(6.))
-                .max_h(px(392.))
+                // Room for what stands out of a control: its focus ring, and Remove at the corner of a file.
+                .m(px(-12.))
+                .p(px(12.))
+                .max_h(px(404.))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
@@ -1663,7 +1726,8 @@ fn field_heading(field: &Field, error: Option<&str>) -> gpui::Div {
 }
 
 /// The body of `POST /interactions` for a submitted form (type 5): the form's `custom_id` and each field's value,
-/// laid out as the form was (rows and labels around the inputs, texts between them; module 969508).
+/// laid out as the form was (rows and labels around the inputs, texts between them; module 969508). The files of the
+/// form join it as its `attachments` once they are up.
 pub(super) fn modal_body(
     nonce: &str,
     guild: Option<Id>,
@@ -1698,6 +1762,11 @@ pub(super) fn modal_body(
                 "custom_id": checkbox.custom_id,
                 "value": values.get(&checkbox.id).cloned().unwrap_or(json!(false)),
             })),
+            Component::FileUpload(upload) => Some(json!({
+                "type": model::FILE_UPLOAD,
+                "custom_id": upload.custom_id,
+                "values": values.get(&upload.id),
+            })),
             Component::ActionRow { components, .. } => Some(json!({
                 "type": 1,
                 "components": components.iter().filter_map(|inner| answer(inner, values)).collect::<Vec<_>>(),
@@ -1721,7 +1790,6 @@ pub(super) fn modal_body(
             "id": modal.interaction_id.to_string(),
             "custom_id": modal.custom_id,
             "components": modal.components.iter().filter_map(|component| answer(component, values)).collect::<Vec<_>>(),
-            "attachments": [],
         },
     });
     if let Some(guild) = guild {
@@ -1751,6 +1819,15 @@ fn sample_choices() -> Value {
     ])
 }
 
+/// Capture only: the sample form `interaction modal files` opens.
+#[cfg(feature = "capture")]
+fn sample_files() -> Value {
+    json!([
+        {"type": 18, "label": "Receipt", "description": "A photo or a PDF of the receipt.", "component": {"type": 19, "custom_id": "receipt", "required": true, "min_values": 1, "max_values": 1, "file_types": ["image", ".pdf"]}},
+        {"type": 18, "label": "Pictures", "component": {"type": 19, "custom_id": "pictures", "required": false, "min_values": 2, "max_values": 3}}
+    ])
+}
+
 /// Capture only: the sample form `interaction modal` opens, with the fields of `kind`.
 #[cfg(feature = "capture")]
 pub(super) fn sample_modal(channel: Id, kind: &str) -> Value {
@@ -1758,6 +1835,9 @@ pub(super) fn sample_modal(channel: Id, kind: &str) -> Value {
     if kind == "choices" {
         modal["title"] = json!("Order a shirt");
         modal["components"] = sample_choices();
+    } else if kind == "files" {
+        modal["title"] = json!("Return an item");
+        modal["components"] = sample_files();
     }
     modal
 }
@@ -1817,6 +1897,9 @@ pub(super) fn iframe_modal_url(
 
 #[cfg(all(test, feature = "capture"))]
 mod choice_tests;
+
+#[cfg(all(test, feature = "capture"))]
+mod file_tests;
 
 #[cfg(test)]
 mod tests {
