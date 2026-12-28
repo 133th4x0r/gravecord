@@ -228,6 +228,23 @@ impl Root {
                     json!({"type": 19, "message_reference": {"message_id": target.to_string(), "channel_id": channel.to_string()},
                            "referenced_message": original}),
                 );
+                // The author's tags in the line, and small text in it.
+                let tagged = json!({"id": "902", "username": "tagged", "primary_guild": {
+                    "identity_enabled": true, "identity_guild_id": "1092820800203141130",
+                    "badge": "cfae2f34c559dda6b48e57558217662b", "tag": "R6TB"}});
+                let bot = json!({"id": "903", "username": "Helper", "bot": true, "public_flags": 65536});
+                for (author, content) in [(tagged, "-# small text"), (bot, "a verified app speaking")] {
+                    let answered = json!({
+                        "id": "900001", "channel_id": channel.to_string(), "type": 0, "content": content,
+                        "timestamp": now.to_rfc3339_opts(chrono::SecondsFormat::Micros, false), "author": author,
+                    });
+                    push(
+                        person(900, "ada"),
+                        "an answer",
+                        json!({"type": 19, "message_reference": {"message_id": "900001", "channel_id": channel.to_string()},
+                               "referenced_message": answered}),
+                    );
+                }
             }
             "header" => {
                 let tagged = json!({"id": "902", "username": "tagged", "primary_guild": {
