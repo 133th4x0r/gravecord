@@ -941,7 +941,7 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
     (
         "ShowMeYourName",
         "gradientGlow",
-        "the app draws no blurred copy of the name behind a moving gradient yet",
+        "only a name whose own style is Gradient glows; a role's gradient has no blurred copy yet",
     ),
     (
         "ShowMeYourName",

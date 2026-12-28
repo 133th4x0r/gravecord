@@ -724,12 +724,14 @@ impl Root {
         let Some(person) = alone else {
             return title.into_any_element();
         };
+        let slide = super::plugin_hooks::show_me_your_name::list_slide();
         super::name_styles::name(
             format!("active-now-name-{}", party.id),
             title,
             self.name_styles(person, None).as_ref(),
             self.smyn_active_now_display_mode(super::motion::hovered(hover_key)),
         )
+        .slide(slide)
         .into_any_element()
     }
 

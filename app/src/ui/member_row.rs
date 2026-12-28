@@ -148,6 +148,10 @@ impl Root {
             .then(|| self.name_gradient_of(user, true))
             .flatten();
         let label = name.clone();
+        let name_slide = plugin_hooks::show_me_your_name::place_slide(
+            plugin_hooks::show_me_your_name::Place::MemberList,
+            &name,
+        );
         let styled = name_styles::name(
             format!("member-{}", user.id),
             name,
@@ -161,6 +165,7 @@ impl Root {
         )
         // 463930: the gradient slides while the pointer is on the row.
         .role_gradient(gradient.map(|colors| (colors, animate_name)))
+        .slide(name_slide)
         .into_any_element();
         let item = plugin_hooks::dragify::wrap_user_drag(
             div().id(SharedString::from(format!("member-item-{member_user}"))),

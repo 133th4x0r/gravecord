@@ -950,6 +950,7 @@ impl Root {
                                                             hovered || selected || context_menu_open,
                                                         ),
                                                     )
+                                                    .slide(super::plugin_hooks::show_me_your_name::list_slide())
                                                     .bold_opacity(DM_BOLD_FONT_OPACITY),
                                                 ),
                                         )

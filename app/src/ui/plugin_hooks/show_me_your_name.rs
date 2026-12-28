@@ -1,7 +1,7 @@
 //! ShowMeYourName (Vencord/Equicord `src/plugins/showMeYourName`, GPL-3.0-or-later):
 //! formats custom combinations of custom nick, friend nick, server nick, display name, and username.
 
-use super::super::name_styles::Display;
+use super::super::name_styles::{Display, Slide};
 use super::super::{Root, color, name_styles};
 use super::{action_chip, custom_user_colors};
 use crate::editor::{Editor, EditorEvent};
@@ -60,6 +60,7 @@ pub(in crate::ui) struct Settings {
     pub ignore_effects: bool,
     pub animate_effects: bool,
     pub always_animate_effects: bool,
+    pub gradient_glow: bool,
     pub name_separator: String,
     pub friend_only_in_dms: bool,
     pub custom_only_in_dms: bool,
@@ -104,6 +105,7 @@ pub(in crate::ui) fn read_in(state: &State) -> Option<Settings> {
         ignore_effects: state.value(ID, "ignoreEffects") == Value::Bool(true),
         animate_effects: state.value(ID, "animateEffects") == Value::Bool(true),
         always_animate_effects: state.value(ID, "alwaysAnimateEffects") == Value::Bool(true),
+        gradient_glow: state.value(ID, "gradientGlow") == Value::Bool(true),
         name_separator: text(state.value(ID, "nameSeparator"), " "),
         friend_only_in_dms: state.value(ID, "friendNameOnlyInDirectMessages") == Value::Bool(true),
         custom_only_in_dms: state.value(ID, "customNameOnlyInDirectMessages") == Value::Bool(true),
@@ -153,6 +155,17 @@ impl Settings {
         Display::moving(self.moves(active, at_rest), rest)
     }
 
+    /// How the plugin moves a Gradient or Glow name. `first_name`: the first name of the plugin's own name element,
+    /// which sets `--smyn-gradient-duration` by its length; the lists that keep the official element have 1.5s.
+    fn slide(&self, first_name: Option<&str>) -> Slide {
+        Slide {
+            seconds: first_name.map_or(1.5, |name| {
+                (1.5 * name.encode_utf16().count() as f32 / 12.).max(1.)
+            }),
+            glow: self.gradient_glow,
+        }
+    }
+
     pub(in crate::ui) fn color_setting_for(&self, key: NameKey) -> &str {
         match key {
             NameKey::Custom => &self.custom_name_color,
@@ -185,6 +198,18 @@ pub(in crate::ui) fn current_settings() -> Option<Rc<Settings>> {
         *cache = Some((rev, settings.clone()));
         settings
     })
+}
+
+/// The moving gradient of a name in the lists that keep the official element; `None` without the plugin.
+pub(in crate::ui) fn list_slide() -> Option<Slide> {
+    current_settings().map(|settings| settings.slide(None))
+}
+
+/// The moving gradient of `name` where the plugin puts its own element; `None` where it does not.
+pub(in crate::ui) fn place_slide(place: Place, name: &str) -> Option<Slide> {
+    current_settings()
+        .filter(|settings| settings.allows(place))
+        .map(|settings| settings.slide(Some(name)))
 }
 
 /// Revision-cached check for `ShowMeYourName`'s `alwaysAnimateEffects` switch without allocating per frame.
@@ -347,6 +372,7 @@ fn render_smyn_part(
     part: &ResolvedPart,
     settings: &Settings,
     look: &NameLook,
+    slide: Slide,
 ) -> AnyElement {
     let part_look = if part.is_primary {
         primary_look(settings, look)
@@ -363,7 +389,8 @@ fn render_smyn_part(
                 part_look.styles.as_ref(),
                 part_look.display,
             )
-            .role_gradient(part_look.gradient),
+            .role_gradient(part_look.gradient)
+            .slide(Some(slide)),
         )
         .into_any_element()
 }
@@ -536,12 +563,13 @@ impl Root {
         } else {
             settings.name_separator.as_str()
         };
+        let slide = settings.slide(formatted.parts.first().map(|part| part.text.as_str()));
         let mut row = div().flex().items_center().min_w(px(0.));
         for (idx, part) in formatted.parts.iter().enumerate() {
             if idx > 0 {
                 row = row.child(sep.to_owned());
             }
-            row = row.child(render_smyn_part(&key, idx, part, &settings, &look));
+            row = row.child(render_smyn_part(&key, idx, part, &settings, &look, slide));
         }
         Some(row.into_any_element())
     }
@@ -711,6 +739,15 @@ mod tests {
         let always = settings(&[("alwaysAnimateEffects", Value::Bool(true))]);
         assert_eq!(always.effect_display(false, true), Display::Animated);
         assert_eq!(always.effect_display(false, false), Display::Font);
+    }
+
+    #[test]
+    fn a_moving_gradient_is_slower_on_a_long_name() {
+        let defaults = settings(&[]);
+        assert_eq!(defaults.slide(None), Slide { seconds: 1.5, glow: true });
+        assert_eq!(defaults.slide(Some("Ann")).seconds, 1.);
+        assert_eq!(defaults.slide(Some("sixteen letters!")).seconds, 2.);
+        assert!(!settings(&[("gradientGlow", Value::Bool(false))]).slide(None).glow);
     }
 
     #[test]
