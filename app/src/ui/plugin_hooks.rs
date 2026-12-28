@@ -194,9 +194,7 @@ pub(in crate::ui) use better_plus_reacts::{better_plus_reacts_rule, better_plus_
 mod better_role_context;
 mod better_search;
 pub(in crate::ui) use better_role_context::role_icon_format_setting;
-pub(in crate::ui) use better_search::{
-    better_search_filter, better_search_key, better_search_keys,
-};
+pub(in crate::ui) use better_search::{better_search_filter, better_search_keys};
 mod better_role_dot;
 mod bigger_stream_preview;
 mod block_keywords;

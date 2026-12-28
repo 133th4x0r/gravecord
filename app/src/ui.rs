@@ -4817,6 +4817,7 @@ impl Root {
                 if name == "GUILD_MEMBERS_CHUNK" {
                     self.refresh_autocomplete(true, cx);
                     self.refresh_quick_switcher();
+                    self.refresh_search_suggestions();
                     self.request_role_popout_images();
                     self.request_private_access_avatars();
                 } else if self.quick_switcher.is_some()
@@ -6367,6 +6368,7 @@ impl Root {
                         .filter_map(Message::from_value)
                         .collect();
                     self.prefetch_pin_assets(&messages);
+                    self.remember_result_authors(&messages);
                     // Search can surface a system message from a channel that
                     // has never been opened. Fetch its icons without loading
                     // the source channel's history or acknowledging it.
@@ -22552,7 +22554,7 @@ impl Render for Root {
                         return;
                     }
                 }
-                if this.inline_search_key(keys, window, cx) {
+                if this.search_popout_key(keys, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
