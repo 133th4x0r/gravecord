@@ -157,7 +157,10 @@ impl Root {
             name,
             styles.as_ref(),
             // 110574: without a guild (a group DM's list) the full effect shows, animated under the row's pointer.
-            if !allow_styles || self.guild.is_some() {
+            if !allow_styles
+                || (self.guild.is_some()
+                    && !plugin_hooks::show_me_your_name::effects_in_member_list())
+            {
                 name_styles::Display::Font
             } else {
                 name_styles::Display::moving(animate_name, name_styles::Display::Static)

@@ -1577,6 +1577,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ShowMeYourName | `animateEffects` | BOOLEAN | `false` | ported |
 | ShowMeYourName | `alwaysAnimateEffects` | BOOLEAN | `false` | ported |
 | ShowMeYourName | `gradientGlow` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `effectsInServers` | BOOLEAN | `false` | not in the original |
 | ShowMeYourName | `nameSeparator` | STRING | `" "` | ported |
 | ShowMeYourName | `friendNameOnlyInDirectMessages` | BOOLEAN | `false` | ported |
 | ShowMeYourName | `customNameOnlyInDirectMessages` | BOOLEAN | `false` | ported |

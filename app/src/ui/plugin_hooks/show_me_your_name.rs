@@ -61,6 +61,7 @@ pub(in crate::ui) struct Settings {
     pub animate_effects: bool,
     pub always_animate_effects: bool,
     pub gradient_glow: bool,
+    pub effects_in_servers: bool,
     pub name_separator: String,
     pub friend_only_in_dms: bool,
     pub custom_only_in_dms: bool,
@@ -106,6 +107,7 @@ pub(in crate::ui) fn read_in(state: &State) -> Option<Settings> {
         animate_effects: state.value(ID, "animateEffects") == Value::Bool(true),
         always_animate_effects: state.value(ID, "alwaysAnimateEffects") == Value::Bool(true),
         gradient_glow: state.value(ID, "gradientGlow") == Value::Bool(true),
+        effects_in_servers: state.value(ID, "effectsInServers") == Value::Bool(true),
         name_separator: text(state.value(ID, "nameSeparator"), " "),
         friend_only_in_dms: state.value(ID, "friendNameOnlyInDirectMessages") == Value::Bool(true),
         custom_only_in_dms: state.value(ID, "customNameOnlyInDirectMessages") == Value::Bool(true),
@@ -212,6 +214,11 @@ pub(in crate::ui) fn place_slide(place: Place, name: &str) -> Option<Slide> {
         .map(|settings| settings.slide(Some(name)))
 }
 
+/// Whether the member list of a server shows the effects.
+pub(in crate::ui) fn effects_in_member_list() -> bool {
+    current_settings().is_some_and(|settings| settings.member_list && settings.effects_in_servers)
+}
+
 /// Revision-cached check for `ShowMeYourName`'s `alwaysAnimateEffects` switch without allocating per frame.
 pub(in crate::ui) fn always_animate_effects() -> bool {
     if crate::plugins::bypassed() {
@@ -294,7 +301,8 @@ pub(in crate::ui) fn card_editors() -> Vec<Entity<Editor>> {
 
 /// What the parts of one author's name are drawn from (`renderUsername`).
 struct NameLook {
-    /// `shouldShowDisplayNameEffect`: a private chat's names have their effect; a server's the font and the gradient.
+    /// `shouldShowDisplayNameEffect`: a private chat's names have their effect; a server's the font and the gradient,
+    /// unless "Effects in Servers" is on.
     effects: bool,
     /// The effect shows while nothing moves it.
     at_rest: bool,
@@ -550,7 +558,7 @@ impl Root {
                 styles.colors.first().copied()
             });
         let look = NameLook {
-            effects: private && irc.is_none(),
+            effects: (private || settings.effects_in_servers) && irc.is_none(),
             // `showStaticDisplayNameEffect`.
             at_rest: place != Place::Messages || !private || settings.style_dm_messages,
             moves,
@@ -748,6 +756,7 @@ mod tests {
         assert_eq!(defaults.slide(Some("Ann")).seconds, 1.);
         assert_eq!(defaults.slide(Some("sixteen letters!")).seconds, 2.);
         assert!(!settings(&[("gradientGlow", Value::Bool(false))]).slide(None).glow);
+        assert!(!defaults.effects_in_servers, "the original keeps them out of servers");
     }
 
     #[test]

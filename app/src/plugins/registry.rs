@@ -11835,6 +11835,13 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "Add a glow to animated user gradients.",
                 kind: Kind::Switch { default: true },
             },
+            // The original keeps the effects out of servers.
+            Setting {
+                key: "effectsInServers",
+                label: "Effects in Servers",
+                description: "Show display name effects in server chats and member lists too, in place of the role color.",
+                kind: Kind::Switch { default: false },
+            },
             Setting {
                 key: "nameSeparator",
                 label: "Name Separator",
