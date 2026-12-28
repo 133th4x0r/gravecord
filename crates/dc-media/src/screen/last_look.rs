@@ -5,6 +5,7 @@
 #![allow(unsafe_code)]
 
 use super::gdi::{self, WindowIdentity};
+use super::exclusive::ShellState;
 use super::{capture, exclusive, thumbnail_from};
 use crate::Picture;
 use std::sync::{Mutex, MutexGuard};
@@ -56,6 +57,8 @@ struct Look {
     identity: WindowIdentity,
     schedule: Schedule,
     picture: Option<Picture>,
+    /// It filled its monitor without exclusive fullscreen when it was last in front.
+    borderless: bool,
 }
 
 static LAST: Mutex<Option<Look>> = Mutex::new(None);
@@ -72,12 +75,17 @@ pub(super) fn watch(running: &[u32], in_front: Option<u32>) {
         let identity = gdi::window_identity(hwnd).filter(|identity| identity.pid == pid)?;
         Some((hwnd.0 as usize as u64, identity))
     });
-    if !note(&mut last(), running, front, Instant::now()) {
-        return;
-    }
+    let due = note(&mut last(), running, front, Instant::now());
     let Some((window, identity)) = front else {
         return;
     };
+    let shown = exclusive::fullscreen(HWND(window as usize as _));
+    if let (Some(shown), Some(look)) = (shown, last().as_mut()) {
+        look.borderless = shown == ShellState::Fullscreen;
+    }
+    if !due {
+        return;
+    }
     let Some(picture) = take(window, identity) else {
         return;
     };
@@ -117,6 +125,7 @@ fn note(
             identity,
             schedule: Schedule::default(),
             picture: None,
+            borderless: false,
         });
     }
     look.as_mut()
@@ -138,6 +147,27 @@ fn take(window: u64, identity: WindowIdentity) -> Option<Picture> {
         return None;
     }
     thumbnail_from(&bgra, width, height, MAX_SIZE.0, MAX_SIZE.1).ok()
+}
+
+fn about<T>(
+    window: u64,
+    identity: WindowIdentity,
+    read: impl FnOnce(&Look) -> T,
+) -> Option<T> {
+    last()
+        .as_ref()
+        .filter(|look| look.window == window && look.identity == identity)
+        .map(read)
+}
+
+/// Whether the window is the running game that was last in front over its whole monitor.
+pub(super) fn is_game(window: u64, identity: WindowIdentity) -> bool {
+    about(window, identity, |_| ()).is_some()
+}
+
+/// Whether that game was in a borderless window then.
+pub(super) fn was_borderless(window: u64, identity: WindowIdentity) -> bool {
+    about(window, identity, |look| look.borderless) == Some(true)
 }
 
 /// The last picture of a window that has none right now, at most `max_width` x `max_height`.
@@ -204,6 +234,7 @@ mod tests {
             identity: GAME,
             schedule: Schedule::default(),
             picture: Some(picture()),
+            borderless: false,
         });
         note(&mut look, &[7, 8], None, now);
         let kept = look.as_ref().unwrap();
@@ -220,6 +251,7 @@ mod tests {
             identity: GAME,
             schedule: Schedule::default(),
             picture: Some(picture()),
+            borderless: false,
         };
         assert!(recall_from(&look, 2, GAME, (447, 251)).is_none());
         let reused = WindowIdentity { pid: 9, tid: 70 };

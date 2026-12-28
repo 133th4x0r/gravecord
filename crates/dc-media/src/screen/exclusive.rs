@@ -243,6 +243,23 @@ fn read_window(handle: u64, identity: WindowIdentity) -> WindowState {
     }
 }
 
+/// How the shell sees the window while it is in front over its whole monitor; `None` when it is not.
+pub(super) fn fullscreen(hwnd: HWND) -> Option<ShellState> {
+    // SAFETY: read-only queries on a handle that may have closed.
+    let (front, monitor) = unsafe {
+        (
+            GetForegroundWindow() == hwnd,
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL),
+        )
+    };
+    let (rect, screen) = (gdi::window_extended_rect(hwnd)?, gdi::monitor_rect(monitor)?);
+    let covers = rect.left <= screen.left
+        && rect.top <= screen.top
+        && rect.right >= screen.right
+        && rect.bottom >= screen.bottom;
+    (front && covers).then(shell_state)
+}
+
 fn shell_state() -> ShellState {
     // SAFETY: plain query without arguments.
     match unsafe { SHQueryUserNotificationState() } {
@@ -422,6 +439,8 @@ pub(crate) struct ExclusiveWatch {
     pictures: u32,
     /// The method in use gets hardly any picture of the window.
     starved: bool,
+    /// The window is a running game (see [`Self::set_game`]).
+    game: bool,
     /// The method in use before could not see this window in exclusive fullscreen, so it is not asked again.
     confirmed: bool,
     /// The method to go back to.
@@ -443,6 +462,7 @@ impl ExclusiveWatch {
             counted_since: None,
             pictures: 0,
             starved: false,
+            game: false,
             confirmed: false,
             before: Method::GraphicsCapture,
             entered: None,
@@ -497,6 +517,12 @@ impl ExclusiveWatch {
         }
     }
 
+    /// Tells whether the window is a running game. No game lets the desktop through, so a black one counts as unseen
+    /// in a borderless window too.
+    pub(crate) fn set_game(&mut self, game: bool) {
+        self.game = game;
+    }
+
     fn uncount(&mut self) {
         self.counted_since = None;
         self.pictures = 0;
@@ -506,7 +532,7 @@ impl ExclusiveWatch {
     /// Whether the current method cannot see the window that owns its monitor. A window the shell does not call
     /// exclusive may really be black, or let the desktop through, which looks black: there only the rate counts.
     fn blind(&self, exclusive: bool) -> bool {
-        if exclusive {
+        if exclusive || self.game {
             self.confirmed || self.starved || self.black >= BLACK_SAMPLES
         } else {
             (self.confirmed || self.starved) && self.black == 0
@@ -1144,6 +1170,25 @@ mod tests {
             shared_for(60_000, 1_000, Ok(BUSY), FrameClass::Black),
             graphics
         );
+        // A game is not.
+        for every in [200, 1_000] {
+            let mut share = Driver::new();
+            share.watch.set_game(true);
+            for at in (0..12_000).step_by(50) {
+                let fresh = at % every == 0;
+                share.watch.record_rate(share.now, fresh, false);
+                share.now += Duration::from_millis(50);
+                if fresh && share.watch.should_sample(share.now) {
+                    share.watch.mark_sample_started(share.now);
+                    share.watch.record_sample(FrameClass::Black);
+                }
+                if let Some(switch) = share.watch.poll(share.now, share.method, || Ok(BUSY), None) {
+                    share.method = switch.to;
+                    break;
+                }
+            }
+            assert_eq!(share.method, monitor, "{every}");
+        }
         // A paused share counts nothing.
         let mut watch = ExclusiveWatch::new(SourceId::Window(1));
         let start = Instant::now();

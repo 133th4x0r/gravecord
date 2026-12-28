@@ -40,6 +40,8 @@ mod exclusive;
 #[cfg(windows)]
 mod gdi;
 #[cfg(windows)]
+mod keep_shown;
+#[cfg(windows)]
 mod last_look;
 #[cfg(target_os = "linux")]
 #[path = "enumerate_linux.rs"]

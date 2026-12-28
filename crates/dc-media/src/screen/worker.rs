@@ -1139,6 +1139,8 @@ fn run(
     let mut black_probe: Option<mpsc::Receiver<super::black_frame::ProbeOutcome>> = None;
     #[cfg(windows)]
     let mut exclusive = super::exclusive::ExclusiveWatch::new(settings.source);
+    #[cfg(windows)]
+    let mut keep_shown = super::keep_shown::KeepShown::default();
     let mut window = WindowDrop::default();
 
     while !state.stop.load(Ordering::Acquire) {
@@ -1237,7 +1239,14 @@ fn run(
                     exclusive.record_sample(class);
                 }
             }
-            exclusive.record_rate(now, fresh.is_some(), state.held.load(Ordering::Acquire));
+            let held = state.held.load(Ordering::Acquire);
+            if let Some((handle, identity)) = capture.window() {
+                exclusive.set_game(super::last_look::is_game(handle, identity));
+                if !policy.recording && !held {
+                    keep_shown.poll(now, handle, identity);
+                }
+            }
+            exclusive.record_rate(now, fresh.is_some(), held);
             if let Some(switch) = exclusive.poll(
                 now,
                 capture.method(),
