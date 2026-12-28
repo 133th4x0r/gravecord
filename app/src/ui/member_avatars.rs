@@ -1033,7 +1033,7 @@ impl Root {
         }
     }
 
-    fn live_image_in(
+    pub(super) fn live_image_in(
         &self,
         user: &User,
         guild: Option<Id>,
