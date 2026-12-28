@@ -940,11 +940,6 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
     ),
     (
         "ShowMeYourName",
-        "gradientGlow",
-        "only a name whose own style is Gradient glows; a role's gradient has no blurred copy yet",
-    ),
-    (
-        "ShowMeYourName",
         "triggerNameRerender",
         "the original flips it to have its names built again, and the app builds them again on every change of a setting",
     ),

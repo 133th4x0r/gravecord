@@ -1576,7 +1576,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ShowMeYourName | `ignoreEffects` | BOOLEAN | `true` | ported |
 | ShowMeYourName | `animateEffects` | BOOLEAN | `false` | ported |
 | ShowMeYourName | `alwaysAnimateEffects` | BOOLEAN | `false` | ported |
-| ShowMeYourName | `gradientGlow` | BOOLEAN | `true` | ported |
+| ShowMeYourName | `gradientGlow` | BOOLEAN | `true` | ported: names with the Gradient style. GAP: a role's gradient has no blurred copy. |
 | ShowMeYourName | `effectsInServers` | BOOLEAN | `false` | not in the original |
 | ShowMeYourName | `nameSeparator` | STRING | `" "` | ported |
 | ShowMeYourName | `friendNameOnlyInDirectMessages` | BOOLEAN | `false` | ported |
