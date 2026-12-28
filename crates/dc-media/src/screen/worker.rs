@@ -1237,9 +1237,7 @@ fn run(
                     exclusive.record_sample(class);
                 }
             }
-            if fresh.is_none() && !state.held.load(Ordering::Acquire) {
-                exclusive.record_silence(now, last_fresh.elapsed());
-            }
+            exclusive.record_rate(now, fresh.is_some(), state.held.load(Ordering::Acquire));
             if let Some(switch) = exclusive.poll(
                 now,
                 capture.method(),
@@ -4017,6 +4015,7 @@ mod tests {
                     right: 160,
                     bottom: 120,
                 },
+                exclusive: true,
             });
             simulate_gate(handle, Err(Blocked::NotForeground));
             let source = Source {
