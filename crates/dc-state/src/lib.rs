@@ -6,6 +6,7 @@ pub mod autocomplete;
 pub mod automod_messages;
 pub mod calls;
 pub mod channel_member_counts;
+pub mod channel_sections;
 pub mod channel_status;
 pub mod coded_links;
 pub mod collectibles;
@@ -3327,6 +3328,9 @@ pub struct Stores {
     /// Per guild, the last `unread::guild_counts` answer, for guilds that are not drawn; cleared by every event that
     /// can change one.
     counts_cache: std::sync::Mutex<HashMap<Id, unread::CountsEntry>>,
+    /// `NewChannelsStore` (module 454058): per guild, the channels that were new when first asked for
+    /// (`channel_sections`).
+    new_channels: std::sync::Mutex<HashMap<Id, HashSet<Id>>>,
     /// Where [`Stores::guild`] last found each guild.
     guild_places: GuildPlaces,
     /// Monotonic access sequence for channel LRU eviction in [`Self::enforce_budget`].
@@ -3641,6 +3645,10 @@ impl Stores {
                 // 963307 `GUILD_DELETE`: the guild's member lists go.
                 if let Some(guild) = id(&data["id"]) {
                     self.member_lists.remove(&guild);
+                    self.new_channels
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&guild);
                 }
                 // Module 543897: `GUILD_DELETE` drops a server, then `GUILD_GEO_RESTRICTED` adds it (replacing an
                 // earlier entry) when it went away for its region; `GUILD_DELETE` alone removes the entry.
@@ -4005,6 +4013,11 @@ impl Stores {
             }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" => match id(&data["guild_id"]) {
                 Some(guild) => {
+                    if name == "CHANNEL_CREATE"
+                        && let Some(channel) = Channel::from_value(data)
+                    {
+                        self.note_new_channel(guild, &channel);
+                    }
                     if let (Some(channel), Some(guild)) = (
                         Channel::from_value(data),
                         self.guilds.iter_mut().find(|known| known.id == guild),
