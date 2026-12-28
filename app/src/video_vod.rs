@@ -3946,12 +3946,13 @@ mod tests {
 
     fn wait_ready(player: &mut VodPlayer) -> TickResult {
         for _ in 0..200 {
-            let tick = player.tick();
+            // Before the tick, which then has the sound.
             let audio_done = player
                 .sync
                 .shared
                 .lock()
                 .is_ok_and(|shared| shared.audio_done);
+            let tick = player.tick();
             if matches!(tick.status, LoadStatus::Ready) && tick.frame.is_some() && audio_done {
                 return tick;
             }

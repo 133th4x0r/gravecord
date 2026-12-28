@@ -128,18 +128,17 @@ pub(crate) fn open_fragments(
 /// lists. `head` is the file's `ftyp` and `moov`. Nothing but those packets is read, so a video sought before its
 /// start is in has its sound there.
 pub(crate) fn open_indexed(source: &Arc<Source>, head: Vec<u8>, track: u32) -> Result<Clip, String> {
-    let (located, samples, length) =
-        trak_samples(&head, source.total().unwrap_or(usize::MAX), track as usize)
-            // Uncompressed sound is listed frame by frame; the demuxer reads those many at once.
-            .filter(|(_, samples, _)| {
-                samples.first().is_some_and(|first| first.duration_100ns >= 10_000)
-            })
-            .ok_or("no indexed sound track")?;
-    let mut packets = Vec::with_capacity(located.len());
-    for (&(offset, len), sample) in located.iter().zip(&samples) {
-        FragmentSamples::push(&mut packets, offset, len, sample.pts_100ns, 0, true);
+    let samples = trak_samples(&head, source.total().unwrap_or(usize::MAX), track as usize)
+        // Uncompressed sound is listed frame by frame; the demuxer reads those many at once.
+        .filter(|samples| {
+            samples.times.first().is_some_and(|first| first.duration_100ns >= 10_000)
+        })
+        .ok_or("no indexed sound track")?;
+    let mut packets = Vec::with_capacity(samples.times.len());
+    for (&(offset, len), time) in samples.located.iter().zip(&samples.times) {
+        FragmentSamples::push(&mut packets, offset, len, time.pts_100ns, 0, true);
     }
-    if packets.len() != samples.len() {
+    if packets.len() != samples.times.len() {
         return Err("an index past 4 GB".to_owned());
     }
     let packets = Indexed {
@@ -147,7 +146,7 @@ pub(crate) fn open_indexed(source: &Arc<Source>, head: Vec<u8>, track: u32) -> R
         located: packets,
         next: 0,
     };
-    let seconds = length as f64 / 1e7;
+    let seconds = samples.length_100ns as f64 / 1e7;
     Decoder::of_mp4_track(head, track, Some(seconds), packets).map(Clip::streamed)
 }
 

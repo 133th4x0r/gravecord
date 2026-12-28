@@ -1187,14 +1187,22 @@ fn parse_mp4_track<'a>(file: &'a [u8], file_len: usize) -> Result<VideoTrack<'a>
     })
 }
 
-/// Where the samples of the track at `trak_index` (0-based, in `moov` order) of an MP4 without fragments lie, when they
-/// play as its time table alone says, and the length of the track in 100 ns. `file` holds the `moov` box of a file of
-/// `file_len` bytes.
+/// The samples of a track that is not the picture.
+pub(crate) struct TrakSamples {
+    /// The offset and the length of each in the file.
+    pub(crate) located: Vec<(usize, usize)>,
+    /// When each plays as the track's time table alone says.
+    pub(crate) times: Vec<VodSample>,
+    pub(crate) length_100ns: i64,
+}
+
+/// The samples of the track at `trak_index` (0-based, in `moov` order) of an MP4 without fragments. `file` holds the
+/// `moov` box of a file of `file_len` bytes.
 pub(crate) fn trak_samples(
     file: &[u8],
     file_len: usize,
     trak_index: usize,
-) -> Option<(Vec<(usize, usize)>, Vec<VodSample>, i64)> {
+) -> Option<TrakSamples> {
     let trak = boxes(child(file, b"moov")?)
         .into_iter()
         .filter(|entry| &entry.kind == b"trak")
@@ -1202,9 +1210,13 @@ pub(crate) fn trak_samples(
     let scale = mp4_timescale(path(trak.payload, &[b"mdia", b"mdhd"])?)?;
     let stbl = path(trak.payload, &[b"mdia", b"minf", b"stbl"])?;
     let located = mp4_samples(stbl, file_len)?;
-    let (samples, length, _) =
+    let (times, length_100ns, _) =
         mp4_vod_timing(child(stbl, b"stts")?, None, scale, &vec![true; located.len()])?;
-    Some((located, samples, length))
+    Some(TrakSamples {
+        located,
+        times,
+        length_100ns,
+    })
 }
 
 fn mp4_timescale(mdhd: &[u8]) -> Option<u32> {
