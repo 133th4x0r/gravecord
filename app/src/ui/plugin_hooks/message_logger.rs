@@ -989,15 +989,15 @@ impl Root {
         (pieces, links, covered)
     }
 
-    /// `parseEditContent`: a version's text, with its diff against `next` when diffs are drawn. `edited` ends it with
-    /// the "(edited)" mark (`Timestamp isEdited`: the full time in its tooltip), in the text, so it wraps with it.
+    /// `parseEditContent`: a version's text, with its diff against `next` when diffs are drawn. `edited` marks an
+    /// earlier version: dimmed, and ending with "(edited)" (`Timestamp isEdited`: the full time in its tooltip), in the
+    /// text, so it wraps with it.
     fn message_logger_version(
         &self,
         message: &Message,
         content: &str,
         next: Option<&str>,
         diffs: bool,
-        dim: bool,
         edited: Option<DateTime<Utc>>,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::AnyElement {
@@ -1007,6 +1007,7 @@ impl Root {
         let line = (size * 1.375).round();
         let emoji = (22. * size / 16.).round();
         let light = super::super::theme() == dc_tokens::Theme::Light;
+        let dim = edited.is_some();
         // `.messagelogger-edited`: `brightness(80%)` on dark themes, half opacity on the light one.
         let shade = |tint: gpui::Hsla| {
             if dim && !light {
@@ -1143,7 +1144,6 @@ impl Root {
                 &original.content,
                 lost.then_some(message.content.as_str()),
                 lost,
-                true,
                 Some(first),
                 cx,
             ));
@@ -1160,7 +1160,6 @@ impl Root {
                 &edit.content,
                 Some(next),
                 diffs,
-                true,
                 Some(edit.at),
                 cx,
             )
@@ -1305,7 +1304,7 @@ impl Root {
         let content = contents.get(tab).cloned().unwrap_or_default();
         let next = (show && tab != last).then(|| contents[last].clone());
         let shown =
-            self.message_logger_version(&message, &content, next.as_deref(), show, false, None, cx);
+            self.message_logger_version(&message, &content, next.as_deref(), show, None, cx);
         let switch = div()
             .id("ml-show-diff")
             .w_full()
