@@ -3338,7 +3338,7 @@ impl Root {
             .flatten()
             .filter_map(super::dm_profile::mutual_user)
             .collect();
-        let mut servers: Vec<(Id, Option<String>)> = body
+        let servers: Vec<(Id, Option<String>)> = body
             .and_then(|body| body["mutual_guilds"].as_array())
             .into_iter()
             .flatten()
@@ -3349,14 +3349,6 @@ impl Root {
                 ))
             })
             .collect();
-        // Module 913453: mutual servers in the order of the server list (`getFlattenedGuildIds`), unknown ones last.
-        servers.sort_by_key(|(guild, _)| {
-            self.stores
-                .guilds
-                .iter()
-                .position(|known| known.id == *guild)
-                .unwrap_or(usize::MAX)
-        });
         let (friend_count, server_count) = mutual_counts(body);
         let display_name = self
             .smyn_first_name(

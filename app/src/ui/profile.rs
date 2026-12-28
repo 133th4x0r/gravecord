@@ -31,6 +31,20 @@ pub(super) fn profile_key(user: Id) -> String {
     format!("profile:{user}")
 }
 
+/// `USER_PROFILE_FETCH_SUCCESS` of module 851767: of the mutual servers in a profile's answer only those in the server
+/// list are kept, in its order. The answer can name one the account does not see.
+pub(super) fn keep_known_servers(body: &mut serde_json::Value, guilds: &[dc_state::Guild]) {
+    let Some(servers) = body.get_mut("mutual_guilds").and_then(|list| list.as_array_mut()) else {
+        return;
+    };
+    let place = |server: &serde_json::Value| {
+        let id = server["id"].as_str()?.parse::<Id>().ok()?;
+        guilds.iter().position(|guild| guild.id == id)
+    };
+    servers.retain(|server| place(server).is_some());
+    servers.sort_by_key(place);
+}
+
 /// `getBadges` of the display profile (module 527212): the account's badges, then the server profile's
 /// (`guild_badges`, which module 851767 keeps with the guild member profile) when that server is the one in view.
 pub(super) fn display_badges(

@@ -5291,10 +5291,13 @@ impl Root {
                     }
                 }
             }
-            Update::Fetched { key, body } => {
+            Update::Fetched { key, mut body } => {
                 let Some(key) = self.search_response_key(key, &body) else {
                     return;
                 };
+                if key.starts_with("profile:") {
+                    profile::keep_known_servers(&mut body, &self.stores.guilds);
+                }
                 if let Some(serial) = key.strip_prefix("focus-mode:").and_then(|s| s.parse().ok()) {
                     self.focus_mode_answered(serial, body["ok"].as_bool() == Some(true), cx);
                     return;
