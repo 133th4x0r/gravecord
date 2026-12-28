@@ -4964,7 +4964,7 @@ index 0000000..788c6db
 +    }
 +}
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b84bcc5..676c7da 100644
+index b84bcc5..c9e6d0d 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -42,8 +42,8 @@ use crate::{
@@ -4991,7 +4991,19 @@ index b84bcc5..676c7da 100644
      /// Requests that the operating system draw attention to this window.
      fn request_attention(&self) {}
      fn is_active(&self) -> bool;
-@@ -1323,10 +1329,37 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1301,6 +1307,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn set_title(&mut self, title: &str);
+     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
+     fn minimize(&self);
++    /// Hides the window from the desktop and taskbar without closing it, where supported;
++    /// falls back to minimizing elsewhere.
++    fn hide(&self) {
++        self.minimize();
++    }
+     fn zoom(&self);
+     fn toggle_fullscreen(&self);
+     fn is_fullscreen(&self) -> bool;
+@@ -1323,10 +1334,37 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn on_display_changed(&self, callback: Box<dyn FnMut()>);
      fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
      fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
@@ -5029,7 +5041,7 @@ index b84bcc5..676c7da 100644
      fn schedule_frame(&self) {}
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
      fn is_subpixel_rendering_supported(&self) -> bool;
-@@ -1547,6 +1580,17 @@ pub trait PlatformDispatcher: Send + Sync {
+@@ -1547,6 +1585,17 @@ pub trait PlatformDispatcher: Send + Sync {
  #[expect(missing_docs)]
  pub trait PlatformTextSystem: Send + Sync {
      fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
@@ -5047,7 +5059,7 @@ index b84bcc5..676c7da 100644
      /// Installs a nonblocking sink for unresolved grapheme clusters.
      fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
      /// Get all available font names.
-@@ -1555,6 +1599,8 @@ pub trait PlatformTextSystem: Send + Sync {
+@@ -1555,6 +1604,8 @@ pub trait PlatformTextSystem: Send + Sync {
      fn font_id(&self, descriptor: &Font) -> Result<FontId>;
      /// Prewarm any system font caches needed to shape text.
      fn prewarm_fonts(&self, _font_ids: &[FontId]) {}
@@ -5056,7 +5068,7 @@ index b84bcc5..676c7da 100644
      /// Get metrics for a font.
      fn font_metrics(&self, font_id: FontId) -> FontMetrics;
      /// Get typographic bounds for a glyph.
-@@ -1688,6 +1734,7 @@ impl PlatformTextSystem for NoopTextSystem {
+@@ -1688,6 +1739,7 @@ impl PlatformTextSystem for NoopTextSystem {
              runs.push(ShapedRun {
                  font_id: FontId(0),
                  glyphs,
@@ -5064,7 +5076,7 @@ index b84bcc5..676c7da 100644
              });
          } else {
              position = px(0.);
-@@ -1793,6 +1840,22 @@ impl From<RenderImageParams> for AtlasKey {
+@@ -1793,6 +1845,22 @@ impl From<RenderImageParams> for AtlasKey {
      }
  }
  
@@ -5087,7 +5099,7 @@ index b84bcc5..676c7da 100644
  #[expect(missing_docs)]
  pub trait PlatformAtlas {
      /// The builder runs with the atlas locked and must not re-enter the same atlas.
-@@ -1803,6 +1866,30 @@ pub trait PlatformAtlas {
+@@ -1803,6 +1871,30 @@ pub trait PlatformAtlas {
      ) -> Result<Option<AtlasTile>>;
      fn remove(&self, key: &AtlasKey);
  
@@ -5118,7 +5130,7 @@ index b84bcc5..676c7da 100644
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, _key: &AtlasKey) -> bool {
          false
-@@ -1819,6 +1906,11 @@ pub trait AtlasBackend {
+@@ -1819,6 +1911,11 @@ pub trait AtlasBackend {
      ) -> Result<AtlasTile>;
  
      fn remove(&mut self, tile: AtlasTile);
@@ -5130,7 +5142,7 @@ index b84bcc5..676c7da 100644
  }
  
  #[doc(hidden)]
-@@ -1839,8 +1931,28 @@ impl<Backend> AtlasState<Backend> {
+@@ -1839,8 +1936,28 @@ impl<Backend> AtlasState<Backend> {
          self.tiles_by_key.contains_key(key)
      }
  
@@ -5159,7 +5171,7 @@ index b84bcc5..676c7da 100644
          reset_backend(&mut self.backend);
      }
  }
-@@ -1876,7 +1988,53 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
+@@ -1876,7 +1993,53 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
      pub fn remove(&mut self, key: &AtlasKey) {
          if let Some(tile) = self.tiles_by_key.remove(key) {
              self.backend.remove(tile);
@@ -5213,7 +5225,7 @@ index b84bcc5..676c7da 100644
      }
  }
  
-@@ -1917,6 +2075,10 @@ impl AtlasBackend for HeadlessAtlasBackend {
+@@ -1917,6 +2080,10 @@ impl AtlasBackend for HeadlessAtlasBackend {
          })
      }
  
@@ -5224,7 +5236,7 @@ index b84bcc5..676c7da 100644
      fn remove(&mut self, _tile: AtlasTile) {}
  }
  
-@@ -1933,6 +2095,14 @@ impl PlatformAtlas for HeadlessAtlas {
+@@ -1933,6 +2100,14 @@ impl PlatformAtlas for HeadlessAtlas {
          self.0.lock().remove(key);
      }
  
@@ -5239,7 +5251,7 @@ index b84bcc5..676c7da 100644
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, key: &AtlasKey) -> bool {
          self.0.lock().contains(key)
-@@ -2016,7 +2186,7 @@ pub enum AtlasTextureKind {
+@@ -2016,7 +2191,7 @@ pub enum AtlasTextureKind {
      Subpixel = 2,
  }
  
@@ -5248,7 +5260,7 @@ index b84bcc5..676c7da 100644
  #[repr(C)]
  #[expect(missing_docs)]
  pub struct TileId(pub u32);
-@@ -3095,6 +3265,42 @@ pub enum CursorStyle {
+@@ -3095,6 +3270,42 @@ pub enum CursorStyle {
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -5291,7 +5303,7 @@ index b84bcc5..676c7da 100644
  }
  
  /// A clipboard item that should be copied to the clipboard
-@@ -3360,24 +3566,74 @@ pub struct Image {
+@@ -3360,24 +3571,74 @@ pub struct Image {
      pub id: u64,
  }
  
@@ -5368,7 +5380,7 @@ index b84bcc5..676c7da 100644
  
      let mut data = image.into_rgba8();
      for pixel in data.chunks_exact_mut(4) {
-@@ -3420,14 +3676,35 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+@@ -3420,14 +3681,35 @@ pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
      decode_animated_frames(decoder, "GIF")
  }
  
@@ -5405,7 +5417,7 @@ index b84bcc5..676c7da 100644
      }
  }
  
-@@ -3493,23 +3770,51 @@ impl Image {
+@@ -3493,23 +3775,51 @@ impl Image {
  
      /// Convert the clipboard image to an `ImageData` object.
      pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
@@ -5468,7 +5480,7 @@ index b84bcc5..676c7da 100644
      }
  
      /// Get the format of the clipboard image
-@@ -3703,6 +4008,7 @@ mod atlas_tests {
+@@ -3703,6 +4013,7 @@ mod atlas_tests {
          AtlasKey::Image(RenderImageParams {
              image_id: crate::ImageId(image_id),
              frame_index: 0,
@@ -5476,7 +5488,7 @@ index b84bcc5..676c7da 100644
          })
      }
  
-@@ -3772,6 +4078,102 @@ mod atlas_tests {
+@@ -3772,6 +4083,102 @@ mod atlas_tests {
          assert_eq!(state.backend.removed_tiles, vec![tile]);
          Ok(())
      }
@@ -8806,7 +8818,7 @@ index 3741851..0f6d669 100644
                      },
                  )
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4e2e1a7..cde3e41 100644
+index 4e2e1a7..7a9206c 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
@@ -11195,7 +11207,7 @@ index 4e2e1a7..cde3e41 100644
      /// Requests that the operating system draw attention to this window.
      pub fn request_attention(&self) {
          self.platform_window.request_attention();
-@@ -6925,14 +8475,31 @@ impl Window {
+@@ -6925,14 +8475,40 @@ impl Window {
  
      /// Minimize the current window at the platform level.
      pub fn minimize_window(&self) {
@@ -11205,6 +11217,15 @@ index 4e2e1a7..cde3e41 100644
          self.platform_window.minimize();
      }
  
++    /// Hide the current window without closing it (e.g. unmapping to the system tray on Wayland);
++    /// falls back to minimizing where unsupported.
++    pub fn hide_window(&self) {
++        if crate::inert_skip("hide window") {
++            return;
++        }
++        self.platform_window.hide();
++    }
++
      /// Toggle full screen status on the current window at the platform level.
      pub fn toggle_fullscreen(&self) {
 +        #[cfg(any(test, feature = "test-support"))]
@@ -11227,7 +11248,7 @@ index 4e2e1a7..cde3e41 100644
      /// Toggle simple (borderless) fullscreen, where the window covers the entire
      /// screen including the menu bar and, on notched displays, the area around the
      /// notch. Unlike [`Window::toggle_fullscreen`], this does not move the window
-@@ -7157,6 +8724,21 @@ impl Window {
+@@ -7157,6 +8733,21 @@ impl Window {
          }
      }
  
@@ -11249,7 +11270,7 @@ index 4e2e1a7..cde3e41 100644
      /// Register a callback that can interrupt the closing of the current window based the returned boolean.
      /// If the callback returns false, the window won't be closed.
      pub fn on_window_should_close(
-@@ -8979,6 +10561,30 @@ mod tests {
+@@ -8979,6 +10570,30 @@ mod tests {
          );
      }
  
@@ -11280,7 +11301,7 @@ index 4e2e1a7..cde3e41 100644
      /// A frame request that arrives while next-frame callbacks are pending
      /// must never strand them: either the frame runs them, or (when the
      /// inactive-window frame-rate throttle defers the frame) the waker fires
-@@ -10517,6 +12123,233 @@ mod tests {
+@@ -10517,6 +12132,233 @@ mod tests {
      }
  }
  
@@ -11514,7 +11535,7 @@ index 4e2e1a7..cde3e41 100644
  #[cfg(all(test, any(feature = "inspector", debug_assertions)))]
  mod inspector_tests {
      use super::*;
-@@ -10677,4 +12510,121 @@ mod inspector_tests {
+@@ -10677,4 +12519,121 @@ mod inspector_tests {
          })
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
@@ -12198,27 +12219,453 @@ index 86dc7da..37bf060 100644
  
          self.cached_read = Some(item.clone());
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 6647a8e..e1340fc 100644
+index 6647a8e..1759f8b 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -1886,6 +1886,16 @@ impl PlatformWindow for WaylandWindow {
+@@ -107,7 +107,12 @@ pub struct WaylandWindowState {
+     /// block, popups don't). Children are closed before this window closes.
+     children: FxHashMap<ObjectId, bool>,
+     pub surface: wl_surface::WlSurface,
++    title: Option<String>,
+     app_id: Option<String>,
++    min_size: Option<Size<Pixels>>,
++    requested_decorations: Option<WindowDecorations>,
++    unmapped: bool,
++    pending_activation: Option<Option<String>>,
+     appearance: WindowAppearance,
+     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
+     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
+@@ -568,7 +573,8 @@ impl WaylandWindowState {
+         options: WindowParams,
+         parent: Option<WaylandWindowStatePtr>,
+     ) -> anyhow::Result<Self> {
+-        let renderer = {
++        let start_hidden = !options.show && matches!(surface_state, WaylandSurfaceState::Xdg(_));
++        let mut renderer = {
+             let raw_window = RawWindow {
+                 window: surface.id().as_ptr().cast::<c_void>(),
+                 display: surface
+@@ -590,9 +596,15 @@ impl WaylandWindowState {
+             WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
+         };
+ 
++        let title = options
++            .titlebar
++            .as_ref()
++            .and_then(|titlebar| titlebar.title.as_ref())
++            .map(|title| title.to_string());
++
+         if let WaylandSurfaceState::Xdg(ref xdg_state) = surface_state {
+-            if let Some(title) = options.titlebar.and_then(|titlebar| titlebar.title) {
+-                xdg_state.toplevel.set_title(title.to_string());
++            if let Some(title) = title.as_ref() {
++                xdg_state.toplevel.set_title(title.clone());
+             }
+ 
+             if let Some(app_id) = options.app_id.as_ref() {
+@@ -607,12 +619,21 @@ impl WaylandWindowState {
+                 .set_max_size(max_texture_size, max_texture_size);
          }
+ 
++        if start_hidden {
++            renderer.unconfigure_surface();
++        }
++
+         Ok(Self {
+             surface_state,
+             parent,
+             children: FxHashMap::default(),
+             surface,
++            title,
+             app_id: options.app_id,
++            min_size: options.window_min_size,
++            requested_decorations: None,
++            unmapped: start_hidden,
++            pending_activation: None,
+             kde_blur: None,
+             background_effects: None,
+             viewport,
+@@ -627,7 +648,11 @@ impl WaylandWindowState {
+             background_appearance: WindowBackgroundAppearance::Opaque,
+             fullscreen: false,
+             maximized: false,
+-            visibility: WindowVisibility::Visible,
++            visibility: if start_hidden {
++                WindowVisibility::Hidden
++            } else {
++                WindowVisibility::Visible
++            },
+             tiling: Tiling::default(),
+             window_bounds: options.bounds,
+             in_progress_configure: None,
+@@ -755,6 +780,7 @@ mod presentation_state_tests {
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum FrameLoop {
+     Unconfigured,
++    Hidden,
+     Ticking,
+     RescheduleRequested,
+     PresentationFailed,
+@@ -869,6 +895,7 @@ impl WaylandWindow {
+             .as_ref()
+             .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
+ 
++        let start_hidden = !params.show && matches!(surface_state, WaylandSurfaceState::Xdg(_));
+         let frame_ping = globals.frame_ping.clone();
+         let this = Self(WaylandWindowStatePtr {
+             state: Rc::new(RefCell::new(WaylandWindowState::new(
+@@ -885,13 +912,19 @@ impl WaylandWindow {
+                 parent,
+             )?)),
+             callbacks: Rc::new(RefCell::new(Callbacks::default())),
+-            frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
++            frame_loop: Rc::new(Cell::new(if start_hidden {
++                FrameLoop::Hidden
++            } else {
++                FrameLoop::Unconfigured
++            })),
+             frame_ping,
+             scheduled_frame_at: Rc::new(Cell::new(None)),
+         });
+ 
+-        // Kick things off
+-        surface.commit();
++        // Kick things off (skip when started hidden so the compositor never flashes the window)
++        if !start_hidden {
++            surface.commit();
++        }
+ 
+         Ok((this, surface.id()))
+     }
+@@ -946,6 +979,9 @@ impl WaylandWindowStatePtr {
      }
  
-+    fn activate_with_token(&self, token: String) {
-+        let state = self.borrow();
-+        if let Some(activation) = &state.globals.activation {
+     pub fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
++        if self.frame_loop.get() == FrameLoop::Hidden {
++            return;
++        }
+         self.frame_loop.set(FrameLoop::Ticking);
+         let mut state = self.state.borrow_mut();
+         state.resize_throttle = false;
+@@ -976,7 +1012,7 @@ impl WaylandWindowStatePtr {
+         let mut state = self.state.borrow_mut();
+ 
+         let frame_loop = self.frame_loop.get();
+-        if frame_loop == FrameLoop::AwaitingCallback {
++        if matches!(frame_loop, FrameLoop::AwaitingCallback | FrameLoop::Hidden) {
+             return;
+         }
+ 
+@@ -1044,7 +1080,93 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub fn is_configured(&self) -> bool {
+-        self.frame_loop.get() != FrameLoop::Unconfigured
++        !matches!(
++            self.frame_loop.get(),
++            FrameLoop::Unconfigured | FrameLoop::Hidden
++        )
++    }
++
++    fn activate_mapped(&self, token: Option<String>) {
++        let state = self.state.borrow();
++        let Some(activation) = &state.globals.activation else {
++            return;
++        };
++        if let Some(token) = token {
 +            activation.activate(token, &state.surface);
-+        } else {
-+            drop(state);
-+            self.activate();
++            return;
++        }
++        if let Some(app_id) = state.app_id.clone() {
++            let token = activation.get_activation_token(
++                &state.globals.qh,
++                PendingActivation::Window(state.surface.id()),
++            );
++            token.set_app_id(app_id);
++            if let Some(context) = state.client.activation_context() {
++                token.set_serial(context.serial.as_raw(), &state.globals.seat);
++                token.set_surface(&context.requesting_surface);
++            } else {
++                token.set_surface(&state.surface);
++            }
++            token.commit();
 +        }
 +    }
 +
-     fn request_attention(&self) {}
++    /// Re-maps an unmapped xdg_toplevel surface (initial bufferless commit per xdg-shell spec).
++    /// Returns true if the window is currently unmapped or still waiting for its initial configure.
++    fn show_if_unmapped(&self, token: Option<String>) -> bool {
++        let mut state = self.state.borrow_mut();
++        if !state.unmapped {
++            if self.frame_loop.get() == FrameLoop::Unconfigured {
++                state.pending_activation = Some(token);
++                return true;
++            }
++            return false;
++        }
++        state.unmapped = false;
++        state.pending_activation = Some(token);
++        state.redraw_requested = true;
++        state.presentation = PresentationState::Unpresented;
++        self.frame_loop.set(FrameLoop::Unconfigured);
++
++        // Per xdg-shell spec, unmapping resets xdg_toplevel attributes back to post-get_toplevel state.
++        if let WaylandSurfaceState::Xdg(ref xdg_state) = state.surface_state {
++            if let Some(title) = &state.title {
++                xdg_state.toplevel.set_title(title.clone());
++            }
++            if let Some(app_id) = &state.app_id {
++                xdg_state.toplevel.set_app_id(app_id.clone());
++            }
++            if let Some(min_size) = state.min_size {
++                xdg_state.toplevel.set_min_size(
++                    f32::from(min_size.width) as i32,
++                    f32::from(min_size.height) as i32,
++                );
++            }
++            if let Some(renderer) = &state.renderer {
++                let max_texture_size = renderer.max_texture_size() as i32;
++                xdg_state
++                    .toplevel
++                    .set_max_size(max_texture_size, max_texture_size);
++            }
++            if let Some(decoration) = &xdg_state.decoration
++                && let Some(requested) = state.requested_decorations
++            {
++                decoration.set_mode(requested.to_xdg());
++            }
++            if state.maximized {
++                xdg_state.toplevel.set_maximized();
++            }
++            if state.fullscreen {
++                xdg_state.toplevel.set_fullscreen(None);
++            }
++        }
++
++        // Initial commit without a buffer attached triggers a fresh configure sequence from the compositor.
++        state.surface.commit();
++        if let Some(backend) = state.surface.backend().upgrade() {
++            let _ = backend.flush();
++        }
++        true
+     }
  
-     fn is_active(&self) -> bool {
-@@ -2069,6 +2079,12 @@ impl PlatformWindow for WaylandWindow {
+     pub fn schedule_frame(&self) {
+@@ -1097,6 +1219,10 @@ impl WaylandWindowStatePtr {
+ 
+     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
+         if let xdg_surface::Event::Configure { serial } = event {
++            if self.frame_loop.get() == FrameLoop::Hidden {
++                return;
++            }
++            let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
+             {
+                 let mut state = self.state.borrow_mut();
+                 if let Some(window_controls) = state.in_progress_window_controls.take() {
+@@ -1113,7 +1239,8 @@ impl WaylandWindowStatePtr {
+                 let mut state = self.state.borrow_mut();
+ 
+                 if let Some(mut configure) = state.in_progress_configure.take() {
+-                    let got_unmaximized = state.maximized && !configure.maximized;
++                    let got_unmaximized =
++                        !initial_configure && state.maximized && !configure.maximized;
+                     state.fullscreen = configure.fullscreen;
+                     state.maximized = configure.maximized;
+                     state.tiling = configure.tiling;
+@@ -1153,7 +1280,7 @@ impl WaylandWindowStatePtr {
+                     }
+                 }
+             }
+-            let state = self.state.borrow_mut();
++            let mut state = self.state.borrow_mut();
+             state.surface_state.ack_configure(serial);
+ 
+             let window_geometry = inset_by_tiling(
+@@ -1171,10 +1298,43 @@ impl WaylandWindowStatePtr {
+                 window_geometry.size.height,
+             );
+ 
+-            let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
++            if initial_configure
++                && state
++                    .renderer
++                    .as_ref()
++                    .is_some_and(|renderer| renderer.is_unconfigured())
++            {
++                let device_size = state.bounds.to_device_pixels(state.scale).size;
++                let transparent = state.is_transparent();
++                let raw_window = RawWindow {
++                    window: state.surface.id().as_ptr().cast::<c_void>(),
++                    display: state
++                        .surface
++                        .backend()
++                        .upgrade()
++                        .unwrap()
++                        .display_ptr()
++                        .cast::<c_void>(),
++                };
++                let config = WgpuSurfaceConfig {
++                    size: device_size,
++                    transparent,
++                    preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
++                };
++                if let Some(renderer) = &mut state.renderer
++                    && let Err(err) = renderer.reconfigure_surface(&raw_window, config)
++                {
++                    log::error!("Failed to reconfigure wgpu surface on remap: {err}");
++                }
++            }
++
+             update_window(state);
+             if initial_configure {
+                 self.frame(None, FrameRequestSource::NativeCallback);
++                let pending_activation = self.state.borrow_mut().pending_activation.take();
++                if let Some(token) = pending_activation {
++                    self.activate_mapped(token);
++                }
+             } else {
+                 self.request_redraw();
+             }
+@@ -1288,12 +1448,11 @@ impl WaylandWindowStatePtr {
+                 false
+             }
+             xdg_toplevel::Event::Close => {
+-                let mut cb = self.callbacks.borrow_mut();
+-                if let Some(mut should_close) = cb.should_close.take() {
++                let should_close = self.callbacks.borrow_mut().should_close.take();
++                if let Some(mut should_close) = should_close {
+                     let result = (should_close)();
+-                    cb.should_close = Some(should_close);
++                    self.callbacks.borrow_mut().should_close = Some(should_close);
+                     if result {
+-                        drop(cb);
+                         self.close();
+                     }
+                     result
+@@ -1865,24 +2024,21 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn activate(&self) {
+-        let state = self.borrow();
+-        if let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
+-        {
+-            let token = activation.get_activation_token(
+-                &state.globals.qh,
+-                PendingActivation::Window(state.surface.id()),
+-            );
+-            token.set_app_id(app_id);
+-            // Without a recent press the compositor won't grant focus, but still request a
+-            // token: KWin and Mutter mark the window as demanding attention and end their
+-            // launch feedback once the token is passed to `activate`.
+-            if let Some(context) = state.client.activation_context() {
+-                token.set_serial(context.serial.as_raw(), &state.globals.seat);
+-                token.set_surface(&context.requesting_surface);
+-            } else {
+-                token.set_surface(&state.surface);
+-            }
+-            token.commit();
++        if self.0.show_if_unmapped(None) {
++            return;
++        }
++        self.0.activate_mapped(None);
++    }
++
++    fn activate_with_token(&self, token: String) {
++        if self.0.show_if_unmapped(Some(token.clone())) {
++            return;
++        }
++        let has_activation = self.borrow().globals.activation.is_some();
++        if has_activation {
++            self.0.activate_mapped(Some(token));
++        } else {
++            self.activate();
+         }
+     }
+ 
+@@ -1901,7 +2057,9 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn set_title(&mut self, title: &str) {
+-        if let Some(toplevel) = self.borrow().surface_state.toplevel() {
++        let mut state = self.borrow_mut();
++        state.title = Some(title.to_string());
++        if let Some(toplevel) = state.surface_state.toplevel() {
+             toplevel.set_title(title.to_string());
+         }
+     }
+@@ -1944,6 +2102,61 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn hide(&self) {
++        let mut state = self.borrow_mut();
++        if state.surface_state.toplevel().is_none() || state.unmapped {
++            return;
++        }
++        state.unmapped = true;
++        state.pending_frame_callback = None;
++        state.redraw_requested = false;
++        state.presentation = PresentationState::Unpresented;
++        state.in_progress_configure = None;
++        state.pending_activation = None;
++        self.0.frame_loop.set(FrameLoop::Hidden);
++
++        let was_active = std::mem::replace(&mut state.active, false);
++        let was_hovered = std::mem::replace(&mut state.hovered, false);
++        let visibility_changed = state.visibility != WindowVisibility::Hidden;
++        state.visibility = WindowVisibility::Hidden;
++
++        // Drop only the wgpu::Surface (Vulkan swapchain) so the device, pipelines, and atlas stay intact.
++        if let Some(renderer) = &mut state.renderer {
++            renderer.unconfigure_surface();
++        }
++
++        // Per xdg-shell spec, attaching a null buffer to an xdg_toplevel unmaps it completely from the desktop.
++        state.surface.attach(None, 0, 0);
++        state.surface.commit();
++        if let Some(backend) = state.surface.backend().upgrade() {
++            let _ = backend.flush();
++        }
++
++        // Notify GPUI callbacks asynchronously so hiding from inside `on_window_should_close` or
++        // `on_close_request` never re-entrantly borrows `self.callbacks` or `gpui::App`.
++        if was_active || was_hovered || visibility_changed {
++            let state_ptr = self.0.clone();
++            state
++                .globals
++                .executor
++                .spawn(async move {
++                    if !state_ptr.state.borrow().unmapped {
++                        return;
++                    }
++                    if was_active {
++                        state_ptr.set_focused(false);
++                    }
++                    if was_hovered {
++                        state_ptr.set_hovered(false);
++                    }
++                    if visibility_changed {
++                        state_ptr.report_visibility(WindowVisibility::Hidden);
++                    }
++                })
++                .detach();
++        }
++    }
++
+     fn zoom(&self) {
+         let state = self.borrow();
+         if let Some(toplevel) = state.surface_state.toplevel() {
+@@ -2022,6 +2235,9 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn draw(&self, scene: &Scene) {
++        if self.0.frame_loop.get() == FrameLoop::Hidden {
++            return;
++        }
+         let mut state = self.borrow_mut();
+         let state = &mut *state;
+         let Some(renderer) = &mut state.renderer else {
+@@ -2069,6 +2285,12 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
@@ -12231,6 +12678,25 @@ index 6647a8e..e1340fc 100644
      fn schedule_frame(&self) {
          self.0.schedule_frame();
      }
+@@ -2173,7 +2395,9 @@ impl PlatformWindow for WaylandWindow {
+         // Commit so the new input region applies immediately. Otherwise it
+         // waits for the next frame, which could be the very click we want to
+         // allow passing through.
+-        state.surface.commit();
++        if !state.unmapped {
++            state.surface.commit();
++        }
+     }
+ 
+     fn window_decorations(&self) -> Decorations {
+@@ -2188,6 +2412,7 @@ impl PlatformWindow for WaylandWindow {
+ 
+     fn request_decorations(&self, decorations: WindowDecorations) {
+         let mut state = self.borrow_mut();
++        state.requested_decorations = Some(decorations);
+         match state.surface_state.decoration().as_ref() {
+             Some(decoration) => {
+                 decoration.set_mode(decorations.to_xdg());
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
 index e21f019..0287e62 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
@@ -13661,7 +14127,7 @@ index 5563a76..6eb7ec0 100644
      #[test]
      fn device_errors_are_observed_independently() {
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index 46f9ffd..f434a5c 100644
+index 46f9ffd..1df18f8 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
 @@ -298,47 +298,35 @@ impl WgpuRenderer {
@@ -13800,7 +14266,120 @@ index 46f9ffd..f434a5c 100644
                      PrimitiveBatch::Paths(range) => {
                          let paths = &scene.paths[range];
                          if paths.is_empty() {
-@@ -2270,13 +2288,12 @@ impl WgpuRenderer {
+@@ -2129,14 +2147,29 @@ impl WgpuRendererCore {
+ }
+ 
+ impl WgpuRenderer {
++    /// Returns true if the surface has been unconfigured via [`unconfigure_surface`](Self::unconfigure_surface)
++    /// while the GPU device, pipelines, and atlas remain intact.
++    pub fn is_unconfigured(&self) -> bool {
++        matches!(self.state, RendererState::Unconfigured { .. })
++    }
++
+     /// Mark the surface as unconfigured so rendering is skipped until a new
+-    /// surface is provided via [`replace_surface`](Self::replace_surface).
++    /// surface is provided via [`replace_surface`](Self::replace_surface) or
++    /// [`reconfigure_surface`](Self::reconfigure_surface).
+     ///
+     /// This does **not** drop the renderer — the device, queue, atlas, and
+     /// pipelines stay alive.  Use this when the native window is destroyed
+-    /// (e.g. Android `TerminateWindow`) but you intend to re-create the
+-    /// surface later without losing cached atlas textures.
++    /// or unmapped (e.g. Android `TerminateWindow`, Wayland close-to-tray)
++    /// and you intend to re-create the surface later without losing cached
++    /// atlas textures.
+     pub fn unconfigure_surface(&mut self) {
++        if let RendererState::Ready { core, .. } = &self.state {
++            // Bounded wait so a hung GPU cannot freeze the app on hide.
++            let _ = core.resources.device.poll(wgpu::PollType::Wait {
++                submission_index: None,
++                timeout: Some(std::time::Duration::from_secs(1)),
++            });
++        }
+         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
+             RendererState::Ready { core, surface } => {
+                 drop(surface);
+@@ -2150,6 +2183,79 @@ impl WgpuRenderer {
+         }
+     }
+ 
++    /// Re-creates and configures the wgpu surface from raw window and display
++    /// handles using this renderer's shared [`GpuContext`], keeping the device,
++    /// queue, atlas, and pipelines intact.
++    #[cfg(not(target_family = "wasm"))]
++    pub fn reconfigure_surface<W: HasWindowHandle + HasDisplayHandle>(
++        &mut self,
++        window: &W,
++        config: WgpuSurfaceConfig,
++    ) -> anyhow::Result<()> {
++        let gpu_context = self
++            .context
++            .as_ref()
++            .ok_or_else(|| anyhow::anyhow!("Cannot reconfigure surface without gpu_context"))?;
++        let ctx_ref = gpu_context.borrow();
++        let ctx = ctx_ref
++            .as_ref()
++            .ok_or_else(|| anyhow::anyhow!("Cannot reconfigure surface: GPU context is gone"))?;
++
++        let window_handle = window
++            .window_handle()
++            .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
++        let display_handle = window
++            .display_handle()
++            .map_err(|e| anyhow::anyhow!("Failed to get display handle: {e}"))?;
++
++        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
++            raw_display_handle: Some(display_handle.as_raw()),
++            raw_window_handle: window_handle.as_raw(),
++        };
++        // Safety: The caller guarantees the window/display handles remain valid while the surface exists.
++        let surface = unsafe {
++            ctx.instance
++                .create_surface_unsafe(target)
++                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
++        };
++        drop(ctx_ref);
++
++        let width = (config.size.width.0 as u32).clamp(1, self.max_texture_size);
++        let height = (config.size.height.0 as u32).clamp(1, self.max_texture_size);
++
++        let alpha_mode = if config.transparent {
++            self.transparent_alpha_mode
++        } else {
++            self.opaque_alpha_mode
++        };
++
++        self.surface_config.width = width;
++        self.surface_config.height = height;
++        self.surface_config.alpha_mode = alpha_mode;
++        if let Some(mode) = config.preferred_present_mode {
++            self.surface_config.present_mode = mode;
++        }
++
++        let mut core = match std::mem::replace(&mut self.state, RendererState::Released) {
++            RendererState::Ready {
++                core,
++                surface: old_surface,
++            } => {
++                drop(old_surface);
++                core
++            }
++            RendererState::Unconfigured { core } => core,
++            RendererState::Released => {
++                anyhow::bail!("Cannot reconfigure the surface: GPU resources have been released")
++            }
++        };
++        surface.configure(&core.resources.device, &self.surface_config);
++        core.resources.invalidate_intermediate_textures();
++        self.state = RendererState::Ready { surface, core };
++
++        Ok(())
++    }
++
+     /// Replace the wgpu surface with a new one (e.g. after Android destroys
+     /// and recreates the native window).  Keeps the device, queue, atlas, and
+     /// all pipelines intact so cached `AtlasTextureId`s remain valid.
+@@ -2270,13 +2376,12 @@ impl WgpuRenderer {
              // may need more time to come back (e.g. after suspend/resume).
              std::thread::sleep(std::time::Duration::from_millis(350));
  
@@ -13818,7 +14397,7 @@ index 46f9ffd..f434a5c 100644
              )?;
              *gpu_context.borrow_mut() = Some(new_context);
              surface
-@@ -2591,7 +2608,7 @@ fn create_surface(
+@@ -2591,7 +2696,7 @@ fn create_surface(
                  raw_display_handle: None,
                  raw_window_handle,
              })
@@ -13827,7 +14406,7 @@ index 46f9ffd..f434a5c 100644
      }
  }
  
-@@ -2649,7 +2666,7 @@ mod tests {
+@@ -2649,7 +2754,7 @@ mod tests {
          linear_gradient,
      };
      #[cfg(target_os = "linux")]
@@ -13836,7 +14415,7 @@ index 46f9ffd..f434a5c 100644
  
      #[cfg(target_os = "linux")]
      fn device_size(width: i32, height: i32) -> Size<DevicePixels> {
-@@ -2771,6 +2788,100 @@ mod tests {
+@@ -2771,6 +2876,100 @@ mod tests {
          Ok(())
      }
  
