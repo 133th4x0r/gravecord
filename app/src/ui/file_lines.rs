@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-/// What the kept cards may take together. The widest file takes about half a megabyte.
+/// What the kept cards may take together. A file with a colour on every word takes up to a megabyte.
 const KEPT_BYTES: usize = 8 << 20;
 
 /// How much of a line is looked at to find its next rows, and how much of one that does not wrap is drawn: the rest of
@@ -652,8 +652,9 @@ mod tests {
     /// A card drawn again is not worked out again, whatever other cards there are, and all of them have a limit.
     #[test]
     fn cards_are_kept_within_their_bytes() {
-        let line = "a=1;".repeat(12_000);
-        let show = |id: Id| card(&text(id, &line), LineStyle::new(Some("lua"), true));
+        // A file with a longer line has no colours.
+        let lines = format!("{}\n", "a=1;".repeat(100)).repeat(120);
+        let show = |id: Id| card(&text(id, &lines), LineStyle::new(Some("lua"), true));
         let is_kept =
             |card| CARDS.with_borrow(|cards| cards.iter().any(|one| Rc::ptr_eq(one, card)));
         let first = show(1);
@@ -672,6 +673,37 @@ mod tests {
             "{kept} of {one} each"
         );
         assert!(!is_kept(&first));
+    }
+
+    /// The drawn rows have the whole look of their token, also where a row starts inside its run.
+    #[test]
+    fn rows_have_the_backgrounds_of_changed_lines() {
+        with_window(|window| {
+            let added = format!("+{}", "new ".repeat(40));
+            let file = format!("same\n{added}\n-old");
+            let mut shown = text(1, &file);
+            shown.language = Some("diff");
+            shown.tail = None;
+            let card = Card::new(&shown, LineStyle::new(shown.language, true));
+            let laid = card.lay(Some(px(100.)), window);
+            assert!(laid.firsts[2] - laid.firsts[1] > 2);
+            let look = |line: usize, row: usize| {
+                let pieces = card.pieces(line, laid.rows[row], card.line(line).len());
+                assert_eq!(pieces.len(), 1);
+                (pieces[0].color, pieces[0].highlight)
+            };
+            let changed = |kind: &str| {
+                (
+                    super::super::hsla(&format!("--text-code-{kind}")),
+                    Some(super::super::hsla(&format!("--background-code-{kind}"))),
+                )
+            };
+            assert_eq!(look(0, 0).1, None);
+            for row in laid.firsts[1]..laid.firsts[2] {
+                assert_eq!(look(1, row), changed("addition"));
+            }
+            assert_eq!(look(2, laid.firsts[2]), changed("deletion"));
+        });
     }
 
     /// A place on a drawn row is a byte of the whole line.
