@@ -22442,7 +22442,10 @@ impl Render for Root {
             .track_focus(&self.focus)
             // Not in the pinned client: MessageClickActions follows held keys and presses (`plugin_hooks.rs`).
             .when(!crate::plugins::bypassed(), |root| {
-                plugin_hooks::follow_message_clicks(root, window.is_window_active())
+                plugin_hooks::follow_message_clicks(
+                    root,
+                    window.is_window_active() || self.input_in_popout(cx),
+                )
             })
             .on_key_down(cx.listener(Self::on_key))
             // Escape closes settings before the focused field, which would take it for itself, sees it.

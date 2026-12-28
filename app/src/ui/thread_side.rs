@@ -570,6 +570,16 @@ impl Root {
         })
     }
 
+    /// The composer that writes to `channel` in the window in use: an open view's, or the chat's.
+    pub(super) fn composer_for(&self, channel: Id, cx: &gpui::App) -> Entity<Editor> {
+        let in_popout = self.input_in_popout(cx);
+        let views = self.side_views().map(|side| (side.kind, side.channel));
+        reply_view(views, channel, in_popout)
+            .and_then(|kind| self.side_view(kind))
+            .map_or(&self.composer, |side| &side.composer)
+            .clone()
+    }
+
     /// Puts a mention of `user` at the caret of the composer that writes to `channel`: an open view's, or the chat's.
     pub(super) fn mention_in(
         &mut self,
@@ -578,12 +588,7 @@ impl Root {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let in_popout = self.input_in_popout(cx);
-        let views = self.side_views().map(|side| (side.kind, side.channel));
-        let composer = reply_view(views, channel, in_popout)
-            .and_then(|kind| self.side_view(kind))
-            .map_or(&self.composer, |side| &side.composer)
-            .clone();
+        let composer = self.composer_for(channel, cx);
         // The press began or stretched a text selection on the name.
         self.selection.borrow_mut().clear();
         composer.update(cx, |composer, cx| composer.insert(&format!("<@{user}> "), cx));

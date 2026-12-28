@@ -710,9 +710,8 @@ impl Root {
             && self
                 .current_dm()
                 .is_some_and(|dm| self.stores.is_system_dm(dm));
-        let can = |permission: u64| {
-            channel.is_some_and(|channel| self.can_in_channel(channel, permission))
-        };
+        // In a thread, too, whose permissions are its parent's.
+        let can = |permission: u64| self.can_in_chat(message.channel_id, permission) == Some(true);
         let channel_type = channel.map(|channel| match channel.kind {
             ChannelKind::Text => 0,
             ChannelKind::Voice => 2,
@@ -743,12 +742,7 @@ impl Root {
         // Module 707985 `disableReactionCreates` with the "Show emoji reactions" setting.
         let can_react = self.pref_on("chat_emoji_render_reactions", true)
             && !system_dm
-            && (private || can(ADD_REACTIONS)
-                || (channel.is_none() && self.current_guild().is_some_and(|guild| {
-                    guild.threads.iter().find(|thread| thread.id == message.channel_id)
-                        .and_then(|thread| guild.channels.iter().find(|c| c.id == thread.parent_id))
-                        .is_some_and(|parent| self.can_in_channel(parent, ADD_REACTIONS))
-                })));
+            && (private || can(ADD_REACTIONS));
         let can_edit = own && user_message;
         Caps {
             developer: self.pref_on("developer_mode", false),
