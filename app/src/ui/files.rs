@@ -1004,6 +1004,23 @@ mod preview_tests {
         });
     }
 
+    /// The chevron counts lines alone (`v=i||E<x`), also when the preview leaves part of the file out.
+    #[test]
+    fn a_long_file_of_few_lines_has_no_chevron() {
+        with_file(|root, _, cx| {
+            let bytes = [b"one\ntwo\n".to_vec(), vec![b'a'; 60_000]].concat();
+            root.update(cx, |root, cx| {
+                root.update(Update::Image { key: KEY.into(), bytes }, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| {
+                assert!(root.text_bytes_left[KEY] > 0);
+                assert!(root.tip_anchors.borrow().get("file-open-77").is_none());
+            });
+        });
+    }
+
     /// The wheel stays with what it began on, the file or the chat, until it rests or turns again elsewhere.
     #[test]
     fn a_wheel_turn_stays_where_it_began() {
