@@ -16034,10 +16034,11 @@ impl Root {
         };
         let boxed = if let Some(sound) = &soundmoji {
             Some(self.soundmoji_box(sound, size, (size * 1.375).round()))
+        } else if style.spoiler {
+            // `.obscuredTextContentInner_0_7_Rr code { opacity: 0 }`: no box of its own that the text would show on.
+            Some(spoiler_box("--spoiler-hidden-background", style.code))
         } else if style.code {
             Some(inline_code_box())
-        } else if style.spoiler {
-            Some(pill(0., 4., "--spoiler-hidden-background"))
         } else if let Some((icon, _)) = channel_pill {
             // Module 232042: the icon of the channel's type (`QG`, module 147036) before its name.
             let mut channel = pill(2., mention_radius(), "--mention-background");
@@ -16453,7 +16454,10 @@ impl Root {
         let mut piece = self.piece(span, base, size, weight, emoji_size);
         if open {
             piece.color = base;
-            piece.boxed = Some(pill(0., 4., "--__spoiler-background-color--revealed"));
+            piece.boxed = Some(spoiler_box(
+                "--__spoiler-background-color--revealed",
+                span.style.code,
+            ));
         }
         piece
     }
@@ -18040,6 +18044,7 @@ impl Root {
         apply_compact_lead: bool,
     ) -> (Vec<AnyElement>, f32, Option<gpui::Div>) {
         let gaps = block_gaps(&blocks);
+        let bars = quote_bars(&blocks);
         // The last item's bottom margin stays inside the message.
         let trailing = if matches!(blocks.last(), Some(Block::ListItem { .. })) {
             4.
@@ -18071,9 +18076,9 @@ impl Root {
         };
         let elements = blocks
             .into_iter()
-            .zip(gaps)
+            .zip(gaps.into_iter().zip(bars))
             .enumerate()
-            .map(|(index, (block, gap))| {
+            .map(|(index, (block, (gap, bar)))| {
                 let key = (message.id, block_offset + index as u32);
                 let tail_marks: &[ContentMark] = if index == last { marks } else { &[] };
                 match block {
@@ -18150,7 +18155,7 @@ impl Root {
                     Block::Quote(spans) => div()
                         .mt(px(gap))
                         .flex()
-                        .child(quote_bar())
+                        .child(quote_bar(4., bar))
                         .child(
                             // `.markup blockquote`: as wide as its text, at most 90% of the container.
                             div()
@@ -18185,7 +18190,7 @@ impl Root {
                         div()
                             .mt(px(gap))
                             .flex()
-                            .child(quote_bar())
+                            .child(quote_bar(4., bar))
                             .child(
                                 div()
                                     .flex_1()
@@ -21405,13 +21410,33 @@ fn block_text(block: &Block) -> String {
     }
 }
 
-/// The bar at the left of a quote.
-fn quote_bar() -> gpui::Div {
+/// The bar at the left of a quote, or its piece beside one block: rounded where the quote starts and where it ends.
+fn quote_bar(radius: f32, (starts, ends): (bool, bool)) -> gpui::Div {
     div()
         .flex_none()
         .w(px(4.))
-        .rounded(px(4.))
+        .when(starts, |bar| bar.rounded_t(px(radius)))
+        .when(ends, |bar| bar.rounded_b(px(radius)))
         .bg(color("--spine-default"))
+}
+
+/// Whether two neighbors are parts of one quote, which a code block in it splits.
+fn same_quote(above: &Block, below: &Block) -> bool {
+    let code = |block: &Block| matches!(block, Block::Code { quoted: true, .. });
+    let part = |block: &Block| code(block) || matches!(block, Block::Quote(_));
+    part(above) && part(below) && (code(above) || code(below))
+}
+
+/// For each block, whether a quote's bar starts and ends beside it.
+fn quote_bars(blocks: &[Block]) -> Vec<(bool, bool)> {
+    let joined = |at: usize| {
+        at.checked_sub(1)
+            .and_then(|above| Some((blocks.get(above)?, blocks.get(at)?)))
+            .is_some_and(|(above, below)| same_quote(above, below))
+    };
+    (0..blocks.len())
+        .map(|at| (!joined(at), !joined(at + 1)))
+        .collect()
 }
 
 /// The space above each block. CSS margins collapse, so a pair of neighbors takes the larger of its two.
@@ -21432,6 +21457,7 @@ fn block_gaps(blocks: &[Block]) -> Vec<f32> {
         .iter()
         .enumerate()
         .map(|(index, block)| match index.checked_sub(1) {
+            Some(previous) if same_quote(&blocks[previous], block) => 0.,
             Some(previous) => f32::max(top(block), bottom(&blocks[previous])),
             None => top(block),
         })
@@ -21476,6 +21502,14 @@ pub(crate) fn pill(padding: f32, radius: f32, background: &str) -> BoxStyle {
         text_line_height: px(22.),
         text_top: px(0.),
         ..BoxStyle::default()
+    }
+}
+
+/// The box of a spoiler. Code in it wraps as it does in its own box.
+fn spoiler_box(background: &str, code: bool) -> BoxStyle {
+    BoxStyle {
+        wrap: code,
+        ..pill(0., 4., background)
     }
 }
 

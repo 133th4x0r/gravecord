@@ -75,8 +75,43 @@ fn a_changed_line_has_its_background_and_a_heading_is_bold() {
 }
 
 #[test]
-fn a_code_block_in_a_quote_keeps_the_margins_of_the_quote() {
+fn a_code_block_in_a_quote_leaves_the_bar_in_one_piece() {
     let gaps = |source: &str| super::block_gaps(&dc_markdown::parse(source));
-    assert_eq!(gaps("> a\n> ```x```\n> b"), [4., 4., 4.]);
+    let bars = |source: &str| super::quote_bars(&dc_markdown::parse(source));
+    let split = "> a\n> ```x```\n> b\nc";
+    assert_eq!(gaps(split), [4., 0., 0., 4.]);
+    assert_eq!(
+        bars(split)[..3],
+        [(true, false), (false, false), (false, true)]
+    );
+    assert_eq!(gaps("> ```x```\na"), [4., 4.]);
+    assert_eq!(bars("> ```x```\na")[0], (true, true));
     assert_eq!(gaps("a\n```x```\nb"), [0., 6., 0.]);
+}
+
+#[test]
+fn code_in_a_hidden_spoiler_cannot_be_read() {
+    with_window(|cx| {
+        let (root, _queue, cx) = root(cx);
+        root.update(cx, |root, _| {
+            for source in ["||`secret`||", "||```js\nsecret\n```||"] {
+                let blocks = dc_markdown::parse(source);
+                let spans = blocks
+                    .iter()
+                    .find_map(|block| match block {
+                        dc_markdown::Block::Paragraph(spans) => Some(spans),
+                        _ => None,
+                    })
+                    .unwrap();
+                let hidden = spans.iter().filter(|span| span.text.contains("secret"));
+                for span in hidden.clone() {
+                    let piece = root.piece(span, hsla("--text-default"), 16., 400., 22.);
+                    let hiding = piece.boxed.unwrap();
+                    assert_eq!(hiding.background, piece.color, "{source}");
+                    assert!(hiding.wrap, "{source}");
+                }
+                assert_eq!(hidden.count(), 1, "{source}");
+            }
+        });
+    });
 }

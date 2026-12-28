@@ -691,11 +691,14 @@ impl Root {
     ) -> AnyElement {
         let base = hsla("--text-default");
         let blocks = parse(text);
+        let bars = super::quote_bars(&blocks);
         div()
             .flex()
             .flex_col()
             .children(blocks.into_iter().enumerate().map(|(index, block)| {
                 let block_key = (key.0, key.1 + index as u32);
+                let quote_top = if index == 0 || !bars[index].0 { 0. } else { 4. };
+                let quote_bar = || super::quote_bar(super::theme_radius(4.), bars[index]);
                 match block {
                     Block::Paragraph(spans) => div()
                         .min_h(px(line))
@@ -777,17 +780,10 @@ impl Root {
                             .into_any_element()
                     }
                     Block::Quote(spans) => {
-                        let mt = if index == 0 { 0. } else { 4. };
                         div()
-                            .mt(px(mt))
+                            .mt(px(quote_top))
                             .flex()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(4.))
-                                    .rounded(px(crate::ui::theme_radius(4.)))
-                                    .bg(color("--spine-default")),
-                            )
+                            .child(quote_bar())
                             .child(
                                 div()
                                     .min_w(px(0.))
@@ -820,9 +816,9 @@ impl Root {
                             return self.code_block(block_key, gap, language.as_deref(), &text);
                         }
                         div()
-                            .mt(px(if index == 0 { 0. } else { 4. }))
+                            .mt(px(quote_top))
                             .flex()
-                            .child(crate::ui::quote_bar())
+                            .child(quote_bar())
                             .child(
                                 div()
                                     .flex_1()
