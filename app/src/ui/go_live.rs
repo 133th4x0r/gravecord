@@ -835,7 +835,8 @@ pub(super) fn prepare_picker_sources(
 
 /// Resolves a picked window against detected running games (`startStreamWithSource`, module 474834): when a picked
 /// window belongs to a detected game eligible for application following, returns its [`StreamDirector`] and the
-/// resolved target window (which redirects a launcher pick to the running game window when one exists).
+/// resolved target window (which redirects a launcher pick to the running game window when one exists). Of a process
+/// with more than one window the picked one is shared.
 #[cfg(any(test, all(windows, not(feature = "capture"))))]
 pub(super) fn resolve_picked_window_share(
     source_id: SourceId,
@@ -855,7 +856,14 @@ pub(super) fn resolve_picked_window_share(
     if !dc_state::running_games::should_follow_game(matched.application_id.as_deref()) {
         return None;
     }
-    dc_state::running_games::StreamDirector::begin(apps, matched.pid)
+    let pid = matched.pid;
+    let mut apps = apps.to_vec();
+    if picked_pid == Some(pid) {
+        for app in apps.iter_mut().filter(|app| app.pid == pid) {
+            app.window_handle = Some(hwnd);
+        }
+    }
+    dc_state::running_games::StreamDirector::begin(&apps, pid)
 }
 
 /// The last listing, kept between opens so the picker paints at once: sources, thumbnails and icons.
@@ -5219,6 +5227,30 @@ mod tests {
         assert!(resolve_picked_window_share(SourceId::Window(0x9999), Some(1111), &apps).is_none());
         // Picking a display does not engage game following.
         assert!(resolve_picked_window_share(SourceId::Display(1), None, &apps).is_none());
+    }
+
+    #[test]
+    fn the_picked_window_of_a_game_with_a_log_window_is_shared() {
+        use dc_state::running_games::StreamApp;
+        let (game, log) = (0x20, 0x10);
+        // Minimized behind the client, the game was not the process's main window.
+        for main in [game, log] {
+            let apps = vec![StreamApp {
+                application_id: Some("1".to_owned()),
+                name: "Game".to_owned(),
+                pid: 7,
+                pid_path: vec![7],
+                window_handle: Some(main),
+                exe_name: "game.exe".to_owned(),
+                is_launcher: false,
+            }];
+            for picked in [game, log] {
+                let (director, target) =
+                    resolve_picked_window_share(SourceId::Window(picked), Some(7), &apps).unwrap();
+                assert_eq!(target.window_handle, Some(picked));
+                assert_eq!(director.current().window_handle, Some(picked));
+            }
+        }
     }
 
     #[test]

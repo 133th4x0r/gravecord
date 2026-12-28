@@ -3429,6 +3429,7 @@ impl Root {
         let expected_current = director.current().clone();
         let running: Vec<dc_state::running_games::Game> =
             self.detect.store.running_games().to_vec();
+        let (shared_pid, shared) = (expected_current.pid, expected_current.window_handle);
         cx.spawn(async move |this, cx| {
             let switched = cx
                 .background_executor()
@@ -3436,7 +3437,10 @@ impl Root {
                     let apps: Vec<StreamApp> = running
                         .iter()
                         .filter_map(|game| {
-                            let hwnd = game.pid.and_then(dc_detect::main_window);
+                            let hwnd = game.pid.and_then(|pid| {
+                                let shared = shared.filter(|_| pid == shared_pid);
+                                dc_detect::window_to_follow(pid, shared)
+                            });
                             StreamApp::from_game(game, hwnd)
                         })
                         .collect();
