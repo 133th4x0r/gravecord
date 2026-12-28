@@ -39,6 +39,7 @@ const HARM_GORE: u8 = 2;
 const HARM_SELF_HARM: u8 = 4;
 
 /// Content filter redaction levels (`SHOW = 1`, `BLUR = 2`, `BLOCK = 3`; modules 632119 and 444802).
+#[cfg(test)]
 const REDACTION_SHOW: u64 = 1;
 const REDACTION_BLUR: u64 = 2;
 const REDACTION_BLOCK: u64 = 3;
@@ -144,25 +145,6 @@ fn redaction_column(is_guild: bool, is_friend_dm: bool) -> usize {
         })
 }
 
-fn default_content_redaction(kind: usize, is_guild: bool, is_friend_dm: bool, filter: u64) -> u64 {
-    if is_guild {
-        if kind == 0 && filter == 2 {
-            REDACTION_BLUR
-        } else {
-            REDACTION_SHOW
-        }
-    } else if is_friend_dm {
-        if filter == 2 {
-            REDACTION_BLUR
-        } else {
-            REDACTION_SHOW
-        }
-    } else if filter >= 1 {
-        REDACTION_BLUR
-    } else {
-        REDACTION_SHOW
-    }
-}
 
 /// Modules 282108, 33358, 632119 and 444802: active sensitive-content harm mask for `message` in `stores`.
 pub(super) fn sensitive_harm_flags(stores: &dc_state::Stores, message: &Message) -> u8 {
@@ -212,11 +194,12 @@ pub(super) fn sensitive_harm_flags(stores: &dc_state::Stores, message: &Message)
         .get(dc_proto::settings::EXPLICIT_CONTENT_FILTER.key)
         .copied()
         .unwrap_or(EXPLICIT_FILTER_DEFAULT);
+    let adult = stores.account.nsfw_allowed;
     let active_redaction = |kind: usize| {
         let pref = &dc_proto::settings::CONTENT_REDACTION[kind][col];
         let raw = stores.prefs.get(pref.key).copied().unwrap_or(0);
         let value = if raw == 0 {
-            default_content_redaction(kind, is_guild, is_friend_dm, filter)
+            super::settings::content_filters::default_redaction_for(kind, col, filter, adult)
         } else {
             raw
         };
@@ -249,6 +232,22 @@ pub(super) fn sensitive_harm_flags(stores: &dc_state::Stores, message: &Message)
         flags |= HARM_SELF_HARM;
     }
     flags
+}
+
+/// The attachment harm flags the account's content filter settings enable for `message`.
+pub(super) fn attachment_harm_flags(stores: &dc_state::Stores, message: &Message) -> u64 {
+    let flags = sensitive_harm_flags(stores, message);
+    let mut enabled = 0u64;
+    if flags & HARM_EXPLICIT != 0 {
+        enabled |= super::media_image::ATTACHMENT_FLAG_EXPLICIT;
+    }
+    if flags & HARM_GORE != 0 {
+        enabled |= super::media_image::ATTACHMENT_FLAG_GORE;
+    }
+    if flags & HARM_SELF_HARM != 0 {
+        enabled |= super::media_image::ATTACHMENT_FLAG_SELF_HARM;
+    }
+    enabled
 }
 
 /// `sC` in module 294520 and `S`/`N` in module 282108: resolves the embed's obscure reason from harm flags and spoilers.
@@ -2827,6 +2826,51 @@ mod tests {
             sensitive_harm_flags(&stores, &make_msg("11", "3")),
             HARM_EXPLICIT | HARM_GORE
         );
+    }
+
+    #[test]
+    fn attachment_harm_flags_follow_the_account_filters_and_adult_defaults() {
+        let ready = |adult: bool| {
+            let mut stores = dc_state::Stores::default();
+            stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": "1", "username": "me", "nsfw_allowed": adult},
+                    "guilds": [{
+                        "id": "50",
+                        "name": "Server",
+                        "channels": [{"id": "51", "type": 0, "name": "general", "nsfw": false}]
+                    }]
+                }),
+            );
+            stores
+        };
+        let msg = Message::from_value(&json!({
+            "id": "1438000000000000001",
+            "channel_id": "51",
+            "content": "",
+            "timestamp": "2026-11-11T08:28:00+00:00",
+            "type": 0,
+            "flags": 0,
+            "author": {"id": "2", "username": "u"}
+        }))
+        .unwrap();
+        // A confirmed adult with unset filters has servers set to Show.
+        assert_eq!(attachment_harm_flags(&ready(true), &msg), 0);
+        assert_eq!(
+            attachment_harm_flags(&ready(false), &msg),
+            super::super::media_image::ATTACHMENT_FLAG_EXPLICIT
+                | super::super::media_image::ATTACHMENT_FLAG_GORE
+        );
+        // Explicit Show choices disable both attachment and embed obscuring.
+        let mut shown = ready(false);
+        for row in &dc_proto::settings::CONTENT_REDACTION {
+            for pref in row {
+                shown.prefs.insert(pref.key, REDACTION_SHOW);
+            }
+        }
+        assert_eq!(sensitive_harm_flags(&shown, &msg), 0);
+        assert_eq!(attachment_harm_flags(&shown, &msg), 0);
     }
 
     #[test]

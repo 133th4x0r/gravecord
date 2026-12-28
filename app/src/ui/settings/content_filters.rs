@@ -34,7 +34,7 @@ pub(super) const BLUR: u64 = 2;
 pub(super) const BLOCK: u64 = 3;
 
 /// What an unset row shows (`E` in 632119 and `c` in 444802) depending on confirmed adult status.
-pub(super) fn default_redaction_for(kind: usize, row: usize, filter: u64, adult: bool) -> u64 {
+pub(crate) fn default_redaction_for(kind: usize, row: usize, filter: u64, adult: bool) -> u64 {
     if row == 2 {
         return if adult { SHOW } else { BLUR };
     }

@@ -20,7 +20,7 @@ mod connection_card;
 mod connection_dialogs;
 mod connection_link;
 mod connections;
-mod content_filters;
+pub(super) mod content_filters;
 mod controls;
 mod custom_theme;
 pub(in crate::ui) mod footer;

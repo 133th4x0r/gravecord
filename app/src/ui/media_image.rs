@@ -735,14 +735,6 @@ impl Root {
         cx.notify();
     }
 
-    fn attachment_enabled_harm_flags(&self) -> u64 {
-        if self.current_channel().is_some_and(|channel| channel.nsfw) {
-            ATTACHMENT_HARM_FLAGS_NSFW
-        } else {
-            ATTACHMENT_HARM_FLAGS_ALL
-        }
-    }
-
     fn attachment_obscure_state(
         &self,
         message: &Message,
@@ -755,7 +747,7 @@ impl Root {
             message.author.id,
             me,
             self.spoilers_shown(),
-            self.attachment_enabled_harm_flags(),
+            super::embed::attachment_harm_flags(&self.stores, message),
         )?;
         let view_id = cx.entity_id();
         let hidden = OBSCURE_BY_VIEW.with(|map| {
