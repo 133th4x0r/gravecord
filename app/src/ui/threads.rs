@@ -473,7 +473,8 @@ impl Root {
                     .w(px(row_width))
                     .h(px(row_h))
                     .children(slide.probe())
-                    .when(unread && !selected, |this| this.child(slide.unread_dot()))
+                    // A thread is always `modeUnreadImportant` (module 338965), whatever its channel counts.
+                    .when(unread && !selected, |this| this.child(slide.unread_dot(true)))
                     // `spineBorder_reDhww`: one 2px rule down the whole list, ending 24px above the last row's bottom, in
                     // `--spine-default` like the branch (`spine_reDhww`). The token is opaque, so the two can overlap.
                     .child(

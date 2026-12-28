@@ -629,7 +629,7 @@ pub fn inline(source: &str) -> Vec<Span> {
 
 /// The one line a reply or thread preview shows of a message (`parseInlineReply`, `INLINE_REPLY_RULES` of module
 /// 605275: the message rules without `blockQuote` and `br`, with a code block drawn as inline code). Headings, lists
-/// and quotes are not rules there, so their markers stay text. The line is clamped to one line
+/// and quotes are not rules there, so their markers stay text; small text is one, and only its marker goes. The line is clamped to one line
 /// (`.repliedTextContent_2i8Bfm { -webkit-line-clamp: 1 }` under `white-space: pre`), so only what comes before the
 /// first line break shows. `masked_links` is `allowLinks`: off for a reply (module 234957), on for a thread's last
 /// message (module 679636).
@@ -643,8 +643,28 @@ pub fn inline_reply_nowrap(source: &str, masked_links: bool) -> Vec<Span> {
     collapse_newlines(inline_reply_spans(source, masked_links))
 }
 
+/// The source without the `-# ` of its small text lines (`subtext`, module 683412). A code block keeps its own.
+fn without_subtext_markers(source: &str) -> String {
+    let mut fenced = false;
+    let mut out = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let small = (!fenced).then(|| subtext(line)).flatten();
+        match small {
+            Some(text) => {
+                out.push_str(text);
+                if line.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            None => out.push_str(line),
+        }
+        fenced ^= line.matches("```").count() % 2 == 1;
+    }
+    out
+}
+
 fn inline_reply_spans(source: &str, masked_links: bool) -> Vec<Span> {
-    let source = source.replace("\r\n", "\n");
+    let source = without_subtext_markers(&source.replace("\r\n", "\n"));
     let rules = Rules {
         masked: masked_links,
         fence: Some(ansi::strip),
@@ -1860,6 +1880,12 @@ mod tests {
         };
         assert_eq!(text("# big"), "# big");
         assert_eq!(text("> quoted"), "> quoted");
+        // Small text is a rule: its marker goes, on the lines after the first too, and stays in a code block.
+        assert_eq!(text("-# meow"), "meow");
+        assert_eq!(text("-# meow\nmore"), "meow");
+        assert_eq!(text("-#meow"), "-#meow");
+        assert_eq!(without_subtext_markers("a\n-# b\nc"), "a\nb\nc");
+        assert_eq!(without_subtext_markers("```\n-# b\n```\n-# c"), "```\n-# b\n```\nc");
         assert_eq!(text("- item"), "- item");
         // One line shows.
         assert_eq!(text("first\nsecond"), "first");

@@ -876,7 +876,7 @@ impl Root {
                 .children(tag.map(|tag| {
                     div()
                         .ml(px(4.))
-                        .child(self.app_tag_chip(tag, message.id, cx))
+                        .child(self.app_tag_chip(tag, message.id, Some(cx)))
                 }));
             // Keep punctuation with the name, e.g. "Welcome, Ada.".
             if let Some((suffix, None)) = runs.peek_mut() {

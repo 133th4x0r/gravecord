@@ -10326,6 +10326,8 @@ impl Root {
                 }
             })
             .when(!poll_result, |row| {
+                let (app_tag, server_tag) =
+                    self.reply_author_tags(row_id, referenced, press.as_deref_mut());
                 let name = self.author_name(
                     format!("reply-{row_id}"),
                     &referenced.author,
@@ -10340,7 +10342,7 @@ impl Root {
                     ),
                     None => name,
                 };
-                row.child(
+                row.children(app_tag).child(
                     div()
                         .ml(px(4.))
                         .flex_none()
@@ -10359,6 +10361,7 @@ impl Root {
                         })
                         .child(name),
                 )
+                .children(server_tag)
             })
             .child(
                 div()
@@ -11850,7 +11853,8 @@ impl Root {
                 .call
                 .as_ref()
                 .is_some_and(|call| call.channel == channel.id);
-        // `modeUnreadImportant`: an unread channel reads in `--text-strong`, with a pill at the sidebar's edge.
+        // `modeUnreadImportant`: an unread channel reads in `--text-strong`, with a pill at the sidebar's edge. One
+        // that only counts mentions keeps its resting colours beside a grey pill.
         // `modeMuted`: a muted channel never reads unread, and dims to half in `--text-muted`.
         let muted = self.guild.is_some_and(|guild| {
             self.stores
@@ -11863,6 +11867,7 @@ impl Root {
                 || channel.is_forum())
             && self.sidebar_row_unread(channel);
         let mentions = self.stores.read_states.mentions(channel.id);
+        let important = unread && self.unread_is_important(channel.id);
         let forum_count = self.forum_row_count(channel, muted);
         let dim = muted && !selected && !in_call && mentions == 0;
         // A live Stage this client is connected to: green glyph and the three row actions, like a voice row
@@ -11873,7 +11878,7 @@ impl Root {
                 .call
                 .as_ref()
                 .is_some_and(|call| call.channel == channel.id);
-        let tint = if selected || in_call || unread || mentions > 0 {
+        let tint = if selected || in_call || important || mentions > 0 {
             "--text-strong"
         } else if dim {
             "--text-muted"
@@ -12095,7 +12100,7 @@ impl Root {
                     "--icon-strong"
                 } else if dim {
                     "--icon-muted"
-                } else if unread || mentions > 0 {
+                } else if important || mentions > 0 {
                     "--icon-subtle"
                 } else {
                     tint
@@ -12139,7 +12144,7 @@ impl Root {
             }))
             .pt(px(1.))
             .pl(px(space_xs))
-            .when(unread, |this| this.child(slide.unread_dot()))
+            .when(unread, |this| this.child(slide.unread_dot(important)))
             .child(
                 self.group_stop_hollow(
                     div().id(SharedString::from(format!("channel-row-{}", channel.id))),
@@ -12280,7 +12285,7 @@ impl Root {
                                 // uses `--font-weight-semibold` (600).
                                 .font_weight(FontWeight(
                                     if settings::client_theme::high_contrast_enabled()
-                                        && (selected || unread || in_call || in_stage)
+                                        && (selected || important || in_call || in_stage)
                                     {
                                         600.
                                     } else {
