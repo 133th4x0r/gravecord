@@ -1187,6 +1187,26 @@ fn parse_mp4_track<'a>(file: &'a [u8], file_len: usize) -> Result<VideoTrack<'a>
     })
 }
 
+/// Where the samples of the track at `trak_index` (0-based, in `moov` order) of an MP4 without fragments lie, when they
+/// play as its time table alone says, and the length of the track in 100 ns. `file` holds the `moov` box of a file of
+/// `file_len` bytes.
+pub(crate) fn trak_samples(
+    file: &[u8],
+    file_len: usize,
+    trak_index: usize,
+) -> Option<(Vec<(usize, usize)>, Vec<VodSample>, i64)> {
+    let trak = boxes(child(file, b"moov")?)
+        .into_iter()
+        .filter(|entry| &entry.kind == b"trak")
+        .nth(trak_index)?;
+    let scale = mp4_timescale(path(trak.payload, &[b"mdia", b"mdhd"])?)?;
+    let stbl = path(trak.payload, &[b"mdia", b"minf", b"stbl"])?;
+    let located = mp4_samples(stbl, file_len)?;
+    let (samples, length, _) =
+        mp4_vod_timing(child(stbl, b"stts")?, None, scale, &vec![true; located.len()])?;
+    Some((located, samples, length))
+}
+
 fn mp4_timescale(mdhd: &[u8]) -> Option<u32> {
     let offset = match mdhd.first()? {
         0 => 12,
