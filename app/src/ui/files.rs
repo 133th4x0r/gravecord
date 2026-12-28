@@ -302,7 +302,7 @@ impl Root {
                     .when_some(opened.clone(), |code, scroll| {
                         code.min_h(px(118.))
                             .max_h(px(OPENED_HEIGHT))
-                            .on_scroll(super::scrollbar::keep_wheel(attachment.id, scroll))
+                            .child(super::scrollbar::keep_wheel(attachment.id, scroll))
                     })
                     .overflow_hidden()
                     .rounded_t(px(crate::ui::theme_radius(8.)))
@@ -1001,6 +1001,56 @@ mod preview_tests {
             cx.simulate_click(at, gpui::Modifiers::none());
             cx.run_until_parked();
             root.read_with(cx, |root, _| assert!(root.file_opened.is_empty()));
+        });
+    }
+
+    /// The wheel stays with what it began on, the file or the chat, until it rests or turns again elsewhere.
+    #[test]
+    fn a_wheel_turn_stays_where_it_began() {
+        with_file(|root, _, cx| {
+            root.update(cx, |root, cx| {
+                let bytes = "a line\n".repeat(120).into_bytes();
+                root.update(Update::Image { key: KEY.into(), bytes }, cx);
+                root.file_opened.insert(77, gpui::ScrollHandle::new());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let (file, chat) =
+                root.read_with(cx, |root, _| (root.file_opened[&77].clone(), root.list.clone()));
+            let on = file.bounds().center();
+            // Beside the file, under the avatar.
+            let off = gpui::point(file.bounds().left() - px(20.), on.y);
+            assert!(chat.viewport_bounds().contains(&off) && !file.bounds().contains(&off));
+            let turn = |at, by: f32, cx: &mut VisualTestContext| {
+                let before = (file.offset().y, chat.scroll_px_offset_for_scrollbar().y);
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: at,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(by))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                let after = (file.offset().y, chat.scroll_px_offset_for_scrollbar().y);
+                (after.0 - before.0, after.1 - before.1)
+            };
+            let still = px(0.);
+            let above = chat.scroll_px_offset_for_scrollbar().y;
+            assert!(above < px(-60.), "the chat has room to scroll up: {above:?}");
+            assert_eq!(turn(on, -100., cx), (px(-100.), still));
+            assert_eq!(turn(off, -60., cx), (px(-60.), still), "the pointer has left the file");
+            assert_eq!(turn(off, 200., cx), (px(160.), still), "to its start and no further");
+            // Another notch, a small one, away from where the turn began.
+            cx.simulate_event(gpui::ScrollEvent {
+                position: off,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., 0.3)),
+                ..Default::default()
+            });
+            let (of_file, of_chat) = turn(off, 40., cx);
+            assert!(of_file == still && of_chat > still, "{of_chat:?} from {above:?}");
+            // That turn is the chat's, also when the file comes under the pointer.
+            let (of_file, of_chat) = turn(on, -20., cx);
+            assert!(of_file == still && of_chat < still, "{of_chat:?}");
+            std::thread::sleep(std::time::Duration::from_millis(550));
+            assert_eq!(turn(on, -30., cx), (px(-30.), still));
         });
     }
 
