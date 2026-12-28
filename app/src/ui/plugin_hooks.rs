@@ -4,6 +4,7 @@ mod account_panel;
 pub(in crate::ui) mod add_attachments;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
+pub(in crate::ui) use super_reaction_tweaks::super_reaction_limit;
 pub(in crate::ui) mod always_animate;
 pub(in crate::ui) mod animalese;
 pub(in crate::ui) mod at_someone;

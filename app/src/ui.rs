@@ -277,6 +277,7 @@ mod billing_address;
 mod boost_cancel;
 mod boost_page;
 mod burst_colors;
+mod burst_effects;
 pub(crate) mod cdn;
 mod channel_browser;
 mod channel_link;
@@ -2103,6 +2104,8 @@ pub struct Root {
     profile_fetches: profile_fetch::ProfileFetches,
     inline_videos: Rc<RefCell<inline_video::Cache>>,
     gif_tiles: Rc<RefCell<gif_tiles::Cache>>,
+    /// The super reaction effects that play (`burst_effects.rs`).
+    burst_playing: Rc<RefCell<burst_effects::Playing>>,
     video_hub: Rc<RefCell<video_player::VideoHub>>,
     /// When each failed `Request::Fetch` key failed (`fetch_failures`).
     fetch_failures: HashMap<String, std::time::Instant>,
@@ -3185,6 +3188,7 @@ impl Root {
             profile_fetches: Default::default(),
             inline_videos: Default::default(),
             gif_tiles: Default::default(),
+            burst_playing: Default::default(),
             video_hub: Rc::new(RefCell::new(video_player::VideoHub::new())),
             fetch_failures: HashMap::new(),
             batch_game_ids: HashMap::new(),
@@ -4766,6 +4770,7 @@ impl Root {
                 plugin_hooks::reaction_timestamps::observe_dispatch(&name, &data);
                 self.who_reacted_dispatch(&name, &data);
                 self.reactors_dispatch(&name, &data);
+                self.burst_dispatch(&name, &data, cx);
                 if name == "MESSAGE_REACTION_ADD"
                     && let Some(cid) = data["channel_id"]
                         .as_str()
@@ -17090,8 +17095,16 @@ impl Root {
                 // A super reaction's popout waits 750ms (`t?750:500`); the pointer can cross onto it.
                 .held(reaction_tip::timing(burst))
                 .spaced(8.);
+                let effect = look
+                    .filter(|_| !leaving)
+                    .map(|look| self.burst_effect(message, reaction, look.accent, image.clone()));
+                let effect_target = effect.as_ref().map(burst_effects::Effect::target);
                 let emoji_el = {
                     let base = self.reaction_emoji(reaction, image);
+                    let base = match &effect {
+                        Some(effect) => effect.emoji(base),
+                        None => base,
+                    };
                     if (frame.emoji_scale - 1.).abs() > 1e-4 || frame.emoji_opacity < 0.999 {
                         div()
                             .flex_none()
@@ -17179,7 +17192,10 @@ impl Root {
                     })
                     .rule(motion::Rule::Reaction)
                     .when(!leaving, |this| {
-                        this.on_hover(cx.listener(move |this, inside: &bool, _, _| {
+                        this.on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                            if *inside && let Some(target) = &effect_target {
+                                this.burst_hovered(target, cx);
+                            }
                             if *inside && this.requested.insert(fetch_key.clone()) {
                                 let _ = this.requests.send(Request::Fetch {
                                     key: fetch_key.clone(),

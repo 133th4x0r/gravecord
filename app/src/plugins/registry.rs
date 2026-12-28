@@ -860,16 +860,6 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
         "it lists pinned group DMs in the friends sidebar's pinned sections, and the app has no friends sidebar yet",
     ),
     (
-        "SuperReactionTweaks",
-        "unlimitedSuperReactionPlaying",
-        "it lifts the cap on super reaction effects playing at once, and the app plays no super reaction effects yet",
-    ),
-    (
-        "SuperReactionTweaks",
-        "superReactionPlayingLimit",
-        "it caps the super reaction effects playing at once, and the app plays no super reaction effects yet",
-    ),
-    (
         "AlwaysAnimate",
         "statusEmojis",
         "the app draws every custom status emoji as a still picture (the pinned client's member list plays an \
