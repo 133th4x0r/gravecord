@@ -8156,6 +8156,10 @@ impl Root {
         self.guild_author_color_for(self.guild, user, fallback)
     }
 
+    fn guild_author_color_opt(&self, user: Id, member_list: bool) -> Option<Rgba> {
+        self.guild_author_color_opt_in(self.guild, user, member_list)
+    }
+
     fn guild_author_color_opt_in(
         &self,
         guild_id: Option<Id>,
@@ -8202,19 +8206,6 @@ impl Root {
         } else {
             colour
         }
-    }
-
-    /// The colour role of a member list row's roles (`GuildMemberStore`'s color role, 696451).
-    fn guild_role_color(&self, guild_id: Option<Id>, roles: &[Id]) -> Option<u32> {
-        self.guild_by_id(guild_id)?.role_color(roles)
-    }
-
-    fn guild_role_gradient(
-        &self,
-        guild_id: Option<Id>,
-        roles: &[Id],
-    ) -> Option<dc_state::RoleColors> {
-        self.guild_by_id(guild_id)?.role_gradient(roles)
     }
 
     /// A message author's name with their display name style (315934): in a server the font alone; in a DM or group
@@ -8340,24 +8331,6 @@ impl Root {
     /// The role dot of "Next to names": the gradient dot when the colour role has a gradient, else the solid one.
     fn role_dot_of(&self, user: Id, solid: u32) -> gpui::Div {
         match self.role_gradient_by_id(user) {
-            Some(colors) => role_dot::dot_gradient(&colors),
-            None => role_dot::dot(solid),
-        }
-    }
-
-    /// The gradient pair of a member list row's colour role, when names show role colours in the name ("Role
-    /// Colors" default) and the server has the enhanced styles (modules 967144, 463930).
-    fn role_gradient_of_roles(&self, guild_id: Option<Id>, roles: &[Id]) -> Option<dc_state::RoleColors> {
-        if !self.role_names_colored() {
-            return None;
-        }
-        self.guild_role_gradient(guild_id, roles)
-    }
-
-    /// The role dot of "Next to names" for a member list row: the gradient dot when the colour role has a
-    /// gradient, else the solid one.
-    fn role_dot_for_roles(&self, guild_id: Option<Id>, roles: &[Id], solid: u32) -> gpui::Div {
-        match self.guild_role_gradient(guild_id, roles) {
             Some(colors) => role_dot::dot_gradient(&colors),
             None => role_dot::dot(solid),
         }
@@ -8602,7 +8575,6 @@ impl Root {
                 MemberRow::Member {
                     user,
                     nick,
-                    roles: listed_roles,
                     status,
                     premium_since,
                     ..
@@ -21482,7 +21454,6 @@ fn quote_bars(blocks: &[Block]) -> Vec<(bool, bool)> {
         .map(|at| (!joined(at), !joined(at + 1)))
         .collect()
 }
-}
 
 /// The space above each block. CSS margins collapse, so a pair of neighbors takes the larger of its two.
 fn block_gaps(blocks: &[Block]) -> Vec<f32> {
@@ -21507,17 +21478,6 @@ fn block_gaps(blocks: &[Block]) -> Vec<f32> {
             None => top(block),
         })
         .collect()
-}
-
-/// The roles a member list row's name takes: the row's own when the list sent any, else those the member store
-/// knows. A cached row can outlive its member entry (the memory trim evicts members of guilds not on screen while
-/// `retain_kept_or_sent` keeps their list rows), and an item without a `roles` key says nothing about roles.
-fn member_list_row_roles<'a>(row_roles: &'a [Id], stored_roles: Option<&'a [Id]>) -> &'a [Id] {
-    if row_roles.is_empty() {
-        stored_roles.unwrap_or(&[])
-    } else {
-        row_roles
-    }
 }
 
 /// `gq(color, alpha)` of module 317097: the role colour at an opacity.
@@ -25869,17 +25829,6 @@ fn resolve_inline_emoji(
 mod tests {
     use super::{block_gaps, chat_heading_metrics, chat_line, chat_scale_at, relative_time};
     use dc_markdown::parse;
-
-    #[test]
-    fn a_member_list_row_keeps_its_role_colour_without_a_stored_member() {
-        use super::member_list_row_roles;
-        // The row carries the roles the list grouped it under, even when the member store was trimmed.
-        assert_eq!(member_list_row_roles(&[5, 7], None), &[5, 7]);
-        // A list item without roles falls back to the member store's.
-        assert_eq!(member_list_row_roles(&[], Some(&[5])), &[5]);
-        // No roles anywhere means no colour.
-        assert!(member_list_row_roles(&[], None).is_empty());
-    }
 
     #[test]
     fn reaction_pills_sit_four_px_under_the_content_and_the_row_stays_38px() {
