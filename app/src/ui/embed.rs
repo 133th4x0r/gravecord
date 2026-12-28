@@ -474,6 +474,35 @@ thread_local! {
     static EVENT_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Set while the text of a full embed is built.
+    static EMBED_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Text built while this lives is in a full embed (`embedFull_XyW1ZT`).
+struct EmbedText(bool);
+
+impl EmbedText {
+    fn enter() -> Self {
+        Self(EMBED_TEXT.replace(true))
+    }
+}
+
+impl Drop for EmbedText {
+    fn drop(&mut self) {
+        EMBED_TEXT.set(self.0);
+    }
+}
+
+/// The colour of a hidden spoiler in the text being built (`--__spoiler-background-color--hidden`).
+pub(super) fn spoiler_token() -> &'static str {
+    if EMBED_TEXT.get() {
+        super::settings::client_theme::embed_spoiler()
+    } else {
+        "--spoiler-hidden-background"
+    }
+}
+
 /// Whether the text being built is an event description's.
 pub(super) fn in_event_text() -> bool {
     EVENT_TEXT.get()
@@ -2098,6 +2127,7 @@ impl Root {
                     )
                 });
         }
+        let _text = EmbedText::enter();
         let visible = reason.is_none_or(|_| is_embed_revealed(message_id, index));
         let focused = super::motion::effective_focus(
             !super::voice_video::client_unfocused(cx),
@@ -2411,11 +2441,7 @@ impl Root {
                 .border_l_0()
                 .border_color(color("--border-subtle"))
                 // `.custom-theme-background .embedFull_XyW1ZT`: a colour theme gives it the translucent layer.
-                .bg(color(if crate::ui::settings::client_theme::active().is_some() {
-                    "--background-mod-subtle"
-                } else {
-                    "--background-surface-high"
-                }))
+                .bg(color(crate::ui::settings::client_theme::card_fill()))
                 .child(grid)
         };
         if hidden_spoiler {

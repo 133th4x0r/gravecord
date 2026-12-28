@@ -927,7 +927,7 @@ impl Root {
             editor
         });
         let message = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::new(super::message_box_style(), cx);
             editor.set_placeholder(
                 dc_intl::tr("Enter a message to start the conversation!").to_owned(),
             );

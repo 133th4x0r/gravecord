@@ -814,7 +814,7 @@ impl Root {
                     .rounded(px(crate::ui::theme_radius(8.)))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-surface-high"))
+                    .bg(color(crate::ui::settings::client_theme::card_fill()))
                     .when_some(accent, |this, accent| {
                         this.child(
                             div()
@@ -1388,7 +1388,7 @@ impl Root {
             .rounded(px(crate::ui::theme_radius(8.)))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-surface-high"))
+            .bg(color(crate::ui::settings::client_theme::card_fill()))
             .cursor_pointer()
             .flex()
             .items_center()

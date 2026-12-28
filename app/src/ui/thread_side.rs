@@ -7,7 +7,7 @@
 //! (`with_side_rows`), so the messages look and behave as they do in the chat. Its composer is its own field with its own reply and files; Enter sends to the thread. A reply or an edit
 //! started on one of its messages goes to the thread (`Root::begin_reply`, `Root::begin_edit`, `menu_channel`).
 
-use super::{ListAlignment, ListState, Root, Row, color, editor_style, icon};
+use super::{ListAlignment, ListState, Root, Row, color, icon, message_box_style};
 use crate::editor::{Editor, EditorEvent};
 use dc_state::Id;
 use gpui::{AnyElement, Context, Entity, FontWeight, IntoElement, list, prelude::*, px};
@@ -473,7 +473,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> SideView {
         let composer = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::new(message_box_style(), cx);
             editor.set_spellcheck(true);
             editor.set_markdown_preview(true);
             editor.set_ellipsis_placeholder(true);
@@ -1374,7 +1374,7 @@ impl Root {
                                             .truncate()
                                             .text_size(px(crate::editor::FONT_SIZE))
                                             .line_height(px(crate::editor::LINE_HEIGHT))
-                                            .text_color(color("--channel-text-area-placeholder"))
+                                            .text_color(super::message_placeholder())
                                             .child(placeholder),
                                     )
                                 }),

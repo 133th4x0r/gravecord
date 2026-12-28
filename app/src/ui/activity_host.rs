@@ -410,7 +410,9 @@ impl Root {
                 .flex_none()
                 .px(px(12.))
                 .py(px(12.))
-                .bg(color("--background-surface-high"))
+                .when_some(super::settings::client_theme::panel_fill(), |panel, fill| {
+                    panel.bg(fill)
+                })
                 .border_b_1()
                 .border_color(color("--background-mod-subtle"))
                 .flex()

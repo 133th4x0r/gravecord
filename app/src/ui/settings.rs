@@ -2122,8 +2122,11 @@ impl Root {
             t
         } else {
             // Module 276530 `eJ` + 206845: "Click to copy version" (`9Al4Qd`), 500ms delay.
-            super::tooltip::Tip::text(dc_intl::t("9Al4Qd"), super::tooltip::Side::Top)
-                .after(super::copy_combo::DEFAULT_DELAY_MS)
+            super::tooltip::Tip::body(
+                super::tooltip::Body::Legacy(dc_intl::t("9Al4Qd").into()),
+                super::tooltip::Side::Top,
+            )
+            .after(super::copy_combo::DEFAULT_DELAY_MS)
         };
         let version_row = div()
             .id(VERSION_KEY)

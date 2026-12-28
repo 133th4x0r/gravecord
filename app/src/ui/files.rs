@@ -464,8 +464,12 @@ impl Root {
             .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-surface-high"))
-            .shadow(vec![super::hover_bar::popover_shadow(0.)])
+            .bg(color(super::settings::client_theme::card_fill()))
+            // CSS keeps a box's shadow out of the box; here it is painted under it too, and would darken the
+            // see-through fill of a colour theme.
+            .when(super::settings::client_theme::active().is_none(), |card| {
+                card.shadow(vec![super::hover_bar::popover_shadow(0.)])
+            })
             .flex()
             .items_center()
             .child(
