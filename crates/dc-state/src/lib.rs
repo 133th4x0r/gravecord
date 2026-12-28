@@ -302,6 +302,19 @@ impl User {
         self.system || (self.bot && self.discriminator == "0000")
     }
 
+    /// The four digits of an account without a unique username (`hasUniqueUsername`), which bots still are.
+    pub fn legacy_discriminator(&self) -> Option<&str> {
+        (!matches!(self.discriminator.as_str(), "" | "0")).then_some(&self.discriminator)
+    }
+
+    /// `getUserTag` (module 427262): the username, with `#1234` where it is not unique.
+    pub fn user_tag(&self) -> String {
+        match self.legacy_discriminator() {
+            Some(number) => format!("{}#{number}", self.username),
+            None => self.username.clone(),
+        }
+    }
+
     /// `isVerifiedBot` of module 619019: the system account, or `VERIFIED_BOT` (1 << 16) in the user's flags.
     pub fn verified_bot(&self) -> bool {
         self.system || (self.flags | self.public_flags) & (1 << 16) != 0
