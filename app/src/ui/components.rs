@@ -1591,13 +1591,21 @@ impl Root {
                 .collect(),
             Some(Chosen::Entities(values)) => values.clone(),
             Some(Chosen::Text(_)) => Vec::new(),
-            None if select.kind == model::STRING_SELECT => select
+            None => self.preselected(select),
+        }
+    }
+
+    /// The values and labels the payload preselects.
+    pub(super) fn preselected(&self, select: &Select) -> Vec<(String, String)> {
+        if select.kind == model::STRING_SELECT {
+            select
                 .options
                 .iter()
                 .filter(|option| option.default)
                 .map(|option| (option.value.clone(), option.label.clone()))
-                .collect(),
-            None => select
+                .collect()
+        } else {
+            select
                 .default_values
                 .iter()
                 .map(|known| {
@@ -1605,7 +1613,7 @@ impl Root {
                     let label = self.entity_label(known.kind, known.id);
                     (value, label)
                 })
-                .collect(),
+                .collect()
         }
     }
 
