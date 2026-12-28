@@ -582,13 +582,11 @@ fn parse_blocks(source: &str, fix_codeblock_gap: bool, quotes_and_code: bool) ->
 
 type Apply = fn(&mut Style);
 
-/// Delimiters in match order: `**` before `*`, `__` before `_`.
-const MARKS: [(&str, Apply); 6] = [
-    ("**", |style| style.bold = true),
+/// Delimiters in match order: `__` before `_`. Stars have rules of their own (`stars`).
+const MARKS: [(&str, Apply); 4] = [
     ("__", |style| style.underline = true),
     ("~~", |style| style.strike = true),
     ("||", |style| style.spoiler = true),
-    ("*", |style| style.italic = true),
     ("_", |style| style.italic = true),
 ];
 
@@ -600,13 +598,19 @@ struct Rules {
     masked: bool,
     /// Whether a code block counts, which is then drawn as inline code, and how the text of an `ansi` one is shown.
     fence: Option<fn(&str) -> Cow<'_, str>>,
+    /// How many marks hold this text. Past `DEEPEST` they stay text: a message of nothing but stars would nest a
+    /// thousand deep and run out of stack.
+    depth: usize,
 }
+
+const DEEPEST: usize = 40;
 
 const MESSAGE: Rules = Rules {
     mentions: true,
     links: true,
     masked: true,
     fence: None,
+    depth: 0,
 };
 
 /// The spans of a message's line. A code block in it is held by something else (a heading, a list item, bold, a
@@ -742,6 +746,7 @@ pub fn embed_title(source: &str, allow_links: bool) -> Vec<Span> {
             links: allow_links,
             masked: allow_links,
             fence: None,
+            depth: 0,
         },
         &mut spans,
     );
@@ -1014,7 +1019,7 @@ fn inline_code(rest: &str) -> Option<(usize, &str)> {
     (length > 0).then(|| (start + length, &rest[length..start]))
 }
 
-/// The first closing mark with text before it. As in the original `\*\*(?!\*)`, a closer cannot be followed by more of
+/// The first closing mark with text before it. As in the original `__(?!_)`, a closer cannot be followed by more of
 /// its own character, `~~` cannot be followed by `_`, and `_` emphasis requires a word boundary after the closing `_`
 /// (`^\b_..._\b` in module 478676).
 fn closing(body: &str, mark: &str) -> Option<usize> {
@@ -1034,8 +1039,64 @@ fn closing(body: &str, mark: &str) -> Option<usize> {
     None
 }
 
+/// How long the text of an `em` that opens before `body` is:
+/// `^\*(?=\S)((?:\*\*|\\[\s\S]|\s+(?:\\[\s\S]|[^\s\*\\]|\*\*)|[^\s\*\\])+?)\*(?!\*)` (module 478676). A pair of stars
+/// inside is text of the `em`, blanks need something other than one star after them.
+fn italic_stars(body: &str) -> Option<usize> {
+    if body.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut at = 0;
+    loop {
+        let rest = &body[at..];
+        let blank = rest.len() - rest.trim_start().len();
+        let after = &rest[blank..];
+        let mut chars = after.chars();
+        at += blank
+            + match (chars.next()?, chars.next()) {
+                ('*', Some('*')) => 2,
+                ('*', _) => return (blank == 0 && at > 0).then_some(at),
+                ('\\', next) => 1 + next?.len_utf8(),
+                (first, _) => first.len_utf8(),
+            };
+    }
+}
+
+/// How long the text of a `strong` that opens before `body` is: `^\*\*((?:\\[\s\S]|[^\\])+?)\*\*(?!\*)`.
+fn bold_stars(body: &str) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        let rest = &body[at..];
+        if at > 0 && rest.starts_with("**") && !rest.starts_with("***") {
+            return Some(at);
+        }
+        let mut chars = rest.chars();
+        at += match chars.next()? {
+            '\\' => 1 + chars.next()?.len_utf8(),
+            first => first.len_utf8(),
+        };
+    }
+}
+
+/// `em` and `strong` have the same order, and the longer match wins (their `quality`).
+fn stars(rest: &str) -> Option<(usize, usize, Apply)> {
+    let italic = rest.strip_prefix('*').and_then(italic_stars);
+    let bold = rest.strip_prefix("**").and_then(bold_stars);
+    match (italic, bold) {
+        (Some(italic), Some(bold)) if italic + 2 < bold + 4 => {
+            Some((2, bold, |style| style.bold = true))
+        }
+        (Some(italic), _) => Some((1, italic, |style| style.italic = true)),
+        (None, Some(bold)) => Some((2, bold, |style| style.bold = true)),
+        (None, None) => None,
+    }
+}
+
 /// The mark that opens at byte `at` of `source` and closes again: its length, that of the text it holds, and what it does.
 fn mark_at(source: &str, at: usize) -> Option<(usize, usize, Apply)> {
+    if source[at..].starts_with('*') {
+        return stars(&source[at..]);
+    }
     MARKS.iter().find_map(|(mark, apply)| {
         if *mark == "_" && source[..at].chars().next_back().is_some_and(is_word_char) {
             return None;
@@ -1222,6 +1283,7 @@ fn walk(source: &str, style: Style, rules: Rules, spans: &mut Vec<Span>) {
                     links: false,
                     masked: false,
                     fence: rules.fence,
+                    depth: rules.depth + 1,
                 },
                 &mut inner_spans,
             );
@@ -1374,10 +1436,16 @@ fn walk(source: &str, style: Style, rules: Rules, spans: &mut Vec<Span>) {
             at += length;
             continue;
         }
-        if let Some((length, end, apply)) = mark_at(source, at) {
+        if rules.depth < DEEPEST
+            && let Some((length, end, apply)) = mark_at(source, at)
+        {
             let inner = &rest[length..length + end];
             let mut nested = style;
             apply(&mut nested);
+            let rules = Rules {
+                depth: rules.depth + 1,
+                ..rules
+            };
             walk(inner, nested, rules, spans);
             at += length * 2 + end;
             continue;
@@ -1559,6 +1627,63 @@ mod tests {
                 .iter()
                 .any(|span| span.style.bold && span.style.italic)
         );
+    }
+
+    /// What the rules of module 478676 make of runs of stars (bold `b`, italic `i`, underline `u`).
+    #[test]
+    fn runs_of_stars_pair_like_the_original() {
+        let shown = |source: &str| -> String {
+            inline(source)
+                .iter()
+                .map(|span| {
+                    let mut marks = String::new();
+                    for (on, mark) in [
+                        (span.style.bold, 'b'),
+                        (span.style.italic, 'i'),
+                        (span.style.underline, 'u'),
+                    ] {
+                        if on {
+                            marks.push(mark);
+                        }
+                    }
+                    format!("[{marks}:{}]", span.text)
+                })
+                .collect()
+        };
+        for (source, expected) in [
+            ("***K\u{fc}t\u{fc}k******__7P__***", "[bi:K\u{fc}t\u{fc}k**][iu:7P][i:**]"),
+            ("***a***", "[bi:a]"),
+            ("***a** b*", "[bi:a][i: b]"),
+            ("***a* b**", "[bi:a][b: b]"),
+            ("* a*", "[:* a*]"),
+            ("*a *", "[:*a *]"),
+            ("*a * b*", "[:*a * b*]"),
+            ("*a ** b*", "[i:a ** b]"),
+            ("**a**b**", "[b:a][:b**]"),
+            ("****a****", "[b:a]"),
+            ("***", "[:***]"),
+            ("****", "[i:**]"),
+            ("*****", "[b:*]"),
+            ("**a*", "[:*][i:a]"),
+            ("*a**", "[:*a**]"),
+            (r"**a\** b**", "[b:a** b]"),
+            (r"*a\* b*", "[i:a* b]"),
+            ("***a******b***", "[bi:a**][i:b**]"),
+            ("**\na**", "[b:\na]"),
+            ("** **", "[b: ]"),
+            ("a*b*c", "[:a][i:b][:c]"),
+            ("**a***", "[b:a*]"),
+            ("*a***b**c*", "[i:a**][:b*][i:c]"),
+        ] {
+            assert_eq!(shown(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_message_of_marks_alone_does_not_nest_without_end() {
+        for source in ["*".repeat(4000), "||".repeat(2000), "**a ".repeat(1000), "* ".repeat(2000)] {
+            assert!(!inline(&source).is_empty());
+        }
     }
 
     #[test]
