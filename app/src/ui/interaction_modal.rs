@@ -511,8 +511,8 @@ impl Root {
         }
     }
 
-    /// Called for every frame, before the tree is built: the first text field takes the keyboard once, or the form itself when it has
-    /// none.
+    /// Called for every frame, before the tree is built: the first text field takes the keyboard once, or the form itself
+    /// when it has none.
     pub(super) fn interaction_modal_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.interaction_ui.form.as_mut() else {
             return;
