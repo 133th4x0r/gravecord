@@ -2442,8 +2442,8 @@ impl Root {
     ) -> Option<AnyElement> {
         let time = embed.timestamp.map(|time| {
             super::timestamps::calendar_time(
-                time.with_timezone(&chrono::Local),
-                chrono::Local::now(),
+                dc_state::local_time::local(time),
+                dc_state::local_time::local_now(),
                 false,
             )
         });

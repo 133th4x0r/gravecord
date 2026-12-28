@@ -9,6 +9,7 @@ use chrono::Datelike;
 use dc_markdown::highlight::highlight_kept;
 use dc_markdown::{Block, Kind, Span, parse, parse_with};
 use dc_state::grouping::starts_group;
+use dc_state::local_time::local_now;
 use dc_state::member_list::Row as MemberRow;
 use dc_state::{
     Channel, ChannelKind, Guild, Id, Message, Stores, TYPING_DURATION, User, fit_media,
@@ -9468,7 +9469,7 @@ impl Root {
 
     fn chat_header_copy_labels(&self, message: &Message, compact: bool) -> (String, String) {
         let time = message.local_time();
-        let now = chrono::Local::now();
+        let now = local_now();
         let stamp = plugin_hooks::custom_header_time(time, now, compact).unwrap_or_else(|| {
             if compact {
                 settings::prefs::clock(&time)
@@ -17611,7 +17612,7 @@ impl Root {
             })
             .map(|channel| format!("#{}", self.clean_channel_display_name(channel)));
         // Only a guild channel this client knows gets the footer; a DM source shows none.
-        let time = header_time(forwarded.local_time(), chrono::Local::now());
+        let time = header_time(forwarded.local_time(), local_now());
         let footer = source.map(|name| format!("{name}  \u{2022}  {time}"));
         let forward_tip =
             self.forward_tooltip_for_message(&copy.content, footer.as_deref().unwrap_or(""));
@@ -18629,7 +18630,7 @@ impl Root {
                                 Body::Text(
                                     plugin_hooks::custom_tooltip_time(
                                         message.local_time(),
-                                        chrono::Local::now(),
+                                        local_now(),
                                     )
                                     .unwrap_or_else(|| timestamps::full_time(message.local_time()))
                                     .into(),
@@ -18847,7 +18848,7 @@ impl Root {
                                                                 id,
                                                                 plugin_hooks::custom_header_time(
                                                                     message.local_time(),
-                                                                    chrono::Local::now(),
+                                                                    local_now(),
                                                                     true,
                                                                 )
                                                                 .unwrap_or_else(|| {
@@ -19051,7 +19052,7 @@ impl Root {
                                                 Body::Text(
                                                     plugin_hooks::custom_tooltip_time(
                                                         message.local_time(),
-                                                        chrono::Local::now(),
+                                                        local_now(),
                                                     )
                                                     .unwrap_or_else(|| {
                                                         timestamps::full_time(message.local_time())
@@ -19075,13 +19076,13 @@ impl Root {
                                                         id,
                                                         plugin_hooks::custom_header_time(
                                                             message.local_time(),
-                                                            chrono::Local::now(),
+                                                            local_now(),
                                                             false,
                                                         )
                                                         .unwrap_or_else(|| {
                                                             header_time(
                                                                 message.local_time(),
-                                                                chrono::Local::now(),
+                                                                local_now(),
                                                             )
                                                         }),
                                                         12.,
@@ -21471,7 +21472,7 @@ fn format_timestamp(unix: i64, style: char) -> String {
     let Some(time) = chrono::DateTime::from_timestamp(unix, 0) else {
         return unix.to_string();
     };
-    let local = time.with_timezone(&chrono::Local);
+    let local = dc_state::local_time::local(time);
     // Module 379418: each style is one long format of module 5377 `i$`.
     let token = match style {
         't' => "LT",

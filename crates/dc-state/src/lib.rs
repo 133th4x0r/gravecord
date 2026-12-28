@@ -38,6 +38,7 @@ pub mod guild_subscriptions;
 pub mod interactions;
 pub mod last_online;
 pub mod local_activity;
+pub mod local_time;
 pub mod location_metadata;
 pub mod member_list;
 pub mod member_list_sim;
@@ -2579,7 +2580,7 @@ impl Forwarded {
     }
 
     pub fn local_time(&self) -> DateTime<Local> {
-        self.timestamp.with_timezone(&Local)
+        local_time::local(self.timestamp)
     }
 }
 
@@ -2748,7 +2749,7 @@ impl Message {
     }
 
     pub fn local_time(&self) -> DateTime<Local> {
-        self.timestamp.with_timezone(&Local)
+        local_time::local(self.timestamp)
     }
 }
 
