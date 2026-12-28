@@ -739,7 +739,8 @@ impl Root {
         }
     }
 
-    /// Module 730276: a super reaction arrived.
+    /// Module 730276: a super reaction arrived. The original plays it for any channel; one that no chat shows is left out
+    /// here, so it costs no redraw and does not play late when the channel opens.
     pub(super) fn burst_dispatch(&self, name: &str, data: &serde_json::Value, cx: &mut Context<Self>) {
         let id = |value: &serde_json::Value| value.as_str().and_then(|id| id.parse::<Id>().ok());
         let burst = data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1);
@@ -749,6 +750,9 @@ impl Root {
         let (Some(channel), Some(message)) = (id(&data["channel_id"]), id(&data["message_id"])) else {
             return;
         };
+        if !self.burst_channel_shown(channel) {
+            return;
+        }
         let emoji = &data["emoji"];
         let target = Target::new(
             channel,
@@ -759,6 +763,13 @@ impl Root {
         if self.burst_plays(&target, Kind::External) {
             cx.notify();
         }
+    }
+
+    fn burst_channel_shown(&self, channel: Id) -> bool {
+        self.active_translation_channels()
+            .is_some_and(|shown| shown.contains(&Some(channel)))
+            || super::plugin_hooks::sidebar_chat::active_sidebar_channel()
+                .is_some_and(|(_, shown)| shown == channel)
     }
 
     fn burst_plays(&self, target: &Target, kind: Kind) -> bool {
@@ -1052,14 +1063,22 @@ mod window_tests {
             root.read_with(cx, |root, _| root.burst_playing.borrow().kind(&target))
         };
         assert_eq!(kind(cx), None);
-        let arrive = |kind: u64| Update::Dispatch {
+        let arrive_in = |channel: Id, kind: u64| Update::Dispatch {
             name: "MESSAGE_REACTION_ADD".into(),
             data: json!({
-                "user_id": "700", "channel_id": CHANNEL.to_string(), "message_id": MESSAGE.to_string(),
+                "user_id": "700", "channel_id": channel.to_string(), "message_id": MESSAGE.to_string(),
                 "emoji": {"id": null, "name": "\u{1f525}"}, "type": kind, "burst": kind == 1,
                 "burst_colors": ["#ff7a00"],
             }),
         };
+        let arrive = |kind| arrive_in(CHANNEL, kind);
+        root.update(cx, |root, cx| root.update(arrive_in(CHANNEL + 1, 1), cx));
+        root.read_with(cx, |root, _| {
+            assert!(
+                root.burst_playing.borrow().0.is_empty(),
+                "a chat that is not open plays nothing"
+            );
+        });
         root.update(cx, |root, cx| root.update(arrive(0), cx));
         assert_eq!(kind(cx), None, "a plain reaction plays nothing");
         root.update(cx, |root, cx| root.update(arrive(1), cx));
