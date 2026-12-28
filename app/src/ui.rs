@@ -237,6 +237,7 @@ mod safety_flows;
 mod schedule_message;
 mod sent_attachment;
 mod sidebar_scroll;
+mod sidebar_sections;
 mod sidebar_window;
 mod small_dialogs;
 mod spoiler_gate;
@@ -2130,6 +2131,9 @@ pub struct Root {
     sidebar_anchor: std::cell::Cell<Option<sidebar_scroll::Anchor>>,
     /// Which rows of the channel list the last frames built (`sidebar_window`).
     sidebar_window: std::cell::Cell<sidebar_window::State>,
+    /// The servers whose voice section is open (`ChannelListVoiceCategoryStore`).
+    open_voice_sections: HashSet<Id>,
+    kept_channel_sections: sidebar_sections::Kept,
     /// Channel id to scroll into view in the left channel list on the next sidebar render (e.g. clicking the active
     /// voice channel name in the bottom-left Voice Connected panel).
     pending_sidebar_scroll_channel: std::cell::Cell<Option<Id>>,
@@ -3203,6 +3207,8 @@ impl Root {
             sidebar_places: Default::default(),
             sidebar_anchor: Default::default(),
             sidebar_window: Default::default(),
+            open_voice_sections: sidebar_sections::restored(),
+            kept_channel_sections: Default::default(),
             pending_sidebar_scroll_channel: std::cell::Cell::new(None),
             dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
             boost_page: None,
@@ -11849,7 +11855,7 @@ impl Root {
         let unread = !muted
             && (matches!(channel.kind, ChannelKind::Text | ChannelKind::Other(5))
                 || channel.is_forum())
-            && self.stores.is_unread(channel.id);
+            && self.sidebar_row_unread(channel);
         let mentions = self.stores.read_states.mentions(channel.id);
         let forum_count = self.forum_row_count(channel, muted);
         let dim = muted && !selected && !in_call && mentions == 0;
@@ -12788,7 +12794,17 @@ impl Root {
         };
         self.channel_drag_begin();
         self.voice_drag_begin();
-        let rows_pt = if self.has_channel_browser()
+        let sections = guild.and_then(|guild| self.channel_sections(guild));
+        let ordered = guild
+            .map(|guild| self.sidebar_order(guild, sections.as_deref()))
+            .unwrap_or_default();
+        let suggested_first = ordered
+            .first()
+            .is_some_and(|(place, _)| *place == sidebar_sections::Place::Suggested);
+        let rows_pt = if suggested_first {
+            // Its header brings its own space, as a category's does.
+            0.
+        } else if self.has_channel_browser()
             || self.current_guild().is_some_and(|guild| {
                 guild
                     .sidebar_rows()
@@ -12855,74 +12871,35 @@ impl Root {
         let mut row_tops: Vec<(Id, f32)> = Vec::new();
         let rows: Vec<AnyElement> = guild
             .map(|guild| {
-                let collapsed = |category: Option<Id>| {
-                    category.is_some_and(|category| {
-                        self.stores
-                            .guild_settings
-                            .channel(guild.id, category)
-                            .collapsed
-                    })
-                };
-                // Pinned channels (`FAVORITED`) leave their category for the favourites section above the rest
-                // (`favoritesCategory` of module 791513; `eg` hides them in their own category).
-                let mut ordered = guild.sidebar_rows();
-                let pinned: Vec<&Channel> = ordered
-                    .iter()
-                    .copied()
-                    .filter(|row| {
-                        row.kind != ChannelKind::Category
-                            && self.stores.guild_settings.channel(guild.id, row.id).flags & 2048
-                                != 0
-                    })
-                    .collect();
-                ordered.retain(|row| !pinned.iter().any(|known| known.id == row.id));
-                ordered.splice(0..0, pinned.iter().copied());
-                let is_pinned = |row: &Channel| pinned.iter().any(|known| known.id == row.id);
-                let collapsed = |row: &Channel| !is_pinned(row) && collapsed(row.parent_id);
                 let now = chrono::Utc::now();
                 let mut y = top_content_height + rows_pt;
                 let mut rows = Vec::new();
                 // The height of the rows left out since the last one built.
                 let mut far_height = 0.;
-                for row in ordered
-                    .into_iter()
-                    .filter(|row| self.sidebar_can_view(guild, row))
-                    .filter(|row| self.followed_sidebar_row(guild, row))
-                    .filter(|row| self.view_as_role_shows(guild, row))
-                    // Selected channels, mentions and listed threads precede mute/collapse filtering (791513.eA);
-                    // pinned channels are listed whatever their mute (`ef`).
-                    .filter(|row| {
-                        !self.hide_muted(guild.id)
-                            || row.kind == ChannelKind::Category
-                            || is_pinned(row)
-                            || self.sidebar_channel_attention(guild, row)
-                            || !self
-                                .stores
-                                .guild_settings
-                                .channel_muted(guild.id, row.id, now)
-                            || !self.sidebar_threads_in(guild, row.id).is_empty()
-                    })
-                    // A collapsed category keeps its unread, open and mentioned channels and those listing
-                    // threads (791513.eA).
-                    .filter(|row| {
-                        row.kind == ChannelKind::Category
-                            || !collapsed(row)
-                            || (!plugin_hooks::cleaner_channel_groups_on()
-                                && !self.sidebar_collapse_hides(guild, row))
-                    })
-                    .filter(|row| {
-                        row.kind != ChannelKind::Voice
-                            || !self.client_side_block_hides_vc(
-                                guild.id,
-                                &self
-                                    .stores
-                                    .voice_members(guild.id, row.id)
-                                    .into_iter()
-                                    .map(|s| s.user_id)
-                                    .collect::<Vec<_>>(),
-                            )
-                    })
-                {
+                for item in sidebar_sections::items(
+                    ordered,
+                    sections.as_deref(),
+                    self.voice_section_collapsed(guild.id),
+                ) {
+                    let row = match item {
+                        sidebar_sections::Item::Row(row) => row,
+                        sidebar_sections::Item::Extra(extra) => {
+                            let h = extra.height(density);
+                            if sidebar_window::is_far(near, y, h) {
+                                far_height += h;
+                            } else {
+                                if far_height > 0. {
+                                    rows.push(
+                                        div().flex_none().h(px(far_height)).into_any_element(),
+                                    );
+                                    far_height = 0.;
+                                }
+                                rows.push(self.sidebar_extra(guild.id, extra, cx));
+                            }
+                            y += h;
+                            continue;
+                        }
+                    };
                     row_tops.push((row.id, y));
                     let is_vocal = voice_drag::is_vocal_channel(row.kind);
                     let threaded = matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
@@ -12966,7 +12943,7 @@ impl Root {
                         let mentions = self.stores.read_states.mentions(row.id);
                         let unread = !muted
                             && matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
-                            && self.stores.is_unread(row.id);
+                            && self.sidebar_row_unread(row);
                         if unread || mentions > 0 {
                             sidebar_items.push((y, y + h, unread, mentions > 0));
                         }
@@ -13023,7 +13000,7 @@ impl Root {
                     if is_vocal {
                         let mut children = Vec::new();
                         let mut extra_h = 0.;
-                        let collapsed = self.names_hidden(row.id);
+                        let collapsed = self.voice_row_collapsed(row);
                         if row.kind == ChannelKind::Voice {
                             // Hide Names collapses the channel (`CollapsedVoiceChannelStore`) into an overlapping
                             // avatar strip (up to 6 avatars + `+N` overflow pill, module 588224 `collapsed: true`).
