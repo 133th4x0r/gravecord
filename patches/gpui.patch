@@ -15412,10 +15412,10 @@ index 82ff963..b9580b1 100644
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_atlas.rs b/crates/gpui_windows/src/directx_atlas.rs
-index 622c1cb..10252ba 100644
+index 622c1cb..ec58e1d 100644
 --- a/crates/gpui_windows/src/directx_atlas.rs
 +++ b/crates/gpui_windows/src/directx_atlas.rs
-@@ -3,43 +3,107 @@ use parking_lot::Mutex;
+@@ -3,43 +3,110 @@ use parking_lot::Mutex;
  use windows::Win32::Graphics::{
      Direct3D11::{
          D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
@@ -15498,6 +15498,8 @@ index 622c1cb..10252ba 100644
      monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
      polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
      subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
++    /// Bytes uploaded since the last `Flush` of [`Self::count_upload`].
++    unflushed: usize,
 +    /// Set by `DirectXAtlas::get_or_insert_with` while holding the mutex so `allocate` knows
 +    /// whether the incoming polychrome tile belongs to `AtlasKey::Image`.
 +    inserting_image: bool,
@@ -15527,11 +15529,12 @@ index 622c1cb..10252ba 100644
              monochrome_textures: Default::default(),
              polychrome_textures: Default::default(),
              subpixel_textures: Default::default(),
++            unflushed: 0,
 +            inserting_image: false,
          })))
      }
  
-@@ -56,18 +120,14 @@ impl DirectXAtlas {
+@@ -56,18 +123,15 @@ impl DirectXAtlas {
          Some(texture.view.clone())
      }
  
@@ -15549,11 +15552,12 @@ index 622c1cb..10252ba 100644
              textures.monochrome_textures = AtlasTextureList::default();
              textures.polychrome_textures = AtlasTextureList::default();
              textures.subpixel_textures = AtlasTextureList::default();
++            textures.unflushed = 0;
 +            textures.inserting_image = false;
          });
      }
  }
-@@ -80,12 +140,51 @@ impl PlatformAtlas for DirectXAtlas {
+@@ -80,12 +144,51 @@ impl PlatformAtlas for DirectXAtlas {
              Option<(Size<DevicePixels>, std::borrow::Cow<'a, [u8]>)>,
          >,
      ) -> anyhow::Result<Option<AtlasTile>> {
@@ -15606,12 +15610,13 @@ index 622c1cb..10252ba 100644
  }
  
  impl AtlasBackend for DirectXAtlasTextures {
-@@ -101,10 +200,17 @@ impl AtlasBackend for DirectXAtlasTextures {
+@@ -101,10 +204,20 @@ impl AtlasBackend for DirectXAtlasTextures {
          let texture = self
              .texture(tile.texture_id)
              .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
 -        texture.upload(&self.device_context, tile.bounds, bytes);
 +        texture.upload(&self.devices.wait().device_context, tile.bounds, bytes);
++        self.count_upload(bytes.len());
          Ok(tile)
      }
  
@@ -15619,13 +15624,15 @@ index 622c1cb..10252ba 100644
 +        let Some(texture) = self.texture(tile.texture_id) else {
 +            return false;
 +        };
-+        texture.upload(&self.devices.wait().device_context, tile.bounds, bytes)
++        let uploaded = texture.upload(&self.devices.wait().device_context, tile.bounds, bytes);
++        self.count_upload(bytes.len());
++        uploaded
 +    }
 +
      fn remove(&mut self, tile: AtlasTile) {
          let id = tile.texture_id;
  
-@@ -119,7 +225,9 @@ impl AtlasBackend for DirectXAtlasTextures {
+@@ -119,7 +232,9 @@ impl AtlasBackend for DirectXAtlasTextures {
          };
  
          if let Some(mut texture) = texture_slot.take() {
@@ -15636,7 +15643,23 @@ index 622c1cb..10252ba 100644
              texture.decrement_ref_count();
              if texture.is_unreferenced() {
                  textures.free_list.push(texture.id.index as usize);
-@@ -136,7 +244,9 @@ impl DirectXAtlasTextures {
+@@ -131,12 +246,25 @@ impl AtlasBackend for DirectXAtlasTextures {
+ }
+ 
+ impl DirectXAtlasTextures {
++    /// `UpdateSubresource` keeps a copy of the bytes until the commands are sent, which a present does. While every
++    /// window is hidden or covered nothing presents, and a video whose picture is still replaced would pile them up.
++    fn count_upload(&mut self, bytes: usize) {
++        const FLUSH_AFTER: usize = 16 * 1024 * 1024;
++        self.unflushed += bytes;
++        if self.unflushed >= FLUSH_AFTER {
++            self.unflushed = 0;
++            unsafe { self.devices.wait().device_context.Flush() };
++        }
++    }
++
+     fn allocate(
+         &mut self,
          size: Size<DevicePixels>,
          texture_kind: AtlasTextureKind,
      ) -> Option<AtlasTile> {
@@ -15647,7 +15670,7 @@ index 622c1cb..10252ba 100644
              let textures = match texture_kind {
                  AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
                  AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
-@@ -146,13 +256,14 @@ impl DirectXAtlasTextures {
+@@ -146,13 +274,14 @@ impl DirectXAtlasTextures {
              if let Some(tile) = textures
                  .iter_mut()
                  .rev()
@@ -15663,7 +15686,7 @@ index 622c1cb..10252ba 100644
          texture.allocate(size)
      }
  
-@@ -160,18 +271,10 @@ impl DirectXAtlasTextures {
+@@ -160,18 +289,10 @@ impl DirectXAtlasTextures {
          &mut self,
          min_size: Size<DevicePixels>,
          kind: AtlasTextureKind,
@@ -15685,7 +15708,7 @@ index 622c1cb..10252ba 100644
          let pixel_format;
          let bind_flag;
          let bytes_per_pixel;
-@@ -211,7 +314,9 @@ impl DirectXAtlasTextures {
+@@ -211,7 +332,9 @@ impl DirectXAtlasTextures {
          unsafe {
              // This only returns None if the device is lost, which we will recreate later.
              // So it's ok to return None here.
@@ -15696,7 +15719,7 @@ index 622c1cb..10252ba 100644
                  .CreateTexture2D(&texture_desc, None, Some(&mut texture))
                  .ok()?;
          }
-@@ -225,7 +330,9 @@ impl DirectXAtlasTextures {
+@@ -225,7 +348,9 @@ impl DirectXAtlasTextures {
          let index = texture_list.free_list.pop();
          let view = unsafe {
              let mut view = None;
@@ -15707,7 +15730,7 @@ index 622c1cb..10252ba 100644
                  .CreateShaderResourceView(&texture, None, Some(&mut view))
                  .ok()?;
              [view]
-@@ -236,7 +343,11 @@ impl DirectXAtlasTextures {
+@@ -236,7 +361,11 @@ impl DirectXAtlasTextures {
                  kind,
              },
              bytes_per_pixel,
@@ -15720,7 +15743,7 @@ index 622c1cb..10252ba 100644
              texture,
              view,
              live_atlas_keys: 0,
-@@ -262,7 +373,25 @@ impl DirectXAtlasTextures {
+@@ -262,7 +391,25 @@ impl DirectXAtlasTextures {
  
  impl DirectXAtlasTexture {
      fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
@@ -15747,7 +15770,7 @@ index 622c1cb..10252ba 100644
          let tile = AtlasTile {
              texture_id: self.id,
              tile_id: allocation.id.into(),
-@@ -281,7 +410,7 @@ impl DirectXAtlasTexture {
+@@ -281,7 +428,7 @@ impl DirectXAtlasTexture {
          device_context: &ID3D11DeviceContext,
          bounds: Bounds<DevicePixels>,
          bytes: &[u8],
@@ -15756,7 +15779,7 @@ index 622c1cb..10252ba 100644
          // `UpdateSubresource` reads `row_pitch * height` bytes from `bytes` based on the
          // `D3D11_BOX` below. If the caller hands us a slice shorter than that, the driver would
          // over-read past the end of the source buffer (potentially by multiple megabytes), so bail
-@@ -298,7 +427,7 @@ impl DirectXAtlasTexture {
+@@ -298,7 +445,7 @@ impl DirectXAtlasTexture {
                  bounds.size.height.0,
                  expected,
              );
@@ -15765,7 +15788,7 @@ index 622c1cb..10252ba 100644
          }
          unsafe {
              device_context.UpdateSubresource(
-@@ -317,6 +446,7 @@ impl DirectXAtlasTexture {
+@@ -317,6 +464,7 @@ impl DirectXAtlasTexture {
                  0,
              );
          }
@@ -15773,7 +15796,7 @@ index 622c1cb..10252ba 100644
      }
  
      fn decrement_ref_count(&mut self) {
-@@ -342,15 +472,21 @@ fn etagere_point_to_device(value: etagere::Point) -> Point<DevicePixels> {
+@@ -342,23 +490,35 @@ fn etagere_point_to_device(value: etagere::Point) -> Point<DevicePixels> {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -15795,8 +15818,23 @@ index 622c1cb..10252ba 100644
 +    use windows::core::Interface;
  
      fn create_atlas() -> Option<DirectXAtlas> {
++        create_atlas_on(D3D_DRIVER_TYPE_WARP)
++    }
++
++    fn create_atlas_on(
++        driver: windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE,
++    ) -> Option<DirectXAtlas> {
          let mut device: Option<ID3D11Device> = None;
-@@ -369,13 +505,25 @@ mod tests {
+         let mut device_context: Option<ID3D11DeviceContext> = None;
+         unsafe {
+             D3D11CreateDevice(
+                 None,
+-                D3D_DRIVER_TYPE_WARP,
++                driver,
+                 HMODULE::default(),
+                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                 None,
+@@ -369,13 +529,25 @@ mod tests {
              )
          }
          .ok()?;
@@ -15823,7 +15861,7 @@ index 622c1cb..10252ba 100644
          })
      }
  
-@@ -389,15 +537,61 @@ mod tests {
+@@ -389,15 +561,61 @@ mod tests {
              .expect("callback returns Some")
      }
  
@@ -15888,7 +15926,7 @@ index 622c1cb..10252ba 100644
          };
          let big = Size {
              width: DevicePixels(700),
-@@ -408,7 +602,7 @@ mod tests {
+@@ -408,7 +626,7 @@ mod tests {
          let big_key_a = make_image_key(2);
          let big_key_b = make_image_key(3);
  
@@ -15897,7 +15935,7 @@ index 622c1cb..10252ba 100644
          let tile_a = insert_tile(&atlas, big_key_a.clone(), big);
          assert_eq!(keeper_tile.texture_id, tile_a.texture_id);
  
-@@ -417,4 +611,232 @@ mod tests {
+@@ -417,4 +635,307 @@ mod tests {
          let tile_b = insert_tile(&atlas, big_key_b, big);
          assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
      }
@@ -16128,6 +16166,81 @@ index 622c1cb..10252ba 100644
 +        assert!(lock.contains(&kept_svg_key));
 +        assert!(!lock.contains(&drop_svg_key));
 +        assert_eq!(lock.len(), 3);
++    }
++
++    /// The private memory of this process in MiB.
++    fn private_mib() -> usize {
++        #[repr(C)]
++        struct Counters {
++            size: u32,
++            faults: u32,
++            sizes: [usize; 8],
++        }
++        unsafe extern "system" {
++            fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, size: u32) -> i32;
++        }
++        let size = std::mem::size_of::<Counters>() as u32;
++        let mut counters = Counters {
++            size,
++            faults: 0,
++            sizes: [0; 8],
++        };
++        // SAFETY: the counters are as large as stated; -1 is this process.
++        assert_ne!(unsafe { K32GetProcessMemoryInfo(-1, &mut counters, size) }, 0);
++        // `PagefileUsage`
++        counters.sizes[6] >> 20
++    }
++
++    /// 600 pictures of 640x360 put in one after the other's place, 527 MiB, with nothing presented; the most memory
++    /// taken meanwhile. `counted` is the atlas's own way, otherwise they go straight to the texture.
++    fn memory_of_replaced_pictures(atlas: &DirectXAtlas, counted: bool) -> usize {
++        let size = Size {
++            width: DevicePixels(640),
++            height: DevicePixels(360),
++        };
++        let key = make_image_key(1);
++        let tile = insert_tile(atlas, key.clone(), size);
++        let bytes = vec![7u8; 640 * 360 * 4];
++        let before = private_mib();
++        let mut most = before;
++        for _ in 0..600 {
++            if counted {
++                assert!(atlas.replace(&key, size, &bytes));
++            } else {
++                let lock = atlas.0.lock();
++                let context = lock.backend.devices.wait().device_context.clone();
++                let texture = lock.backend.texture(tile.texture_id).unwrap();
++                assert!(texture.upload(&context, tile.bounds, &bytes));
++            }
++            most = most.max(private_mib());
++        }
++        most - before
++    }
++
++    #[test]
++    fn pictures_replaced_while_nothing_presents_do_not_pile_up() {
++        let Some(atlas) = create_atlas() else {
++            return;
++        };
++        let taken = memory_of_replaced_pictures(&atlas, true);
++        assert!(taken < 200, "{taken} MiB");
++    }
++
++    #[test]
++    #[ignore = "measures the graphics driver of this machine"]
++    fn measure_pictures_replaced_while_nothing_presents() {
++        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
++        for (name, driver) in [
++            ("warp", D3D_DRIVER_TYPE_WARP),
++            ("hardware", D3D_DRIVER_TYPE_HARDWARE),
++        ] {
++            for counted in [true, false] {
++                if let Some(atlas) = create_atlas_on(driver) {
++                    let taken = memory_of_replaced_pictures(&atlas, counted);
++                    println!("{name} counted={counted}: {taken} MiB");
++                }
++            }
++        }
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_devices.rs b/crates/gpui_windows/src/directx_devices.rs

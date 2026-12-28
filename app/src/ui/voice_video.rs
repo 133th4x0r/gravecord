@@ -1166,7 +1166,8 @@ impl Root {
         // the self stream's video then). Additionally, when the main window is minimized, hidden, or covered at least
         // 95% by an opaque foreground window on the same monitor and neither the call popout nor the overlay video
         // window is showing video, pause all tile conversions/uploads; never pause merely because a smaller or
-        // translucent window took focus over fullscreen.
+        // translucent window took focus over fullscreen. Several windows can cover it completely together too: nothing
+        // of it is presented then (`memory_release`).
         let me = self.stores.current_user.as_ref().map(|me| me.id);
         let client_inactive = client_unfocused(cx);
         let pause_own = client_inactive && pause_own_preview_unfocused();
@@ -1174,6 +1175,7 @@ impl Root {
         let pause_all = !self.call_popped_out()
             && overlay_keys.is_empty()
             && (main_window_iconic(self.video.main_hwnd)
+                || !super::memory_release::effective_shown()
                 || (client_inactive && main_window_video_occluded(self.video.main_hwnd)));
         let was_paused = self.video.was_paused;
         self.video.was_paused = pause_all || pause_own;
@@ -1605,6 +1607,7 @@ impl Root {
         use super::video_tiles::Shown;
         let scale = self.video.scale.get().max(1.);
         let shown = match shown {
+            Shown::Overlay => Shown::Overlay,
             _ if self.call_popped_out() => Shown::Whole,
             Shown::Contain(w, h) => Shown::Contain(w * scale, h * scale),
             Shown::Cover(w, h) => Shown::Cover(w * scale, h * scale),

@@ -1465,7 +1465,12 @@ impl Root {
                     if let Some(handle) = self.overlay.window {
                         self.drop_tips_of(handle.window_id());
                     }
-                    self.overlay.video_keys.borrow_mut().clear();
+                    // Pictures put into the hidden window's last frame would count as drawn and go on being converted.
+                    let mut shown = self.video.shown.borrow_mut();
+                    for key in self.overlay.video_keys.borrow_mut().drain(..) {
+                        shown.overlay_hidden(&key);
+                    }
+                    drop(shown);
                     super::lottie_icon::release_overlay_wave(cx);
                     #[cfg(windows)]
                     if let Some(hwnd) = self.overlay.hwnd {
