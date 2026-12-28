@@ -104,6 +104,8 @@ mod deletion;
 #[cfg(all(test, feature = "capture"))]
 mod deletion_tests;
 #[cfg(all(test, feature = "capture"))]
+mod menu_and_tab_tests;
+#[cfg(all(test, feature = "capture"))]
 mod popout_member_tests;
 #[cfg(all(test, feature = "capture"))]
 mod status_form_tests;
@@ -11221,10 +11223,7 @@ impl Root {
             .cursor_pointer()
             // Where Shift+F10 puts the server's menu (`keyboard/context_key.rs`).
             .child(self.anchor_probe(format!("stop-guild-{id}")))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(Self::keep_input_for_background_tab),
-            )
+            .map(|row| Self::middle_click_tab(row, Some(id), None, cx))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                 let mods = event.modifiers();
                 if (mods.control || mods.platform) && this.background_tab(Some(id), None, cx) {
@@ -12161,10 +12160,7 @@ impl Root {
                     // row that moved under a still pointer has not had yet.
                     cx.notify();
                 }))
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(Self::keep_input_for_background_tab),
-                )
+                .map(|row| Self::middle_click_tab(row, self.guild, Some(target), cx))
                 .on_click(
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                         let mods = event.modifiers();
@@ -16668,16 +16664,27 @@ impl Root {
             })
             .collect();
         // A middle click on a link follows it as a left click does (module 9578 `onAuxClick`); a hidden spoiler
-        // still takes the first (left) click.
-        if links.iter().any(Option::is_some) {
+        // still takes the first (left) click. One on a channel mention opens a tab behind this one (753502).
+        let tabs: Vec<Option<(u64, u64)>> = channels
+            .iter()
+            .map(|channel| {
+                let channel = channel.filter(|_| self.native_tabs_enabled())?;
+                match self.channel_mention_look(channel) {
+                    channel_mention::Look::Pill { open, .. } => open,
+                    _ => None,
+                }
+            })
+            .collect();
+        if links.iter().any(Option::is_some) || tabs.iter().any(Option::is_some) {
             let links = links.clone();
             let spoilers = spoilers.to_vec();
             let root = self.weak.clone();
             let marks = links
                 .iter()
+                .zip(&tabs)
                 .zip(spoilers.iter().chain(std::iter::repeat(&None)))
-                .map(|(link, spoiler)| {
-                    link.is_some()
+                .map(|((link, tab), spoiler)| {
+                    (link.is_some() || tab.is_some())
                         && spoiler.is_none_or(|start| {
                             self.spoilers_shown()
                                 || self.revealed.contains(&(key.0, key.1, start))
@@ -16686,7 +16693,11 @@ impl Root {
                 })
                 .collect();
             element = element.on_link_aux_click(marks, move |piece, _, cx| {
-                if let Some(Some((url, label))) = links.get(piece).cloned() {
+                if let Some(Some((guild, channel))) = tabs.get(piece).copied() {
+                    let _ = root.update(cx, |this, cx| {
+                        this.background_tab((guild != 0).then_some(guild), Some(channel), cx)
+                    });
+                } else if let Some(Some((url, label))) = links.get(piece).cloned() {
                     let _ = root.update(cx, |this, cx| {
                         if event {
                             this.follow_untrusted_link(&url, cx);

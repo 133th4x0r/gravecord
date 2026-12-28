@@ -377,7 +377,7 @@ impl Root {
             .pt(px(1.))
             .pl(px(9.))
             .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::keep_input_for_background_tab))
+            .map(|row| Self::middle_click_tab(row, None, Some(id), cx))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                 let mods = event.modifiers();
                 if (mods.control || mods.platform) && this.background_tab(None, Some(id), cx) {
