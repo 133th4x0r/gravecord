@@ -19260,8 +19260,9 @@ impl Root {
         };
         // `.hoverBarButton:hover .icon` is `scale(1.1)` over `.4s` (module 194085, stylesheet 28636); the button's
         // colour is `--interactive-text-default`, `-hover` under the pointer, `-active` when selected (319714).
-        let button = |name: &str| {
-            let over = motion::hovered(motion::messages::hover_key(name));
+        // `key` tells the buttons apart (`hover_bar::key`), `name` is the icon.
+        let keyed_button = |key: &str, name: &str| {
+            let over = motion::hovered(motion::messages::hover_key(key));
             let selected = name == "msg_more" && more_open;
             let dangerous = name == "msg_trash";
             let tint = match (dangerous, over || selected) {
@@ -19272,7 +19273,7 @@ impl Root {
                 (false, true) => "--interactive-text-hover",
             };
             div()
-                .id(SharedString::from(format!("toolbar-button-{name}")))
+                .id(SharedString::from(format!("toolbar-button-{key}")))
                 .relative()
                 .size(px(28.))
                 .rounded(px(6.))
@@ -19287,15 +19288,16 @@ impl Root {
                 // `.hoverBarButton:active:not([aria-disabled=true])` (28636).
                 .active(|style| style.bg(color("--interactive-background-active")))
                 .child(motion::messages::icon_box(
-                    name,
+                    key,
                     icon(name, 20., tint).when_some(
                         theme_icon_tint(dc_themes::IconBox::MessageToolbar),
                         |icon, tint| icon.text_color(tint),
                     ),
                 ))
-                .child(motion::hover_probe(motion::messages::hover_key(name)))
-                .child(motion::messages::press_probe(name))
+                .child(motion::hover_probe(motion::messages::hover_key(key)))
+                .child(motion::messages::press_probe(key))
         };
+        let button = |name: &str| keyed_button(name, name);
         let mut bar = div().items_center().flex();
         let list = hover_bar::buttons(caps);
         let track_width = hover_bar::track_width(&list, quick.len());
@@ -19314,12 +19316,13 @@ impl Root {
         );
         for which in list {
             let (label, name) = hover_bar::label_icon(which, caps);
-            let tip_key = format!("toolbar-{name}");
+            let key = hover_bar::key(which, caps);
+            let tip_key = format!("toolbar-{key}");
             let tipped = |cx: &mut Context<Self>| {
                 self.with_tip(
                     tip_key.clone(),
                     Tip::text(label, Side::Top),
-                    button(name),
+                    keyed_button(key, name),
                     cx,
                 )
                 .cursor_pointer()
