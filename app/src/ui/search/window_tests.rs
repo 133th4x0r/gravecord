@@ -304,6 +304,52 @@ fn panel(cx: &mut TestAppContext) -> (Entity<Root>, RequestQueue, &mut VisualTes
     (root, queue, cx)
 }
 
+/// The list alone.
+struct List(Entity<Root>);
+
+impl gpui::Render for List {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (list, place) = self.0.update(cx, |root, cx| {
+            root.search_field(window, cx);
+            let place = root.anchor_probe("header-search").into_any_element();
+            (root.search_popout(window, cx), place)
+        });
+        let field = div().relative().w(px(400.)).h(px(32.)).child(place);
+        div().size_full().child(field).children(list)
+    }
+}
+
+#[gpui::test]
+fn a_picture_on_its_way_keeps_its_place_and_is_asked_for(cx: &mut TestAppContext) {
+    let (requests, _queue) = request_channel();
+    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut made = None;
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let root = cx.new(|cx| Root::new(requests, updates, cx));
+        cx.observe(&root, |_, _, cx| cx.notify()).detach();
+        made = Some(root.clone());
+        List(root)
+    });
+    let root = made.unwrap();
+    root.update_in(cx, |root, window, cx| {
+        stores(&mut root.stores);
+        root.guild = Some(GUILD);
+        root.channel = Some(51);
+        root.focus_search(window, cx);
+    });
+    write(&root, "from: known h", cx);
+    root.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let place = cx.debug_bounds("search-picture").expect("the place");
+    assert_eq!(place.size, gpui::size(px(20.), px(20.)));
+    root.read_with(cx, |root, _| {
+        let user = root.search_person(7).unwrap();
+        let (key, _) = root.guild_avatar_source(user);
+        let wanted = root.images.take_wants();
+        assert!(root.requested.contains(&key) || wanted.iter().any(|(known, _)| *known == key));
+    });
+}
+
 fn press(selector: &'static str, cx: &mut VisualTestContext) {
     let at = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_mouse_move(at, None, Modifiers::default());

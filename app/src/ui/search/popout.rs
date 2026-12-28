@@ -479,8 +479,15 @@ impl Root {
 
     /// A round picture, or the space it takes while it loads.
     fn search_picture(&self, source: Option<(String, String)>, size: f32) -> AnyElement {
-        let picture = source.and_then(|(key, _)| self.images.get(&key).cloned());
+        let picture = source.and_then(|(key, url)| {
+            let picture = self.images.get(&key).cloned();
+            if picture.is_none() {
+                self.images.want(key, url);
+            }
+            picture
+        });
         div()
+            .debug_selector(|| "search-picture".into())
             .flex_none()
             .size(px(size))
             .children(picture.map(|picture| img(picture).size(px(size)).rounded_full()))

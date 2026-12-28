@@ -724,10 +724,12 @@ impl Root {
                 .child(line)
                 .into_any_element();
         }
-        let avatar = self
-            .images
-            .get(&self.guild_avatar_source(&message.author).0)
-            .cloned();
+        // Asked for here as well as when the results arrive: a member that comes in later can bring a server avatar.
+        let (avatar_key, avatar_url) = self.guild_avatar_source(&message.author);
+        let avatar = self.images.get(&avatar_key).cloned();
+        if avatar.is_none() {
+            self.want_image(avatar_key, avatar_url, cx);
+        }
         let avatar_trigger = self.message_author_trigger(
             format!("search-avatar-{}", message.id),
             message,
@@ -785,18 +787,25 @@ impl Root {
                     .child(avatar_trigger),
             )
             .child(
+                // `.cozy_2i8Bfm .header_2i8Bfm` is a line of text (`display: block`, at least 22px): a name too long
+                // for it breaks, and the date goes to the next line.
                 div()
-                    .h(px(22.))
+                    .min_h(px(22.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .child(
                         div()
                             .id("search-result-author")
+                            .max_w_full()
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(author_trigger),
                     )
                     .child(
                         div()
+                            .debug_selector(|| "search-result-date".into())
+                            .flex_none()
+                            .line_height(px(22.))
                             .ml(px(8.))
                             .text_size(px(12.))
                             .font_weight(FontWeight(500.))
@@ -820,11 +829,27 @@ impl Root {
             .into_any_element()
     }
 
+    /// The results' authors in the open server whose roles are not known yet: without them a name has no role colour
+    /// (module 949744 requests the members of `SEARCH_MESSAGES_SUCCESS` as it does those of a channel's messages).
+    fn request_result_members(&mut self, messages: &[Message]) {
+        if let Some(guild) = self.guild {
+            let authors = messages
+                .iter()
+                .filter(|message| message.webhook_id.is_none())
+                .map(|message| message.author.id);
+            self.request_display_members(guild, authors);
+        }
+    }
+
     /// `L` of module 222: a result of a spoiler channel that was not agreed to says who wrote it and no more.
     fn search_result_spoiler(&self, message: &Message) -> AnyElement {
         let author = &message.author;
         let name = author.global_name.as_deref().unwrap_or(&author.username);
-        let avatar = self.images.get(&avatar_source(author).0).cloned();
+        let (avatar_key, avatar_url) = avatar_source(author);
+        let avatar = self.images.get(&avatar_key).cloned();
+        if avatar.is_none() {
+            self.images.want(avatar_key, avatar_url);
+        }
         div()
             .debug_selector(|| "search-result-spoiler".into())
             .flex()
@@ -2034,6 +2059,61 @@ mod focus_tests {
         assert!(pressed(text + point(px(270.), px(11.))), "beside the text");
         assert!(!pressed(text + point(px(20.), px(11.))), "the link");
         assert!(!pressed(card.origin + point(px(37.), px(31.))), "the avatar");
+    }
+
+    #[gpui::test]
+    fn a_long_name_leaves_the_date_inside_the_card(cx: &mut gpui::TestAppContext) {
+        use gpui::px;
+        use serde_json::json;
+        let (requests, _queue) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let message = dc_state::Message::from_value(&json!({
+            "id": "1581311190500000000", "channel_id": "52", "type": 0,
+            "author": {"id": "40", "username": "someone", "global_name": "a name of many words ".repeat(5)},
+            "content": "hello", "timestamp": "2026-12-05T12:14:00Z"
+        }))
+        .unwrap();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| Root::new(requests, updates, cx));
+            Results(root, message)
+        });
+        cx.run_until_parked();
+        let card = cx.debug_bounds("search-result").expect("the card");
+        let date = cx.debug_bounds("search-result-date").expect("the date");
+        assert!(date.size.width > px(0.));
+        assert!(date.right() <= card.right() - px(16.), "{date:?} in {card:?}");
+        assert!(date.top() >= card.top() + px(1. + 8. + 22.), "under the name");
+    }
+
+    #[gpui::test]
+    fn the_members_who_wrote_the_results_are_asked_for(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let (root, mut queue, cx) = root(cx);
+        root.update(cx, |root, _| {
+            let message = |id: &str, author: &str, webhook: bool| {
+                let mut message = json!({
+                    "id": id, "channel_id": "52", "type": 0, "content": "hello",
+                    "author": {"id": author, "username": "someone"},
+                    "timestamp": "2026-12-05T12:14:00Z"
+                });
+                if webhook {
+                    message["webhook_id"] = json!(author);
+                }
+                dc_state::Message::from_value(&message).unwrap()
+            };
+            root.request_result_members(&[
+                message("1", "40", false),
+                message("2", "40", false),
+                message("3", "41", true),
+            ]);
+        });
+        let asked: Vec<_> = std::iter::from_fn(|| queue.try_recv())
+            .filter_map(|request| match request {
+                Request::GuildMembers { guilds, user_ids, .. } => Some((guilds, user_ids)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, [(vec![GUILD], vec![40])]);
     }
 
     fn type_and_enter(root: &Entity<Root>, text: &str, cx: &mut VisualTestContext) {

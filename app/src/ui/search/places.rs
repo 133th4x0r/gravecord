@@ -179,6 +179,7 @@ impl Root {
             self.stores.merge_message_users(raw);
         }
         let messages: Vec<Message> = raw_messages.iter().filter_map(Message::from_value).collect();
+        self.request_result_members(&messages);
         self.prefetch_pin_assets(&messages);
         self.remember_result_authors(&messages);
         // Search can surface a system message from a channel that has never been opened. Fetch its icons without
