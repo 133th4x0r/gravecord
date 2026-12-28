@@ -947,8 +947,7 @@ impl Root {
                                                                     context_menu_open,
                                                                 )
                                                             },
-                                                            hovered,
-                                                            selected,
+                                                            hovered || selected || context_menu_open,
                                                         ),
                                                     )
                                                     .bold_opacity(DM_BOLD_FONT_OPACITY),

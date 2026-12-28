@@ -8196,16 +8196,17 @@ impl Root {
         self.guild_author_color_opt_in(self.guild, user, member_list)
     }
 
-    /// A message author's name with their display name style (315934): in a server the font alone; in a DM or group
-    /// DM the effect too when the pointer is on the name.
-    fn author_name(&self, key: String, user: &User) -> AnyElement {
+    /// A message author's name with their display name style (315934): in a server the font and the role's gradient, in
+    /// a DM or group DM the font. While the pointer is `over` the message (the `animate` of module 491182's context)
+    /// the gradient slides, and in a DM the effect shows and moves.
+    fn author_name(&self, key: String, user: &User, over: bool) -> AnyElement {
         let group = SharedString::from(format!("underline-{key}"));
         div()
             .id(group.clone())
             .group(group.clone())
             .relative()
             .cursor_pointer()
-            .child(self.styled_author_name(key, user))
+            .child(self.styled_author_name(key, user, over))
             .child(
                 div()
                     .absolute()
@@ -8230,7 +8231,11 @@ impl Root {
                 self.selection.clone(),
                 hsla_from(SELECTION),
             ))
-            .child(self.author_name(format!("author-{}", message.id), author))
+            .child(self.author_name(
+                format!("author-{}", message.id),
+                author,
+                self.hovered == Some(message.id),
+            ))
             .into_any_element()
     }
 
@@ -8243,54 +8248,47 @@ impl Root {
         .unwrap_or_else(|| self.guild_display_name(author))
     }
 
-    fn styled_author_name(&self, key: String, user: &User) -> AnyElement {
-        if let Some(el) = self.smyn_author_element(
-            key.clone(),
-            user,
-            if key.starts_with("reply-") {
-                plugin_hooks::show_me_your_name::Place::Replies
-            } else {
-                plugin_hooks::show_me_your_name::Place::Messages
-            },
-        ) {
+    fn styled_author_name(&self, key: String, user: &User, over: bool) -> AnyElement {
+        let place = if key.starts_with("reply-") {
+            plugin_hooks::show_me_your_name::Place::Replies
+        } else {
+            plugin_hooks::show_me_your_name::Place::Messages
+        };
+        // Not in the pinned client: AlwaysAnimate's `animate:!0` for every message (`plugin_hooks/always_animate.rs`).
+        let moves = over
+            || plugin_hooks::always_animate(plugin_hooks::AnimatePart::ChatAndMemberGradients);
+        if let Some(el) = self.smyn_author_element(key.clone(), user, place, moves) {
             return el;
         }
-        if self
-            .irc_color_for(user.id, self.role_color_of(user.id), false)
-            .is_none()
-            && plugin_hooks::custom_user_colors::chat_color_rgb(
-                user.id,
-                self.current_guild().is_some(),
-            )
-            .is_none()
-            && let Some(colors) = self.role_gradient_of(user)
-            && self.name_styles(user, self.guild).is_none()
-        {
-            // Not in the pinned client: AlwaysAnimate slides it (`plugin_hooks/always_animate.rs`).
-            return role_gradient::name(self.guild_display_name(user), colors)
-                .animate(plugin_hooks::always_animate(
-                    plugin_hooks::AnimatePart::ChatAndMemberGradients,
-                ))
-                .into_any_element();
-        }
-        let in_dm = self.current_guild().is_none() && self.current_dm().is_some();
+        let private = self.current_guild().is_none() && self.current_dm().is_some();
         name_styles::name(
             key,
             self.guild_display_name(user),
             self.name_styles(user, self.guild).as_ref(),
-            if in_dm {
-                if plugin_hooks::always_animate(
-                    plugin_hooks::AnimatePart::ChatAndMemberGradients,
-                ) {
-                    name_styles::Display::Animated
-                } else {
-                    name_styles::Display::FontOnHover
-                }
-            } else {
-                name_styles::Display::Font
-            },
+            name_styles::Display::moving(private && moves, name_styles::Display::Font),
+        )
+        .role_gradient(
+            self.name_gradient_of(user, false)
+                .map(|colors| (colors, moves)),
         )
         .into_any_element()
+    }
+
+    /// [`Self::role_gradient_of`] for a name in chat or in the member list, where the colour IrcColors or
+    /// CustomUserColors gives the person takes the gradient's place (the latter's `wrapMessageColorProps` keeps
+    /// `primaryColor` alone).
+    fn name_gradient_of(&self, user: &User, member_list: bool) -> Option<dc_state::RoleColors> {
+        let colors = self.role_gradient_of(user)?;
+        let taken = self
+            .irc_color_for(user.id, self.role_color_of(user.id), member_list)
+            .is_some()
+            || (!member_list
+                && plugin_hooks::custom_user_colors::chat_color_rgb(
+                    user.id,
+                    self.current_guild().is_some(),
+                )
+                .is_some());
+        (!taken).then_some(colors)
     }
 
     /// The gradient pair of the user's colour role in the open server, when names show role colours in the name
@@ -10324,7 +10322,11 @@ impl Root {
                 }
             })
             .when(!poll_result, |row| {
-                let name = self.author_name(format!("reply-{row_id}"), &referenced.author);
+                let name = self.author_name(
+                    format!("reply-{row_id}"),
+                    &referenced.author,
+                    self.hovered == Some(row_id),
+                );
                 let name = match press {
                     Some(cx) => self.message_author_trigger(
                         format!("reply-name-{row_id}"),
@@ -17280,6 +17282,10 @@ impl Root {
                         cx,
                     )
                     .into_any_element()
+                };
+                let pill_el = match effect {
+                    Some(effect) => effect.pill(pill_el),
+                    None => pill_el,
                 };
                 let styled = if (frame.pill_scale - 1.).abs() > 1e-4 || frame.pill_opacity < 0.999 {
                     div()

@@ -948,6 +948,16 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
         "animationQuestsActive",
         "no animated gradient is drawn on Quests tabs in this client",
     ),
+    (
+        "ShowMeYourName",
+        "gradientGlow",
+        "the app draws no blurred copy of the name behind a moving gradient yet",
+    ),
+    (
+        "ShowMeYourName",
+        "triggerNameRerender",
+        "the original flips it to have its names built again, and the app builds them again on every change of a setting",
+    ),
 ];
 
 /// Settings shown only while a switch of the same plugin is on (`hidden` in the original); an empty switch is never

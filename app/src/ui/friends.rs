@@ -1036,7 +1036,9 @@ impl Root {
                                                 format!("friend-name-{}", user.id),
                                                 self.dm_display_name(user),
                                                 self.name_styles(user, None).as_ref(),
-                                                super::name_styles::Display::Font,
+                                                self.smyn_friends_display_mode(
+                                                    menu_open || self.avatar_hovered(&group),
+                                                ),
                                             )),
                                     )
                                     // `guildTag_` chiplet (frame friends/tab-all): the server tag 4px after the name,
