@@ -1064,6 +1064,7 @@ impl Root {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .child(
                             div()
                                 .text_size(px(16.))
