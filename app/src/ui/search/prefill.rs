@@ -144,16 +144,8 @@ impl Root {
             return;
         };
         let field = self.ensure_search(window, cx);
-        // A search of another place is cleared by the header; clear it here so the filter is not wiped after.
-        let scope = self.header_search_scope();
-        if self
-            .search
-            .as_ref()
-            .is_some_and(|search| search.scope != scope)
-        {
-            self.clear_search(cx);
-            self.search.as_mut().unwrap().scope = scope;
-        }
+        // The header takes out the place's own search; done here so the filter is not wiped after.
+        self.enter_search_place(cx);
         field.update(cx, |editor, cx| {
             editor.set_text(&query);
             cx.notify();

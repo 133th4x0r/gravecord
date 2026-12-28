@@ -5280,7 +5280,7 @@ impl Root {
                 }
             }
             Update::Fetched { key, body } => {
-                let Some(key) = self.search_response_key(key) else {
+                let Some(key) = self.search_response_key(key, &body) else {
                     return;
                 };
                 if let Some(serial) = key.strip_prefix("focus-mode:").and_then(|s| s.parse().ok()) {
@@ -6351,41 +6351,7 @@ impl Root {
                 }
                 // Search results: their authors' avatars, attachments, embeds, and custom emojis.
                 if key == search::RESULTS_KEY {
-                    let raw_messages: Vec<serde_json::Value> =
-                        search::results_body(&self.fetched[&key])["messages"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|group| {
-                                group.as_array().and_then(|group| group.first()).cloned()
-                            })
-                            .collect();
-                    for raw in &raw_messages {
-                        self.stores.merge_message_users(raw);
-                    }
-                    let messages: Vec<Message> = raw_messages
-                        .iter()
-                        .filter_map(Message::from_value)
-                        .collect();
-                    self.prefetch_pin_assets(&messages);
-                    self.remember_result_authors(&messages);
-                    // Search can surface a system message from a channel that
-                    // has never been opened. Fetch its icons without loading
-                    // the source channel's history or acknowledging it.
-                    for (key, url) in message_kinds::wanted(&messages) {
-                        self.request_image(key, url);
-                    }
-                    for message in messages.iter().filter(|m| m.kind == dm::USER_JOIN) {
-                        self.request_image("inbox:join".into(), dm::JOIN_ARROW.into());
-                        if self.welcome_cta_shown(message) {
-                            let me = self.stores.current_user.as_ref().map(|me| me.id);
-                            let (id, format) = dm::welcome_sticker(me, message.id);
-                            self.request_image(
-                                stickers::art_key(id),
-                                stickers::format_art_url(id, dc_state::stickers::Format::from_wire(format)),
-                            );
-                        }
-                    }
+                    self.search_answered(cx);
                 }
                 // Who reacted: their avatars.
                 if key.starts_with(reactions_modal::REACTORS_PREFIX) {
@@ -15713,9 +15679,9 @@ impl Root {
                             .justify_center()
                             .when(typed, |this| {
                                 this.cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.clear_search(cx);
+                                        this.press_search_clear(window, cx);
                                     }))
                             })
                             .child(icon(

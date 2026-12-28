@@ -135,6 +135,11 @@ impl Query {
         params.extend(self.max_id.map(|id| format!("max_id={id}")));
         params
     }
+
+    /// The values of one field, for the hints over the results.
+    pub(crate) fn has(&self, key: &str) -> bool {
+        self.fields.iter().any(|(known, _)| *known == key)
+    }
 }
 
 /// The first id of a day here (`fromTimestamp`).
