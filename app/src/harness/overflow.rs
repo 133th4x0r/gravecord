@@ -104,6 +104,15 @@ pub(crate) fn beside_shot(
     );
 }
 
+/// The widest catalog stays installed after `locale` went on to another language.
+fn label_of(locale: &str, widest_installed: bool) -> &str {
+    if widest_installed && locale == STANDS_IN {
+        "widest"
+    } else {
+        locale
+    }
+}
+
 /// What `cargo xtask overflow` reads back.
 fn to_json(frame: &Frame) -> Value {
     let rect = |r: &Rect| json!([r.x, r.y, r.w, r.h]);
@@ -128,11 +137,7 @@ fn to_json(frame: &Frame) -> Value {
 
 fn save(frame: &Frame, path: &Path) {
     let mut value = to_json(frame);
-    value["locale"] = Value::from(if WIDEST.load(Ordering::Relaxed) {
-        "widest"
-    } else {
-        dc_intl::locale()
-    });
+    value["locale"] = Value::from(label_of(dc_intl::locale(), WIDEST.load(Ordering::Relaxed)));
     if let Err(error) = std::fs::write(path, value.to_string()) {
         eprintln!("{}: {error}", path.display());
     }
@@ -262,6 +267,13 @@ pub(crate) fn sticking_out(
 ) -> (Vec<String>, &mut gpui::VisualTestContext) {
     let (_, cx) = cx.add_window_view(|_, _| Drawn(content));
     cx.run_until_parked();
+    let lines = faults(cx);
+    (lines, cx)
+}
+
+/// What sticks out of its box in the window as it is now, one line each.
+#[cfg(test)]
+pub(crate) fn faults(cx: &mut gpui::VisualTestContext) -> Vec<String> {
     let frame = cx.update(|window, cx| {
         layout_log::begin();
         window.refresh();
@@ -270,13 +282,12 @@ pub(crate) fn sticking_out(
         frame_of(&layout_log::end(), window)
     });
     assert!(!frame.texts.is_empty(), "no text was drawn");
-    let lines = frame
+    frame
         .check()
         .iter()
         .filter(|finding| finding.kind != "short")
         .map(check::Finding::line)
-        .collect();
-    (lines, cx)
+        .collect()
 }
 
 #[cfg(test)]
@@ -291,6 +302,14 @@ mod tests {
         )
         .expect("a catalog value");
         assert_eq!(width_of(&value, &mut count), 3. + 4. + 2.);
+    }
+
+    #[test]
+    fn only_the_language_it_stands_in_for_is_called_the_widest() {
+        assert_eq!(label_of("en-US", false), "en-US");
+        assert_eq!(label_of(STANDS_IN, false), STANDS_IN);
+        assert_eq!(label_of(STANDS_IN, true), "widest");
+        assert_eq!(label_of("en-US", true), "en-US");
     }
 
     /// `a_record_is_read_back` of `xtask/src/overflow.rs` reads the same text.
