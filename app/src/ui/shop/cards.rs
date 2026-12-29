@@ -2522,7 +2522,8 @@ impl Root {
                                                     cx.notify();
                                                 })),
                                             cx,
-                                        ),
+                                        )
+                                        .min_w_0(),
                                     )
                                     .when(card.available, |row| {
                                         row.child(

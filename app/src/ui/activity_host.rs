@@ -420,6 +420,7 @@ impl Root {
                 .justify_between()
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(8.))
@@ -441,6 +442,7 @@ impl Root {
                                 .flex_col()
                                 .child(
                                     div()
+                                        .truncate()
                                         .text_size(px(16.))
                                         .line_height(px(18.))
                                         .font_weight(FontWeight(500.))
@@ -449,6 +451,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .truncate()
                                         .text_size(px(12.))
                                         .line_height(px(13.))
                                         .font_weight(FontWeight(500.))
@@ -459,6 +462,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .flex_none()
                         .flex()
                         .items_center()
                         .gap(px(4.))

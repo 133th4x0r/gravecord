@@ -1729,6 +1729,7 @@ impl Root {
         let (visible, overflow) = self.shop_nav_split(window);
         let mut nav = div()
             .parity("shop-nav")
+            .min_w_0()
             .h(px(48.))
             .ml(px(44.))
             .flex()
@@ -1842,7 +1843,7 @@ impl Root {
             .id(SharedString::from(format!("shop-nav-{id}")))
             .group(SharedString::from(format!("shop-nav-{id}")))
             .relative()
-            .flex_none()
+            .min_w_0()
             .h_full()
             .flex()
             .items_center()
@@ -1853,14 +1854,15 @@ impl Root {
             })
             .child(
                 text(16., 20., 500., "--text-default")
-                    .flex()
-                    .items_center()
+                    .min_w_0()
+                    .truncate()
                     .child(label),
             )
             .when(beta, |item| item.child(div().w(px(8.))).child(beta_badge()))
             .when(menu.is_some(), |item| {
                 item.child(
                     div()
+                        .flex_none()
                         .w(px(20.))
                         .flex()
                         .justify_end()

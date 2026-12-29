@@ -725,6 +725,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(dc_intl::t("f7yOAX")),
@@ -750,6 +751,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(dc_intl::t("FYKGsL")),
@@ -805,6 +807,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(dc_intl::t("+KCMSi")),

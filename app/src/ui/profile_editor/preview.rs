@@ -996,7 +996,7 @@ impl Root {
         let upsell_card = upsell.then(|| {
             div()
                 .w(px(width - 2. * pad))
-                .h(px(86.))
+                .min_h(px(86.))
                 .rounded(px(crate::ui::theme_radius(8.)))
                 .border_2()
                 .border_color(rgba(0x8a6ff0ff))

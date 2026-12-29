@@ -3614,9 +3614,10 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(Self::nitro_text(label, 16., 20., 500., "--text-strong"))
+                    .child(Self::nitro_text(label, 16., 20., 500., "--text-strong").min_w_0())
                     .children(badge.map(|badge| {
                         div()
+                            .flex_none()
                             .h(px(20.))
                             .px(px(8.))
                             .rounded(px(10.))

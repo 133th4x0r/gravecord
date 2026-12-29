@@ -1557,16 +1557,20 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap(px(12.))
                                     .child(
                                         text(16., 20., 500., "--text-default")
+                                            .min_w_0()
+                                            .truncate()
                                             .child(dc_intl::tr("Sort by")),
                                     )
                                     .child(select),
