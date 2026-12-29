@@ -164,7 +164,7 @@ impl Root {
         let hours_label = LOCKDOWN_HOURS
             .iter()
             .find(|(value, _)| *value == open.hours)
-            .map_or("2 hours", |(_, label)| label);
+            .map_or(dc_intl::tr("2 hours"), |(_, label)| dc_intl::tr(label));
         let toggle = |id: &'static str,
                       title: &'static str,
                       detail: &'static str,
@@ -267,15 +267,15 @@ impl Root {
             )
             .child(toggle(
                 "security-actions-invites",
-                "Pause Invites",
-                "Temporarily stop new members from joining this server via invite or vanity links.",
+                dc_intl::tr("Pause Invites"),
+                dc_intl::tr("Temporarily stop new members from joining this server via invite or vanity links."),
                 open.invites,
                 true,
             ))
             .child(toggle(
                 "security-actions-dms",
-                "Pause DMs",
-                "Temporarily stop new direct messages from being sent between members in your server. Friends can still DM each other, moderators can still DM members, and your Apps can still DM members.",
+                dc_intl::tr("Pause DMs"),
+                dc_intl::tr("Temporarily stop new direct messages from being sent between members in your server. Friends can still DM each other, moderators can still DM members, and your Apps can still DM members."),
                 open.dms,
                 false,
             ))
@@ -283,13 +283,13 @@ impl Root {
         Some(super::modal::render(
             super::modal::Spec {
                 id: "security-actions-modal",
-                title: "Security Actions".into(),
+                title: dc_intl::tr("Security Actions").into(),
                 subtitle: None,
                 body: Some(body),
                 buttons: vec![
                     super::modal::button(
                         "security-actions-cancel",
-                        "Cancel",
+                        dc_intl::t("ETE/oC"),
                         super::modal::Tone::Secondary,
                         |this, _, _| {
                             this.security_actions = None;
@@ -297,7 +297,7 @@ impl Root {
                     ),
                     super::modal::button(
                         "security-actions-save",
-                        "Save",
+                        dc_intl::tr("Save"),
                         if changed {
                             super::modal::Tone::Primary
                         } else {
@@ -365,7 +365,7 @@ impl Root {
                         .pl(px(8.))
                         .text_size(px(16.))
                         .text_color(color("--text-strong"))
-                        .child(*label),
+                        .child(dc_intl::tr(label)),
                 )
                 .when(hours == current, |this| {
                     this.child(
@@ -531,8 +531,10 @@ impl Root {
                             .line_height(px(20.))
                             .text_color(color("--text-default"))
                             .child(icon("permissions_unsynced", 20., "--status-warning"))
-                            .child("Permissions not synced with category:")
-                            .child(div().flex_1().font_weight(FontWeight(600.)).child(parent.name.clone()))
+                            .child(div().flex_1().min_w_0().child(super::message_text::bold_message(
+                                "OIhm0M",
+                                &[("categoryName", parent.name.as_str().into())],
+                            )))
                             .child(
                                 div()
                                     .id("channel-permissions-sync")
@@ -549,7 +551,7 @@ impl Root {
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--control-secondary-text-default"))
-                                    .child("Sync Now")
+                                    .child(dc_intl::tr("Sync Now"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(settings) = this.channel_settings.as_mut() {
                                             settings.confirm_sync = true;
@@ -573,8 +575,10 @@ impl Root {
                             .line_height(px(20.))
                             .text_color(color("--text-default"))
                             .child(icon("permissions_synced", 20., "--status-warning"))
-                            .child("Permissions synced with category:")
-                            .child(div().font_weight(FontWeight(600.)).child(parent.name.clone()))
+                            .child(div().min_w_0().child(super::message_text::bold_message(
+                                "ETJqLl",
+                                &[("categoryName", parent.name.as_str().into())],
+                            )))
                             .into_any_element(),
                     )
                     .mb(px(16.)),
@@ -846,7 +850,7 @@ impl Root {
         div()
             .flex()
             .flex_col()
-            .child(div().pb(px(40.)).child(Self::page_title("Invites")))
+            .child(div().pb(px(40.)).child(Self::page_title(dc_intl::t("9F90ic"))))
             .child(
                 div()
                     .mb(px(20.))
@@ -1069,13 +1073,13 @@ impl Root {
         div()
             .flex()
             .flex_col()
-            .child(div().pb(px(20.)).child(Self::page_title("Integrations")))
+            .child(div().pb(px(20.)).child(Self::page_title(dc_intl::t("s69NLF"))))
             .child(
                 div()
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-default"))
-                    .child("Customize your server with integrations. Manage webhooks and followed channels that post into this channel."),
+                    .child(super::message_text::split_message("YV0vh6", &[], "$link").0),
             )
             .child(
                 div()
@@ -1084,12 +1088,13 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-link"))
-                    .child("Learn more about managing integrations.")
+                    .child(super::message_text::split_message("YV0vh6", &[], "$link").1)
                     .on_click(cx.listener(|this, _, _, cx| {
+                        let label = super::message_text::split_message("YV0vh6", &[], "$link").1;
                         this.follow_link(
                             // `MVz.INTEGRATIONS`.
                             "https://support.discord.com/hc/en-us/articles/360045093012",
-                            "Learn more about managing integrations.",
+                            &label,
                             cx,
                         );
                     })),
@@ -1098,9 +1103,9 @@ impl Root {
             .child(
                 card(
                     "integrations_webhook",
-                    "Webhooks",
+                    dc_intl::tr("Webhooks"),
                     count(webhooks, "webhook", "webhooks"),
-                    button("channel-create-webhook", "Create Webhook")
+                    button("channel-create-webhook", dc_intl::t("eHUWKg"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let name = WEBHOOK_NAMES[(chrono::Utc::now().timestamp_subsec_nanos() % 2) as usize];
                             let _ = this.requests.send(Request::Rest {
@@ -1117,14 +1122,14 @@ impl Root {
             )
             .child(card(
                 "integrations_followed",
-                "Channels Followed",
+                dc_intl::tr("Channels Followed"),
                 count(followed, "channel", "channels"),
-                button("channel-followed-learn", "Learn More")
+                button("channel-followed-learn", dc_intl::t("PuB1W7"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.follow_link(
                             // `MVz.CHANNEL_FOLLOWING`.
                             "https://support.discord.com/hc/en-us/articles/360028384531",
-                            "Learn More",
+                            dc_intl::t("PuB1W7"),
                             cx,
                         );
                     }))
@@ -1175,7 +1180,7 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--control-secondary-text-default"))
-                                    .child("Copy Webhook URL")
+                                    .child(dc_intl::tr("Copy Webhook URL"))
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                             url.clone(),
@@ -1196,7 +1201,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--white"))
-                                .child("Delete")
+                                .child(dc_intl::t("oyYWHE"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = this.requests.send(Request::Rest {
                                         key: Some(format!("channel-webhook-deleted:{channel}")),
@@ -1261,7 +1266,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--control-secondary-text-default"))
-                                .child("Unfollow")
+                                .child(dc_intl::tr("Unfollow"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = this.requests.send(Request::Rest {
                                         key: Some(format!("channel-webhook-deleted:{channel}")),
@@ -1304,7 +1309,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Advanced permissions"),
+                    .child(dc_intl::tr("Advanced permissions")),
             )
             .child(
                 gpui::svg()
@@ -1489,9 +1494,9 @@ impl Root {
                     .line_height(px(18.))
                     .text_color(color("--text-link"))
                     .hover(|style| style.underline())
-                    .child("Need help with permissions?")
+                    .child(dc_intl::tr("Need help with permissions?"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.follow_link(PERMISSIONS_HELP, "Need help with permissions?", cx);
+                        this.follow_link(PERMISSIONS_HELP, dc_intl::tr("Need help with permissions?"), cx);
                     })),
             );
         let sections: &[super::permission_spec::Section] = match channel.kind {
@@ -1578,7 +1583,7 @@ impl Root {
                                 .line_height(px(24.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-strong"))
-                                .child(section.title),
+                                .child(dc_intl::tr(section.title)),
                         )
                         .children(section.description.map(|description| {
                             div()
@@ -1586,7 +1591,7 @@ impl Root {
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .text_color(color("--text-subtle"))
-                                .child(description)
+                                .child(dc_intl::tr(description))
                         }))
                         .children(section.permissions.iter().enumerate().map(
                             |(index, permission)| {
@@ -1617,18 +1622,18 @@ impl Root {
                                                             .line_height(px(20.))
                                                             .font_weight(FontWeight(500.))
                                                             .text_color(color("--text-strong"))
-                                                            .child(permission.title),
+                                                            .child(dc_intl::tr(permission.title)),
                                                     )
                                                     .child(
                                                         div()
                                                             .text_size(px(14.))
                                                             .line_height(px(18.))
                                                             .text_color(color("--text-subtle"))
-                                                            .child(if everyone {
+                                                            .child(dc_intl::tr(if everyone {
                                                                 permission.everyone_description
                                                             } else {
                                                                 permission.description
-                                                            }),
+                                                            })),
                                                     ),
                                             )
                                             .child(
@@ -1767,31 +1772,22 @@ impl Root {
         Some(super::modal::render_small_stacked(
             super::modal::Spec {
                 id: "sync-permissions-modal",
-                title: "Sync permissions?".into(),
+                title: dc_intl::tr("Sync permissions?").into(),
                 subtitle: Some(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .child("Would you like to sync\u{a0}")
-                        .child(
-                            div()
-                                .font_weight(FontWeight(600.))
-                                .child(format!("#{}", channel.name)),
-                        )
-                        .child("\u{a0}permissions with\u{a0}")
-                        .child(
-                            div()
-                                .font_weight(FontWeight(600.))
-                                .child(parent.name.clone()),
-                        )
-                        .child("?")
-                        .into_any_element(),
+                    super::message_text::bold_message(
+                        "iKW+jY",
+                        &[
+                            ("channelName", format!("#{}", channel.name).into()),
+                            ("categoryName", parent.name.as_str().into()),
+                        ],
+                    )
+                    .into_any_element(),
                 ),
                 body: None,
                 buttons: vec![
                     super::modal::button(
                         "sync-permissions-keep",
-                        "Keep Current Permissions",
+                        dc_intl::tr("Keep Current Permissions"),
                         super::modal::Tone::Secondary,
                         |this, _, _| {
                             if let Some(settings) = this.channel_settings.as_mut() {
@@ -1801,7 +1797,7 @@ impl Root {
                     ),
                     super::modal::button(
                         "sync-permissions-confirm",
-                        "Sync Permissions",
+                        dc_intl::tr("Sync Permissions"),
                         super::modal::Tone::Critical,
                         move |this, _, _| {
                             let _ = this.requests.send(Request::Rest {
@@ -2120,7 +2116,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
-                            .child("Add:"),
+                            .child(dc_intl::tr("Add:")),
                     )
                     .child(
                         div()

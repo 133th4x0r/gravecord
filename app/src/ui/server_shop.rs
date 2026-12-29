@@ -1769,6 +1769,12 @@ impl Root {
                             .child(body_text),
                     )
                     .when(!report.submitted, |col| {
+                        let [terms, guidelines] = [0, 1].map(|index| {
+                            super::message_text::tagged_texts("jkvpmk", "$link")
+                                .into_iter()
+                                .nth(index)
+                                .unwrap_or_default()
+                        });
                         col.child(
                             div()
                                 .flex()
@@ -1781,7 +1787,7 @@ impl Root {
                                         .text_size(px(13.))
                                         .text_color(color("--text-link"))
                                         .hover(|s| s.underline())
-                                        .child("Server Monetization Terms")
+                                        .child(terms)
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.open_url(MONETIZATION_TERMS);
                                         })),
@@ -1793,7 +1799,7 @@ impl Root {
                                         .text_size(px(13.))
                                         .text_color(color("--text-link"))
                                         .hover(|s| s.underline())
-                                        .child("Community Guidelines")
+                                        .child(guidelines)
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.open_url(COMMUNITY_GUIDELINES);
                                         })),
@@ -2563,7 +2569,7 @@ impl Root {
         let guild = self.stores.guild(guild_id);
         let guild_name = guild
             .map(|g| g.name.clone())
-            .unwrap_or_else(|| "Server Shop".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Server Shop").to_owned());
         let products = self
             .fetched
             .get(&listings_key)

@@ -107,7 +107,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Roles"),
+                    .child(dc_intl::tr("Roles")),
             )
             .child(
                 div()
@@ -128,7 +128,7 @@ impl Root {
                             .line_height(px(32.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child("Organize your members"),
+                            .child(dc_intl::tr("Organize your members")),
                     )
                     .child(
                         div()
@@ -137,7 +137,7 @@ impl Root {
                             .line_height(px(20.))
                             .text_color(color("--text-default"))
                             .child(
-                                "Use roles to group your server members and assign permissions.",
+                                dc_intl::tr("Use roles to group your server members and assign permissions."),
                             ),
                     )
                     .child(
@@ -157,7 +157,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--control-primary-text-default"))
-                            .child("Create Role")
+                            .child(dc_intl::tr("Create Role"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.create_role(guild);
                                 cx.notify();
@@ -212,7 +212,7 @@ impl Root {
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
-                            .child("Default Permissions"),
+                            .child(dc_intl::tr("Default Permissions")),
                     )
                     .child(
                         div()

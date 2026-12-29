@@ -55,32 +55,32 @@ fn verification_options(community: bool) -> Vec<Option3> {
     vec![
         Option3 {
             value: 0,
-            title: "None",
+            title: dc_intl::t("PEzffq"),
             description: if community {
-                COMMUNITY_ONLY.to_owned()
+                dc_intl::tr(COMMUNITY_ONLY).to_owned()
             } else {
-                "Unrestricted".to_owned()
+                dc_intl::tr("Unrestricted").to_owned()
             },
             mark: None,
             disabled: community,
         },
         Option3 {
             value: 1,
-            title: "Low",
-            description: "Must have a verified email on their Discord account.".to_owned(),
+            title: dc_intl::tr("Low"),
+            description: dc_intl::tr("Must have a verified email on their Discord account.").to_owned(),
             mark: Some("--status-positive"),
             disabled: false,
         },
         Option3 {
             value: 2,
-            title: "Medium",
+            title: dc_intl::t("WwNoR4"),
             description: "Must also be registered on Discord for longer than 5 minutes.".to_owned(),
             mark: Some("--status-warning"),
             disabled: false,
         },
         Option3 {
             value: 3,
-            title: "High",
+            title: dc_intl::tr("High"),
             description: "Must also be a member of this server for longer than 10 minutes."
                 .to_owned(),
             mark: Some("--orange-360"),
@@ -88,8 +88,8 @@ fn verification_options(community: bool) -> Vec<Option3> {
         },
         Option3 {
             value: 4,
-            title: "Highest",
-            description: "Must have a verified phone on their Discord account.".to_owned(),
+            title: dc_intl::tr("Highest"),
+            description: dc_intl::tr("Must have a verified phone on their Discord account.").to_owned(),
             mark: Some("--border-feedback-critical"),
             disabled: false,
         },
@@ -101,19 +101,19 @@ pub(super) fn content_options(community: bool) -> Vec<Option3> {
     vec![
         Option3 {
             value: 2,
-            title: "Filter messages from all members",
-            description: "All messages will be filtered for sensitive image-based media."
+            title: dc_intl::tr("Filter messages from all members"),
+            description: dc_intl::tr("All messages will be filtered for sensitive image-based media.")
                 .to_owned(),
             mark: Some("--border-feedback-critical"),
             disabled: false,
         },
         Option3 {
             value: 1,
-            title: "Filter messages from server members without roles",
+            title: dc_intl::tr("Filter messages from server members without roles"),
             description: if community {
-                COMMUNITY_ONLY.to_owned()
+                dc_intl::tr(COMMUNITY_ONLY).to_owned()
             } else {
-                "Messages from server members without a role will be filtered for sensitive image-based media."
+                dc_intl::tr("Messages from server members without a role will be filtered for sensitive image-based media.")
                     .to_owned()
             },
             mark: Some("--status-warning"),
@@ -121,11 +121,11 @@ pub(super) fn content_options(community: bool) -> Vec<Option3> {
         },
         Option3 {
             value: 0,
-            title: "Do not filter",
+            title: dc_intl::tr("Do not filter"),
             description: if community {
-                COMMUNITY_ONLY.to_owned()
+                dc_intl::tr(COMMUNITY_ONLY).to_owned()
             } else {
-                "Messages will not be filtered for sensitive image-based media.".to_owned()
+                dc_intl::tr("Messages will not be filtered for sensitive image-based media.").to_owned()
             },
             mark: Some("--border-muted"),
             disabled: community,
@@ -223,7 +223,7 @@ impl Root {
                 }
             } else {
                 self.put_app_toast(
-                    "Something went wrong when enabling alerts. Please try again later.".to_owned(),
+                    dc_intl::tr("Something went wrong when enabling alerts. Please try again later.").to_owned(),
                     false,
                     cx,
                 );
@@ -255,7 +255,7 @@ impl Root {
             });
             if !ok && community {
                 self.put_app_toast(
-                    "Something went wrong when enabling alerts. Please try again later.".to_owned(),
+                    dc_intl::tr("Something went wrong when enabling alerts. Please try again later.").to_owned(),
                     false,
                     cx,
                 );
@@ -285,7 +285,7 @@ impl Root {
                     report["body"]["message"]
                         .as_str()
                         .unwrap_or(
-                            "Something went wrong when enabling alerts. Please try again later.",
+                            dc_intl::tr("Something went wrong when enabling alerts. Please try again later."),
                         )
                         .to_owned(),
                 );
@@ -466,7 +466,7 @@ impl Root {
         let (title, description, mark) = if open {
             (
                 change_title.to_owned(),
-                format!("({})", chosen.map_or("None", |option| option.title)),
+                format!("({})", chosen.map_or(dc_intl::t("PEzffq"), |option| option.title)),
                 None,
             )
         } else {
@@ -498,7 +498,7 @@ impl Root {
                         .line_height(px(18.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-brand"))
-                        .child("Change"),
+                        .child(dc_intl::tr("Change")),
                 ),
             );
         let mut box_ = div()
@@ -612,7 +612,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
-                                    .child("Activity Alerts"),
+                                    .child(dc_intl::tr("Activity Alerts")),
                             )
                             .child(
                                 div()
@@ -629,7 +629,7 @@ impl Root {
                                         .line_height(px(18.))
                                         .font_weight(FontWeight(500.))
                                         .text_color(color("--text-subtle"))
-                                        .child("Select a channel to turn on Activity Alerts."),
+                                        .child(dc_intl::tr("Select a channel to turn on Activity Alerts.")),
                                 )
                             }),
                     )
@@ -650,7 +650,7 @@ impl Root {
                 div()
                     .mt(px(24.))
                     .pl(px(13.))
-                    .child(Self::safety_label("Safety Notifications Channel").mb(px(8.)))
+                    .child(Self::safety_label(dc_intl::tr("Safety Notifications Channel")).mb(px(8.)))
                     .child(
                         div()
                             .id("safety-channel")
@@ -706,7 +706,7 @@ impl Root {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(color("--text-subtle"))
-                            .child("Anyone with access to this text channel will be able to see the notifications."),
+                            .child(dc_intl::t("1QxN9N")),
                     ),
             )
             .into_any_element()
@@ -851,14 +851,14 @@ impl Root {
                 .line_height(px(24.))
                 .font_weight(FontWeight(600.))
                 .text_color(color("--text-strong"))
-                .child("Safety Setup"),
+                .child(dc_intl::tr("Safety Setup")),
         );
         if !community {
             // `tE`.
             let badge = div()
                 .flex()
                 .items_center()
-                .child(Self::safety_label("Show Members In Channel List"))
+                .child(Self::safety_label(dc_intl::tr("Show Members In Channel List")))
                 .child(
                     div()
                         .ml(px(4.))
@@ -877,7 +877,7 @@ impl Root {
             let (row, switch) = Self::safety_switch(
                 "safety-members",
                 badge,
-                "Enabling this will show the members page in the channel list, allowing you to quickly see who's recently joined your server, and find any users flagged for unusual activity.",
+                dc_intl::tr("Enabling this will show the members page in the channel list, allowing you to quickly see who's recently joined your server, and find any users flagged for unusual activity."),
                 members_on,
                 !can_manage,
             );
@@ -890,7 +890,7 @@ impl Root {
                 })))
                 .child(
                     div().mt(px(12.)).child(Self::safety_notice(
-                        "Becoming a community will automatically enable this experience for you."
+                        dc_intl::tr("Becoming a community will automatically enable this experience for you.")
                             .into_any_element(),
                     )),
                 )
@@ -904,7 +904,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Verification Level"),
+                    .child(dc_intl::tr("Verification Level")),
             )
             .child(
                 div()
@@ -924,7 +924,7 @@ impl Root {
             .child(self.safety_picker(
                 guild,
                 0,
-                "Change Verification Level",
+                dc_intl::tr("Change Verification Level"),
                 verification,
                 verification_options(community),
                 cx,
@@ -935,8 +935,8 @@ impl Root {
             let changeable = owner && mfa_account;
             let (row, switch) = Self::safety_switch(
                 "safety-mfa",
-                Self::safety_label("Require 2FA for moderator actions"),
-                "Moderators must have two-factor authentication enabled to ban, kick, or timeout members and delete messages. Only the server owner can change this setting if they have 2FA enabled.",
+                Self::safety_label(dc_intl::tr("Require 2FA for moderator actions")),
+                dc_intl::tr("Moderators must have two-factor authentication enabled to ban, kick, or timeout members and delete messages. Only the server owner can change this setting if they have 2FA enabled."),
                 mfa_level == 1,
                 !owner,
             );
@@ -982,8 +982,8 @@ impl Root {
         if !community && can_manage {
             let (row, switch) = Self::safety_switch(
                 "safety-prune",
-                Self::safety_label("Restrict member prune to admins"),
-                "Only administrators and the server owner can prune inactive members when this setting is enabled.",
+                Self::safety_label(dc_intl::tr("Restrict member prune to admins")),
+                dc_intl::tr("Only administrators and the server owner can prune inactive members when this setting is enabled."),
                 prune_on,
                 !owner,
             );
@@ -1013,7 +1013,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Sensitive content filters"),
+                    .child(dc_intl::tr("Sensitive content filters")),
             )
             .child(
                 div()
@@ -1027,7 +1027,7 @@ impl Root {
             .child(self.safety_picker(
                 guild,
                 1,
-                "Change Explicit Content Filter Level",
+                dc_intl::tr("Change Explicit Content Filter Level"),
                 content,
                 content_options(community),
                 cx,

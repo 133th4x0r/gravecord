@@ -199,7 +199,8 @@ fn ban_matches(user: &Value, query: &str) -> bool {
 }
 
 impl Root {
-    /// Text with one link inside that wraps with it, as the official `anchor` inside a paragraph does.
+    /// Text with one link inside that wraps with it, as the official `anchor` inside a paragraph does. The three parts
+    /// are the en-US message's; the text shows it in the interface's language.
     pub(super) fn text_with_link(
         &self,
         id: &'static str,
@@ -226,6 +227,35 @@ impl Root {
         &self,
         id: &'static str,
         (before, link, after): (&str, &str, &str),
+        style: gpui::HighlightStyle,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Root, &mut Context<Root>) + 'static,
+    ) -> AnyElement {
+        use dc_intl::parts::Style;
+        let parts = [
+            (before, Style::Plain),
+            (link, Style::Link),
+            (after, Style::Plain),
+        ];
+        let written: Vec<_> = parts.into_iter().filter(|(text, _)| !text.is_empty()).collect();
+        let mut shown = (String::new(), String::new(), String::new());
+        for (text, style) in dc_intl::parts::parts(&written) {
+            if style == Style::Link {
+                shown.1.push_str(&text);
+            } else if shown.1.is_empty() {
+                shown.0.push_str(&text);
+            } else {
+                shown.2.push_str(&text);
+            }
+        }
+        self.link_in_text(id, shown, style, cx, run)
+    }
+
+    /// The three parts of a text as they stand, the middle one its link: [`super::message_text::split_message`]'s.
+    pub(super) fn link_in_text(
+        &self,
+        id: &'static str,
+        (before, link, after): (String, String, String),
         style: gpui::HighlightStyle,
         cx: &mut Context<Self>,
         run: impl Fn(&mut Root, &mut Context<Root>) + 'static,
@@ -272,7 +302,7 @@ impl Root {
                 {
                     let search = cx.new(|cx| {
                         let mut editor = Editor::search(super::editor_style(), cx);
-                        editor.set_placeholder("Search Bans by User Id or Username".to_owned());
+                        editor.set_placeholder(dc_intl::tr("Search Bans by User Id or Username").to_owned());
                         editor
                     });
                     let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -637,7 +667,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Integrations"),
+                    .child(dc_intl::tr("Integrations")),
             )
             .child(
                 div().text_size(px(14.)).line_height(px(18.)).text_color(color("--text-default")).child(self.text_with_link(
@@ -652,10 +682,10 @@ impl Root {
             .child(divider())
             .child(card(
                 "integrations_webhook",
-                "Webhooks",
+                dc_intl::tr("Webhooks"),
                 plural(incoming, "webhook"),
                 if incoming == 0 {
-                    small_button("server-integrations-webhook", "Create Webhook", 123.125)
+                    small_button("server-integrations-webhook", dc_intl::t("lOQqJK"), 123.125)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.create_server_webhook(guild);
                             cx.notify();
@@ -673,7 +703,7 @@ impl Root {
             .child(div().h(px(16.)))
             .child(card(
                 "integrations_followed",
-                "Channels Followed",
+                dc_intl::tr("Channels Followed"),
                 plural(followed, "channel"),
                 // `t0`: with followed channels the card's chevron opens their page, else Learn More opens the article.
                 if followed > 0 {
@@ -701,7 +731,7 @@ impl Root {
                         }))
                         .into_any_element()
                 } else {
-                    small_button("server-integrations-followed", "Learn More", 93.2656)
+                    small_button("server-integrations-followed", dc_intl::t("ZwSt+T"), 93.2656)
                         .on_click(cx.listener(|_, _, _, cx| cx.open_url("https://support.discord.com/hc/en-us/articles/360028384531")))
                         .into_any_element()
                 },
@@ -714,7 +744,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Bots and Apps"),
+                    .child(dc_intl::tr("Bots and Apps")),
             )
             .child(apps_section.unwrap_or_else(|| {
                 div()
@@ -732,7 +762,7 @@ impl Root {
                             .line_height(px(32.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-default"))
-                            .child("You don't have any apps yet!"),
+                            .child(dc_intl::tr("You don't have any apps yet!")),
                     )
                     .child(
                         div().mt(px(8.)).text_size(px(14.)).line_height(px(18.)).text_color(color("--text-default")).child(self.text_with_link(
@@ -774,7 +804,7 @@ impl Root {
                     .id("server-followed-back")
                     .cursor_pointer()
                     .text_color(color("--text-default"))
-                    .child("Integrations")
+                    .child(dc_intl::t("s69NLF"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(open) = this.server_settings.as_mut() {
                             open.followed_open = false;
@@ -1112,7 +1142,7 @@ impl Root {
                 buttons: vec![
                     super::modal::button(
                         "unfollow-cancel",
-                        "Cancel",
+                        dc_intl::t("xNhj0O"),
                         super::modal::Tone::Secondary,
                         move |this, _, _| close(this),
                     ),
@@ -1627,7 +1657,7 @@ impl Root {
                             .line_height(px(24.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child("Invites"),
+                            .child(dc_intl::t("9F90ic")),
                     )
                     .child(
                         div()
@@ -1636,7 +1666,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-default"))
-                            .child("Create an invite link anyone can use to join, or invite friends directly."),
+                            .child(dc_intl::tr("Create an invite link anyone can use to join, or invite friends directly.")),
                     ),
             )
             .child(
@@ -1708,7 +1738,7 @@ impl Root {
                                         }
                                     }))
                             })
-                            .child(Self::primary_button("server-invites-create", "Create Invite Link").on_click(cx.listener(move |this, _, _, cx| {
+                            .child(Self::primary_button("server-invites-create", dc_intl::tr("Create Invite Link")).on_click(cx.listener(move |this, _, _, cx| {
                                 this.server_settings = None;
                                 this.open_invite(cx);
                             }))),
@@ -1837,7 +1867,7 @@ impl Root {
                             .line_height(px(24.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
-                            .child("Server Ban List"),
+                            .child(dc_intl::tr("Server Ban List")),
                     )
                     .child(
                         div()
@@ -1879,7 +1909,7 @@ impl Root {
                                     .child(div().flex_1().min_w(px(0.)).pr(px(12.)).child(state.search.clone())),
                             )
                             .child(
-                                Self::primary_button("server-bans-search", "Search")
+                                Self::primary_button("server-bans-search", dc_intl::t("5h0QOP"))
                                     .w(px(100.))
                                     .justify_center()
                                     .on_click(cx.listener(|this, _, _, cx| this.search_bans(cx))),
@@ -1912,7 +1942,7 @@ impl Root {
                                         .line_height(px(24.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--text-muted"))
-                                        .child("No Bans"),
+                                        .child(dc_intl::tr("No Bans")),
                                 )
                                 .child(
                                     div()
@@ -1945,7 +1975,7 @@ impl Root {
         let reason = ban["reason"]
             .as_str()
             .filter(|reason| !reason.is_empty())
-            .map_or_else(|| "No reason provided".to_owned(), str::to_owned);
+            .map_or_else(|| dc_intl::tr("No reason provided").to_owned(), str::to_owned);
         let close = |this: &mut Root| {
             if let Some(bans) = this
                 .server_settings
@@ -1970,7 +2000,7 @@ impl Root {
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-default"))
-                                .child("Ban Reason"),
+                                .child(dc_intl::tr("Ban Reason")),
                         )
                         .child(
                             div()
@@ -1985,7 +2015,7 @@ impl Root {
                 buttons: vec![
                     super::modal::button(
                         "ban-revoke",
-                        "Revoke Ban",
+                        dc_intl::tr("Revoke Ban"),
                         super::modal::Tone::CriticalSecondary,
                         move |this, _, _| {
                             let _ = this.requests.send(Request::Rest {
@@ -2002,7 +2032,7 @@ impl Root {
                     ),
                     super::modal::button(
                         "ban-done",
-                        "Done",
+                        dc_intl::tr("Done"),
                         super::modal::Tone::Primary,
                         move |this, _, _| close(this),
                     ),

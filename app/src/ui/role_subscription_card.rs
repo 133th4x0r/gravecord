@@ -210,7 +210,7 @@ pub(crate) fn format_welcome_benefits(
         2 => format!("{} and {}", parts[0], parts[1]),
         _ => {
             let last = parts.pop().unwrap_or_default();
-            format!("{}, and {last}", parts.join(", "))
+            dc_intl::msg!("PIMweg", items = parts.join(", "), last = last)
         }
     };
     Some(dc_intl::format(

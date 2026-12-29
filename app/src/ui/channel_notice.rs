@@ -236,7 +236,7 @@ impl Root {
                 button
                     .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx)))
                     .child(dc_intl::tr("Invite to Server")),
-                vec!["An adventure begins.", "Let's add some friends!"],
+                vec![dc_intl::tr("An adventure begins."), dc_intl::tr("Let's add some friends!")],
             ),
             // `WU("CHANNEL_NOTICE")`: the button opens the quick switcher; the notice stays.
             Notice::QuickSwitcher => (
@@ -245,7 +245,7 @@ impl Root {
                         cx.listener(|this, _, window, cx| this.open_quick_switcher(window, cx)),
                     )
                     .child(Self::quick_switcher_keys()),
-                vec!["Use Quick Switcher to get around Discord quickly. Just press:"],
+                vec![dc_intl::tr("Use Quick Switcher to get around Discord quickly. Just press:")],
             ),
         };
         Some(

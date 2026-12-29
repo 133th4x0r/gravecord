@@ -837,59 +837,47 @@ const RECOGNIZED: [(&str, &str); 4] = [
 /// Marks the one "be recognized" card that shows a downloaded picture rather than a muted icon.
 const BADGE_PICTURE: &str = "@picture";
 
-/// The FAQ, in the frame's order: the question, the answer (`en-US` strings of module 232122) and, for the one
-/// answer with a Help Center link, its text and what follows it.
-type Faq = (
-    &'static str,
-    &'static str,
-    Option<(&'static str, &'static str)>,
-);
+/// The FAQ, in the frame's order: the question and the answer (`en-US` strings of module 232122; `8zlqlD` for the one
+/// answer with a Help Center link).
+type Faq = (&'static str, &'static str);
+const HELP_CENTER_ANSWER: &str = "8zlqlD";
 
 const FAQ: [Faq; 9] = [
     (
         "What is a Server Boost?",
         "Boosts allow you to support your favorite Servers, by unlocking perks for everyone in them. The more Boosts a server has, the more epic the perks that can be unlocked. See the chart above for more details.",
-        None,
     ),
     (
         "How do I Boost a server?",
-        "You can Boost this server directly on this page! If you want to Boost a different server, you can find step-by-step instructions ",
-        Some(("in our Help Center", ".")),
+        HELP_CENTER_ANSWER,
     ),
     (
         "Can I Boost a Server multiple times?",
         "Yes, you can Boost a server as many times as you want! The more Boosts the server gets, the better the perks that will be unlocked.",
-        None,
     ),
     (
         "Can I continue Boosting a server after it reaches Level 3?",
         "Absolutely! Server Boosts are a great way to support your favorite servers. When you Boost a server, you'll be recognized with a special Member List Icon, a Boosting role, and a Profile Badge.",
-        None,
     ),
     (
         "What are 'additional perks' and how are they different from Levels?",
         "Additional Perks are new features you can unlock directly with Boosts, separate from your server's Boost Level. Currently, there are two available: Enhanced Role Styles (which add gradient and holographic effects to roles) and Server Tags (4-character identifiers members can display on their profiles across Discord). Unlike traditional server levels, these perks can be unlocked individually without reaching specific level thresholds.",
-        None,
     ),
     (
         "How much do the new additional perks cost?",
         "Enhanced Role Styles and Server Tags each cost 3 Boosts. If you want both perks, you'll need 6 Boosts total (3 for each perk).",
-        None,
     ),
     (
         "Are additional perks replacing the current server level system?",
         "No, this supplements the existing level system. All current server level perks (emoji slots, file upload limits, etc.) remain exactly the same. This new system simply gives you additional ways to use your Boosts for targeted perks without affecting your server's level progression.",
-        None,
     ),
     (
         "Do additional perks use separate Boosts from my server level?",
         "Yes, Boosts used for additional perks are dedicated specifically to those perks and don't count toward your server's level progression. Similarly, Boosts allocated to your server level can't be used for additional perks. You'll need separate Boosts for each - so if you want Enhanced Role Styles, you need 3 Boosts just for that perk, plus whatever Boosts you want to maintain your current server level.",
-        None,
     ),
     (
         "Are additional perks a one-time purchase, or do they require ongoing Boosts?",
         "Each additional perk requires an ongoing allocation of its required Boosts to stay active, just like levels. If your server drops below the required number of Boosts, the perk will be disabled until the necessary Boosts are reallocated.",
-        None,
     ),
 ];
 
@@ -1311,7 +1299,7 @@ impl Root {
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .text_color(rgba(0xaaaab1ff))
-                            .child("Unlock these perks individually - no Boost Level required.")
+                            .child(super::message_text::split_message("S562fn", &[], "$link").0.trim_end().to_owned())
                             .child(
                                 div()
                                     .min_w_0()
@@ -1630,7 +1618,7 @@ impl Root {
                         .flex_col()
                         .gap(px(4.))
                         .children(FAQ.iter().enumerate().map(
-                            |(index, (question, answer, link))| {
+                            |(index, (question, answer))| {
                                 let open = faq_open == Some(index);
                                 // `.listItem_EVXXpI`: padding 12, 1px border, radius 8; the question is
                                 // `heading-sm/semibold` (muted, default while open or hovered), the chevron 18px turned
@@ -1702,25 +1690,15 @@ impl Root {
                                                 .line_height(px(18.))
                                                 .font_weight(FontWeight(500.))
                                                 .text_color(color("--text-muted"))
-                                                .child(match link {
-                                                    None => {
-                                                        gpui::StyledText::new(dc_intl::tr(answer))
-                                                    }
-                                                    Some((text, rest)) => {
-                                                        let start = answer.len();
-                                                        gpui::StyledText::new(format!(
-                                                            "{answer}{text}{rest}"
-                                                        ))
-                                                        .with_highlights([(
-                                                            start..start + text.len(),
-                                                            gpui::HighlightStyle {
-                                                                color: Some(
-                                                                    color("--text-link").into(),
-                                                                ),
-                                                                ..Default::default()
-                                                            },
-                                                        )])
-                                                    }
+                                                .child(if *answer == HELP_CENTER_ANSWER {
+                                                    super::message_text::styled_message(
+                                                        answer,
+                                                        &[],
+                                                        "$link",
+                                                        super::message_text::link_style(),
+                                                    )
+                                                } else {
+                                                    gpui::StyledText::new(dc_intl::tr(answer))
                                                 }),
                                         )
                                     })
@@ -3298,6 +3276,7 @@ impl Root {
         let tier = modal.tier.clamp(1, 3);
         let tier_idx = (tier - 1) as usize;
         let (tier_title, _, perks) = TIERS[tier_idx];
+        let tier_title = dc_intl::tr(tier_title);
         let boost_count = powerup_level_boost_count(tier);
         let subtitle = powerup_level_subtitle(tier);
         let is_active = modal.is_active;
@@ -4978,7 +4957,7 @@ mod tests {
         assert_eq!(open, Some(2));
         assert_eq!(toggled_faq(open, 4), Some(4));
         assert_eq!(toggled_faq(Some(4), 4), None);
-        assert!(FAQ.iter().all(|(_, answer, _)| !answer.is_empty()));
+        assert!(FAQ.iter().all(|(_, answer)| !answer.is_empty()));
     }
 
     #[test]
