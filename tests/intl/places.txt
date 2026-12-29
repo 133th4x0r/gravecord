@@ -354,6 +354,7 @@ own ui/plugin_hooks/custom_timestamps.rs const FIELDS
 own ui/plugin_hooks/decor.rs fn decor_dialog
 own ui/plugin_hooks/expression_manager.rs *
 own ui/plugin_hooks/gif_provider_switcher.rs *
+own ui/plugin_hooks/last_online.rs Self.label
 own ui/plugin_hooks/login_with_qr.rs const IMAGE_FILTERS
 own ui/plugin_hooks/more_commands.rs *
 own ui/plugin_hooks/more_user_tags.rs *
@@ -367,6 +368,7 @@ own ui/server_audit.rs fn calendar
 own ui/settings/render.rs const NOISE_DESCRIPTION
 own ui/shop/game_servers.rs let price_line
 own ui/voice_panel/rtc_debug.rs *
+own updater/notes.rs fn notes_for_display
 
 # Work of its own, in other hands.
 file ui/add_server.rs

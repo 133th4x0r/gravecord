@@ -1853,7 +1853,7 @@ pub fn sign_failure_text(answer: &serde_json::Value) -> Option<&'static str> {
     let by_code = |code: i64| match code {
         590001 => dc_intl::tr(NOT_ENOUGH),
         100011 | 100096 => dc_intl::tr(OWNED),
-        100152 => "Your checkout session expired. Reopen checkout to continue.",
+        100152 => dc_intl::t("ZHgEG7"),
         _ => dc_intl::tr(GENERIC),
     };
     if answer["id"].is_string() && answer["status"].is_number() {
@@ -1894,7 +1894,7 @@ pub fn item_type_label(kind: i64) -> Option<&'static str> {
         KIND_AVATAR_DECORATION => Some(dc_intl::tr("Avatar Decoration")),
         KIND_PROFILE_EFFECT => Some(dc_intl::t("wR5wOo")),
         KIND_NAMEPLATE => Some(dc_intl::t("x5CoXR")),
-        KIND_PROFILE_FRAME => Some("Profile Frame"),
+        KIND_PROFILE_FRAME => Some(dc_intl::t("GWrZOd")),
         _ => None,
     }
 }
@@ -2083,7 +2083,7 @@ pub fn use_now_toast(product: &Product) -> &'static str {
         KIND_AVATAR_DECORATION => dc_intl::tr("Your Avatar Decoration is updated!"),
         KIND_NAMEPLATE => dc_intl::tr("Your Nameplate is updated!"),
         KIND_PROFILE_FRAME => dc_intl::tr("Your Profile Frame is updated!"),
-        KIND_PROFILE_EFFECT => "Your Profile Effect is updated!",
+        KIND_PROFILE_EFFECT => dc_intl::t("SWm2ai"),
         _ => dc_intl::tr("Your profile is updated!"),
     }
 }

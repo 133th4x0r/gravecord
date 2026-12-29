@@ -339,7 +339,7 @@ impl Root {
         self.discover.notice = Some(
             match code {
                 Some(180_000) => dc_intl::tr("Invites to this server are currently paused."),
-                Some(40_007) => "Uh-oh. Looks like you've been banned.",
+                Some(40_007) => dc_intl::t("GzD/aa"),
                 _ => dc_intl::tr("Something went wrong. Try again."),
             }
             .to_owned(),

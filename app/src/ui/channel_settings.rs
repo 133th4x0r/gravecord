@@ -1760,7 +1760,8 @@ impl Root {
                         .child(
                             div()
                                 .id("channel-settings-reset")
-                                .w(px(60.))
+                                .min_w(px(60.))
+                                .px(px(4.))
                                 .h(px(32.))
                                 .cursor_pointer()
                                 .flex()

@@ -1708,7 +1708,8 @@ impl Root {
                             div()
                                 .flex_none()
                                 .id("server-settings-reset")
-                                .w(px(60.))
+                                .min_w(px(60.))
+                                .px(px(4.))
                                 .h(px(32.))
                                 .rounded(px(8.))
                                 .when(!is_saving && pose.interactive, |this| {

@@ -1139,7 +1139,7 @@ impl Root {
         let label = match kind.as_str() {
             "submit" => dc_intl::tr("Submit Report"),
             "next" => dc_intl::t("PDTjLN"),
-            "cancel" => "Cancel",
+            "cancel" => dc_intl::t("ETE/oC"),
             _ => dc_intl::tr("Done"),
         };
         let tone = match kind.as_str() {

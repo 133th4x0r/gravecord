@@ -1197,7 +1197,8 @@ impl Root {
                 );
             let button = div()
                 .id(SharedString::from(format!("launcher-app-send-{list}-{index}")))
-                .w(px(100.))
+                .min_w(px(100.))
+                .px(px(8.))
                 .h(px(40.))
                 .flex_none()
                 .rounded(px(8.))

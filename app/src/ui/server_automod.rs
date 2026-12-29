@@ -661,7 +661,7 @@ fn action_title(kind: u64) -> &'static str {
         BLOCK_MESSAGE => dc_intl::tr("Block message"),
         FLAG_TO_CHANNEL => dc_intl::tr("Send alert"),
         TIMEOUT => dc_intl::tr("Timeout member"),
-        QUARANTINE_USER => "Block member interactions",
+        QUARANTINE_USER => dc_intl::t("NPO8ee"),
         _ => "",
     }
 }
@@ -677,7 +677,7 @@ fn action_description(kind: u64, trigger_type: u64) -> &'static str {
         (TIMEOUT, _) => {
             dc_intl::tr("Temporarily disables a member's ability to send messages or join voice channels.")
         }
-        (QUARANTINE_USER, _) => "Prevents a member from using text, voice, or other interactions.",
+        (QUARANTINE_USER, _) => dc_intl::t("/7nL5R"),
         _ => "",
     }
 }
@@ -709,7 +709,7 @@ fn trigger_description(kind: u64) -> &'static str {
             dc_intl::tr("Flag messages that contain profanity and more. (Support for English only)")
         }
         MENTION_SPAM => dc_intl::tr("Block messages with an excessive # of role and user mentions"),
-        USER_PROFILE => "Block specific language in your member's usernames.",
+        USER_PROFILE => dc_intl::t("A35LyL"),
         _ => "",
     }
 }
@@ -4363,7 +4363,8 @@ impl Root {
                         div()
                             .id("automod-cancel")
                             .flex_none()
-                            .w(px(60.))
+                            .min_w(px(60.))
+                            .px(px(4.))
                             .h(px(32.))
                             .cursor_pointer()
                             .flex()

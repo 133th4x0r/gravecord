@@ -2144,9 +2144,9 @@ impl Root {
                     div()
                         .flex()
                         .gap(px(8.))
-                        .child(div().w(px(60.)).flex_none().child(head(dc_intl::t("XBkDoA"))))
-                        .child(div().w(px(328.)).flex_none().child(head(dc_intl::t("lLFvlT"))))
-                        .child(div().w(px(200.)).flex_none().child(head(dc_intl::tr("Uploaded By")))),
+                        .child(div().w(px(60.)).flex_none().truncate().child(head(dc_intl::t("XBkDoA"))))
+                        .child(div().w(px(328.)).flex_none().truncate().child(head(dc_intl::t("lLFvlT"))))
+                        .child(div().w(px(200.)).flex_none().truncate().child(head(dc_intl::tr("Uploaded By")))),
                 )
                 .children(rows);
         }

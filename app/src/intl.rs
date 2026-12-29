@@ -476,10 +476,14 @@ mod tests {
             "    toast(if on { \"Mute\" } else { \"Unmute\" });\n",
             "    div().child(format!(\"{name} is typing...\"));\n",
             "    div().child(\"Nobody else wrote this sentence before\");\n",
+            // The arm before `_` ends in a comma like the parts of a pattern do.
+            "    match kind { 1 => \"Mute\", _ => \"\" };\n",
+            "    match kind { 1 => (0, \"Unmute\"), _ => (1, \"\") };\n",
+            "    match kind { 1 => \"Settings\", _ if on => \"\", _ => \"\" };\n",
             "}\n",
         );
         let lines: Vec<_> = found(source).into_iter().map(|(kind, line, _)| (kind, line)).collect();
-        assert_eq!(lines, [('a', 1), ('a', 3), ('a', 4), ('a', 5), ('a', 5), ('b', 6), ('c', 7)]);
+        assert_eq!(lines, [('a', 1), ('a', 3), ('a', 4), ('a', 5), ('a', 5), ('b', 6), ('c', 7), ('a', 8), ('a', 9), ('a', 10)]);
     }
 
     #[test]
@@ -491,6 +495,7 @@ mod tests {
             "    div().child(dc_intl::tr(if on { \"Mute\" } else { \"Unmute\" }));\n",
             "    if label == \"Settings\" {}\n",
             "    match label { \"Settings\" => 1, _ => 2 };\n",
+            "    match pair { (\"Settings\", _) => 1, (_, (\"Mute\", _), _) => 2, (\"Unmute\", _,) => 3, _ => 4 };\n",
             "    div().id(\"Settings\").child(\"Nitro\");\n",
             "    send(json!({ \"name\": \"Settings\" }));\n",
             "}\n",

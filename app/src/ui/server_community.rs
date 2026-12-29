@@ -903,7 +903,7 @@ impl Root {
             let scrolling = step == Step::Finish && !wizard.permissions_met;
             let next_text = match step {
                 Step::Basics => dc_intl::t("PDTjLN"),
-                Step::Rules => "Finish Setup",
+                Step::Rules => dc_intl::t("XGl4ba"),
                 _ => dc_intl::tr("Enable"),
             };
             let can_go = step != Step::Rules || (wizard.accepted && !wizard.busy);

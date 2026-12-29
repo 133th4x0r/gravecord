@@ -462,26 +462,34 @@ fn pattern(source: &str, pieces: &[Piece], index: usize) -> bool {
         return true;
     }
     let mut at = index + 1;
+    // Whether a comma was passed whose bracket has not closed: `x => "a", _ =>` ends an arm, `("a", _) =>` does not.
+    let mut open = false;
     loop {
         if punct(at, b'=') && punct(at + 1, b'>') {
-            return true;
+            return !open;
         }
         if punct(at, b'|') && !punct(at + 1, b'|') {
-            return true;
+            return !open;
         }
         if ident_is(source, pieces, at, 0, &["if"]) {
-            return true;
+            return !open;
         }
         // `if let Some("a") = x`.
         if punct(at, b'=') && !punct(at + 1, b'=') && at > index + 1 {
-            return true;
+            return !open;
         }
         // The rest of a tuple or slice pattern.
         if punct(at, b')') || punct(at, b']') {
+            open = false;
             at += 1;
             continue;
         }
-        if punct(at, b',') && (ident_is(source, pieces, at, 1, &["_"]) || punct(at + 1, b')')) {
+        if punct(at, b',') && punct(at + 1, b')') {
+            at += 1;
+            continue;
+        }
+        if punct(at, b',') && ident_is(source, pieces, at, 1, &["_"]) {
+            open = true;
             at += 2;
             continue;
         }

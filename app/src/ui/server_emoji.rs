@@ -809,9 +809,9 @@ impl Root {
                             .border_color(color("--border-subtle"))
                             .bg(color("--background-mod-muted"))
                             .flex()
-                            .child(div().w(px(49.)).flex_none().child(label(dc_intl::tr("Image"))))
-                            .child(div().w(px(257.)).flex_none().child(label(dc_intl::t("lLFvlT"))))
-                            .child(div().w(px(257.)).flex_none().child(label(dc_intl::tr("Uploaded By")))),
+                            .child(div().w(px(49.)).flex_none().truncate().child(label(dc_intl::tr("Image"))))
+                            .child(div().w(px(257.)).flex_none().truncate().child(label(dc_intl::t("lLFvlT"))))
+                            .child(div().w(px(257.)).flex_none().truncate().child(label(dc_intl::tr("Uploaded By")))),
                     )
                     .child(div().py(px(4.)).px(px(24.)).children(rows))
                     .into_any_element()

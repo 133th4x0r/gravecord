@@ -3655,7 +3655,7 @@ impl Root {
                 disabled,
             )
             .child(icon("ob_arrow_right", 16., tint))
-            .w(px(if configured { 72.8 } else { 70.1 }))
+            .min_w(px(if configured { 72.8 } else { 70.1 }))
             .when(!disabled, |this| {
                 this.on_click(cx.listener(|this, _, window, cx| {
                     this.onboarding_step_button(false, window, cx);
@@ -3677,7 +3677,7 @@ impl Root {
                 Step::Questions => (
                     3,
                     dc_intl::tr("Ask questions to help members pick additional channels and roles."),
-                    "Try using questions like \"What do you want to do here?\" or \"What are your hobbies?\" to further customize each member's channel list.",
+                    dc_intl::t("TVGk1c"),
                 ),
                 _ => (
                     4,
@@ -3702,9 +3702,9 @@ impl Root {
                 .child(div().mt(px(8.)).child(heading_lg(title)))
                 .child(div().mt(px(16.)).child(body_sm(body)))
                 .child(
-                    div().mt(px(16.)).w(px(100.)).child(
+                    div().mt(px(16.)).flex().child(
                         button("onboarding-upsell-got-it", dc_intl::t("TbzK3w"), Look::Primary, true, false)
-                            .w(px(100.))
+                            .min_w(px(100.))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(state) = this.onboarding_mut() {
                                     let step = state.step;
@@ -7864,7 +7864,7 @@ impl Root {
         };
         let chat_label = match found.map(|channel| channel.kind) {
             Some(ChannelKind::Other(16)) => dc_intl::tr("Member posts or responds in the media channel"),
-            Some(ChannelKind::Other(15)) => "Member posts or responds in the forum",
+            Some(ChannelKind::Other(15)) => dc_intl::t("x5Di7M"),
             _ => dc_intl::tr("Member sends a message in the channel"),
         };
         let radio = |id: &'static str, label: &'static str, value: u64, cx: &mut Context<Self>| {

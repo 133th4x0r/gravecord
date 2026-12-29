@@ -3520,7 +3520,7 @@ impl Root {
                 .as_ref()
                 .and_then(|s| s.orb_quantity_claimed),
         ) {
-            (Some(4), Some(orbs)) => format!("{orbs} Orbs"),
+            (Some(4), Some(orbs)) => dc_intl::msg!("8xDISf", balance = orbs),
             _ => reward["messages"]["name"]
                 .as_str()
                 .or_else(|| reward["name"].as_str())

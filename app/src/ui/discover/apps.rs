@@ -78,7 +78,7 @@ fn category_description(id: i64) -> &'static str {
         6 => dc_intl::tr("Jump into solo puzzles, party games, competitive showdowns, and more."),
         8 => dc_intl::tr("Build, manage, and grow a thriving community."),
         9 => dc_intl::tr("Gather, spark conversations, and build connections."),
-        10 => "Add convenience, organization, and productivity to your hangouts.",
+        10 => dc_intl::t("lfBt2T"),
         _ => "",
     }
 }

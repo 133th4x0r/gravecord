@@ -1600,7 +1600,7 @@ impl Root {
                     .line_height(px(18.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-default"))
-                    .child(div().w(px(273.)).flex_none().child(dc_intl::msg!("38N3Vz", numRoles = total)))
+                    .child(div().w(px(273.)).flex_none().truncate().child(dc_intl::msg!("38N3Vz", numRoles = total)))
                     .child(div().ml(px(16.)).w(px(112.)).flex_none().flex().justify_end().child(dc_intl::t("9Oq93m"))),
             )
             .children(rows)

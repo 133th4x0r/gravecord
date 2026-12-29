@@ -118,7 +118,7 @@ pub(super) fn verification(level: Option<u64>) -> &'static str {
         Some(1) => dc_intl::tr("Low"),
         Some(2) => dc_intl::t("qwH4Ct"),
         Some(3) => dc_intl::tr("High"),
-        Some(4) => "Highest",
+        Some(4) => dc_intl::t("cJY8w9"),
         _ => "?",
     }
 }

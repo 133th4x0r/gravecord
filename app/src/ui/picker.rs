@@ -651,7 +651,7 @@ fn category_label(category: &str) -> &'static str {
         "travel" => dc_intl::tr("Travel"),
         "objects" => dc_intl::tr("Objects"),
         "symbols" => dc_intl::tr("Symbols"),
-        "flags" => "Flags",
+        "flags" => dc_intl::t("vvaizu"),
         _ => "",
     }
 }
@@ -1197,7 +1197,7 @@ impl Root {
                 sections.push(Section {
                     availability: Default::default(),
                     key: (*category).to_owned(),
-                    label: dc_intl::tr(category_label(category)).to_owned(),
+                    label: category_label(category).to_owned(),
                     icon: SectionIcon::Category(category),
                     items,
                 });

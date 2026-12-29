@@ -570,7 +570,7 @@ pub(super) fn auto_clip_badge(meta: &ClipMetadata) -> Option<&'static str> {
         .and_then(Value::as_str)
     {
         Some("shouting") => Some(dc_intl::tr("Shouting")),
-        Some("laughter") => Some("LOL"),
+        Some("laughter") => Some(dc_intl::t("bTC23D")),
         _ => Some(dc_intl::t("FMWYvb")),
     }
 }
@@ -593,7 +593,7 @@ pub(super) fn audio_event_markers(meta: &ClipMetadata, duration_secs: f64) -> Ve
         for ev in events {
             let label = match ev.get("type").and_then(Value::as_str) {
                 Some("shouting") => dc_intl::tr("Shouting"),
-                Some("laughter") => "LOL",
+                Some("laughter") => dc_intl::t("bTC23D"),
                 _ => dc_intl::tr("Highlight"),
             };
             let secs = if let Some(offset_ms) = ev.get("offsetMs").and_then(Value::as_u64) {

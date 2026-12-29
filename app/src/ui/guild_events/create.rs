@@ -1114,7 +1114,7 @@ impl Root {
                         "event-next",
                         match (last, editing) {
                             (true, true) => dc_intl::tr("Save Event"),
-                            (true, false) => "Create Event",
+                            (true, false) => dc_intl::t("60lJ0C"),
                             _ => dc_intl::t("PDTjLN"),
                         },
                         true,

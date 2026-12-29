@@ -626,7 +626,7 @@ impl Root {
             1 => dc_intl::tr("Low"),
             2 => dc_intl::t("WwNoR4"),
             3 => dc_intl::tr("High"),
-            4 => "Highest",
+            4 => dc_intl::t("cJY8w9"),
             _ => "",
         };
         let glyph = if level == 4 {

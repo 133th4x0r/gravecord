@@ -7021,7 +7021,7 @@ impl Root {
                         .map(str::to_owned);
                     let sku_name = match sku {
                         sku::TIER_0 => dc_intl::t("t9uG/o"),
-                        sku::TIER_1 => "Nitro Classic",
+                        sku::TIER_1 => dc_intl::t("FSOz78"),
                         _ => "Nitro",
                     }
                     .to_owned();
