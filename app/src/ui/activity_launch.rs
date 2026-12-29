@@ -45,6 +45,21 @@ pub(crate) struct Instance {
     pub participants: Vec<Participant>,
 }
 
+impl Instance {
+    /// Who is in it, each once (a person may have it open on several devices).
+    pub(super) fn people(&self) -> Vec<Id> {
+        let mut people = Vec::new();
+        for participant in &self.participants {
+            if let Ok(id) = participant.user_id.parse()
+                && !people.contains(&id)
+            {
+                people.push(id);
+            }
+        }
+        people
+    }
+}
+
 /// The activity this session has open.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Running {
@@ -64,6 +79,15 @@ pub(crate) struct Running {
     pub started: std::time::Instant,
     /// The page wants the pointer in the floating window (`config.useInteractivePIP`, set by its `SET_CONFIG`).
     pub interactive_pip: bool,
+    /// A new ticket is on its way, for a page that opens again in another window (`isProxyTicketRefreshing`).
+    pub refreshing: bool,
+}
+
+impl Running {
+    /// The address of the page, once it can open.
+    pub(super) fn page(&self) -> Option<&str> {
+        self.url.as_deref().filter(|_| !self.refreshing)
+    }
 }
 
 #[derive(Clone)]
@@ -169,6 +193,16 @@ pub(crate) struct Activities {
     pub(super) quest_refresh_armed: std::cell::Cell<bool>,
     /// The page is in the picture-in-picture window (the call view's stage is not on screen).
     pub(super) pip: bool,
+    /// The window the page was last opened in: in any other one it opens anew.
+    pub(super) page_window: Option<gpui::WindowId>,
+    /// The activity's own window (`activity_popout.rs`).
+    pub(super) window: Option<super::activity_popout::Handle>,
+    /// That window stays above the others.
+    pub(super) window_on_top: bool,
+    /// The wait before that window closes, once its activity ended.
+    pub(super) window_closes: Option<gpui::Task<()>>,
+    /// The page's box in the popped-out window that shows it.
+    pub(super) outside: super::web_frames::WebFrames,
     /// The floating window is expanded (`pipModeTall_t1zeBE`).
     pub(super) pip_tall: bool,
     /// User minimized an active inline text-channel Activity stage into PiP mode.
@@ -671,6 +705,7 @@ impl Root {
             frame_id: frame_id(),
             started: std::time::Instant::now(),
             interactive_pip: false,
+            refreshing: false,
         });
         let _ = self.requests.send(Request::Rest {
             key: Some(format!("{ACTIVITY_PREFIX}ticket:{app}")),
@@ -877,8 +912,22 @@ impl Root {
                     failed(self, &why, cx);
                 }
             }
-            "ticket" => {
+            "ticket" | "reload" => {
                 let ticket = body["body"]["ticket"].as_str().map(str::to_owned);
+                if step == "reload" && (body["ok"].as_bool() != Some(true) || ticket.is_none()) {
+                    // The activity stays open with the ticket it has, back in the main window (`onRefreshFailed` of
+                    // module 735168, `EMBEDDED_ACTIVITY_POP_IN`).
+                    if let Some(running) = self.activities.running.as_mut() {
+                        running.refreshing = false;
+                    }
+                    self.activities.page_window = None;
+                    if self.activities.window.is_some() {
+                        self.pop_in_activity(cx);
+                    }
+                    let why = format!("new proxy ticket: status {}, code {code:?}", body["status"]);
+                    failed(self, &why, cx);
+                    return true;
+                }
                 if body["ok"].as_bool() != Some(true) || ticket.is_none() {
                     // Without a ticket there is no page: the activity is left (module 795816 asks for it first and
                     // does not go on).
@@ -910,6 +959,7 @@ impl Root {
                         activity_url(&running.instance, ticket.as_deref(), &running.frame_id)
                     });
                     running.ticket = ticket;
+                    running.refreshing = false;
                 }
                 cx.notify();
             }
@@ -998,6 +1048,7 @@ impl Root {
                     frame_id: frame_id(),
                     started: std::time::Instant::now(),
                     interactive_pip: false,
+                    refreshing: false,
                 });
                 let _ = self.requests.send(Request::Rest {
                     key: Some(format!("{ACTIVITY_PREFIX}ticket:{app}")),
@@ -1087,8 +1138,29 @@ impl Root {
         }
     }
 
-    /// Leave the running activity: the request, then the page goes.
+    /// Asks for a new ticket for the open activity, whose page opens again with it (`od` of module 795816).
+    pub(super) fn refresh_activity_ticket(&mut self) {
+        let Some(running) = self
+            .activities
+            .running
+            .as_mut()
+            .filter(|running| running.url.is_some())
+        else {
+            return;
+        };
+        running.refreshing = true;
+        let app = &running.application_id;
+        let _ = self.requests.send(Request::Rest {
+            key: Some(format!("{ACTIVITY_PREFIX}reload:{app}")),
+            method: reqwest::Method::POST,
+            route: format!("/applications/{app}/proxy-tickets"),
+            body: Some(ticket_body(running.channel)),
+        });
+    }
+
+    /// Leave the running activity: the request, then the page goes, and the activity's own window with it.
     pub(super) fn leave_activity(&mut self, cx: &mut Context<Self>) {
+        self.close_activity_window(cx);
         let Some(running) = self.activities.running.take() else {
             return;
         };
@@ -1482,6 +1554,7 @@ mod tests {
             frame_id: "f".into(),
             started: std::time::Instant::now(),
             interactive_pip: false,
+            refreshing: false,
         };
         assert_eq!(
             leave_request(&running, "sess"),

@@ -1554,6 +1554,7 @@ mod focus_tests {
                 frame_id: "f".into(),
                 started: std::time::Instant::now(),
                 interactive_pip: false,
+                refreshing: false,
             });
         });
         let look = |front, cx: &mut gpui::VisualTestContext| {

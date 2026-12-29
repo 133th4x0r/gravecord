@@ -102,6 +102,24 @@ pub(super) fn should_confirm_popout_close(
     }
 }
 
+/// What the popped-out window `id` paints last while it shows the open activity's page (`WebFrames::sweep`): a frame
+/// without the page's box hides the page.
+pub(super) fn page_sweep(
+    root: &WeakEntity<Root>,
+    id: gpui::WindowId,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
+    let root = root.upgrade()?;
+    let shown = root.read(cx);
+    (shown.activity_window() == Some(id)).then(|| {
+        shown
+            .activities
+            .outside
+            .sweep(root.entity_id())
+            .into_any_element()
+    })
+}
+
 impl Render for Popout {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `title` of module 140539: the call's channel. Programs that record a window tell this one from the main one
@@ -112,12 +130,18 @@ impl Render for Popout {
             window.set_window_title(&title);
             self.title = title;
         }
+        let id = window.window_handle().window_id();
+        // Ends the record of the frame the activity's page follows, while this window shows it.
+        let page_sweep = page_sweep(&self.root, id, cx);
         if super::plugin_hooks::passcode_lock::locked() {
-            return super::plugin_hooks::passcode_lock::cover();
+            return div()
+                .size_full()
+                .child(super::plugin_hooks::passcode_lock::cover())
+                .children(page_sweep)
+                .into_any_element();
         }
         let area = window.viewport_size();
         let (width, height) = (f32::from(area.width), f32::from(area.height));
-        let id = window.window_handle().window_id();
         let active = window.is_window_active();
         // The reads of this window's animations belong to its own view: an entrance (a menu's fade) counts as shown
         // when this window drew it last time, however often the main window was drawn in between. Counted against
@@ -131,6 +155,7 @@ impl Render for Popout {
                 root.update(cx, |root, cx| {
                     root.note_popout_layers(cx);
                     root.composer_voids_frame(cx);
+                    root.activity_outside_frame(window, cx);
                     super::motion::begin_view(view);
                     let body = root.call_popout_body(width, height, active, cx);
                     // A read-only composer takes no focus (`canFocus: false`): one that had it when the permission
@@ -146,7 +171,7 @@ impl Render for Popout {
                         .editing
                         .as_ref()
                         .map(|(_, editor)| gpui::Focusable::focus_handle(editor.read(cx), cx));
-                    let modal = root.popout_voice_alert_modal(cx);
+                    let modal = root.popout_voice_alert_modal(false, cx);
                     let menus = root.popout_menus(window, width, height, cx);
                     root.flush_image_demands(cx);
                     let tips = root.tip_layer_in(id, false);
@@ -235,6 +260,7 @@ impl Render for Popout {
                             root.voice_alert,
                             Some(super::voice_alerts::VoiceAlert::ReloadActivity {
                                 in_popout: true,
+                                alone: false,
                                 ..
                             })
                         ) {
@@ -253,6 +279,7 @@ impl Render for Popout {
             // Its own driver, as every view that reads its animations under `begin_view`: one moving here (a menu
             // fading in) asks for this window's next frame, which the main window's draws no longer bring.
             .child(super::motion::region_driver())
+            .children(page_sweep)
             .into_any_element()
     }
 }
@@ -420,6 +447,7 @@ impl Root {
             self.voice_alert = Some(super::voice_alerts::VoiceAlert::ReloadActivity {
                 dont_show: false,
                 in_popout: self.vv.popout.is_some(),
+                alone: false,
             });
             cx.notify();
             return;
@@ -485,10 +513,12 @@ impl Root {
                                         Some(super::voice_alerts::VoiceAlert::ReloadActivity {
                                             dont_show: false,
                                             in_popout: true,
+                                            alone: false,
                                         });
                                     cx.notify();
                                     return false;
                                 }
+                                root.close_activity_page_in(id);
                                 root.drop_tips_of(id);
                                 root.vv.popout_on_top = false;
                                 root.vv.popout = None;
@@ -543,7 +573,9 @@ impl Root {
         if let Some(handle) = self.vv.popout.take() {
             self.drop_popout_chat();
             self.call_controls_moved();
-            self.drop_tips_of(gpui::AnyWindowHandle::from(handle).window_id());
+            let id = gpui::AnyWindowHandle::from(handle).window_id();
+            self.close_activity_page_in(id);
+            self.drop_tips_of(id);
             // The window may be the one handling the press that closes it: it goes once this update is over.
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());

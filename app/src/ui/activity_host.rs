@@ -17,6 +17,10 @@
 //!   strip (`pipHeader_W1lBQu`, module 56129), and the strip is what drags. The pointer on it opens the 40px header
 //!   with the controls. The official header opens over the page; here it opens upwards and the page neither moves nor
 //!   changes size.
+//!
+//! Popped out (the call it runs in, or the activity alone, `activity_popout.rs`) the page is a child of that window
+//! ([`Place::Outside`]). A surface cannot change its owner, so on the way there and back the page opens again with a
+//! new ticket, as the official client reloads it ("Reload Activity", modules 47294 and 735168).
 
 use super::activity_launch::ACTIVITY_PREFIX;
 use super::tooltip::{Side, Tip};
@@ -33,7 +37,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 /// The activity stage's box among the boxes tested for layers over them (`web_frames.rs`).
-const STAGE_ANCHOR: &str = "activity-stage-web";
+pub(super) const STAGE_ANCHOR: &str = "activity-stage-web";
 /// The floating window's page among the same boxes: it follows that box's paint.
 pub(super) const PIP_ANCHOR: &str = "activity-pip-web";
 /// `pipHeader_W1lBQu` and `pipHeaderContentOpen_W1lBQu`: the strip over the page, and open.
@@ -44,6 +48,17 @@ pub(super) const HEADER_LIFT: f32 = HEADER_OPEN - HEADER;
 const CONTROLS: f32 = 40.;
 const POLL: Duration = Duration::from_millis(40);
 
+/// Where in its window the activity's page is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// On the stage of the main window: the call view, a text channel, the whole window.
+    Stage,
+    /// In the floating window of the main window.
+    Floating,
+    /// In a popped-out window.
+    Outside,
+}
+
 pub(crate) struct ActivityHost {
     web: WebHost,
     bridge: Bridge,
@@ -53,8 +68,9 @@ pub(crate) struct ActivityHost {
     ready: bool,
     visible: bool,
     bounds: Placement,
-    /// The page follows the floating window's box, not the stage.
-    in_pip: bool,
+    /// The app's window the page is in, and where in it.
+    window: gpui::WindowId,
+    place: Place,
     /// The radius the page's upper and lower corners have.
     corners: (f32, f32),
     /// The pointer goes through the page.
@@ -568,7 +584,7 @@ impl Root {
 
         // The page is laid out at the size the window is on its way to (`iframe_t1zeBE` has no transition of its own)
         // and shows as far as the window goes.
-        let page = if running.url.is_some() {
+        let page = if running.page().is_some() {
             let (_, target) = self.pip_rect(PipWindowKind::Activity, max).0;
             over.insert(
                 0,
@@ -633,8 +649,8 @@ impl Root {
     }
 
     /// The floating window of an activity that leaves the pointer to it (`gE` and `Mp` of module 56129): the page over
-    /// all of it, and while `open` the title at the top, and at the bottom who is in it, the camera of the call it runs
-    /// in, and Leave Activity.
+    /// all of it, and while `open` the title at the top, and at the bottom who is in it, the camera and Pop Out of
+    /// the call it runs in, and Leave Activity.
     fn activity_pip_shielded(
         &self,
         running: &super::activity_launch::Running,
@@ -653,7 +669,7 @@ impl Root {
         let strip = CONTROLS * shown;
         let mut over: Vec<AnyElement> = Vec::new();
         let mut inside: Vec<AnyElement> = Vec::new();
-        if running.url.is_some() {
+        if running.page().is_some() {
             let (_, target) = self.pip_rect(PipWindowKind::Activity, max).0;
             over.push(self.activity_pip_page(
                 (x, y + strip, width, (height - 2. * strip).max(0.)),
@@ -711,11 +727,36 @@ impl Root {
                 |this, _, cx| this.leave_activity_by_hand(cx),
                 cx,
             );
+            // Module 128286. `Mp`, the window without the call, has none.
+            let popout = self
+                .call
+                .as_ref()
+                .is_some_and(|call| call.channel == running.channel)
+                .then(|| {
+                    self.video_pip_button(
+                        "activity-pip-popout",
+                        dc_intl::t("JzWezz").to_owned(),
+                        (16., Side::Bottom),
+                        video_pip::control_icon("voice_view_popout").into_any_element(),
+                        |this, window, cx| {
+                            this.vv.focus.activity();
+                            this.toggle_call_popout(window, cx);
+                        },
+                        cx,
+                    )
+                });
             inside.push(
                 row()
                     .bottom_0()
                     .child(self.activity_pip_people(running, cx))
-                    .child(div().flex_none().flex().items_center().child(leave))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .children(popout)
+                            .child(leave),
+                    )
                     .into_any_element(),
             );
         }
@@ -740,14 +781,7 @@ impl Root {
         running: &super::activity_launch::Running,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut users: Vec<Id> = Vec::new();
-        for person in &running.instance.participants {
-            if let Ok(id) = person.user_id.parse()
-                && !users.contains(&id)
-            {
-                users.push(id);
-            }
-        }
+        let users = running.instance.people();
         let left = div().flex_none().flex().items_center();
         let Some(call) = self
             .call
@@ -1127,16 +1161,77 @@ impl Root {
     /// Makes the page match `activities.running`: created once its URL is known and the stage has been painted,
     /// placed on the stage, hidden under overlays, dropped when the activity ends. Called every frame.
     pub(super) fn activity_host_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let wanted = self
-            .activities
-            .running
-            .as_ref()
-            .and_then(|running| Some((running.launch_id.clone(), running.url.clone()?)));
         let stage_seen = std::mem::take(&mut self.activities.stage_seen);
         if self.activities.running.is_none() {
             self.activities.pip_tall = false;
         }
-        self.activities.pip = self.activities.running.is_some() && !stage_seen;
+        let outside = self.activity_window().is_some();
+        self.activities.pip = self.activities.running.is_some() && !stage_seen && !outside;
+        self.activity_window_frame(cx);
+        if outside {
+            // The page opens in that window when it is drawn.
+            self.close_activity_page_in(window.window_handle().window_id());
+            return;
+        }
+        let place = if stage_seen {
+            Place::Stage
+        } else {
+            Place::Floating
+        };
+        self.activity_page_frame(place, window, cx);
+    }
+
+    /// The popped-out window that shows the open activity: its own, or the one of the call it runs in.
+    pub(super) fn activity_window(&self) -> Option<gpui::WindowId> {
+        let running = self.activities.running.as_ref()?;
+        let own = self.activities.window.map(gpui::AnyWindowHandle::from);
+        let call = self
+            .vv
+            .popout
+            .filter(|_| {
+                self.call
+                    .as_ref()
+                    .is_some_and(|call| call.channel == running.channel)
+            })
+            .map(gpui::AnyWindowHandle::from);
+        own.or(call).map(|handle| handle.window_id())
+    }
+
+    /// The page's part of a frame of the popped-out `window`, if the activity is shown there.
+    pub(super) fn activity_outside_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.activity_window() == Some(window.window_handle().window_id()) {
+            self.activity_page_frame(Place::Outside, window, cx);
+        }
+    }
+
+    /// `window` closes: a page in it goes before the window that owns its surface.
+    pub(super) fn close_activity_page_in(&mut self, window: gpui::WindowId) {
+        if self
+            .activities
+            .host
+            .as_ref()
+            .is_some_and(|host| host.window == window)
+        {
+            self.activities.host = None;
+        }
+    }
+
+    fn activity_page_frame(&mut self, place: Place, window: &Window, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id();
+        if self.activities.running.is_none() {
+            self.activities.page_window = None;
+        } else if self.activities.page_window != Some(id) {
+            self.activities.host = None;
+            if self.activities.page_window.replace(id).is_some() {
+                self.refresh_activity_ticket();
+                cx.notify();
+            }
+        }
+        let wanted = self
+            .activities
+            .running
+            .as_ref()
+            .and_then(|running| Some((running.launch_id.clone(), running.page()?.to_owned())));
         let Some((launch_id, url)) = wanted else {
             if self.activities.host.take().is_some() {
                 cx.notify();
@@ -1151,17 +1246,22 @@ impl Root {
         {
             self.activities.host = None;
         }
-        // With the call view's stage out of sight the page is the picture-in-picture window.
-        let pip = !stage_seen;
         // On the stage it steps aside for any layer of the app drawn over it (`web_frames.rs`) and for the sign-in
         // page, a web view of its own that no hitbox stands for.
-        let visible = if pip {
-            !self.overlay_open(true) && self.web_surface_shown(PIP_ANCHOR)
-        } else {
-            !self.oauth_open() && self.web_surface_shown(STAGE_ANCHOR)
+        let visible = match place {
+            Place::Stage => !self.oauth_open() && self.web_surface_shown(STAGE_ANCHOR),
+            Place::Floating => !self.overlay_open(true) && self.web_surface_shown(PIP_ANCHOR),
+            Place::Outside => !self
+                .activities
+                .outside
+                .painted
+                .borrow()
+                .layered
+                .contains(STAGE_ANCHOR),
         };
-        // In the floating window the page goes where the window is painted (`activity_page_place`).
-        let stage = self.activity_stage().filter(|_| !pip).map(|bounds| {
+        // In the floating window and a popped-out one the page goes where the window is painted (`activity_page_place`).
+        let on_stage = place == Place::Stage;
+        let stage = self.activity_stage().filter(|_| on_stage).map(|bounds| {
             let scale = window.scale_factor();
             let whole = Placement::whole(Area::logical(bounds, scale));
             match self.server_hub_clip() {
@@ -1173,7 +1273,7 @@ impl Root {
             }
         });
         if self.activities.host.is_none() {
-            let start = stage.or(pip.then(Placement::default));
+            let start = stage.or((!on_stage).then(Placement::default));
             let (Some(bounds), Some(ctx)) = (start, self.activity_context()) else {
                 return;
             };
@@ -1208,14 +1308,15 @@ impl Root {
                         ready: false,
                         visible,
                         bounds,
-                        in_pip: false,
+                        window: id,
+                        place: Place::Stage,
                         corners: (0., 0.),
                         click_through: false,
                         pending: HashMap::new(),
                         seen: Vec::new(),
                         _poll: task,
                     });
-                    self.activity_page_place(pip, stage);
+                    self.activity_page_place(place, stage);
                     tracing::info!("activity page created");
                 }
                 Err(error) => {
@@ -1237,7 +1338,7 @@ impl Root {
                 self.activity_actions(actions, cx);
             }
         }
-        self.activity_page_place(pip, stage);
+        self.activity_page_place(place, stage);
         let Some(host) = self.activities.host.as_mut() else {
             return;
         };
@@ -1245,27 +1346,35 @@ impl Root {
             host.web.set_visible(visible);
             host.visible = visible;
         }
-        let actions = host.bridge.set_pip(pip);
+        let actions = host.bridge.set_pip(place == Place::Floating);
         self.activity_actions(actions, cx);
     }
 
-    /// Puts the page over the `stage`, or has it follow the floating window: that window's paint moves the page in the
-    /// frame it is drawn in, and takes it off the screen in a frame the window is not drawn in (`web_frames.rs`). There
-    /// the page has the window's corners, and the pointer goes through it unless it wants it.
-    fn activity_page_place(&mut self, pip: bool, stage: Option<Placement>) {
+    /// Puts the page over the `stage`, or has it follow its box in the floating window or in a popped-out one: the box's
+    /// paint moves the page in the frame it is drawn in, and takes it off the screen in a frame without the box
+    /// (`web_frames.rs`). In the floating window the page has that window's corners, and the pointer goes through it
+    /// unless it wants it.
+    fn activity_page_place(&mut self, place: Place, stage: Option<Placement>) {
+        let pip = place == Place::Floating;
         let click_through = pip && !self.activity_pip_interactive();
         let Some(host) = self.activities.host.as_mut() else {
             return;
         };
-        if pip != host.in_pip {
+        if place != host.place {
             let mut painted = self.web_frames.painted.borrow_mut();
-            if pip {
-                painted.link(PIP_ANCHOR, host.web.placer(), host.bounds);
-            } else {
-                painted.unlink(PIP_ANCHOR);
-                host.bounds = Placement::default();
+            match place {
+                Place::Stage => {
+                    painted.unlink(PIP_ANCHOR);
+                    host.bounds = Placement::default();
+                }
+                Place::Floating => painted.link(PIP_ANCHOR, host.web.placer(), host.bounds),
+                Place::Outside => self.activities.outside.painted.borrow_mut().link(
+                    STAGE_ANCHOR,
+                    host.web.placer(),
+                    host.bounds,
+                ),
             }
-            host.in_pip = pip;
+            host.place = place;
         }
         if let Some(bounds) = stage.filter(|bounds| *bounds != host.bounds) {
             host.web.set_placement(bounds);
@@ -1991,6 +2100,7 @@ fn capture_activity(
         frame_id: "capture-frame".to_owned(),
         started: std::time::Instant::now(),
         interactive_pip: false,
+        refreshing: false,
     }
 }
 
@@ -2065,7 +2175,7 @@ impl Root {
         let Some(running) = self.activities.running.as_ref() else {
             return false;
         };
-        if running.url.is_none() {
+        if running.url.is_none() || self.activity_window().is_some() {
             return false;
         }
         let in_running_call = self
@@ -2112,6 +2222,7 @@ impl Root {
         let running = self.activities.running.as_ref()?;
         if running.channel != 0
             || self.activities.text_stage_minimized
+            || self.activity_window().is_some()
         {
             return None;
         }
@@ -2140,13 +2251,8 @@ impl Root {
         }
         let quest_progress = header.map(|(progress, _)| progress);
         self.activities.stage_seen = true;
-        let stage_inner: AnyElement = if running.url.is_some() {
-            div()
-                .relative()
-                .size_full()
-                .child(self.anchor_probe("activity-stage"))
-                .child(self.web_frames.probe_stage(STAGE_ANCHOR.to_owned()))
-                .into_any_element()
+        let stage_inner: AnyElement = if running.page().is_some() {
+            self.activity_page_box()
         } else {
             div()
                 .size_full()
@@ -2284,6 +2390,7 @@ impl Root {
                                                     "--interactive-icon-default",
                                                 )),
                                         )
+                                        .child(self.activity_popout_button(cx))
                                         .child(
                                             div()
                                                 .id("frame-activity-leave")
@@ -2321,15 +2428,13 @@ impl Root {
             .activities
             .running
             .as_ref()
-            .is_some_and(|running| running.url.is_some());
-        let stage = div().relative().size_full();
+            .is_some_and(|running| running.page().is_some());
         if has_page {
-            stage
-                .child(self.anchor_probe("activity-stage"))
-                .child(self.web_frames.probe_stage(STAGE_ANCHOR.to_owned()))
-                .into_any_element()
+            self.activity_page_box()
         } else {
-            stage
+            div()
+                .relative()
+                .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2338,12 +2443,27 @@ impl Root {
         }
     }
 
+    /// The box the page is laid over, on the stage of the window being drawn.
+    pub(super) fn activity_page_box(&self) -> AnyElement {
+        let stage = div().relative().size_full();
+        // Where the page's view sits, tested for layers drawn over it (`web_frames.rs`).
+        if self.vv.popout_render {
+            stage.child(self.activities.outside.probe_stage(STAGE_ANCHOR.to_owned()))
+        } else {
+            stage
+                .child(self.anchor_probe("activity-stage"))
+                .child(self.web_frames.probe_stage(STAGE_ANCHOR.to_owned()))
+        }
+        .into_any_element()
+    }
+
     /// Renders the inline Activity stage panel when an activity is running in the currently viewed text/DM channel.
     pub(super) fn text_activity_stage(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let running = self.activities.running.as_ref()?;
         let current_channel = self.channel?;
         if running.channel != current_channel
             || self.activities.text_stage_minimized
+            || self.activity_window().is_some()
             || self.call.as_ref().is_some_and(|c| c.channel == running.channel)
         {
             return None;
@@ -2358,13 +2478,8 @@ impl Root {
             running.name.clone()
         };
         self.activities.stage_seen = true;
-        let stage_inner: AnyElement = if running.url.is_some() {
-            div()
-                .relative()
-                .size_full()
-                .child(self.anchor_probe("activity-stage"))
-                .child(self.web_frames.probe_stage(STAGE_ANCHOR.to_owned()))
-                .into_any_element()
+        let stage_inner: AnyElement = if running.page().is_some() {
+            self.activity_page_box()
         } else {
             div()
                 .size_full()
@@ -2438,6 +2553,7 @@ impl Root {
                                         }))
                                         .child(icon("minimize", 16., "--interactive-icon-default")),
                                 )
+                                .child(self.activity_popout_button(cx))
                                 .child(
                                     div()
                                         .id("text-activity-leave")
@@ -2473,13 +2589,7 @@ impl Root {
         state: VoiceAppSurfaceState,
     ) -> AnyElement {
         let stage_inner: AnyElement = match state {
-            VoiceAppSurfaceState::Launched => div()
-                .relative()
-                .size_full()
-                .child(self.anchor_probe("activity-stage"))
-                // Where the page's view sits, tested for layers drawn over it (`web_frames.rs`).
-                .child(self.web_frames.probe_stage(STAGE_ANCHOR.to_owned()))
-                .into_any_element(),
+            VoiceAppSurfaceState::Launched => self.activity_page_box(),
             VoiceAppSurfaceState::AwaitingLaunch | VoiceAppSurfaceState::Loading => div()
                 .size_full()
                 .flex()

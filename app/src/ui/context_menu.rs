@@ -4468,6 +4468,8 @@ pub(super) struct State {
     pub in_overlay: bool,
     /// The open menu was opened in the popped-out call window (its chat): it is drawn there, not in the app.
     pub in_popout: bool,
+    /// The open menu was opened in the activity's own window: it is drawn there, not in the app.
+    pub in_activity_window: bool,
     /// The address and file name of the attachment chip whose menu is open.
     pub attachment_link: Option<(String, String)>,
     /// Standalone Image Actions target (`Target::Image`, module 177079): `(url, optional cache key)`.
@@ -5585,6 +5587,7 @@ impl Root {
     ) {
         self.context.in_overlay = false;
         self.context.in_popout = self.input_in_popout(cx);
+        self.context.in_activity_window = self.input_in_activity_window(cx);
         let developer = self.developer_mode();
         let from_voice_row = std::mem::take(&mut self.context.voice_row);
         let stage_channel_items = std::mem::take(&mut self.context.stage_channel_items);

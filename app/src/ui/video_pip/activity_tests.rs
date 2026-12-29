@@ -1,10 +1,14 @@
 //! The running activity's floating window: the drag that moves the page with it, its size, its header's buttons, and
 //! what takes the page off the screen.
-use super::super::activity_host::PIP_ANCHOR;
+use super::super::activity_host::{PIP_ANCHOR, STAGE_ANCHOR};
 use super::super::activity_host::call_tests::{VOICE, enter, root, with_stack};
+use super::super::voice_alerts::VoiceAlert;
 use super::super::{Root, motion};
 use super::{Corner, PipWindowKind, WIDTH, activity_height};
-use gpui::{Entity, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    AppContext as _, Entity, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext,
+    point, px, size,
+};
 
 /// `call_tests::root`'s window.
 const MAX: (f32, f32) = (1400., 1200.);
@@ -385,5 +389,178 @@ fn a_layer_over_the_page_takes_it_off_the_screen() {
         frame(cx, &root, 16.);
         assert_eq!(page(cx, &root), None, "User Settings");
         assert_eq!(card(), None);
+    });
+}
+
+/// The page's box in a popped-out window, in that window's pixels.
+fn outside_page(root: &Entity<Root>, window: &VisualTestContext) -> Option<[f32; 4]> {
+    root.read_with(window, |root, _| {
+        let place = root.activities.outside.painted.borrow().last_place(STAGE_ANCHOR)?;
+        let shown = place.shown?;
+        assert_eq!(shown, place.frame, "nothing cuts it");
+        Some([shown.x, shown.y, shown.width, shown.height])
+    })
+}
+
+/// Answers the request for a new ticket with `ok`.
+fn answer_reload(cx: &mut VisualTestContext, root: &Entity<Root>, ok: bool) {
+    root.update(cx, |root, cx| {
+        let running = root.activities.running.as_ref().unwrap();
+        assert!(running.refreshing, "a new ticket was asked for");
+        assert_eq!(running.page(), None);
+        let key = format!("activity:reload:{}", running.application_id);
+        let body = if ok {
+            serde_json::json!({"ok": true, "status": 200, "body": {"ticket": "new"}})
+        } else {
+            serde_json::json!({"ok": false, "status": 500, "body": {}})
+        };
+        assert!(root.activity_fetched(&key, &body, cx));
+    });
+}
+
+/// Pop Out in the call (`gE` of module 56129): the call goes to its window with the activity's page on its stage, and
+/// comes back with it. The page opens with a new ticket each time.
+#[test]
+fn pop_out_in_a_call_takes_the_page_with_the_call_and_back() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = floating(&mut app);
+        for x in [1160., 1170.] {
+            cx.simulate_mouse_move(point(px(x), px(978.)), None, Modifiers::none());
+        }
+        settle(cx, &root);
+        let popout = center(cx, "activity-pip-popout");
+        cx.simulate_click(popout, Modifiers::none());
+        settle(cx, &root);
+        root.read_with(cx, |root, _| {
+            assert!(matches!(
+                root.voice_alert,
+                Some(VoiceAlert::ReloadActivity { in_popout: false, alone: false, .. })
+            ));
+        });
+        root.update(cx, |root, _| root.voice_alert = None);
+
+        let weak = root.downgrade();
+        let handle = cx.update(|_, cx| {
+            cx.open_window(Default::default(), move |_, cx| {
+                cx.new(|cx| crate::ui::call_popout::Popout::new_for_test(weak, cx))
+            })
+            .unwrap()
+        });
+        root.update(cx, |root, _| root.vv.popout = Some(handle));
+        settle(cx, &root);
+        assert_eq!(card(), None, "no floating window while the call is popped out");
+        let mut inside = VisualTestContext::from_window(handle.into(), cx);
+        let draw = |inside: &mut VisualTestContext| {
+            for _ in 0..3 {
+                handle.update(inside, |_, _, cx| cx.notify()).unwrap();
+                inside.run_until_parked();
+            }
+        };
+        draw(&mut inside);
+        assert_eq!(outside_page(&root, &inside), None, "a spinner until the ticket is there");
+        answer_reload(cx, &root, true);
+        draw(&mut inside);
+        assert!(outside_page(&root, &inside).is_some());
+
+        root.update(cx, |root, cx| root.close_call_popout(cx));
+        settle(cx, &root);
+        assert!(card().is_some());
+        answer_reload(cx, &root, true);
+        settle(cx, &root);
+        assert_eq!(page(cx, &root).unwrap().0, card().unwrap());
+    });
+}
+
+/// Pop Out without a call (modules 289287 and 555444): the activity goes to a window of its own under a 48px header,
+/// and comes back when that window closes.
+#[test]
+fn an_activity_of_a_text_channel_pops_out_alone_and_comes_back() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = floating(&mut app);
+        root.update(cx, |root, cx| {
+            root.call = None;
+            root.activities.running.as_mut().unwrap().channel = 501;
+            cx.notify();
+        });
+        settle(cx, &root);
+        assert_eq!(card(), None, "on the text channel's own stage");
+        let popout = center(cx, "activity-stage-popout");
+        cx.simulate_click(popout, Modifiers::none());
+        settle(cx, &root);
+        root.update(cx, |root, _| {
+            assert!(matches!(
+                root.voice_alert.take(),
+                Some(VoiceAlert::ReloadActivity { in_popout: false, alone: true, .. })
+            ));
+        });
+
+        let open = |cx: &mut VisualTestContext, root: &Entity<Root>| {
+            root.update(cx, |root, cx| root.open_activity_window(cx));
+            cx.run_until_parked();
+            let handle = root
+                .read_with(cx, |root, _| root.activities.window)
+                .expect("the window");
+            settle(cx, root);
+            handle
+        };
+        let handle = open(cx, &root);
+        assert!(cx.debug_bounds("activity-stage-popout").is_none(), "nothing is left on the stage");
+        assert_eq!(card(), None);
+        answer_reload(cx, &root, true);
+        let mut inside = VisualTestContext::from_window(handle.into(), cx);
+        inside.simulate_resize(size(px(854.), px(480.)));
+        inside.run_until_parked();
+        assert_eq!(inside.window_title().as_deref(), Some("Watch Together"));
+        let scale = inside.update(|window, _| window.scale_factor());
+        assert_eq!(
+            outside_page(&root, &inside),
+            Some([0., 48., 854., 432.].map(|side| side * scale))
+        );
+        for id in [
+            "activity-window-on-top",
+            "activity-window-pop-in",
+            "activity-window-fullscreen",
+            "activity-window-more",
+        ] {
+            let at = inside.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+            assert_eq!(f32::from(at.center().y), 24., "{id}");
+        }
+        assert_eq!(
+            f32::from(inside.debug_bounds("activity-window-more").unwrap().right()),
+            822.
+        );
+
+        // Its close button.
+        assert!(inside.simulate_close());
+        settle(cx, &root);
+        root.read_with(cx, |root, _| {
+            assert!(root.activities.window.is_none());
+            assert!(root.activities.running.is_some(), "the activity goes on");
+        });
+        answer_reload(cx, &root, true);
+        settle(cx, &root);
+        assert!(cx.debug_bounds("activity-stage-popout").is_some(), "back on the stage");
+
+        // A ticket that is refused brings it back with the one it has.
+        let url = root.read_with(cx, |root, _| {
+            root.activities.running.as_ref().unwrap().url.clone()
+        });
+        open(cx, &root);
+        answer_reload(cx, &root, false);
+        settle(cx, &root);
+        root.read_with(cx, |root, _| {
+            assert!(root.activities.window.is_none());
+            assert!(root.activities.dialog_open());
+            let running = root.activities.running.as_ref().unwrap();
+            assert_eq!((running.page(), &running.url), (url.as_deref(), &url));
+        });
+
+        // Leave Activity takes the window with it.
+        open(cx, &root);
+        root.update(cx, |root, cx| root.leave_activity(cx));
+        settle(cx, &root);
+        root.read_with(cx, |root, _| assert!(root.activities.window.is_none()));
     });
 }

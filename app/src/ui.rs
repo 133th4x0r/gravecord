@@ -33,6 +33,7 @@ mod actions;
 mod active_now;
 mod activity_host;
 mod activity_launch;
+mod activity_popout;
 mod activity_shelf;
 mod activity_sync;
 mod add_server;
@@ -24549,6 +24550,7 @@ impl Render for Root {
             .children(self.search_popout(window, cx))
             .children(
                 (!self.context.in_overlay
+                    && !self.context.in_activity_window
                     && call_popout::menu_drawn_here(self.context.in_popout, false))
                     .then(|| self.context_menu_layer(window, cx))
                     .flatten(),
