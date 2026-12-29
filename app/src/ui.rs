@@ -8204,10 +8204,6 @@ impl Root {
         }
     }
 
-    fn guild_author_color_opt(&self, user: Id, member_list: bool) -> Option<Rgba> {
-        self.guild_author_color_opt_in(self.guild, user, member_list)
-    }
-
     /// A message author's name with their display name style (315934): in a server the font and the role's gradient, in
     /// a DM or group DM the font. While the pointer is `over` the message (the `animate` of module 491182's context)
     /// the gradient slides, and in a DM the effect shows and moves.
