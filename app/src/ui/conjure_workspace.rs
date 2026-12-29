@@ -702,6 +702,7 @@ impl Root {
                             .id("conjure-workspace-shell")
                             .w(px(1080.))
                             .h(px(640.))
+                            .max_h_full()
                             .rounded(px(12.))
                             .border_1()
                             .border_color(color("--border-subtle"))

@@ -245,6 +245,7 @@ impl Root {
                     .inset_0()
                     .bg(rgba(0x000000b8))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .p(px(24.))

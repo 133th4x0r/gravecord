@@ -1021,6 +1021,7 @@ impl Root {
                 .inset_0()
                 .bg(rgba(0x000000b3))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
                 .on_click(cx.listener(|this, _, _, cx| this.close_safety_tools(cx)))

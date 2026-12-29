@@ -259,6 +259,7 @@ impl Root {
             .id("search-feedback-modal")
             .occlude()
             .w(px(500.))
+            .min_h_0()
             .max_h(px(650.))
             .rounded(px(12.))
             .border_1()
@@ -463,6 +464,7 @@ impl Root {
                     .inset_0()
                     .bg(rgba(0x000000b8))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {

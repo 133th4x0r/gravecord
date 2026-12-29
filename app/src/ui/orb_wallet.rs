@@ -1039,6 +1039,7 @@ impl Root {
                     .inset_0()
                     .bg(rgba(0x00000080))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1048,6 +1049,8 @@ impl Root {
                     .child(
                         div()
                             .id("orb-wallet-popout")
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .aria_label(balance_aria)
                             .w(px(340.))
                             .rounded(px(12.))

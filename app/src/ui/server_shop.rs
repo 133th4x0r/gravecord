@@ -1250,6 +1250,7 @@ impl Root {
                     .inset_0()
                     .bg(rgba(0x000000b8))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1450,7 +1451,7 @@ impl Root {
             .bg(color("--modal-background"))
             .border_1()
             .border_color(color("--border-subtle"))
-            .overflow_hidden()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
@@ -1656,6 +1657,7 @@ impl Root {
                 .inset_0()
                 .bg(rgba(0x000000b3))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
                 .on_click(cx.listener(|this, _, _, cx| {

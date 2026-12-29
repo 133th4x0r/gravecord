@@ -109,6 +109,8 @@ mod deletion_tests;
 #[cfg(all(test, feature = "capture"))]
 mod gradient_theme_tests;
 #[cfg(all(test, feature = "capture"))]
+mod low_window_tests;
+#[cfg(all(test, feature = "capture"))]
 mod menu_and_tab_tests;
 #[cfg(all(test, feature = "capture"))]
 mod popout_member_tests;

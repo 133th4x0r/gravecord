@@ -1271,8 +1271,10 @@ impl Root {
                     .children(top_notice)
                     .child(
                         div()
+                            .id("suspended-safety-hub-body")
                             .flex_1()
                             .min_h(px(0.))
+                            .overflow_y_scroll()
                             .flex()
                             .justify_center()
                             .p(px(24.))

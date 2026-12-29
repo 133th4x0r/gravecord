@@ -617,6 +617,7 @@ impl Root {
             .on_click(|_, _, cx| cx.stop_propagation())
             .w(px(width))
             .h(px(height))
+            .max_h_full()
             .rounded(px(crate::ui::theme_radius(12.)))
             .bg(solid("--background-surface-high"))
             .border_1()

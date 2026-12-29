@@ -438,6 +438,7 @@ impl Root {
                     .size_full()
                     .bg(gpui::rgba(0x000000b3))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
