@@ -5044,21 +5044,22 @@ impl Root {
                 if rebuild_messages {
                     self.rebuild_rows();
                     self.restore_scroll_anchor(message_anchor);
-                    if matches!(name.as_str(), "MESSAGE_CREATE" | "MESSAGE_UPDATE")
-                        && let Some(id) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
-                        && let Some(cid) = data["channel_id"]
-                            .as_str()
-                            .and_then(|id| id.parse::<Id>().ok())
-                            .or(self.channel)
-                        && let Some(message) = self
-                            .stores
-                            .messages
-                            .get(&cid)
-                            .and_then(|msgs| msgs.iter().rfind(|m| m.id == id))
-                            .cloned()
-                    {
-                        self.request_message_images(&message);
-                    }
+                }
+                if matches!(name.as_str(), "MESSAGE_CREATE" | "MESSAGE_UPDATE")
+                    && let Some(id) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                    && let Some(cid) = data["channel_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                        .or(self.channel)
+                    && (rebuild_messages || self.side_views().any(|side| side.channel == cid))
+                    && let Some(message) = self
+                        .stores
+                        .messages
+                        .get(&cid)
+                        .and_then(|msgs| msgs.iter().rfind(|m| m.id == id))
+                        .cloned()
+                {
+                    self.request_message_images(&message);
                 }
                 if matches!(name.as_str(), "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE") {
                     self.voice_after_dispatch(&name, cx);
@@ -7894,6 +7895,17 @@ impl Root {
         }
     }
 
+    /// The channels whose messages are on screen: the open one and those of the chats beside it.
+    fn shown_message_channels(&self) -> Vec<Id> {
+        let mut channels: Vec<Id> = self.channel.into_iter().collect();
+        for side in self.side_views() {
+            if !channels.contains(&side.channel) {
+                channels.push(side.channel);
+            }
+        }
+        channels
+    }
+
     fn request_images(&mut self) {
         if let Some(guild) = self.current_guild() {
             let id = guild.id;
@@ -7902,7 +7914,15 @@ impl Root {
             users.extend(rows.stream);
             users.extend(rows.stage_speakers);
             users.extend(rows.activity);
-            if let Some(messages) = self.channel.and_then(|ch| self.stores.messages.get(&ch)) {
+            let shown = self.shown_message_channels();
+            for messages in shown
+                .iter()
+                .filter(|&&channel| {
+                    Some(channel) == self.channel
+                        || self.stores.guild_of_channel(channel).map(|guild| guild.id) == Some(id)
+                })
+                .filter_map(|channel| self.stores.messages.get(channel))
+            {
                 users.extend(
                     messages
                         .iter()
@@ -7985,17 +8005,17 @@ impl Root {
         let mut media = Vec::new();
         let mut premium_skus = Vec::new();
         // The messages thread starters stand for are drawn in their place, so their people and media are needed too.
-        let starters: Vec<Message> = self
-            .channel
-            .and_then(|channel| self.stores.messages.get(&channel))
-            .into_iter()
+        let shown = self.shown_message_channels();
+        let starters: Vec<Message> = shown
+            .iter()
+            .filter_map(|channel| self.stores.messages.get(channel))
             .flatten()
             .filter(|message| message.kind == dc_state::message_kinds::THREAD_STARTER_MESSAGE)
             .filter_map(|message| self.starter_target(message))
             .collect();
-        if let Some(messages) = self
-            .channel
-            .and_then(|channel| self.stores.messages.get(&channel))
+        for (channel, messages) in shown
+            .iter()
+            .filter_map(|channel| Some((*channel, self.stores.messages.get(channel)?)))
         {
             users.extend(messages.iter().map(|message| message.author.clone()));
             users.extend(starters.iter().map(|message| message.author.clone()));
@@ -8031,7 +8051,10 @@ impl Root {
             }
             let checkpoint_cards = self.checkpoint_cards_enabled();
             // The download slots serve in order: what the view shows first.
-            for message in media_image::shown_first(messages, self.view_starts_at()).chain(&starters) {
+            let start = self
+                .view_starts_at()
+                .filter(|_| Some(channel) == self.channel);
+            for message in media_image::shown_first(messages, start).chain(&starters) {
                 media.extend(media_image::wanted(
                     message,
                     self.pref_on("animate_gifs", true) && !motion::reduced(),
