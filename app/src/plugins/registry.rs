@@ -3391,6 +3391,13 @@ pub(crate) const DEFS: &[Def] = &[
                     step: 1.,
                 },
             },
+            // Not in Equicord, which has no pinned tabs.
+            Setting {
+                key: "pinnedTabsAsIcons",
+                label: "Pinned Tabs as Icons",
+                description: "Show a pinned tab as only its server icon or avatar, without a name.",
+                kind: Kind::Switch { default: false },
+            },
         ],
     },
     Def {
@@ -8212,6 +8219,12 @@ pub(crate) const DEFS: &[Def] = &[
                 key: "uwuEveryMessage",
                 label: "Uwu Every Message",
                 description: "Make every single message uwuified",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
+                key: "uwuButton",
+                label: "Uwu Button",
+                description: "Show a button in the chat bar that turns Uwu Every Message on and off",
                 kind: Kind::Switch { default: false },
             },
             Setting {

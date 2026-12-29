@@ -912,7 +912,12 @@ impl Root {
                     20.,
                     "--interactive-text-default",
                 )))
-                .child(self.user_summary_max(Some(guild), &rows.stage_speakers, 3))
+                .child(self.user_summary_max(
+                    Some(guild),
+                    &rows.stage_speakers,
+                    3,
+                    color("--background-surface-high"),
+                ))
                 .child(
                     div()
                         .flex_none()
@@ -1008,12 +1013,19 @@ impl Root {
     /// box less a circle at (58/48, 1/2) of radius 26/48, module 573435), then a "+n" pill (`moreUsers_m-EqeQ`: 24px
     /// high, at least 24px wide, 8px inside, 12px radius, `--background-base-lowest`, 12px semibold `text-default`).
     fn user_summary(&self, guild: Option<Id>, users: &[Id]) -> AnyElement {
-        self.user_summary_max(guild, users, 6)
+        self.user_summary_max(guild, users, 6, color("--background-surface-high"))
     }
 
-    fn user_summary_max(&self, guild: Option<Id>, users: &[Id], max: usize) -> AnyElement {
+    /// `behind`: the fill the avatars are on.
+    pub(super) fn user_summary_max(
+        &self,
+        guild: Option<Id>,
+        users: &[Id],
+        max: usize,
+        behind: gpui::Rgba,
+    ) -> AnyElement {
         let (shown, more) = summary_layout(users.len(), max);
-        // The mask's hole, painted in the tooltip's own fill (`frame`): what shows through it.
+        // The mask's hole, painted in the fill behind it: what shows through it.
         let hole = || {
             div()
                 .absolute()
@@ -1021,7 +1033,7 @@ impl Root {
                 .top(px(12. - 13.))
                 .size(px(26.))
                 .rounded_full()
-                .bg(color("--background-surface-high"))
+                .bg(behind)
         };
         let mut items: Vec<AnyElement> = Vec::new();
         for (index, id) in users.iter().take(shown).enumerate() {

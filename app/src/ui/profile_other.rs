@@ -538,12 +538,10 @@ impl Root {
                     .top(px(53.))
                     .size(px(92.))
                     .rounded(px(crate::ui::theme_radii().avatar_or(46.)))
-                    .bg(palette.top)
+                    .bg(palette.ring(palette.top))
                     .child(
                         div()
                             .size(px(92.))
-                            .rounded(px(crate::ui::theme_radii().avatar_or(46.)))
-                            .bg(palette.overlay)
                             .flex()
                             .items_center()
                             .justify_center()

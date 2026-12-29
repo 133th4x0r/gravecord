@@ -733,7 +733,7 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(color(text))
                             .child(div().min_w_0().truncate().child(label))
-                            .on_click(cx.listener(move |this, _, _, cx| match bar {
+                            .on_click(self.on_view(cx, move |this, _, _, cx| match bar {
                                 PendingBar::Complete => this.open_screening(cx),
                                 PendingBar::Submitted => this.ask_withdraw_application(cx),
                                 PendingBar::Rejected => this.show_application_denied(cx),

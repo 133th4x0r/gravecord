@@ -366,7 +366,7 @@ fn double_click_toggles_selection(fullscreen: bool, selected_after_first_press: 
 
 /// The glyph of the call bar's Full Screen button: `FullscreenExitIcon` while the call is full screen,
 /// `FullscreenEnterIcon` otherwise (module 423562).
-fn fullscreen_glyph(fullscreen: bool) -> &'static str {
+pub(super) fn fullscreen_glyph(fullscreen: bool) -> &'static str {
     if fullscreen {
         "fullscreen_exit"
     } else {
@@ -2040,7 +2040,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use super::activity_host::{VoiceAppSurfaceState, activity_stage_box};
-        self.activities.stage_seen = true;
+        self.activities.stage_seen |= !self.vv.popout_render;
         self.vv.controls_bottom.set(0.);
         let strip_shown = !people.is_empty() && self.focus_strip_shown(width, height);
         let stage = activity_stage_box(width, height, strip_shown, self.activity_fills_stage());
@@ -2048,7 +2048,7 @@ impl Root {
             .activities
             .running
             .as_ref()
-            .is_some_and(|running| running.url.is_some());
+            .is_some_and(|running| running.page().is_some());
         let surface = self.render_voice_channel_app_surface(if has_page {
             VoiceAppSurfaceState::Launched
         } else {
@@ -2494,9 +2494,15 @@ impl Root {
         if people.iter().any(|person| person.ended) {
             self.request_image(ENDED_STREAM_ART.to_owned(), ENDED_STREAM_ART.to_owned());
         }
-        // The page is a child of the main window: the popped-out one has the activity's tile in its grid.
-        let activity_stage =
-            !outside && !self.vv.popout_render && self.activity_focused_in(channel);
+        // The page is in one window: any other shows the activity's tile in its grid.
+        let drawn_in = self
+            .vv
+            .popout
+            .filter(|_| self.vv.popout_render)
+            .map(|popout| gpui::AnyWindowHandle::from(popout).window_id());
+        let activity_stage = !outside
+            && self.activity_focused_in(channel)
+            && self.activity_window() == drawn_in;
         let focus_head = if activity_stage {
             self.activity_crumb()
         } else {

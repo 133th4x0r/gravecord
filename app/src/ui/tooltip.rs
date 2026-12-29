@@ -729,11 +729,13 @@ pub(super) fn badge_image_sized(guild: &Guild, side: u32) -> Option<Arc<Image>> 
 impl Root {
     /// Records the bounds of its parent (it fills it) under `key` in `tip_anchors`, for popouts that open beside it.
     pub(super) fn anchor_probe(&self, key: impl Into<SharedString>) -> impl IntoElement {
-        let anchors = self.tip_anchors.clone();
+        let anchors = self.keeps_anchor().then(|| self.tip_anchors.clone());
         let key: SharedString = key.into();
         canvas(
             move |bounds, _, _| {
-                anchors.borrow_mut().insert(key.clone(), bounds);
+                if let Some(anchors) = &anchors {
+                    anchors.borrow_mut().insert(key.clone(), bounds);
+                }
             },
             |_, _, _, _| {},
         )
@@ -741,6 +743,12 @@ impl Root {
         .top_0()
         .left_0()
         .size_full()
+    }
+
+    /// Whether the element being drawn records where it is under its plain name. A message two chats show is drawn
+    /// twice, and what is opened from it goes beside the copy the pointer is on.
+    pub(super) fn keeps_anchor(&self) -> bool {
+        !self.row_drawing.get() || self.rows_are_of(self.hovered_in)
     }
 
     /// Puts a tooltip on `target`: it opens on hover and closes on leave or any press, as module 402883 does.
@@ -751,7 +759,11 @@ impl Root {
         target: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let key: SharedString = key.into();
+        let plain: SharedString = key.into();
+        let key = self.row_name(plain.clone());
+        // What a row opens beside one of its buttons looks the button up by its plain name.
+        let plain =
+            (self.row_drawing.get() && plain != key && self.keeps_anchor()).then_some(plain);
         let anchors = self.tip_anchors.clone();
         let (stored, hovered) = (key.clone(), key.clone());
         // A reachable tooltip outlives a press on its target: a reaction pill's popout stays while the reaction is
@@ -765,7 +777,11 @@ impl Root {
             .child(
                 canvas(
                     move |bounds, _, _| {
-                        anchors.borrow_mut().insert(stored.clone(), bounds);
+                        let mut anchors = anchors.borrow_mut();
+                        anchors.insert(stored.clone(), bounds);
+                        if let Some(plain) = &plain {
+                            anchors.insert(plain.clone(), bounds);
+                        }
                     },
                     |_, _, _, _| {},
                 )

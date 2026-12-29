@@ -319,21 +319,17 @@ impl Root {
             Action::Thread => self.open_new_thread_from(message, window, cx),
             Action::ViewReactions => self.open_view_reactions(message, cx),
             Action::AddReaction => {
-                if let Some(super::menu::OpenMenu { anchor, .. }) = self.last_menu {
+                if let Some(super::menu::OpenMenu { anchor, view, .. }) = self.last_menu {
                     let at = match anchor {
                         super::menu::Anchor::Pointer(at) | super::menu::Anchor::MoreButton(at) => {
                             at
                         }
                     };
-                    self.open_picker(
-                        super::picker::Target::Reaction {
-                            channel: message.channel_id,
-                            message: message.id,
-                        },
-                        at,
-                        window,
-                        cx,
-                    );
+                    let target = super::picker::Target::Reaction {
+                        channel: message.channel_id,
+                        message: message.id,
+                    };
+                    self.in_view(view, |this| this.open_picker(target, at, window, cx));
                 }
             }
             _ => {

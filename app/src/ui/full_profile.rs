@@ -3472,8 +3472,7 @@ impl Root {
                         .top(px(72.))
                         .size(px(136.))
                         .rounded_full()
-                        .bg(card_bg)
-                        .child(div().size_full().rounded_full().bg(palette.overlay)),
+                        .bg(palette.ring(card_bg)),
                 )
             })
             .child(

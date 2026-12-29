@@ -1334,8 +1334,14 @@ impl Root {
                     .is_some_and(|flow| flow.default_install);
                 if default_install {
                     // `tl`: more than one install type asks which first (`SELECT_INSTALL_TYPE`); one is taken as it
-                    // is; none is a server install.
-                    let types = install_types(&body["body"]);
+                    // is; none is a server install. A type picked before is not asked for again.
+                    let picked = self
+                        .activities
+                        .oauth
+                        .as_ref()
+                        .and_then(|flow| flow.args.integration_type);
+                    let types = picked
+                        .map_or_else(|| install_types(&body["body"]), |integration| vec![integration]);
                     // The install type step shows the application's icon before any authorize GET.
                     if let (Some(id), Some(hash)) =
                         (body["body"]["id"].as_str(), body["body"]["icon"].as_str())
@@ -1727,13 +1733,29 @@ impl Root {
         let Some(args) = oauth_link_args(url) else {
             return false;
         };
+        tracing::info!("authorize link opened in the app");
+        let default_install = is_default_install(&args);
+        self.open_install(args, default_install, cx);
+        true
+    }
+
+    /// The install of an application with the type already picked (the app launcher's "Add to My Apps" and "Add to
+    /// Server" rows): its install params, without the step that asks for the type.
+    pub(super) fn open_app_install(&mut self, app: &str, integration: u64, cx: &mut Context<Self>) {
+        let url = format!(
+            "https://discord.com/oauth2/authorize?client_id={app}&integration_type={integration}"
+        );
+        if let Some(args) = oauth_link_args(&url) {
+            self.open_install(args, true, cx);
+        }
+    }
+
+    fn open_install(&mut self, args: Args, default_install: bool, cx: &mut Context<Self>) {
         if self.activities.oauth.is_some() {
             // One consent at a time: the open one stays.
-            return true;
+            return;
         }
-        tracing::info!("authorize link opened in the app");
         let client = args.client_id.clone();
-        let default_install = is_default_install(&args);
         let mut flow = Flow::new(next_link_nonce(), args);
         flow.standalone = true;
         flow.default_install = default_install;
@@ -1763,7 +1785,6 @@ impl Root {
             self.oauth_send_gets(integration);
         }
         cx.notify();
-        true
     }
 
     /// The install type of a default install link, picked or the only one: its install params become the request
@@ -3280,7 +3301,8 @@ impl Root {
                 }))
                 .child(modal.posed(pose)),
         )
-        .with_priority(1)
+        // Above the profile editor and the settings, which plugins open it from.
+        .with_priority(4)
         .into_any_element()
     }
 }

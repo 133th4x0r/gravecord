@@ -465,6 +465,11 @@ pub(super) fn render_over_layers(spec: Spec, cx: &mut Context<Root>) -> AnyEleme
     render_sized_at(spec, 480., false, None, BodyLayout::Padded(None), 4, cx)
 }
 
+/// The large dialog above a layer that is still open under it (the profile editor).
+pub(super) fn render_large_over_layers(spec: Spec, cx: &mut Context<Root>) -> AnyElement {
+    render_sized_at(spec, 680., false, None, BodyLayout::Padded(None), 4, cx)
+}
+
 /// Centered edge-to-edge height-filled dialog above an open layer (`Select an Image` / `User Settings`,
 /// module 491981 `gifPickerContainer_-KEDVj`).
 pub(super) fn render_tall_over_layers(

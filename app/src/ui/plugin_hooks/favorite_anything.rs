@@ -423,6 +423,15 @@ impl Root {
         shift_insert_link: bool,
         cx: &mut Context<Self>,
     ) {
+        self.in_picker_view(|this| this.favorite_anything_choose(item, shift_insert_link, cx));
+    }
+
+    fn favorite_anything_choose(
+        &mut self,
+        item: &FavoriteFile,
+        shift_insert_link: bool,
+        cx: &mut Context<Self>,
+    ) {
         if shift_insert_link {
             let link = format!("{} ", item.url);
             self.composer
@@ -474,9 +483,11 @@ impl Root {
             && let Some(path) = cache_upload_file(&filename, &bytes)
         {
             if attach_to_composer {
-                self.attach_files(vec![path], cx);
+                self.in_chat_of(channel, |this| this.attach_files(vec![path], cx));
             } else {
-                let reply = self.take_channel_reply(channel);
+                let reply = self
+                    .in_chat_of(channel, |this| this.take_channel_reply(channel))
+                    .flatten();
                 self.start_local_send(
                     channel,
                     String::new(),

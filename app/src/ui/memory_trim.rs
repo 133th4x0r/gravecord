@@ -1094,7 +1094,6 @@ impl Root {
         let mut shown = std::collections::HashSet::new();
         shown.extend(self.channel);
         shown.extend(self.side_views().map(|side| side.channel));
-        shown.extend(super::plugin_hooks::sidebar_chat::shown_channels());
         shown
     }
 

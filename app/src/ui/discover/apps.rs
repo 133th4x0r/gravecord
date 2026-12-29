@@ -3,6 +3,7 @@
 use super::app_data::{self, App, AppPage, Collection};
 use super::data::{self, Category};
 use super::{Load, Place, Root, SearchMode, text};
+use crate::ui::profile_bot::{AddAppPress, add_app_press};
 use crate::ui::{color, icon};
 use crate::{net::Request, parity::Parity};
 use dc_state::Id;
@@ -1014,11 +1015,19 @@ impl Root {
         }
     }
 
-    /// The Add App button: starts the application's install through the OAuth consent flow (`oauth_begin`).
+    /// The Add App button: the custom install page, or the consent modal of the application's install types.
     fn app_add(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(Load::Ready(body)) = self.discover.apps.details.get(&id) else {
             return;
         };
+        match add_app_press(body, false) {
+            AddAppPress::Link(url) => return self.follow_link(&url, &url, cx),
+            AddAppPress::Authorize(url) => {
+                self.open_oauth_link(&url, cx);
+                return;
+            }
+            AddAppPress::OpenApp | AddAppPress::Nothing => {}
+        }
         let scopes = body["install_params"]["scopes"].clone();
         let permissions = body["install_params"]["permissions"].clone();
         let args = json!({

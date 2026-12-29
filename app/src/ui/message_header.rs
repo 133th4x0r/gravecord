@@ -682,7 +682,7 @@ impl Root {
                     .child(
                         small_button("new-member-mention", "", true)
                             .child(SharedString::from(label))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(self.on_row(cx, move |this, _, window, cx| {
                                 // `INSERT_TEXT` with `<@id>` (module 448290 `C`).
                                 let mention = format!("<@{user}> ");
                                 this.composer

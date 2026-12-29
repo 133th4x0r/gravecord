@@ -521,7 +521,7 @@ impl Root {
                     format!("pin-notice-message-{}", message.id),
                     super::message_part("yIDvPL", &[("username", "".into())], 1),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(self.on_row(cx, move |this, _, _, cx| {
                     let Some(target) = target else {
                         return;
                     };
@@ -613,7 +613,7 @@ impl Root {
         }
         let me = self.stores.current_user.as_ref().map(|me| me.id);
         let (sticker, format_type) = welcome_sticker(me, message.id);
-        let interacting = self.hovered == Some(message.id);
+        let interacting = self.hovered_here() == Some(message.id);
         let art = self.sticker_art(
             sticker,
             dc_state::stickers::Format::from_wire(format_type),

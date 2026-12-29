@@ -110,6 +110,8 @@ pub(super) enum Target {
     AppDirectory(Id),
     /// The "..." of an app's page in the App Launcher (`app-details-more-menu` of module 621377).
     LauncherApp(Id),
+    /// The order of the commands on an app's page of the launcher, in the chat the launcher is open in.
+    LauncherSort(Option<super::thread_side::SideKind>),
     /// The "..." of a game's profile (`game-profile-context` of module 581745).
     GameProfile(Id),
     /// The game profile's Add to Profile menu.
@@ -233,6 +235,10 @@ pub(super) enum Target {
     ChannelChatPanelOverflow(Id),
     /// More under the version line of the User Settings sidebar (`settings-footer-more-menu`, module 276530).
     SettingsFooterMore,
+    /// Not in the pinned client: a tab of ChannelTabs, its bar, and a bookmark of a channel (`plugin_hooks/channel_tabs.rs`).
+    PluginTab(u64),
+    PluginTabBar,
+    PluginTabBookmark(Id),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -616,6 +622,12 @@ pub(super) enum Act {
     PluginViewReviews,
     /// Not in the pinned client: ChannelTabs bookmark toggle (`plugin_hooks/channel_tabs.rs`).
     PluginBookmarkChannel,
+    /// Not in the pinned client: the menus of ChannelTabs' bar (`plugin_hooks/channel_tabs.rs`).
+    PluginTabCompact,
+    PluginTabsCloseLeft,
+    PluginTabReopen,
+    PluginBookmarkBar,
+    PluginBookmarkDelete,
     /// Not in the pinned client: GifCollections context menu actions (`plugin_hooks/gif_collections.rs`).
     PluginGcAddSub,
     PluginGcCopyUrl,
@@ -655,6 +667,7 @@ pub(super) enum Act {
     FooterAcknowledgements,
     FooterSupport,
     SortEmoji(super::picker::PickerSort),
+    SortLauncher { alphabetical: bool },
     /// A role's check box of `guild-moderation-roles` (module 180798): gives the member the role or takes it away.
     MemberRole(Id),
 }
@@ -663,7 +676,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 270] = [
+    pub(super) const ALL: [Act; 276] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -930,10 +943,16 @@ impl Act {
         Act::FooterAcknowledgements,
         Act::FooterSupport,
         Act::SortEmoji(super::picker::PickerSort::Default),
+        Act::SortLauncher { alphabetical: false },
         Act::CloseOtherChannelTabs,
         Act::CloseChannelTabsRight,
         Act::MemberRole(0),
         Act::PluginHideUserPresence,
+        Act::PluginTabCompact,
+        Act::PluginTabsCloseLeft,
+        Act::PluginTabReopen,
+        Act::PluginBookmarkBar,
+        Act::PluginBookmarkDelete,
     ];
 
     #[cfg(test)]
@@ -1208,6 +1227,12 @@ impl Act {
             Act::CloseOtherChannelTabs => 267,
             Act::CloseChannelTabsRight => 268,
             Act::MemberRole(_) => 269,
+            Act::PluginTabCompact => 270,
+            Act::PluginTabsCloseLeft => 271,
+            Act::PluginTabReopen => 272,
+            Act::PluginBookmarkBar => 273,
+            Act::PluginBookmarkDelete => 274,
+            Act::SortLauncher { .. } => 275,
             Act::PluginHideUserPresence => 189,
         }
     }
@@ -1242,7 +1267,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::ShowAllChannels => Wired,
         Act::EditMainProfile | Act::EditGuildProfile => Wired,
         Act::CleanUpGdms | Act::GdmSortNewest | Act::GdmSortOldest => Wired,
-        Act::SortEmoji(_) => Wired,
+        Act::SortEmoji(_) | Act::SortLauncher { .. } => Wired,
         Act::FooterChangelog | Act::FooterAcknowledgements | Act::FooterSupport => Wired,
         Act::EditTags | Act::CopyGifLink => Wired,
         Act::MarkAlertCompleted
@@ -1346,6 +1371,11 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginVoiceChannelLog
         | Act::PluginViewReviews
         | Act::PluginBookmarkChannel
+        | Act::PluginTabCompact
+        | Act::PluginTabsCloseLeft
+        | Act::PluginTabReopen
+        | Act::PluginBookmarkBar
+        | Act::PluginBookmarkDelete
         | Act::PluginGcAddSub
         | Act::PluginGcCopyUrl
         | Act::PluginGcRenameCollection
@@ -2601,13 +2631,14 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         Target::DmListMore => Some(dc_intl::t("/QQnjy")),
         Target::GdmCleanupSort => Some(dc_intl::t("yySzqH")),
         Target::PickerSort => Some(dc_intl::t("LxVjvJ")),
+        Target::LauncherSort(_) => Some(dc_intl::t("Ugo9ud")),
         Target::SettingsFooterMore => Some(dc_intl::t("6Ic4Ev")),
         Target::OverlayModReportChannel(_) | Target::ModReportChannel(_) => {
             Some(dc_intl::t("zp+z/E"))
         }
         Target::OverlayVoiceChannel(_) | Target::OverlayChannel(_) => Some(dc_intl::t("Xm41aV")),
         Target::ModerationRoles { .. } => Some(dc_intl::t("liqwPJ")),
-        Target::ChannelTab(_) => Some(dc_intl::t("dd5Eyn")),
+        Target::ChannelTab(_) | Target::PluginTab(_) => Some(dc_intl::t("dd5Eyn")),
         Target::OverlayUser { .. } => Some(dc_intl::t("ogxXGq")),
         Target::GameMention(_) => Some(dc_intl::t("Hf9fuS")),
         Target::Image | Target::Link => Some(dc_intl::t("Zow2V5")),
@@ -4466,8 +4497,11 @@ pub(super) struct State {
     pub picker_sound: Option<(super::soundboard::Sound, Option<Id>)>,
     /// The open menu was opened in the overlay window (its Chat widget's rail): it is drawn there, not in the app.
     pub in_overlay: bool,
-    /// The open menu was opened in the popped-out call window (its chat): it is drawn there, not in the app.
-    pub in_popout: bool,
+    /// The window with a chat of its own the open menu was opened in (`SideKind::window`): it is drawn there, not in
+    /// the app.
+    pub window: Option<super::thread_side::SideKind>,
+    /// The open menu was opened in the activity's own window: it is drawn there, not in the app.
+    pub in_activity_window: bool,
     /// The address and file name of the attachment chip whose menu is open.
     pub attachment_link: Option<(String, String)>,
     /// Standalone Image Actions target (`Target::Image`, module 177079): `(url, optional cache key)`.
@@ -5584,7 +5618,8 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.context.in_overlay = false;
-        self.context.in_popout = self.input_in_popout(cx);
+        self.context.window = self.input_window(cx);
+        self.context.in_activity_window = self.input_in_activity_window(cx);
         let developer = self.developer_mode();
         let from_voice_row = std::mem::take(&mut self.context.voice_row);
         let stage_channel_items = std::mem::take(&mut self.context.stage_channel_items);
@@ -5770,7 +5805,11 @@ impl Root {
                 vec![Entry::Row(Row::new(Act::CleanUpGdms, dc_intl::t("RQbtb8")))]
             }
             Target::SettingsFooterMore => super::settings::footer::more_menu_items(),
+            Target::PluginTab(tab) => self.channel_tab_menu(tab),
+            Target::PluginTabBar => self.channel_tab_bar_menu(),
+            Target::PluginTabBookmark(channel) => self.channel_tab_bookmark_menu(channel),
             Target::PickerSort => self.picker_sort_menu(),
+            Target::LauncherSort(_) => self.launcher_sort_menu(),
             Target::GdmCleanupSort => {
                 let newest = self
                     .gdm_cleanup
@@ -6953,6 +6992,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.layer_views.text = self.view();
         let click = self
             .composer
             .update(cx, |composer, cx| composer.context_click(at, window, cx));
@@ -7246,7 +7286,19 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target == Target::Composer && self.view() != self.layer_views.text {
+            let view = self.layer_views.text;
+            self.in_view(view, |this| this.run_context(act, target, window, cx));
+            return;
+        }
         match (act, target) {
+            // Not in the pinned client: ChannelTabs (`plugin_hooks/channel_tabs.rs`).
+            (
+                act,
+                target @ (Target::PluginTab(_)
+                | Target::PluginTabBar
+                | Target::PluginTabBookmark(_)),
+            ) => self.channel_tabs_menu_run(act, target, cx),
             // Not in the pinned client: AccountPanelServerProfile (`plugin_hooks/account_panel.rs`).
             (Act::PluginAlternateProfile, Target::AccountPanel) => {
                 self.account_panel_alternate(cx);
@@ -7703,6 +7755,9 @@ impl Root {
             (Act::SortEmoji(order), Target::PickerSort) => {
                 self.set_picker_sort(order, window, cx);
             }
+            (Act::SortLauncher { alphabetical }, Target::LauncherSort(view)) => {
+                self.in_view(view, |this| this.sort_launcher(alphabetical));
+            }
             (Act::MemberRole(role), Target::ModerationRoles { guild, user }) => {
                 self.toggle_member_role(guild, user, role);
             }
@@ -8032,7 +8087,7 @@ impl Root {
                 }
             }
             (Act::ReportApp, Target::LauncherApp(app)) => {
-                self.slash.launcher = None;
+                self.close_launcher();
                 self.open_report_app(app, "app_launcher", cx);
             }
             (Act::ReportApp, Target::AppDirectory(app)) => {
@@ -8426,6 +8481,9 @@ impl Root {
                     Target::PluginPermissionUser(user) => user,
                     Target::PinCategory(_)
                     | Target::Greet { .. }
+                    | Target::PluginTab(_)
+                    | Target::PluginTabBar
+                    | Target::PluginTabBookmark(_)
                     | Target::PluginBadge
                     | Target::MusicCover { .. }
                     | Target::PluginDecoration => return,
@@ -8443,6 +8501,7 @@ impl Root {
                     | Target::DmListMore
                     | Target::GdmCleanupSort
                     | Target::PickerSort
+                    | Target::LauncherSort(_)
                     | Target::SettingsFooterMore
                     | Target::BadgeCustomization { .. }
                     | Target::GameShopSku
@@ -9490,7 +9549,7 @@ impl Root {
 
     /// The store changed: the composer draws its underlines again (a learned word is gone from them at once).
     fn refresh_spelling(&mut self, cx: &mut Context<Self>) {
-        self.composer.update(cx, |_, cx| cx.notify());
+        self.each_chat(|this| this.composer.update(cx, |_, cx| cx.notify()));
         if let Some(field) = self
             .context
             .text_area
@@ -9558,7 +9617,9 @@ impl Root {
         else {
             return;
         };
-        if field == self.composer {
+        if field == self.composer
+            || self.is_view_composer(&gpui::Focusable::focus_handle(field.read(cx), cx), cx)
+        {
             return;
         }
         let click = field.update(cx, |field, cx| field.context_click(at, window, cx));
@@ -10105,6 +10166,11 @@ impl Root {
         index: usize,
         cx: &mut Context<Self>,
     ) {
+        if target == Target::Composer && self.view() != self.layer_views.text {
+            let view = self.layer_views.text;
+            self.in_view(view, |this| this.run_context_sub(act, target, index, cx));
+            return;
+        }
         let row = self.context_sub_rows(act, target).into_iter().nth(index);
         match act {
             // Not in the pinned client: PinDMs' submenu (`plugin_hooks/pin_dms.rs`).
@@ -11069,7 +11135,9 @@ impl Root {
                 cx.notify();
                 return;
             }
-            if !is_check {
+            // `closePopout` of module 621377 after the pick.
+            let closes = matches!(act, Act::SortLauncher { .. });
+            if !is_check || closes {
                 this.close_context_menu(cx);
             } else if is_radio {
                 // A radio item stays open and its group follows the pick.
@@ -11288,11 +11356,7 @@ impl super::Root {
                         existing_dm.is_some_and(super::plugin_hooks::sidebar_chat::has_popout_open);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open {
-                            "Close Popout Chat"
-                        } else {
-                            "Popout Chat"
-                        },
+                        super::plugin_hooks::sidebar_chat::popout_label(open),
                     )));
                 }
             }
@@ -11320,11 +11384,7 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open {
-                            "Close Popout Chat"
-                        } else {
-                            "Popout Chat"
-                        },
+                        super::plugin_hooks::sidebar_chat::popout_label(open),
                     )));
                 }
             }
@@ -11387,7 +11447,7 @@ impl super::Root {
                 let vcl = is_voice && super::plugin_hooks::voice_channel_log::on();
                 let ct = self.desktop_tabs_enabled
                     && super::plugin_hooks::channel_tabs::config().is_some();
-                let sc = super::plugin_hooks::sidebar_chat::on();
+                let sc = self.sidebar_chat_takes(id);
                 if vcl || ct || sc {
                     items.push(Entry::Separator);
                 }
@@ -11411,16 +11471,12 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open {
-                            "Close Popout Chat"
-                        } else {
-                            "Popout Chat"
-                        },
+                        super::plugin_hooks::sidebar_chat::popout_label(open),
                     )));
                 }
             }
             Target::Thread(id) => {
-                if super::plugin_hooks::sidebar_chat::on() {
+                if self.sidebar_chat_takes(id) {
                     items.push(Entry::Separator);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatOpen,
@@ -11429,11 +11485,7 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open {
-                            "Close Popout Chat"
-                        } else {
-                            "Popout Chat"
-                        },
+                        super::plugin_hooks::sidebar_chat::popout_label(open),
                     )));
                 }
             }

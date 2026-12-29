@@ -332,7 +332,11 @@ impl Root {
             }
             // A queued translation can outlive the channel where Send was pressed.
             // Never send into the newly active conversation or consume its attachments.
-            if self.channel != Some(pending.channel) {
+            let shown = self.main_channel() == Some(pending.channel)
+                || self
+                    .side_views()
+                    .any(|side| side.channel == pending.channel);
+            if !shown {
                 let kind = dc_state::draft::DraftType::ChannelMessage;
                 let previous = self.stores.drafts.get_draft(pending.channel, kind);
                 let mut draft = pending.original;
@@ -352,6 +356,7 @@ impl Root {
                 cx.notify();
                 return true;
             }
+            let channel = pending.channel;
             let fallback = Some(pending.original);
             note_provider_outcome(body, fallback_provider);
             let translated = (body["ok"].as_bool() == Some(true))
@@ -367,7 +372,7 @@ impl Root {
                 }
             };
             if let Some(text) = out {
-                self.send_bypass_warning(text);
+                self.in_chat_of(channel, |this| this.send_bypass_warning(text));
             }
             cx.notify();
             return true;

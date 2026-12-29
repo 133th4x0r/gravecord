@@ -2597,7 +2597,7 @@ impl Root {
                             .rounded(px(7.))
                             .object_fit(gpui::ObjectFit::Cover)
                             .into_any_element(),
-                        None => icon("activity_rocket", 22., "--icon-subtle").into_any_element(),
+                        None => icon("voice_view_activity", 22., "--icon-subtle").into_any_element(),
                     })
                     .when(act.extra_media > 0, |box_el| {
                         box_el.child(

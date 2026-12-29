@@ -5379,7 +5379,7 @@ impl Root {
                                 .child(quest_reward_learn_more_text())
                                 .into_any_element(),
                             QuestRewardLearnMore::Icon => {
-                                icon("info_circle", 16., "--white").into_any_element()
+                                icon("circle_info", 16., "--white").into_any_element()
                             }
                         }),
                 )

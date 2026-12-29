@@ -1287,6 +1287,10 @@ impl Root {
 
     /// `selectGIF`: analytics-side `POST /gifs/select`, then the GIF's page URL as a message.
     fn send_gif(&mut self, gif: &Gif, query: &str, cx: &mut Context<Self>) {
+        self.in_picker_view(|this| this.send_gif_here(gif, query, cx));
+    }
+
+    fn send_gif_here(&mut self, gif: &Gif, query: &str, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else {
             return;
         };

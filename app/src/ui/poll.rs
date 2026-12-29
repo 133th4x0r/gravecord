@@ -428,7 +428,7 @@ impl Root {
                     div()
                         .id(SharedString::from(format!("poll-view-{id}")))
                         .flex_none()
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(self.on_row(cx, move |this, _, _, cx| {
                             this.jump_to_message_id(channel, poll, true, Some(id));
                             cx.notify();
                         }))
