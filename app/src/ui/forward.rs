@@ -2409,7 +2409,9 @@ impl Root {
                     .child(
                         div()
                             .id("forward-send")
-                            .w(px(100.))
+                            .flex_none()
+                            .min_w(px(100.))
+                            .px(px(12.))
                             .h(px(40.))
                             .rounded(px(8.))
                             .border_1()

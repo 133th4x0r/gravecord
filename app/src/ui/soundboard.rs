@@ -1648,8 +1648,7 @@ impl Root {
                             .line_height(px(16.))
                             .font_weight(FontWeight(500.))
                             .text_color(onyx("--text-strong"))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
+                            .truncate()
                             .child(sound.name.clone()),
                     ),
             )

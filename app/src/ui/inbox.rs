@@ -2691,7 +2691,7 @@ impl Root {
         let item = |id: SharedString, text: &'static str| {
             div()
                 .id(id)
-                .h(px(34.))
+                .min_h(px(34.))
                 .p(px(8.))
                 .rounded(px(2.))
                 .cursor_pointer()

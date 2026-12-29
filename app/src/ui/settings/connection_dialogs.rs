@@ -1540,7 +1540,8 @@ impl Root {
                             cx.notify();
                         },
                     )
-                    .w(px(100.))
+                    .min_w(px(100.))
+                    .px(px(12.))
                     .into_any_element(),
                 )
             }

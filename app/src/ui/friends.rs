@@ -1500,7 +1500,7 @@ impl Root {
                         .parity_with_border("explore-servers", 1.)
                         .id("explore-servers")
                         .w(px(236.5))
-                        .h(px(64.))
+                        .min_h(px(64.))
                         .py(px(1.))
                         .pl(px(6.))
                         .rounded(px(super::theme_radii().sm_or(8.)))

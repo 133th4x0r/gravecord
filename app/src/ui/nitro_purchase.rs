@@ -3360,7 +3360,8 @@ impl Root {
         let can_select = !direct_gift || (recipient_user_id.is_some() && remaining >= 0);
         let select = div()
             .id("gift-select")
-            .w(px(100.))
+            .min_w(px(100.))
+            .px(px(16.))
             .h(px(40.))
             .rounded(px(8.))
             .bg(color("--control-primary-background-default"))
@@ -3863,7 +3864,8 @@ impl Root {
             .child(totals);
         let select = div()
             .id("purchase-select")
-            .w(px(100.))
+            .min_w(px(100.))
+            .px(px(16.))
             .h(px(40.))
             .rounded(px(8.))
             .bg(color("--control-primary-background-default"))

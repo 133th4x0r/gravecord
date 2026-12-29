@@ -2443,23 +2443,29 @@ impl Root {
                                     .justify_between()
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .flex()
                                             .items_center()
                                             .gap(px(8.))
                                             .children(app_icon.map(|image| {
                                                 div()
+                                                    .flex_none()
                                                     .size(px(20.))
                                                     .rounded(px(crate::ui::theme_radius(4.)))
                                                     .overflow_hidden()
                                                     .child(img(image).size(px(20.)).rounded(px(crate::ui::theme_radius(4.))))
                                             }))
-                                            .child(text(
-                                                gpui::SharedString::from(name),
-                                                15.,
-                                                20.,
-                                                600.,
-                                                "--text-strong",
-                                            )),
+                                            .child(
+                                                text(
+                                                    gpui::SharedString::from(name),
+                                                    15.,
+                                                    20.,
+                                                    600.,
+                                                    "--text-strong",
+                                                )
+                                                .min_w_0()
+                                                .truncate(),
+                                            ),
                                     )
                                     .child(icon("discover_link", 18., "--text-default")),
                             )
@@ -2491,7 +2497,8 @@ impl Root {
                         .child(
                             div()
                                 .id("conjure-no-guild-close")
-                                .w(px(96.))
+                                .min_w(px(96.))
+                                .px(px(16.))
                                 .h(px(34.))
                                 .rounded(px(crate::ui::theme_radius(8.)))
                                 .bg(color("--control-secondary-background-default"))
@@ -2625,8 +2632,9 @@ impl Root {
                         .id(gpui::SharedString::from(format!(
                             "widget-modal-tab-{label}"
                         )))
-                        .h(px(36.))
+                        .min_h(px(36.))
                         .px(px(12.))
+                        .py(px(6.))
                         .rounded(px(crate::ui::theme_radius(8.)))
                         .cursor_pointer()
                         .bg(if active {
@@ -2637,17 +2645,20 @@ impl Root {
                         .hover(|style| style.bg(color("--background-mod-subtle")))
                         .flex()
                         .items_center()
-                        .child(text(
-                            label,
-                            14.,
-                            18.,
-                            if active { 600. } else { 500. },
-                            if active {
-                                "--text-strong"
-                            } else {
-                                "--text-muted"
-                            },
-                        ))
+                        .child(
+                            text(
+                                label,
+                                14.,
+                                18.,
+                                if active { 600. } else { 500. },
+                                if active {
+                                    "--text-strong"
+                                } else {
+                                    "--text-muted"
+                                },
+                            )
+                            .min_w_0(),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(modal) = this
                                 .profile_editor
@@ -3264,6 +3275,9 @@ pub(super) fn render_clip_gallery_media(
                 .when(large_ring, |overlay| {
                     overlay.child(
                         div()
+                            .max_w_full()
+                            .px(px(4.))
+                            .text_center()
                             .text_size(px(10.))
                             .line_height(px(12.))
                             .text_color(color("--icon-overlay-light"))

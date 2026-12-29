@@ -849,7 +849,7 @@ impl Root {
                                 .when(!unlocked, |this| {
                                     this.child(icon("access_lock", 8., sub_color))
                                 })
-                                .child(requirement),
+                                .child(div().min_w_0().child(requirement)),
                         )
                     }),
             )

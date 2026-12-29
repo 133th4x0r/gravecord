@@ -1484,7 +1484,7 @@ impl crate::ui::Root {
                             .text_size(px(14.))
                             .font_weight(FontWeight(if active { 600. } else { 500. }))
                             .text_color(color("--text-strong"))
-                            .child(kind.label())
+                            .child(div().min_w_0().truncate().child(kind.label()))
                             .when(active, |d| {
                                 d.child(icon("circle_check", 16., "--brand-400"))
                             })

@@ -1450,7 +1450,8 @@ impl Root {
         let shift = (progress / 100.) * METER;
         let notches = self.small_notches(METER as u32, 20);
         let button = secondary_button("voice-noise-test")
-            .w(px(60.))
+            .min_w(px(60.))
+            .px(px(8.))
             .flex_none()
             .cursor_pointer()
             .hover(|style| style.bg(color("--control-secondary-background-hover")))
