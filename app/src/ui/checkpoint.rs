@@ -3407,6 +3407,15 @@ fn servers_column(title: &str) -> gpui::Div {
         .gap(px(12.))
 }
 
+/// The size of the title beside the server cards: `clamp(44px, 8vw, 84px)`, less for a long word that would leave the
+/// cards under 300px, where the counts of the first one are cut. A capital of the display face is up to .85em wide.
+fn servers_title_size(title: &str, viewport_w: f32) -> f32 {
+    let row = (viewport_w - 2. * screen_inline_padding(viewport_w)).min(1152.);
+    let longest = title.split_whitespace().map(|word| word.chars().count()).max();
+    let room = (row - 80. - 300.) / (0.85 * longest.unwrap_or(1).max(1) as f32);
+    (viewport_w * 0.08).clamp(44., 84.).min(room.max(44.))
+}
+
 /// Official `iy`: md icon and a heading-lg/semibold label at weight 800, uppercase, in the primary colour.
 fn stat_label(icon_name: &str, text: &str, primary: u32) -> gpui::Div {
     div()
@@ -7896,7 +7905,10 @@ impl Root {
         let primary = CYAN_PRIMARY;
         let personal = cp.stats.has_guilds();
         let guilds: &[CheckpointGuild] = if personal { &cp.stats.guilds } else { &cp.stats.global.guilds };
-        let title = display_title(cp_str("F0fkrh"), self.viewport.0, primary);
+        let size = px(servers_title_size(cp_str("F0fkrh"), self.viewport.0));
+        let title = display_title(cp_str("F0fkrh"), self.viewport.0, primary)
+            .text_size(size)
+            .line_height(size);
         let heading = if personal {
             div()
                 .flex()
@@ -10086,6 +10098,16 @@ impl Root {
 #[cfg(all(test, feature = "capture"))]
 mod servers_title_tests {
     use super::*;
+
+    #[test]
+    fn a_long_title_is_smaller_only_where_it_would_squeeze_the_cards() {
+        for (title, viewport, size) in [("Servers", 940., 75.2), ("Servers", 1280., 84.), ("Sunucular", 1280., 84.)] {
+            let drawn = servers_title_size(title, viewport);
+            assert!((drawn - size).abs() < 0.01, "{title} {viewport}: {drawn}");
+        }
+        let narrow = servers_title_size("Sunucular", 940.);
+        assert!((44. ..66.).contains(&narrow), "{narrow}");
+    }
 
     #[gpui::test]
     fn a_title_of_one_word_gets_its_width_from_the_cards(cx: &mut gpui::TestAppContext) {
