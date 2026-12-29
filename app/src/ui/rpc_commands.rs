@@ -826,6 +826,8 @@ mod root_tests {
 
     const ME: Id = 9;
     const FRIEND: Id = 712_004;
+    /// Only the volume test changes this one's volume: every test reads the same saved volumes.
+    const LOUD: Id = 712_005;
     const GUILD: Id = 712_100;
     const CHAT: Id = 712_101;
     const VOICE: Id = 712_102;
@@ -861,7 +863,10 @@ mod root_tests {
         let allowed = permissions::VIEW_CHANNEL | permissions::CONNECT;
         json!({
             "user": {"id": ME.to_string(), "username": "me"},
-            "users": [{"id": FRIEND.to_string(), "username": "friend", "global_name": "Friend"}],
+            "users": [
+                {"id": FRIEND.to_string(), "username": "friend", "global_name": "Friend"},
+                {"id": LOUD.to_string(), "username": "loud"},
+            ],
             "guilds": [{
                 "id": GUILD.to_string(),
                 "properties": {"name": "Home", "owner_id": "1", "icon": "abc"},
@@ -1248,16 +1253,16 @@ mod root_tests {
     fn a_persons_volume_and_the_settings_are_told(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         let deck = &mut rig.with("rpc rpc.voice.read rpc.voice.write");
-        let friend = FRIEND.to_string();
+        let loud = LOUD.to_string();
         let set = rig.data(
             deck,
             "SET_USER_VOICE_SETTINGS",
-            json!({"user_id": friend, "volume": 50, "mute": true}),
+            json!({"user_id": loud, "volume": 50, "mute": true}),
         );
         assert_eq!((&set["volume"], &set["mute"]), (&json!(50), &json!(true)));
         let kept = rig
             .root
-            .read_with(rig.cx, |root, _| root.rpc_user_mix(FRIEND));
+            .read_with(rig.cx, |root, _| root.rpc_user_mix(LOUD));
         assert_eq!(kept, (0.5, true));
         for id in [ME.to_string(), "5".to_owned()] {
             assert_eq!(
