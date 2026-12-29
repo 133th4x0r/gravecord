@@ -152,6 +152,61 @@ fn the_controls_come_with_the_pointer_and_go_with_it() {
     });
 }
 
+/// The bottom left of the window (`gE` and `Mp` of module 56129): the camera and the number of people in the call the
+/// activity runs in, avatars for an activity of a channel without one.
+#[test]
+fn the_bottom_shows_who_is_in_the_activity() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = floating(&mut app);
+        let show = |cx: &mut VisualTestContext| {
+            for x in [1160., 1170.] {
+                cx.simulate_mouse_move(point(px(x), px(978.)), None, Modifiers::none());
+            }
+            settle(cx, &root);
+        };
+        root.update(cx, |root, _| {
+            root.activities.running.as_mut().unwrap().instance.participants = Vec::new();
+        });
+        show(cx);
+        assert!(cx.debug_bounds("activity-pip-users").is_none(), "nobody known");
+
+        root.update(cx, |root, _| {
+            let running = root.activities.running.as_mut().unwrap();
+            // One person on two devices is one person.
+            running.instance.participants = ["71", "72", "72"]
+                .map(|id| crate::ui::activity_launch::Participant {
+                    user_id: id.to_owned(),
+                    session_id: String::new(),
+                })
+                .into();
+            for id in [71, 72] {
+                let user = dc_state::User {
+                    id,
+                    username: format!("user{id}"),
+                    ..Default::default()
+                };
+                root.stores.users.insert(id, user);
+            }
+        });
+        show(cx);
+        let camera = cx.debug_bounds("activity-pip-camera").expect("the camera button");
+        let users = cx.debug_bounds("activity-pip-users").expect("the number of people");
+        let leave = cx.debug_bounds("activity-pip-leave").expect("Leave Activity");
+        assert_eq!(f32::from(camera.left()), 1008.);
+        assert_eq!(f32::from(users.left() - camera.right()), 16.);
+        assert_eq!(f32::from(leave.right()), 1312.);
+        assert_eq!(camera.center().y, leave.center().y);
+        assert!(cx.debug_bounds("activity-pip-avatars").is_none());
+
+        root.update(cx, |root, _| root.call = None);
+        show(cx);
+        assert!(cx.debug_bounds("activity-pip-camera").is_none());
+        assert!(cx.debug_bounds("activity-pip-users").is_none());
+        assert!(cx.debug_bounds("activity-pip-avatars").is_some());
+    });
+}
+
 #[test]
 fn the_page_moves_with_the_window_and_docks_with_it() {
     with_stack(|| {

@@ -633,7 +633,8 @@ impl Root {
     }
 
     /// The floating window of an activity that leaves the pointer to it (`gE` and `Mp` of module 56129): the page over
-    /// all of it, and while `open` the title at the top and Leave Activity at the bottom right.
+    /// all of it, and while `open` the title at the top, and at the bottom who is in it, the camera of the call it runs
+    /// in, and Leave Activity.
     fn activity_pip_shielded(
         &self,
         running: &super::activity_launch::Running,
@@ -713,7 +714,7 @@ impl Root {
             inside.push(
                 row()
                     .bottom_0()
-                    .child(div())
+                    .child(self.activity_pip_people(running, cx))
                     .child(div().flex_none().flex().items_center().child(leave))
                     .into_any_element(),
             );
@@ -730,6 +731,81 @@ impl Root {
             |this, cx| this.show_running_activity(cx),
             cx,
         )
+    }
+
+    /// The bottom left of the window. In the call the activity runs in (`gE`): the camera button and the number of
+    /// people. For an activity of a text channel (`Mp`): up to three avatars.
+    fn activity_pip_people(
+        &self,
+        running: &super::activity_launch::Running,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut users: Vec<Id> = Vec::new();
+        for person in &running.instance.participants {
+            if let Ok(id) = person.user_id.parse()
+                && !users.contains(&id)
+            {
+                users.push(id);
+            }
+        }
+        let left = div().flex_none().flex().items_center();
+        let Some(call) = self
+            .call
+            .as_ref()
+            .filter(|call| call.channel == running.channel)
+        else {
+            let guild = Some(running.guild).filter(|guild| *guild != 0);
+            return left
+                .debug_selector(|| "activity-pip-avatars".to_owned())
+                .child(self.user_summary_max(guild, &users, 3, super::video_pip::dark("--black")));
+        };
+        let on = call.camera;
+        // `r` of module 704877: a private call, or a channel that allows video.
+        let allowed = self.game_stream_allowed();
+        let icon = format!("activity-pip-camera-{}", running.channel);
+        let button = div()
+            .id("activity-pip-camera")
+            .debug_selector(|| "activity-pip-camera".to_owned())
+            .size(px(24.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(super::lottie_icon::icon(
+                &icon,
+                super::lottie_icon::Anim::Camera,
+                Some(if on { "disable" } else { "enable" }),
+                24.,
+                super::video_pip::dark(if on {
+                    "--interactive-text-active"
+                } else {
+                    "--interactive-text-default"
+                }),
+            ));
+        // `disabled: !enabled && !hasPermission` (module 970636).
+        let button = if on || allowed {
+            button
+                .cursor_pointer()
+                .on_hover(super::voice_view::lottie_hover(icon, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.voice_camera_clicked(cx);
+                    cx.notify();
+                }))
+        } else {
+            button.cursor_not_allowed().opacity(0.5)
+        };
+        let label = dc_intl::t(camera_label(on, allowed));
+        left.child(
+            // `leftPipIcon_W1lBQu`.
+            div().mr(px(16.)).child(self.with_tip(
+                "activity-pip-camera-tip",
+                super::tooltip::Tip::body(
+                    super::tooltip::Body::Text(label.to_owned().into()),
+                    Side::Bottom,
+                ),
+                button,
+                cx,
+            )),
+        )
+        .children(self.activity_users_compact(&users, running.channel, cx))
     }
 
     fn activity_pip_title(&self, running: &super::activity_launch::Running) -> String {
@@ -1871,6 +1947,15 @@ impl Root {
             self.activities.running = Some(running);
         }
         format!("{} instance(s)", self.activities.instances.len())
+    }
+}
+
+/// The camera button's label (`Q` of module 675991), by its key.
+fn camera_label(on: bool, allowed: bool) -> &'static str {
+    match (allowed, on) {
+        (false, _) => "uQn9B8",
+        (true, true) => "4xAQ5w",
+        (true, false) => "kgIe9a",
     }
 }
 
