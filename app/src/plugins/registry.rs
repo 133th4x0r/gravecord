@@ -825,6 +825,11 @@ const CUSTOM_SOUNDPACKS: &[(&str, Lit)] = &[
 /// by the code (a test checks both ways), so a setting can never sit in the page doing nothing unnoticed.
 pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
     (
+        "FakeNitro",
+        "enableClipsBypass",
+        "Clips are open to every account here, so there is no Nitro check to pass",
+    ),
+    (
         "EquiTweaks",
         "disableAdoptTagPrompt",
         "the app never shows the prompt to adopt a server's tag, so there is nothing to take away",
@@ -5145,6 +5150,12 @@ pub(crate) const DEFS: &[Def] = &[
                 key: "enableStreamQualityBypass",
                 label: "Stream quality bypass",
                 description: "Every Go Live resolution and frame rate, Source and 1440p 60 included, whatever the account and the server's boosts.",
+                kind: Kind::Switch { default: true },
+            },
+            Setting {
+                key: "enableClipsBypass",
+                label: "Clips bypass",
+                description: "Allow using Clips without Nitro",
                 kind: Kind::Switch { default: true },
             },
             Setting {

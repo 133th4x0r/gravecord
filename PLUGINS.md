@@ -1057,6 +1057,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | FakeNitro | `transformStickers` | BOOLEAN | `true` | ported |
 | FakeNitro | `transformCompoundSentence` | BOOLEAN | `false` | ported |
 | FakeNitro | `enableStreamQualityBypass` | BOOLEAN | `true` | ported |
+| FakeNitro | `enableClipsBypass` | BOOLEAN | `true` | nothing to act on yet: Clips are open to every account here, so there is no Nitro check to pass |
 | FakeNitro | `useStickerHyperLinks` | BOOLEAN | `true` | ported |
 | FakeNitro | `useEmojiHyperLinks` | BOOLEAN | `true` | ported |
 | FakeNitro | `hyperLinkText` | STRING | `"{{NAME}}"` | ported |
