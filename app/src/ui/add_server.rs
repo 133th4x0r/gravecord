@@ -1994,6 +1994,7 @@ impl Root {
                         // `.usagePill_I_rpEd` (rounded 16px, 8px 16px padding, mt 16px, --background-base-lower)
                         // with optional verified FlowerStar + white check (`verifiedIcon_I_rpEd`).
                         div()
+                            .max_w_full()
                             .mt(px(16.))
                             .px(px(16.))
                             .py(px(8.))
@@ -2005,6 +2006,7 @@ impl Root {
                             .when(verified_author.is_some(), |pill| {
                                 pill.child(
                                     div()
+                                        .flex_none()
                                         .size(px(16.))
                                         .rounded_full()
                                         .bg(color("--status-positive"))
@@ -2016,6 +2018,7 @@ impl Root {
                             })
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .text_color(color("--text-default"))

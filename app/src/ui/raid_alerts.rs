@@ -646,11 +646,11 @@ impl Root {
                                     .flex()
                                     .flex_wrap()
                                     .gap(px(4.))
-                                    .child(if invites_disabled {
+                                    .child(div().min_w_0().child(if invites_disabled {
                                         dc_intl::t("9GPbsV")
                                     } else {
                                         dc_intl::t("qPJkZh")
-                                    })
+                                    }))
                                     .children(pause_forever_link),
                             ),
                     )

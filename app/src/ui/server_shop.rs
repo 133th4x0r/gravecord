@@ -746,6 +746,7 @@ impl Root {
             div()
                 .id(id)
                 .flex_1()
+                .min_w_0()
                 .p(px(12.))
                 .rounded(px(8.))
                 .border_1()

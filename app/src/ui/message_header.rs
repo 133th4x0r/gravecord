@@ -1108,6 +1108,7 @@ impl Root {
             .child(
                 div()
                     .mt(px(16.))
+                    .max_w_full()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1118,6 +1119,7 @@ impl Root {
                             Tip::text(dc_intl::t("oMx98L"), Side::Top),
                             div()
                                 .size(px(18.))
+                                .flex_none()
                                 .rounded(px(crate::ui::theme_radius(4.)))
                                 .bg(color("--control-primary-background-default"))
                                 .flex()

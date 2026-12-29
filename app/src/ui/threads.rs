@@ -86,7 +86,8 @@ pub(super) fn measure_text(window: &Window, text: &str, size: f32, weight: f32) 
 }
 
 /// `-webkit-line-clamp: 1` of a thread row's message: the text itself when it fits `free` px, else its first line
-/// of whole words followed by an ellipsis, and `true` for "the box takes the whole free width".
+/// of whole words followed by an ellipsis (which takes the place of the last letters it needs), and `true` for "the box
+/// takes the whole free width".
 fn clamp_words(window: &mut Window, text: &str, size: f32, free: f32) -> (String, bool) {
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if measure_text(window, &one_line, size, 400.) <= free {
@@ -104,7 +105,12 @@ fn clamp_words(window: &mut Window, text: &str, size: f32, free: f32) -> (String
         }
         fitted = next;
     }
-    (format!("{fitted} \u{2026}"), true)
+    let mut shown = format!("{fitted} \u{2026}");
+    while !fitted.is_empty() && measure_text(window, &shown, size, 400.) > free {
+        fitted.pop();
+        shown = format!("{}\u{2026}", fitted.trim_end());
+    }
+    (shown, true)
 }
 /// `aK` (module 469881) with its default strings: "1m ago" under a minute, then minutes, hours and days ("m ago",
 /// "h ago", "d ago"; string ids N9M4N1, p0KedC, gjK5av), ">30d ago" under a "year" of 12 thirty-day months and the
@@ -2278,5 +2284,29 @@ mod search_and_permission_tests {
             me,
             mask
         ));
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    /// The ellipsis of a message that does not fit stays inside the row, whatever is left of it.
+    #[test]
+    fn a_clamped_message_ends_inside_its_width() {
+        let mut cx = TestAppContext::single();
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let words = "gravecord app thread message";
+            let whole = measure_text(window, words, 16., 400.);
+            assert!(whole > 100.);
+            assert_eq!(clamp_words(window, words, 16., whole), (words.to_owned(), false));
+            for free in (40..whole as i32).map(|free| free as f32) {
+                let (shown, boxed) = clamp_words(window, words, 16., free);
+                assert!(boxed && shown.ends_with('\u{2026}'));
+                assert!(measure_text(window, &shown, 16., 400.) <= free, "{shown} in {free}");
+            }
+        });
     }
 }

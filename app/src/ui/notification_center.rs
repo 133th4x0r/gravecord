@@ -136,6 +136,7 @@ impl Root {
                                 .child(
                                     div()
                                         .flex()
+                                        .min_w_0()
                                         .items_center()
                                         .gap(px(6.))
                                         .child(
@@ -156,6 +157,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .flex()
                                         .items_center()
                                         .gap(px(4.))

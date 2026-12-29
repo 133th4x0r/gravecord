@@ -1089,6 +1089,7 @@ impl Root {
                             .py(px(10.))
                             .bg(rgba(0x00000033))
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(px(10.))
@@ -1106,6 +1107,8 @@ impl Root {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
+                                    .min_w_0()
                                     .items_center()
                                     .gap(px(8.))
                                     .when(*expired && *can_cloud_try, |row| {

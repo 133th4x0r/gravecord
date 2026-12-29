@@ -25554,11 +25554,13 @@ impl Root {
                     .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(8.))
                             .child(
                                 div()
+                                    .flex_none()
                                     .size(px(32.))
                                     .rounded(px(8.))
                                     .bg(rgba(0xeb459e33))
@@ -25585,6 +25587,7 @@ impl Root {
                     .child(
                         div()
                             .id("gift-coachmark-close")
+                            .flex_none()
                             .size(px(24.))
                             .rounded(px(6.))
                             .cursor_pointer()

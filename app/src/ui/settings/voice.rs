@@ -2864,6 +2864,8 @@ impl Root {
                     )
                     .children(sub.map(|sub| {
                         div()
+                            .min_w_0()
+                            .truncate()
                             .ml(px(4.))
                             .text_color(color("--text-muted"))
                             .child(format!("({sub})"))

@@ -1049,6 +1049,8 @@ impl Root {
                                 .justify_center()
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .text_center()
                                         .text_size(px(22.))
                                         .line_height(px(28.))
                                         .font_weight(FontWeight(600.))

@@ -1790,7 +1790,7 @@ impl Root {
                             })
                             .children(offer_badge.map(|badge| {
                                 div()
-                                    .flex_none()
+                                    .min_w_0()
                                     .px(px(8.))
                                     .h(px(20.))
                                     .rounded_full()
@@ -1800,7 +1800,7 @@ impl Root {
                                     .text_size(px(11.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--control-primary-text-default"))
-                                    .child(badge.label())
+                                    .child(div().min_w_0().truncate().child(badge.label()))
                             })),
                     )
                     .child(
@@ -3610,6 +3610,7 @@ impl Root {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -3632,6 +3633,8 @@ impl Root {
             .child(
                 div()
                     .flex_none()
+                    .max_w(gpui::relative(0.6))
+                    .text_right()
                     .flex()
                     .flex_col()
                     .items_end()
@@ -4113,7 +4116,7 @@ impl Root {
                         } else {
                             "--text-strong"
                         }))
-                        .child(shown.to_owned()),
+                        .child(div().min_w_0().truncate().child(shown.to_owned())),
                 )
         };
 
@@ -5958,6 +5961,7 @@ impl Root {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_baseline()
                                     .gap(px(6.))
                                     .child(
@@ -6000,6 +6004,8 @@ impl Root {
                     .child(
                         div()
                             .flex_none()
+                            .max_w(gpui::relative(0.6))
+                            .text_right()
                             .flex()
                             .flex_col()
                             .items_end()

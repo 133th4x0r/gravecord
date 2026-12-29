@@ -126,7 +126,7 @@ impl Root {
                 16.,
                 400.,
                 "--text-muted",
-            )),
+            ).min_w_0().text_center()),
         );
         page = page.child(card).child(
             at(0., 208.)

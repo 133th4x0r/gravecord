@@ -712,10 +712,11 @@ impl Root {
             .line_height(px(36.))
             .font_weight(FontWeight(500.))
             .text_color(color("--white"))
-            .child(icon("nitro_wheel", 18., "--white"))
-            .child(copy)
+            .child(icon("nitro_wheel", 18., "--white").flex_none())
+            .child(div().min_w_0().truncate().child(copy))
             .child(
                 div()
+                    .flex_none()
                     .id("app-notice-premium-uncancel-cta")
                     .ml(px(6.))
                     .h(px(24.))

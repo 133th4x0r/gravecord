@@ -501,6 +501,7 @@ impl Root {
             let main_pane: AnyElement = match state.task_type {
                 SafetyFlowTaskType::AppStoreParentalRevocation => div()
                     .flex_1()
+                    .min_w_0()
                     .p(px(32.))
                     .flex()
                     .flex_col()

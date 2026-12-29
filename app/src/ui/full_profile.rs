@@ -4005,6 +4005,7 @@ impl Root {
                 .id(SharedString::from(format!("full-profile-tab-{label}")))
                 .debug_selector(move || format!("full-profile-tab-{which:?}"))
                 .relative()
+                .min_w_0()
                 .h(px(30.))
                 .mb(px(-1.))
                 .cursor_pointer()
@@ -4012,7 +4013,7 @@ impl Root {
                 .line_height(px(14.))
                 .font_weight(FontWeight(600.))
                 .text_color(if selected { strong } else { subtle })
-                .child(label)
+                .child(div().h(px(28.)).truncate().child(label))
                 .when(selected, |this| {
                     this.child(
                         div()

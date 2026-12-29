@@ -1292,11 +1292,12 @@ impl Root {
                 .into_any_element();
         }
         div()
-            .h(px(76.))
+            .min_h(px(76.))
             .pt(px(29.))
             .flex()
             .items_start()
             .justify_between()
+            .gap(px(8.))
             .child(
                 div()
                     .min_w_0()

@@ -684,6 +684,7 @@ impl Root {
                 table.list_key()
             )))
             .max_h(px(most))
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .px(px(LIST_PADDING))
@@ -699,6 +700,7 @@ impl Root {
         });
         let area = div()
             .relative()
+            .when(in_modal, |area| area.min_h_0().flex().flex_col())
             .child(list)
             .children(shade)
             .children(floating)
@@ -707,6 +709,7 @@ impl Root {
         div()
             .flex()
             .flex_col()
+            .when(in_modal, |body| body.min_h_0())
             .child(area)
             .child(self.leaderboard_footer(place, board, in_modal, cx))
             .into_any_element()
@@ -1131,6 +1134,8 @@ impl Root {
                     .relative()
                     .p(px(8.))
                     .flex()
+                    .flex_wrap()
+                    .justify_end()
                     .items_center()
                     .gap(px(8.))
                     .child(
@@ -1146,7 +1151,7 @@ impl Root {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
+                            .min_w(px(80.))
                             .flex()
                             .flex_col()
                             .child(self.hub_colored_name(guild, me, name, 14.))
@@ -1208,6 +1213,7 @@ impl Root {
             None => content.into_any_element(),
         };
         div()
+            .flex_none()
             .border_t_1()
             .border_color(color("--border-subtle"))
             .when(in_modal, |footer| footer.pt(px(4.)))
@@ -1455,6 +1461,7 @@ impl Root {
             cx.notify();
         };
         let header = div()
+            .flex_none()
             .border_b_1()
             .border_color(color("--border-subtle"))
             .pt(px(8.))

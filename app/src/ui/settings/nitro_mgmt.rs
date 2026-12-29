@@ -742,7 +742,8 @@ pub(super) fn render_squad_card(
                     .when(!role_tag.is_empty(), |row| {
                         row.child(
                             div()
-                                .flex_none()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(12.))
                                 .text_color(color("--text-muted"))
                                 .child(role_tag),
@@ -1778,6 +1779,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .px(px(24.))
                             .py(px(16.))
                             .bg(solid("--background-base-lower"))

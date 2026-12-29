@@ -305,6 +305,7 @@ impl Root {
                     let active = tab == which;
                     div()
                         .id(id)
+                        .min_w_0()
                         .pb(px(10.))
                         .border_b_2()
                         .border_color(if active {

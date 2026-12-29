@@ -3110,6 +3110,7 @@ impl Root {
                     div()
                         .mt(px(20.))
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(8.))
                         .child(
@@ -3950,12 +3951,14 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(4.))
                             .child(icon("boost_gem", 14., "--guild-boosting-pink-refresh"))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-subtle"))
@@ -3966,6 +3969,7 @@ impl Root {
                         row.child(
                             div()
                                 .id(SharedString::from(format!("multi-perk-enable-{idx}")))
+                                .flex_none()
                                 .px(px(10.))
                                 .py(px(4.))
                                 .rounded(px(6.))

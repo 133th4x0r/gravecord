@@ -455,6 +455,7 @@ impl Root {
                                     .text_color(color("--text-default"))
                                     .children(runs.into_iter().map(|(chunk, hook)| {
                                         div()
+                                            .min_w_0()
                                             .when(hook.as_deref() == Some("$b"), |d| {
                                                 d.font_weight(FontWeight(700.))
                                                     .text_color(color("--text-strong"))

@@ -635,7 +635,7 @@ impl Root {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(if id == "nitro" { 40. } else { 0. }))
                             .when(id == "message-requests", |this| {
                                 this.parity("message-requests-label")
                             })
@@ -1406,7 +1406,7 @@ impl Root {
                                         Some(
                                             div()
                                                 .id("nitro-offer-unacked-pill")
-                                                .flex_none()
+                                                .min_w_0()
                                                 .py(px(1.))
                                                 .px(px(6.))
                                                 .rounded(px(super::theme_radii().round_or(8.)))
@@ -1428,7 +1428,7 @@ impl Root {
                                                 .line_height(px(16.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(color("--white"))
-                                                .child(label)
+                                                .child(div().min_w_0().truncate().child(label))
                                                 .into_any_element(),
                                         )
                                     }

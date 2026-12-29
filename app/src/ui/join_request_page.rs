@@ -459,6 +459,7 @@ impl Root {
                         .text_color(color("--text-default"))
                         .children(subtitle_runs.into_iter().map(|(chunk, bold)| {
                             div()
+                                .min_w_0()
                                 .when(bold, |d| {
                                     d.font_weight(FontWeight(700.))
                                         .text_color(color("--text-strong"))

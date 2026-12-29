@@ -813,6 +813,7 @@ impl Root {
                                 div()
                                     .id(SharedString::from(format!("boost-faq-{index}-question")))
                                     .flex_1()
+                                    .min_w_0()
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))

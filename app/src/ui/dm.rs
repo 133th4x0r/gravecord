@@ -262,8 +262,10 @@ impl Root {
                             this.child(
                                 div()
                                     .mt(px(8.))
-                                    .h(px(32.))
+                                    .min_h(px(32.))
                                     .flex()
+                                    .flex_wrap()
+                                    .gap_y(px(8.))
                                     .items_center()
                                     .when(mutual > 0, |this| {
                                         this.child(
@@ -302,7 +304,7 @@ impl Root {
                                                 ),
                                         )
                                     })
-                                    .child(div().ml(px(4.)).flex().gap(px(8.)).children(buttons)),
+                                    .child(div().ml(px(4.)).min_w_0().flex().flex_wrap().gap(px(8.)).children(buttons)),
                             )
                         }),
                 )

@@ -4049,6 +4049,7 @@ impl Root {
             .child(
                 div()
                     .id(SharedString::from(format!("vstream-watch-{owner}")))
+                    .min_w_0()
                     .h(px(height))
                     .px(px(if small { 12. } else { 16. }))
                     .rounded(px(crate::ui::theme_radius(8.)))
@@ -4067,11 +4068,11 @@ impl Root {
                         cx.stop_propagation();
                         this.watch_stream_joining(guild, channel, owner, cx);
                     }))
-                    .child(dc_intl::tr(if width < 175. {
+                    .child(div().min_w_0().truncate().child(dc_intl::tr(if width < 175. {
                         "Watch"
                     } else {
                         "Watch Stream"
-                    })),
+                    }))),
             )
             // While another stream is watched: the eye that adds this one beside it (`forceMultiple`).
             .when(self.in_a_stream(), |this| {
@@ -4084,6 +4085,7 @@ impl Root {
                                 "vstream-watch-multiple-{owner}"
                             )))
                             .size(px(height))
+                            .flex_none()
                             .rounded(px(crate::ui::theme_radius(8.)))
                             .border_1()
                             .border_color(mid("--control-secondary-border-default"))

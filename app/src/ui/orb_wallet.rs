@@ -1206,6 +1206,7 @@ impl Root {
                                             .gap(px(8.))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(12.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-muted"))
@@ -1213,6 +1214,7 @@ impl Root {
                                             )
                                             .child(
                                                 div()
+                                                    .flex_none()
                                                     .id("orb-wallet-multiplier-pill")
                                                     .cursor_pointer()
                                                     .hover(|s| s.opacity(0.9))
@@ -1315,6 +1317,7 @@ impl Root {
                                     .child(
                                         div()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
                                             .justify_center()
                                             .gap(px(6.))
