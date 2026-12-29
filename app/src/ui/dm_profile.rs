@@ -238,6 +238,25 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    /// The card's own colour round an avatar on the banner: `base` under the overlay in one fill. Two discs over each
+    /// other leave a lighter line on their edge, where the smoothing lets the lower one through.
+    pub(super) fn ring(&self, base: Rgba) -> Rgba {
+        let over: Rgba = self.overlay.into();
+        let alpha = over.a + base.a * (1. - over.a);
+        if alpha <= 0. {
+            return base;
+        }
+        let mix = |over_part: f32, base_part: f32| {
+            (over_part * over.a + base_part * base.a * (1. - over.a)) / alpha
+        };
+        Rgba {
+            r: mix(over.r, base.r),
+            g: mix(over.g, base.g),
+            b: mix(over.b, base.b),
+            a: alpha,
+        }
+    }
+
     /// A token inside the card: the profile theme's resolution, or the client's own.
     pub(super) fn token(&self, name: &str) -> Rgba {
         match &self.theme {
@@ -2524,8 +2543,7 @@ impl Root {
             .top(px(top - 6.))
             .size(px(92.))
             .rounded_full()
-            .bg(palette.top)
-            .child(div().size_full().rounded_full().bg(palette.overlay));
+            .bg(palette.ring(palette.top));
         let avatar = div()
             .id("dm-profile-avatar")
             .map(super::plugin_hooks::over_banner)
@@ -3682,6 +3700,27 @@ fn mutual_guild_icon_specs(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_ring_round_an_avatar_is_the_card_in_one_fill() {
+        let palette = |overlay: Rgba| Palette {
+            theme: None,
+            top: Rgba { r: 0., g: 1., b: 0.8, a: 1. },
+            bottom: Rgba { r: 0., g: 0., b: 0., a: 1. },
+            overlay: overlay.into(),
+            text: Hsla::default(),
+            subtle: Hsla::default(),
+            themed: true,
+        };
+        let dark = palette(Rgba { r: 0., g: 0., b: 0., a: 0.6 });
+        let ring = dark.ring(dark.top);
+        assert!(ring.r.abs() < 0.01 && (ring.g - 0.4).abs() < 0.01 && (ring.b - 0.32).abs() < 0.01);
+        assert_eq!(ring.a, 1.);
+        // Without an overlay it is the card's colour, see-through where the card is.
+        let plain = palette(Rgba { r: 0., g: 0., b: 0., a: 0. });
+        let glass = plain.ring(Rgba { a: 0.5, ..plain.top });
+        assert!((glass.g - 1.).abs() < 0.01 && (glass.a - 0.5).abs() < 0.01);
+    }
 
     #[test]
     fn a_games_record_names_its_icon_in_media_only() {

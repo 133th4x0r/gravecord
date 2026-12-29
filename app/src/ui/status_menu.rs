@@ -893,12 +893,10 @@ impl Root {
                     .top(px(53.))
                     .size(px(92.))
                     .rounded_full()
-                    .bg(palette.top)
+                    .bg(palette.ring(palette.top))
                     .child(
                         div()
                             .size(px(92.))
-                            .rounded_full()
-                            .bg(palette.overlay)
                             .flex()
                             .items_center()
                             .justify_center()
