@@ -1379,9 +1379,12 @@ impl Root {
         let speaker_muted = self.engine_mute();
         let is_active_speaker = !listening && in_call;
         let can_self_unmute = listening && moderator && in_call;
+        let mic_open = self.audio_menu.as_ref().is_some_and(|menu| menu.stage);
         let mic_btn = if is_active_speaker {
-            div()
+            let button = div()
                 .id("stage-mic")
+                .relative()
+                .child(self.anchor_probe("stage-mic"))
                 .size(px(40.))
                 .rounded(px(8.))
                 .flex()
@@ -1406,7 +1409,16 @@ impl Root {
                     },
                     20.,
                     if speaker_muted { "--red-400" } else { "--white" },
-                ))
+                ));
+            // Module 693409: a right click opens the microphone's popup.
+            self.bar_opener(button, "stage-mic", mic_open, cx)
+                .on_mouse_up(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.stage_mic_menu_clicked(cx);
+                    }),
+                )
         } else if can_self_unmute {
             div()
                 .id("stage-mic")
@@ -1462,7 +1474,7 @@ impl Root {
         // The leave button's red is the notification red (210, 45, 57) in stage-ann/stage-leave-menu.
         let red = color("--background-feedback-notification");
         let menu_open = moderator && self.stage_leave_menu;
-        let controls_visible = menu_open || more_open || soundboard_open;
+        let controls_visible = menu_open || more_open || soundboard_open || mic_open;
         // `End Stage for Everyone` (stage-ann/stage-leave-menu): a 202 by 54 popout above the caret,
         // anchored from the bottom so it stays over the control bar at every window height.
         let stage_w =
