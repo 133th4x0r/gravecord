@@ -12,6 +12,7 @@
 //! - BetterCommands (Equicord `src/equicordplugins/betterCommands`): /refresh fetches the open channel's (or server's)
 //!   application command index again, Clyde saying so before and after.
 //! - EquiTweaks (Equicord `src/equicordplugins/equiTweaks`): /refresh-commands does the same without its options.
+//! - AnonymiseFileNames (Vencord `src/plugins/anonymiseFileNames`): /Spoiler turns its `spoilerMessages`.
 //!
 //! GAP: BetterCommands' `user` option asks for a bot's own application index, which the app does not fetch (it keeps
 //! the channel and server indexes). SpotifyShareCommands' "Failed to find the track on spotify." for a local file: the app's Spotify store keeps
@@ -38,6 +39,8 @@ enum Does {
     Refresh,
     /// EquiTweaks' `/refresh-commands`, with its `refreshSlashCommands`.
     RefreshCommands,
+    /// AnonymiseFileNames' `/Spoiler [value]`.
+    Spoiler,
     /// SilentTyping's `/silent-typing` (`silent_typing.rs`).
     SilentTyping,
     /// GoogleThat's `/googlethat <input>`.
@@ -92,6 +95,12 @@ const COMMANDS: &[Command] = &[
         name: "refresh-commands",
         description: "Refresh Slash Commands",
         does: Does::RefreshCommands,
+    },
+    Command {
+        plugin: "AnonymiseFileNames",
+        name: "Spoiler",
+        description: "Toggle your spoiler",
+        does: Does::Spoiler,
     },
     Command {
         plugin: "SilentTyping",
@@ -303,6 +312,12 @@ impl Root {
                         "Enable or disable signature (omit to toggle)",
                         false,
                     )],
+                    Does::Spoiler => vec![super::super::slash::Opt::new(
+                        "value",
+                        super::super::slash::BOOLEAN,
+                        "Toggle your Spoiler (default is toggle)",
+                        false,
+                    )],
                     Does::InRole => vec![super::super::slash::Opt::new(
                         "role",
                         super::super::slash::ROLE,
@@ -449,6 +464,23 @@ impl Root {
                 let status = if next { "enabled" } else { "disabled" };
                 self.clyde_says(channel, &format!("Signature {status}."), "Clyde");
             }
+            Does::Spoiler => {
+                const ID: &str = "AnonymiseFileNames";
+                let asked = filled
+                    .iter()
+                    .find(|step| step.opt.name == "value")
+                    .and_then(|step| step.value.as_bool());
+                let on = asked.unwrap_or_else(|| {
+                    crate::plugins::with(|state| {
+                        state.value(ID, "spoilerMessages") != Value::Bool(true)
+                    })
+                });
+                crate::plugins::update(|state| {
+                    state.set_value(ID, "spoilerMessages", &Value::Bool(on));
+                });
+                let text = if on { "Spoiler enabled!" } else { "Spoiler disabled!" };
+                self.clyde_says(channel, text, "Clyde");
+            }
             Does::InRole => {
                 let Some(guild_id) = self.guild_of_channel(channel) else {
                     self.clyde_says(channel, "Make sure that you are in a server.", "Clyde");
@@ -523,6 +555,33 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn anonymise_file_names_brings_its_spoiler_command() {
+        let named = |root: &Root| {
+            root.plugin_commands()
+                .iter()
+                .any(|command| command.name == "Spoiler")
+        };
+        super::super::test_root::run("AnonymiseFileNames", move |root, cx| {
+            assert!(named(root));
+            let index = COMMANDS
+                .iter()
+                .position(|command| command.does == Does::Spoiler)
+                .unwrap() as u16;
+            let spoilers = || {
+                crate::plugins::with(|state| {
+                    state.value("AnonymiseFileNames", "spoilerMessages") == Value::Bool(true)
+                })
+            };
+            root.run_plugin_command(index, &[], 30, cx);
+            assert!(spoilers());
+            root.run_plugin_command(index, &[], 30, cx);
+            assert!(!spoilers());
+        });
+        super::super::test_root::run("SilentTyping", move |root, _| assert!(!named(root)));
+    }
 
     #[test]
     fn answers_read_as_the_original_writes_them() {
