@@ -1743,82 +1743,62 @@ impl Root {
                         ))
                     }),
             )
-            .child(
+            .child(title_row(
                 div()
-                    .relative()
-                    .pt(px(16.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(20.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-strong"))
+                            .child(if show_progress {
+                                wordmark_label
+                            } else {
+                                title_str
+                            }),
+                    )
+                    .when(show_progress && is_group, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .px(px(6.))
+                                .h(px(18.))
+                                .rounded_full()
+                                .bg(rgba(0x9b59f6ff))
+                                .flex()
+                                .items_center()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight(700.))
+                                .text_color(color("--white"))
+                                .child("BETA"),
+                        )
+                    })
+                    .children(offer_badge.map(|badge| {
+                        div()
+                            .min_w_0()
+                            .px(px(8.))
+                            .h(px(20.))
+                            .rounded_full()
+                            .bg(color("--control-primary-background-default"))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight(700.))
+                            .text_color(color("--control-primary-text-default"))
+                            .child(div().min_w_0().truncate().child(badge.label()))
+                    })),
+                div()
+                    .id(format!("{id}-close"))
+                    .rounded(px(8.))
+                    .cursor_pointer()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(20.))
-                                    .line_height(px(24.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--text-strong"))
-                                    .child(if show_progress {
-                                        wordmark_label
-                                    } else {
-                                        title_str
-                                    }),
-                            )
-                            .when(show_progress && is_group, |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(6.))
-                                        .h(px(18.))
-                                        .rounded_full()
-                                        .bg(rgba(0x9b59f6ff))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(10.))
-                                        .font_weight(FontWeight(700.))
-                                        .text_color(color("--white"))
-                                        .child("BETA"),
-                                )
-                            })
-                            .children(offer_badge.map(|badge| {
-                                div()
-                                    .min_w_0()
-                                    .px(px(8.))
-                                    .h(px(20.))
-                                    .rounded_full()
-                                    .bg(color("--control-primary-background-default"))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight(700.))
-                                    .text_color(color("--control-primary-text-default"))
-                                    .child(div().min_w_0().truncate().child(badge.label()))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(format!("{id}-close"))
-                            .absolute()
-                            .top(px(0.))
-                            .right(px(-16.))
-                            .size(px(40.))
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon("modal_close", 20., "--control-icon-only-icon-default"))
-                            .on_click(close),
-                    ),
-            )
+                    .justify_center()
+                    .child(icon("modal_close", 20., "--control-icon-only-icon-default"))
+                    .on_click(close),
+            ))
             .children(breadcrumbs);
         let modal_w = (f32::from(window.viewport_size().width) - 48.).clamp(320., width);
         let modal = div()
@@ -7194,6 +7174,57 @@ impl Root {
             }
         }
         closed
+    }
+}
+
+/// The first row of the dialog's header. The 40px close button is 16px outside the row's right end, and the title and
+/// its pills end before it.
+fn title_row(title: gpui::Div, close: gpui::Stateful<gpui::Div>) -> gpui::Div {
+    div()
+        .relative()
+        .pt(px(16.))
+        .flex()
+        .items_center()
+        .child(
+            title
+                .flex_1()
+                .min_w_0()
+                .mr(px(24.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(8.)),
+        )
+        .child(close.absolute().top(px(0.)).right(px(-16.)).size(px(40.)))
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod header_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_long_offer_ends_before_the_close_button(cx: &mut gpui::TestAppContext) {
+        for offer in [90., 600.] {
+            let (_, cx) = crate::harness::overflow::sticking_out(cx, move || {
+                div()
+                    .px(px(24.))
+                    .w(px(480.))
+                    .child(title_row(
+                        div().child("Nitro").child(
+                            div()
+                                .min_w_0()
+                                .debug_selector(|| "offer".into())
+                                .child(div().w(px(offer)).h(px(20.))),
+                        ),
+                        div().id("close").debug_selector(|| "close".into()),
+                    ))
+                    .into_any_element()
+            });
+            let pill = cx.debug_bounds("offer").expect("the offer");
+            let close = cx.debug_bounds("close").expect("the button");
+            assert!(pill.right() <= close.left(), "{offer}: {pill:?} {close:?}");
+            assert_eq!(close.size.width, px(40.), "{offer}");
+        }
     }
 }
 
