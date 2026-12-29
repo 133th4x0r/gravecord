@@ -30,13 +30,12 @@ fn in_call<'a>(
     (root, cx)
 }
 
-/// Draws twice: a menu hangs off what the frame before it drew.
+/// Forgets where everything was and draws three times: a menu hangs off the button the frame before it drew, and its
+/// submenu off the menu's row.
 fn settle(root: &Entity<Root>, cx: &mut VisualTestContext) {
-    for _ in 0..2 {
-        root.update(cx, |root, cx| {
-            root.tip_anchors.borrow_mut().clear();
-            cx.notify();
-        });
+    root.update(cx, |root, _| root.tip_anchors.borrow_mut().clear());
+    for _ in 0..3 {
+        root.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
     }
 }
@@ -311,6 +310,9 @@ fn a_right_click_on_a_moderators_leave_button_offers_to_end_the_stage() {
             );
             enter(root, GUILD, STAGE, cx);
         });
+        settle(&root, cx);
+        // The controls show while the pointer is over the stage.
+        cx.simulate_mouse_move(point(px(800.), px(500.)), None, Modifiers::none());
         settle(&root, cx);
         let menu = |cx: &VisualTestContext| root.read_with(cx, |root, _| root.stage_leave_menu);
         let leave = cx
