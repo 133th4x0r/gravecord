@@ -739,7 +739,8 @@ fn run() -> Result<()> {
     let carry = updater::launch::Carried::from_args(std::env::args())
         .merged(updater::launch::carried_at_start(primary));
     // An update is installed before the main window opens (`updater::launch`): a setup an earlier session staged at
-    // once, else one the feed offers within the check's deadline. The setup starts the new version.
+    // once, else one the feed offers within the check's deadline, asked while the start goes on below. The setup
+    // starts the new version.
     #[cfg(feature = "capture")]
     let (launch, scripted_handover) = match updater::launch::scripted() {
         Some(scripted) => {
@@ -889,13 +890,16 @@ fn run() -> Result<()> {
                 perf::checkpoint("fonts_added");
                 Ok(())
             });
-            // A normal start never shows the splash: only an update that is already here does.
-            let update = match launch {
-                updater::launch::Start::Updating { progress } => Some(progress),
-                updater::launch::Start::Installed => {
-                    Some(updater::launch::Progress::handed_over())
+            // A normal start never shows the splash: only an update that is here or offered does.
+            let (update, answer_limit) = match launch {
+                updater::launch::Start::Updating { progress } => (Some(progress), None),
+                updater::launch::Start::Checking { progress, limit } => {
+                    (Some(progress), Some(limit))
                 }
-                updater::launch::Start::Normal => None,
+                updater::launch::Start::Installed => {
+                    (Some(updater::launch::Progress::handed_over()), None)
+                }
+                updater::launch::Start::Normal => (None, None),
             };
             start_trace::mark("launch_check_decided");
             // The session started beside the check stays connected behind the splash and goes to the main window when
@@ -1147,6 +1151,20 @@ fn run() -> Result<()> {
                 }
                 cx.quit();
             });
+            if let Some(limit) = answer_limit {
+                ui::update_splash::run_when_offered(
+                    cx,
+                    progress,
+                    limit,
+                    !hidden,
+                    !hidden && !flags.inactive,
+                    fonts_added.clone(),
+                    restore_target,
+                    Box::new(open_main),
+                    quit,
+                );
+                return;
+            }
             ui::update_splash::run_with_focus(
                 cx,
                 progress,
