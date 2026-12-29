@@ -61,8 +61,9 @@ mod theme_state;
 mod themes;
 pub(in crate::ui) mod typing_indicator;
 mod violations;
+pub(in crate::ui) use themes::dark_title_bar;
 #[cfg(target_os = "windows")]
-pub(in crate::ui) use themes::{dark_title_bar, sync_opaque_window};
+pub(in crate::ui) use themes::sync_opaque_window;
 mod voice;
 #[cfg(feature = "capture")]
 pub(in crate::ui) use voice::{Talk, set_push_to_talk_held};
