@@ -595,6 +595,7 @@ impl Root {
                 },
                 move |window, cx| {
                     crate::notifications::observe_window(window);
+                    super::settings::dark_title_bar(window);
                     let closed = view.clone();
                     // Module 140539 `onBeforeUnload`: while an Activity of this session runs in the call's channel,
                     // block immediate close and open module 47294 (`usesPopoutContext: true`) inside this window.
