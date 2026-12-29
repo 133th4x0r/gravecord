@@ -96,7 +96,9 @@ pub(in crate::ui) fn auto_correct_row() -> Option<bool> {
 
 pub(in crate::ui) fn toggle_auto_correct() {
     let on = !flag("autoCorrect");
-    crate::plugins::update(|state| state.set_value(ID, "autoCorrect", &Value::Bool(on)));
+    crate::plugins::update(|state| {
+        state.set_value(ID, "autoCorrect", &Value::Bool(on));
+    });
 }
 
 pub(in crate::ui) fn auto_correct_enabled() -> bool {

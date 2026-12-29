@@ -3,7 +3,7 @@
 //! closes, and shows them in a dialog from the title bar and from a voice channel's menu.
 
 use super::super::emoji_popout::Kind as Emoji;
-use super::super::tooltip::{Side, Tip};
+use super::super::tooltip::{Body, Side, Tip};
 use super::super::{Root, avatar_source, color, icon, modal};
 use crate::plugins::State;
 use crate::plugins::voice_channel_log::{
@@ -520,7 +520,7 @@ impl Root {
             )
             .child(self.with_tip(
                 format!("vcl-avatar-tip-{ix}"),
-                Tip::text(name.clone(), Side::Top),
+                Tip::body(Body::Text(name.clone().into()), Side::Top),
                 avatar,
                 cx,
             ))
