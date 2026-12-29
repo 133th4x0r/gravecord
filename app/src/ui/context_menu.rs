@@ -10920,7 +10920,7 @@ impl Root {
                                 .when(on, |d| d.child(icon("checkbox_check", 16., "--white"))),
                         );
                     }
-                    if act == Act::MoveTo {
+                    if matches!(act, Act::MoveTo | Act::PluginVoiceTools) {
                         item = item.on_hover(cx.listener(|this, inside: &bool, _, cx| {
                             if *inside {
                                 if let Some(open) = this.context.open.as_mut() {
@@ -10959,10 +10959,13 @@ impl Root {
             Some(self.submenu_frame_wide(rows, row, window, width.clamp(188., 320.)))
         });
         let nested = open.nested.and_then(|(_, row)| {
-            if open.sub.map(|(act, _)| act) != Some(Act::MoveTo) {
-                return None;
-            }
-            let labels = self.category_rows(target);
+            let act = open.sub.map(|(act, _)| act)?;
+            let labels = match act {
+                Act::MoveTo => self.category_rows(target),
+                // Not in the pinned client: VoiceChatUtilities' "Move all".
+                Act::PluginVoiceTools => self.voice_tools_move_rows(target),
+                _ => return None,
+            };
             if labels.is_empty() {
                 return None;
             }
@@ -10986,15 +10989,20 @@ impl Root {
                         .opacity(if disabled { 0.5 } else { 1. });
                     if !disabled {
                         item = item.on_click(cx.listener(move |this, _, _, cx| {
-                            this.run_category_move(target, index);
+                            if act == Act::PluginVoiceTools {
+                                this.voice_tools_move(target, index, cx);
+                            } else {
+                                this.run_category_move(target, index);
+                            }
                             this.close_context_menu(cx);
                         }));
                     }
                     item.into_any_element()
                 })
                 .collect();
-            let height = 2. + 16. + 34. * rows.len() as f32;
             let viewport = window.viewport_size();
+            let height = (2. + 16. + 34. * rows.len() as f32)
+                .min((f32::from(viewport.height) - 16.).max(120.));
             let left = if f32::from(row.right()) + 4. + width <= f32::from(viewport.width) - 8. {
                 f32::from(row.right()) + 4.
             } else {
@@ -11013,6 +11021,8 @@ impl Root {
                         .left(px(left))
                         .top(px(top))
                         .w(px(width))
+                        .max_h(px(height))
+                        .overflow_y_scroll()
                         .rounded(px(8.))
                         .border_1()
                         .border_color(color(super::settings::client_theme::menu_border()))
