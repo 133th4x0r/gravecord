@@ -24,7 +24,9 @@ mod content_filters;
 mod controls;
 mod custom_theme;
 pub(in crate::ui) mod footer;
+pub(in crate::ui) mod gear_menu;
 pub(in crate::ui) mod gift_inventory_page;
+
 pub(in crate::ui) mod gift_redeem;
 mod keybinds;
 mod languages;
@@ -1294,6 +1296,14 @@ impl Root {
             route: "/auth/sessions".to_owned(),
         });
         self.settings_pages_opened();
+        cx.notify();
+    }
+
+    /// Opens settings on this page (`openUserSettings` with the sidebar item's key).
+    fn open_page_from_menu(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+        self.settings = Some(Open::new(page));
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
     }
 

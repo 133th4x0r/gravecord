@@ -14306,6 +14306,17 @@ impl Root {
                     .flex_none()
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            this.open_context_menu(
+                                context_menu::Target::SettingsGear,
+                                event.position,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(self.with_tip(
                         "user-settings",
                         Tip::text(dc_intl::tr("User Settings"), Side::Top),
@@ -14524,6 +14535,17 @@ impl Root {
                                 .flex_none()
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+                                .on_mouse_up(
+                                    MouseButton::Right,
+                                    cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                                        this.open_context_menu(
+                                            context_menu::Target::SettingsGear,
+                                            event.position,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }),
+                                )
                                 .child(self.with_tip(
                                     "user-settings",
                                     Tip::text(dc_intl::tr("User Settings"), Side::Top),
