@@ -367,7 +367,7 @@ async fn requests_are_refused_with_the_official_errors() {
     );
     assert_eq!(unknown["nonce"], "n1");
 
-    for cmd in ["GET_GUILDS", "AUTHORIZE", "SUBSCRIBE", "SET_VOICE_SETTINGS"] {
+    for cmd in ["GET_GUILDS", "INVITE_BROWSER", "GET_USER", "SET_VOICE_SETTINGS"] {
         let refused = rig.client.command(cmd, json!({})).await;
         assert_eq!(refused["evt"], "ERROR", "{cmd}");
         assert_eq!(
@@ -653,7 +653,7 @@ mod pipe {
                     kinds.push("gone");
                     break;
                 }
-                Some(Event::InviteBrowser { .. }) => {}
+                Some(_) => {}
                 None => break,
             }
         }
@@ -798,7 +798,7 @@ mod socket {
                     kinds.push("gone");
                     break;
                 }
-                Some(Event::InviteBrowser { .. }) => {}
+                Some(_) => {}
                 None => break,
             }
         }
