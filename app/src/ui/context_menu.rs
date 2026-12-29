@@ -31,6 +31,11 @@ pub(super) enum Target {
     PinCategory(u16),
     /// Not in the pinned client: a GlobalBadges badge (`plugin_hooks/global_badges.rs` keeps which).
     PluginBadge,
+    /// Not in the pinned client: the cover of MusicControls' player, Spotify's or Tidal's
+    /// (`plugin_hooks/music_controls.rs`).
+    MusicCover {
+        tidal: bool,
+    },
     /// Not in the pinned client: a decoration of Decor's Change Decoration (`plugin_hooks/decor.rs` keeps which).
     PluginDecoration,
     /// Not in the pinned client: an entry of PermissionsViewer's dialog, a role or a member
@@ -5623,6 +5628,7 @@ impl Root {
             Target::Role { role, guild } => self.better_role_items(role, guild),
             Target::PinCategory(index) => self.pin_category_items(usize::from(index)),
             Target::PluginBadge => self.global_badge_items(),
+            Target::MusicCover { .. } => vec![Entry::Row(Row::new(Act::Volume, "Volume"))],
             Target::PluginDecoration => self.decor_menu_items(),
             Target::PluginPermissionRole { role, guild } => self.permission_role_items(role, guild),
             Target::PluginPermissionUser(_) => self.permission_user_items(),
@@ -8455,6 +8461,7 @@ impl Root {
                     Target::PinCategory(_)
                     | Target::Greet { .. }
                     | Target::PluginBadge
+                    | Target::MusicCover { .. }
                     | Target::PluginDecoration => return,
                     Target::ProfileWidget { .. }
                     | Target::AttachmentLink
@@ -10904,6 +10911,23 @@ impl Root {
 
     /// User Volume: shared `58px` menu slider (`0..=200%` perceptual curve) with live `%` thumb bubble.
     fn volume_row(&self, row: &Row, target: Target, cx: &mut Context<Self>) -> AnyElement {
+        if let Target::MusicCover { tidal } = target {
+            return self.menu_slider_row(
+                super::menu_slider::MenuSliderConfig {
+                    id: "music-cover-volume".into(),
+                    label: row.label.clone(),
+                    min: 0,
+                    max: 100,
+                    value: u32::from(self.music_volume(tidal)),
+                    palette: super::menu_slider::ThemePalette::Default,
+                    format: super::menu_slider::percent_format(),
+                    on_change: std::rc::Rc::new(move |this, percent, cx| {
+                        this.set_music_volume(tidal, percent, cx);
+                    }),
+                },
+                cx,
+            );
+        }
         let user = match target {
             Target::User { user, .. } | Target::OverlayUser { user, .. } => user,
             Target::Dm(channel) => match self.dm_user(channel) {
