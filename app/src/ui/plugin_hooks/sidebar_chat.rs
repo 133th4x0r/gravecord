@@ -386,6 +386,9 @@ impl Root {
                     ..Default::default()
                 },
                 move |window, cx| {
+                    if crate::ui::theme() != dc_tokens::Theme::Light {
+                        crate::ui::settings::dark_title_bar(window);
+                    }
                     crate::notifications::observe_window(window);
                     if on_top {
                         crate::autostart::set_topmost(window, true);
