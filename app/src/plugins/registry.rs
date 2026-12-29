@@ -876,12 +876,6 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
         "the app does not show the pinned client's \"Potentially Dangerous Download\" dialog yet (module 432518, opened from module 889558), so there is no dialog to remove",
     ),
     (
-        "GameActivityToggle",
-        "location",
-        "the original only reads it while EquicordToolbox is on, which is not ported; the button stays next to \
-         Mute/Deafen as with the default",
-    ),
-    (
         "CallTimer",
         "watchLargeGuilds",
         "the original subscribes to every server's events for it (`GUILD_SUBSCRIPTIONS_FLUSH`); plugin code sends \

@@ -393,6 +393,34 @@ impl Root {
         }
     }
 
+    /// `setShowActivity("spotify", id, on)` of module 77468 from outside the settings, whose list may not be here.
+    pub(in crate::ui) fn share_spotify_activity(
+        &mut self,
+        id: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let listed = self
+            .settings_extra
+            .connections
+            .iter()
+            .flatten()
+            .any(|item| item["id"].as_str() == Some(id) && item["type"] == "spotify");
+        if listed {
+            self.connection_toggled("spotify", id, Toggle::Activity, on, cx);
+            return;
+        }
+        let _ = self
+            .requests
+            .send(update_request("spotify", id, Toggle::Activity, on));
+        self.stores.spotify.dispatch(
+            "USER_CONNECTION_UPDATE",
+            &json!({"platformType": "spotify", "id": id, "showActivity": on}),
+            chrono::Utc::now().timestamp_millis(),
+        );
+        cx.notify();
+    }
+
     /// A switch of a card was flipped.
     pub(super) fn connection_toggled(
         &mut self,

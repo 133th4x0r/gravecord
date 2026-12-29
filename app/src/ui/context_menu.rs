@@ -31,6 +31,8 @@ pub(super) enum Target {
     PinCategory(u16),
     /// Not in the pinned client: a GlobalBadges badge (`plugin_hooks/global_badges.rs` keeps which).
     PluginBadge,
+    /// Not in the pinned client: GameActivityToggle's button (`plugin_hooks/game_activity_toggle.rs`).
+    PluginGameActivity,
     /// Not in the pinned client: the cover of MusicControls' player, Spotify's or Tidal's
     /// (`plugin_hooks/music_controls.rs`).
     MusicCover {
@@ -481,6 +483,8 @@ pub(super) enum Act {
     PluginCopyBadgeLink,
     PluginDecorCopyHash,
     PluginDecorDelete,
+    /// Not in the pinned client: GameActivityToggle's "Share Spotify Activity", by the account's place.
+    PluginSpotifyActivity(usize),
     /// Not in the pinned client: PermissionsViewer's View Permissions (`plugin_hooks/permissions_viewer.rs`).
     PluginViewPermissions,
     /// Not in the pinned client: MessageLogger's Clear Message Log (`plugin_hooks/message_logger.rs`).
@@ -844,6 +848,7 @@ impl Act {
         Act::PluginCopyBadgeLink,
         Act::PluginDecorCopyHash,
         Act::PluginDecorDelete,
+        Act::PluginSpotifyActivity(0),
         Act::PluginViewPermissions,
         Act::PluginClearMessageLog,
         Act::PluginMessageLogger,
@@ -1164,6 +1169,7 @@ impl Act {
             Act::PluginMakeGif => 199,
             Act::PluginDecorCopyHash => 200,
             Act::PluginDecorDelete => 201,
+            Act::PluginSpotifyActivity(_) => 278,
             Act::PluginMessageLogger => 202,
             Act::PluginSilentTyping => 203,
             Act::PluginCopyUserMention => 204,
@@ -1331,6 +1337,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginCopyBadgeLink
         | Act::PluginDecorCopyHash
         | Act::PluginDecorDelete
+        | Act::PluginSpotifyActivity(_)
         | Act::PluginViewPermissions
         | Act::PluginClearMessageLog
         | Act::PluginMessageLogger
@@ -5696,6 +5703,7 @@ impl Root {
             Target::Role { role, guild } => self.better_role_items(role, guild),
             Target::PinCategory(index) => self.pin_category_items(usize::from(index)),
             Target::PluginBadge => self.global_badge_items(),
+            Target::PluginGameActivity => self.game_activity_items(),
             Target::MusicCover { .. } => {
                 vec![Entry::Row(Row::new(Act::Volume, dc_intl::tr("Volume")))]
             }
@@ -7377,6 +7385,10 @@ impl Root {
             // Not in the pinned client: Decor (`plugin_hooks/decor.rs`).
             (Act::PluginDecorCopyHash, Target::PluginDecoration) => self.decor_menu_run(false, cx),
             (Act::PluginDecorDelete, Target::PluginDecoration) => self.decor_menu_run(true, cx),
+            // Not in the pinned client: GameActivityToggle (`plugin_hooks/game_activity_toggle.rs`).
+            (Act::PluginSpotifyActivity(index), Target::PluginGameActivity) => {
+                self.game_activity_spotify(index, cx);
+            }
             // Not in the pinned client: PermissionsViewer (`plugin_hooks/permissions_viewer.rs`).
             (Act::PluginViewPermissions, target) => self.permissions_viewer_open(target, cx),
             // Not in the pinned client: ExpressionManager (`plugin_hooks/expression_manager.rs`).
@@ -8540,6 +8552,7 @@ impl Root {
                     | Target::PluginTabBar
                     | Target::PluginTabBookmark(_)
                     | Target::PluginBadge
+                    | Target::PluginGameActivity
                     | Target::MusicCover { .. }
                     | Target::PluginDecoration => return,
                     Target::ProfileWidget { .. }

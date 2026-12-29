@@ -234,6 +234,18 @@ impl Root {
                     ),
                 )
             })
+            .when(super::game_activity_toggle::in_toolbox(), |this| {
+                let sharing = self.pref_on("activity_privacy_setting", true);
+                this.child(
+                    action_btn("tb-game-activity", "Enable Game Activity")
+                        .justify_between()
+                        .child(super::super::context_menu::menu_check_box(sharing))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_pref("activity_privacy_setting", true);
+                            cx.notify();
+                        })),
+                )
+            })
             .when(plugins::on("VoiceChannelLog"), |this| {
                 this.child(
                     action_btn("tb-voice-channel-log", "Voice Channel Logs").on_click(cx.listener(
