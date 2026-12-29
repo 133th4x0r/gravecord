@@ -47,6 +47,13 @@ pub(super) enum Body {
     Legacy(SharedString),
     /// Plain muted text (`body-sm/normal`, `text-muted`): the voters of a poll answer (module 119591 `L`).
     Muted(SharedString),
+    /// Not in the pinned client: ShowConnections' account (`plugin_hooks/show_connections.rs`): its name, the
+    /// verified mark, and whether a click opens its page (else it copies the name).
+    Connection {
+        name: SharedString,
+        verified: bool,
+        link: bool,
+    },
     /// The rail's text, in the guild tooltip's `body-md/semibold`.
     Heading(SharedString),
     Guild(Id),
@@ -1348,6 +1355,35 @@ impl Root {
                     )
                     .into_any_element()
             }
+            Body::Connection {
+                name,
+                verified,
+                link,
+            } => frame()
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight(500.))
+                .child(
+                    div()
+                        .max_w(px(MAX_WIDTH - 24.))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.5))
+                        .child(div().min_w(px(0.)).child(name.clone()))
+                        .when(*verified, |line| {
+                            line.child(icon(
+                                "mod_info_verified",
+                                16.,
+                                "--interactive-icon-active",
+                            ))
+                        })
+                        .child(icon(
+                            if *link { "plugin_link" } else { "clips_copy" },
+                            16.,
+                            "--text-default",
+                        )),
+                )
+                .into_any_element(),
             Body::Shortcut(text, bind) => frame()
                 .child(
                     div()

@@ -882,12 +882,6 @@ pub(crate) const IDLE_SETTINGS: &[(&str, &str, &str)] = &[
          nothing, so times come from the voice states the app already receives",
     ),
     (
-        "ShowConnections",
-        "showGithubOrgs",
-        "the original asks api.github.com for the organisations of a GitHub account; plugin code sends nothing, so \
-         only the accounts Discord lists show",
-    ),
-    (
         "ShowBadgesInChat",
         "showEquicordDonor",
         "mod donor and contributor lists from external endpoints are not bundled; only Discord profile and Nitro badges are rendered in chat",

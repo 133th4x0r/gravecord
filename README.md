@@ -522,7 +522,7 @@ Plugin names are the ones the Plugins page shows. Plugins marked † can reach a
 | ShikiCodeblocks † | Vencord | Vap0r1ze | Adds VS Code color themes, headers, copy buttons, and devicon badges to code blocks. |
 | ShowAllMessageButtons | Vencord | Nuckyz | Shows every message button without holding Shift. |
 | ShowBadgesInChat | Equicord | Inbestigator, KrystalSkull | Renders Discord profile flag badges and cached Nitro badges beside message authors in chat headers. |
-| ShowConnections | Vencord | TheKodeToad | Shows people's connected accounts as icons in profiles. |
+| ShowConnections † | Vencord | TheKodeToad | Shows people's connected accounts as icons in profiles. |
 | ShowHiddenThings | Vencord | Dolfies | Shows timeout clocks, paused invites and Open in Mod View without moderator permissions. |
 | ShowMessageEmbeds | Equicord | Suffocate | Adds message context actions to unfurl missing embeds or hide embeds locally. |
 | ShowMeYourName | Equicord | Riolubruh, Kyuuhachi, Grzesiek11 | Displays customizable templates of custom, friend, server, display, and usernames across chat and lists. |

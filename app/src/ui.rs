@@ -5416,6 +5416,7 @@ impl Root {
                     || self.dearrow_fetched(&key, &body, cx)
                     || self.song_link_fetched(&key, &body, cx)
                     || self.github_repos_fetched(&key, &body, cx)
+                    || self.github_orgs_fetched(&key, &body, cx)
                     || self.timezones_fetched(&key, &body, cx)
                     || self.translate_fetched(&key, &body, cx)
                     || self.message_translate_fetched(&key, &body, cx)
