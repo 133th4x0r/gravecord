@@ -1293,7 +1293,7 @@ mod tests {
     /// The two measured tables: the least widths come from the widths of their texts, the columns from their cells.
     #[test]
     fn the_columns_come_out_as_the_official_table_has_them() {
-        // `member-safety-darker-cozy.json`, 857px: "loreanxavier" is 61.8 wide, "Member" 50.8, "Discord" 45.98, the
+        // `member-safety-darker-cozy.json`, 857px: the longest name is 61.8 wide, "Member" 50.8, "Discord" 45.98, the
         // code's pill 78.34, "Roles" 33.14 and "Signals" 43.11, with 24px for the filter icon and its gap.
         let page = columns(
             FULL,
