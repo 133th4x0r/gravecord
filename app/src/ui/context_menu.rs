@@ -140,6 +140,9 @@ pub(super) enum Target {
         guild: Id,
         channel: Id,
     },
+    /// The soundboard button of the voice panel or the call bar, with the call's server (`SoundboardContextMenu`, module
+    /// 507773).
+    SoundboardButton(Option<Id>),
     /// A channel of an Audit Log entry (`channel-context` of module 194195, from module 989433's
     /// `onChannelContextMenu` and `onTargetContextMenu`).
     AuditChannel(Id),
@@ -2626,6 +2629,7 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         Target::PermissionRow { role: true, .. } => Some(dc_intl::t("ltedOh")),
         Target::ProgressBar(_) => Some(dc_intl::t("m85s/h")),
         Target::RaidAlert(_) => Some(dc_intl::t("liqwPJ")),
+        Target::SoundboardButton(_) => Some(dc_intl::t("liqwPJ")),
         Target::BrowseChannels(_) => Some(dc_intl::t("ogxXGq")),
         Target::EditProfileMenu(_) => Some(dc_intl::t("AXIHpV")),
         Target::DmListMore => Some(dc_intl::t("/QQnjy")),
@@ -2649,6 +2653,19 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         Target::ChannelChatPanelOverflow(_) => Some(dc_intl::t("ogxXGq")),
         _ => None,
     }
+}
+
+/// `SoundboardContextMenu` (module 507773): the volume slider, then Server Settings for one who may create and manage
+/// the server's expressions.
+pub(super) fn soundboard_button_items(manages: bool) -> Vec<Entry> {
+    let mut items = vec![Entry::Row(Row::new(Act::Volume, dc_intl::t("wQKOBb")))];
+    if manages {
+        items.push(Entry::Row(Row::new(
+            Act::ServerSettings,
+            dc_intl::t("154/bL"),
+        )));
+    }
+    items
 }
 
 /// `app-channel-chat-panel-overflow` (module 108926): single item `IxVmZi` ("Open in Full View").
@@ -5753,6 +5770,16 @@ impl Root {
                 profile_widget_items(self.profile_widget_game(user, widget).is_some())
             }
             Target::RtcChannel { guild, channel } => self.rtc_channel_items(guild, channel),
+            Target::SoundboardButton(guild) => {
+                soundboard_button_items(guild.is_some_and(|guild| {
+                    [
+                        permissions::CREATE_GUILD_EXPRESSIONS,
+                        permissions::MANAGE_GUILD_EXPRESSIONS,
+                    ]
+                    .into_iter()
+                    .all(|bit| self.my_permission(guild, None, bit))
+                }))
+            }
             Target::Favorites => favorites_items(),
             Target::ChannelMention(_) => channel_mention_items(developer),
             Target::GameMention(_) => game_mention_items(developer),
@@ -8309,6 +8336,12 @@ impl Root {
                 self.patch_guild_setting(guild, "hide_muted_channels", json!(hide));
             }
             (Act::ServerSettings, Target::Guild(guild)) => self.open_server_settings(guild, cx),
+            (Act::ServerSettings, Target::SoundboardButton(Some(guild))) => {
+                if self.panel.popout == Some(super::voice_panel::Popout::Soundboard) {
+                    self.close_panel_popout(cx);
+                }
+                self.open_server_settings_at(guild, super::server_settings::Page::Soundboard, cx);
+            }
             (Act::PrivacySettings, Target::Guild(_)) => {
                 self.open_settings_section(dc_intl::tr("Data & Privacy"), cx)
             }
@@ -8543,6 +8576,7 @@ impl Root {
                     | Target::PickerEmoji
                     | Target::PickerGif
                     | Target::PickerSound
+                    | Target::SoundboardButton(_)
                     | Target::DmListMore
                     | Target::GdmCleanupSort
                     | Target::PickerSort
@@ -11026,6 +11060,9 @@ impl Root {
                 cx,
             );
         }
+        if let Target::SoundboardButton(_) = target {
+            return self.soundboard_volume_slider("soundboard-button-volume", row.label.clone(), cx);
+        }
         let user = match target {
             Target::User { user, .. } | Target::OverlayUser { user, .. } => user,
             Target::Dm(channel) => match self.dm_user(channel) {
@@ -11671,6 +11708,18 @@ mod tests {
                 Entry::Heading(text) => format!("# {text}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn the_soundboard_buttons_menu_follows_module_507773() {
+        assert_eq!(
+            labels(&soundboard_button_items(true)),
+            ["Incoming Soundboard Volume", "Server Settings"]
+        );
+        assert_eq!(
+            labels(&soundboard_button_items(false)),
+            ["Incoming Soundboard Volume"]
+        );
     }
 
     #[test]

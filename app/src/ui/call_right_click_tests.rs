@@ -2,6 +2,7 @@
 
 use super::Root;
 use super::activity_host::call_tests::{VOICE, enter, root, with_stack};
+use super::context_menu::{Act, Entry, Target};
 use super::settings::voice_camera::list_cameras_as;
 use super::voice_panel::Popout;
 use super::voice_view::Menu;
@@ -85,6 +86,12 @@ fn panel_popout(root: &Entity<Root>, cx: &VisualTestContext) -> Option<Popout> {
 
 fn bar_menu(root: &Entity<Root>, cx: &VisualTestContext) -> Option<Menu> {
     root.read_with(cx, |root, _| root.vv.menu)
+}
+
+fn context_target(root: &Entity<Root>, cx: &VisualTestContext) -> Option<Target> {
+    root.read_with(cx, |root, _| {
+        root.context.open.as_ref().map(|open| open.target)
+    })
 }
 
 #[test]
@@ -214,6 +221,49 @@ fn a_right_click_on_a_call_bar_button_opens_and_closes_its_chevrons_menu() {
         right_click_at(&root, cx, disconnect);
         assert_eq!(bar_menu(&root, cx), Some(Menu::ExitOptions));
         assert!(root.read_with(cx, |root, _| root.call.is_some()));
+    });
+}
+
+#[test]
+fn both_soundboard_buttons_open_the_volume_and_the_servers_sounds() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = in_call(&mut app, &CAMERAS);
+        for button in ["voice-soundboard-tip", "call-soundboard-tip"] {
+            right_click(&root, cx, button);
+            assert_eq!(
+                context_target(&root, cx),
+                Some(Target::SoundboardButton(Some(GUILD))),
+                "{button}"
+            );
+            root.read_with(cx, |root, _| {
+                let open = root.context.open.as_ref().unwrap();
+                let rows: Vec<_> = open
+                    .items
+                    .iter()
+                    .map(|entry| match entry {
+                        Entry::Row(row) => (row.act, row.label.as_str()),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
+                assert_eq!(
+                    rows,
+                    [
+                        (Act::Volume, "Incoming Soundboard Volume"),
+                        (Act::ServerSettings, "Server Settings"),
+                    ]
+                );
+            });
+            root.update(cx, |root, _| root.close_all_context_menus());
+            settle(&root, cx);
+        }
+        right_click(&root, cx, "voice-soundboard-tip");
+        let row = bounds(&root, cx, "context-row-1").center();
+        click(&root, cx, row);
+        root.read_with(cx, |root, _| {
+            let open = root.server_settings.as_ref().expect("the server's settings");
+            assert_eq!(open.page, super::server_settings::Page::Soundboard);
+        });
     });
 }
 

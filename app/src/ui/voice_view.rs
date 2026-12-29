@@ -4924,6 +4924,12 @@ impl Root {
         .when(soundboard_reason.is_none(), |this| {
             let id = soundboard_id.clone();
             self.bar_opener(this, "call-soundboard", soundboard_open, cx)
+                .on_mouse_up(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                        this.open_soundboard_button_menu(event.position, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.clear_tip();
                     let open = this.panel.popout == Some(super::voice_panel::Popout::Soundboard);

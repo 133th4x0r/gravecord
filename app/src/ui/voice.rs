@@ -1601,6 +1601,12 @@ impl Root {
             .when(soundboard_reason.is_none(), |this| {
                 let id = soundboard_id.clone();
                 this.cursor_pointer()
+                    .on_mouse_up(
+                        gpui::MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            this.open_soundboard_button_menu(event.position, cx);
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         lottie_icon::click(&id);
                         this.toggle_soundboard(window, cx);
