@@ -5163,6 +5163,7 @@ impl Root {
                     hooked.as_ref().unwrap_or(&page),
                     started_ms,
                 );
+                self.message_logger_put_back(channel);
                 self.message_peek_on_messages_loaded(channel);
                 self.reinsert_local_sends(channel);
                 self.send_pump();

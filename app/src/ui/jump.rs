@@ -989,6 +989,7 @@ impl Root {
             self.take_opening(channel);
         }
         self.stores.messages_loaded(&spec, &page);
+        self.message_logger_put_back(channel);
         // No jump sequence was counted, so the target is not scrolled to (module 730276).
         if spec.avoid_initial_scroll
             && let Some(window) = self.stores.windows.get_mut(&channel)
