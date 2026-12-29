@@ -914,7 +914,7 @@ TESTS = {
     'PictureInPicture': '`plugins::picture_in_picture::tests` (1), `plugin_hooks::picture_in_picture::tests` (1)',
     'SekaiStickers': '`plugins::sekai_stickers::tests` (2), `plugin_hooks::sekai_stickers::tests` (1)',
     'SongSpotlight': '`plugins::song_spotlight::tests` (2), `plugin_hooks::song_spotlight::tests` (1)',
-    'BetterImageEditor': '`plugins::better_image_editor::tests` (1), `plugin_hooks::better_image_editor::tests` (1)',
+    'BetterImageEditor': '`plugins::better_image_editor::tests` (1), `plugin_hooks::better_image_editor::tests` (2)',
     'FileUpload': '`plugins::file_upload::tests` (3), `plugin_hooks::file_upload::tests` (1)',
     'RemixRevived': '`plugins::remix_revived::tests` (1), `plugin_hooks::remix_revived::tests` (1)',
 }
