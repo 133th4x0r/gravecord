@@ -923,7 +923,7 @@ impl Root {
                            glyph: &'static str,
                            title_key: &'static str,
                            sub_key: &'static str,
-                           integration_type: u8,
+                           integration_type: u64,
                            app_for_url: String| {
                     div()
                         .id(row_id)
@@ -964,10 +964,8 @@ impl Root {
                                 ),
                         )
                         .child(super::icon("shop_arrow_right", 14., "--icon-subtle"))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.open_url(&format!(
-                                "https://discord.com/oauth2/authorize?client_id={app_for_url}&integration_type={integration_type}"
-                            ));
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_app_install(&app_for_url, integration_type, cx);
                         }))
                 };
                 col.child(
