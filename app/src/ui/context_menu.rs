@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, IntoElement, Pixels, Point, SharedString,
     Window, anchored, deferred, div, img, prelude::*, px,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// What was right-clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3438,6 +3438,8 @@ pub(super) struct GuildFacts {
     pub can_create_events: bool,
     pub can_manage_guild: bool,
     pub hide_muted: bool,
+    /// Show All Channels (module 36942): whether it is ticked, `None` when the menu goes without it.
+    pub show_all: Option<bool>,
     pub owner: bool,
     pub developer: bool,
     /// The `server-lockdown` item of module 664967: `Some(lockdown)` when shown.
@@ -3454,16 +3456,18 @@ pub(super) fn guild_items(facts: GuildFacts, level: &str) -> Vec<Entry> {
             vec![Row::new(Act::Invite, dc_intl::tr("Invite to Server"))],
         );
     }
-    group(
-        &mut out,
-        vec![
-            Row::new(Act::Mute, dc_intl::tr("Mute Server")).caret(),
-            Row::new(Act::Notifications, dc_intl::tr("Notification Settings"))
-                .sub(level)
-                .caret(),
-            Row::new(Act::HideMuted, dc_intl::tr("Hide Muted Channels")).check(facts.hide_muted),
-        ],
-    );
+    let mut notifications = vec![
+        Row::new(Act::Mute, dc_intl::tr("Mute Server")).caret(),
+        Row::new(Act::Notifications, dc_intl::tr("Notification Settings"))
+            .sub(level)
+            .caret(),
+        Row::new(Act::HideMuted, dc_intl::tr("Hide Muted Channels")).check(facts.hide_muted),
+    ];
+    if let Some(checked) = facts.show_all {
+        notifications
+            .push(Row::new(Act::ShowAllChannels, dc_intl::t("FB2ZZV")).check(checked));
+    }
+    group(&mut out, notifications);
     let mut settings = Vec::new();
     if facts.can_manage_guild {
         settings.push(Row::new(Act::ServerSettings, dc_intl::tr("Server Settings")).caret());
@@ -4540,6 +4544,33 @@ const MUTE_FOR: [(i64, &str); 6] = [
 /// `message_notifications` values, with the labels of the notification submenu.
 const LEVELS: [(u64, &str); 3] = [(0, "All Messages"), (1, "Only @mentions"), (2, "Nothing")];
 const INHERIT: u64 = 3;
+
+/// The check boxes under a server's levels (module 587369, with Mute New Events from 568873), each with its field.
+const GUILD_SWITCHES: [(&str, &str); 5] = [
+    ("OWiWAp", "suppress_everyone"),
+    ("O/QdoD", "suppress_roles"),
+    ("gPuteJ", "notify_highlights"),
+    ("ONG3Yz", "mute_scheduled_events"),
+    ("h1DL66", "mobile_push"),
+];
+/// `NotifyHighlights.DISABLED` and `ENABLED`.
+const HIGHLIGHTS_OFF: u64 = 1;
+const HIGHLIGHTS_ON: u64 = 2;
+
+/// Whether the box of `field` is ticked, and what a press sends for it.
+fn guild_switch(settings: &dc_state::guild_settings::GuildSettings, field: &str) -> (bool, Value) {
+    let on = match field {
+        "suppress_everyone" => settings.suppress_everyone,
+        "suppress_roles" => settings.suppress_roles,
+        "mute_scheduled_events" => settings.mute_scheduled_events,
+        "mobile_push" => settings.mobile_push,
+        _ => {
+            let off = settings.notify_highlights == HIGHLIGHTS_OFF;
+            return (off, json!(if off { HIGHLIGHTS_ON } else { HIGHLIGHTS_OFF }));
+        }
+    };
+    (on, json!(!on))
+}
 /// `EU` (module 37411): a thread's levels as thread member flags.
 const THREAD_LEVELS: [(u64, &str); 3] = [
     (dc_state::THREAD_ALL_MESSAGES, "All Messages"),
@@ -5130,6 +5161,30 @@ impl Root {
                 ))
             })
             .unwrap_or(dc_state::THREAD_NO_MESSAGES)
+    }
+
+    /// Show All Channels of a server's menus (module 36942): in a Community server or for staff, ticked while opt-in
+    /// is off.
+    fn show_all_channels_item(&self, guild: &dc_state::Guild) -> Option<bool> {
+        let community = guild.features.iter().any(|feature| feature == "COMMUNITY");
+        let staff = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|user| user.has_flag(dc_state::USER_FLAG_STAFF));
+        let opt_in = self
+            .stores
+            .guild_settings
+            .guilds
+            .get(&guild.id)
+            .is_some_and(|settings| settings.flags & OPT_IN_CHANNELS_ON != 0);
+        (community || staff).then_some(!opt_in)
+    }
+
+    /// The server's own notification settings, or the ones of a server without any.
+    fn guild_settings_of(&self, guild: Id) -> dc_state::guild_settings::GuildSettings {
+        let known = self.stores.guild_settings.guilds.get(&guild).cloned();
+        known.unwrap_or_else(|| dc_state::guild_settings::GuildSettings::from_value(&json!({})))
     }
 
     fn channel_level(&self, guild: Id, channel: Id) -> u64 {
@@ -5825,22 +5880,11 @@ impl Root {
                     return;
                 };
                 let community = known.features.iter().any(|feature| feature == "COMMUNITY");
-                let staff = self
-                    .stores
-                    .current_user
-                    .as_ref()
-                    .is_some_and(|user| user.has_flag(dc_state::USER_FLAG_STAFF));
-                let opt_in = self
-                    .stores
-                    .guild_settings
-                    .guilds
-                    .get(&guild)
-                    .is_some_and(|settings| settings.flags & OPT_IN_CHANNELS_ON != 0);
                 let items = browse_channels_items(
                     community
                         && self.my_permission(guild, None, permissions::MANAGE_GUILD)
                         && self.my_permission(guild, None, permissions::MANAGE_ROLES),
-                    (community || staff).then_some(!opt_in),
+                    self.show_all_channels_item(known),
                 );
                 if items.is_empty() {
                     return;
@@ -6005,6 +6049,7 @@ impl Root {
                             super::guild_menu::SETTINGS_ACCESS,
                         ),
                         hide_muted: self.hide_muted(guild),
+                        show_all: self.show_all_channels_item(known),
                         owner: known.owner_id == self.stores.current_user.as_ref().map(|me| me.id),
                         developer,
                         security_actions: self.security_actions_item(guild),
@@ -8820,7 +8865,7 @@ impl Root {
             (Act::EditOnboarding, Target::BrowseChannels(guild)) => {
                 self.open_server_settings_at(guild, super::server_settings::Page::Onboarding, cx)
             }
-            (Act::ShowAllChannels, Target::BrowseChannels(guild)) => {
+            (Act::ShowAllChannels, Target::BrowseChannels(guild) | Target::Guild(guild)) => {
                 self.toggle_show_all_channels(guild)
             }
             (Act::ToggleProgressBar, Target::ProgressBar(guild)) => {
@@ -9923,6 +9968,20 @@ impl Root {
                 for row in &mut rows[radio_start..] {
                     row.radio = true;
                 }
+                if let Target::Guild(guild) = target {
+                    let settings = self.guild_settings_of(guild);
+                    // `rX` groups: the levels, the suppressions with Mute New Events, then the mobile one.
+                    if let Some(last) = rows.last_mut() {
+                        last.divider_after = true;
+                    }
+                    rows.extend(GUILD_SWITCHES.iter().map(|(label, field)| SubRow {
+                        label: dc_intl::t(label).to_owned(),
+                        on: guild_switch(&settings, field).0,
+                        checkbox: true,
+                        divider_after: *field == "mute_scheduled_events",
+                        ..SubRow::default()
+                    }));
+                }
                 rows
             }
             Act::MoveTo => self.move_rows(target),
@@ -10390,8 +10449,12 @@ impl Root {
                     }
                 }
                 Target::Guild(guild) => {
-                    let value = LEVELS[index].0;
-                    self.patch_guild_setting(guild, "message_notifications", json!(value));
+                    if let Some((value, _)) = LEVELS.get(index) {
+                        self.patch_guild_setting(guild, "message_notifications", json!(value));
+                    } else if let Some((_, field)) = GUILD_SWITCHES.get(index - LEVELS.len()) {
+                        let (_, value) = guild_switch(&self.guild_settings_of(guild), field);
+                        self.patch_guild_setting(guild, field, value);
+                    }
                 }
                 Target::Channel(id)
                 | Target::Category(id)
@@ -10835,7 +10898,12 @@ impl Root {
                     if !plain && !disabled {
                         item = item.on_click(cx.listener(move |this, _, _, cx| {
                             this.run_context_sub(act, target, index, cx);
-                            this.close_context_menu(cx);
+                            // A `MenuCheckboxItem` leaves the menu open.
+                            if act == Act::Notifications && checkbox {
+                                cx.notify();
+                            } else {
+                                this.close_context_menu(cx);
+                            }
                         }));
                     }
                     let mut out = vec![(item.into_any_element(), height)];
@@ -12339,6 +12407,52 @@ mod tests {
         ));
         assert!(shown.contains(&"Join Thread".to_owned()));
         assert!(!shown.contains(&"Pin Post".to_owned()));
+    }
+
+    #[test]
+    fn a_servers_notification_boxes_send_the_other_value() {
+        use dc_state::guild_settings::GuildSettings;
+        let settings = GuildSettings::from_value(&json!({
+            "suppress_everyone": true, "notify_highlights": 1, "mobile_push": true
+        }));
+        let sent: Vec<(bool, Value)> = GUILD_SWITCHES
+            .iter()
+            .map(|(_, field)| guild_switch(&settings, field))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (true, json!(false)),
+                (false, json!(true)),
+                (true, json!(HIGHLIGHTS_ON)),
+                (false, json!(true)),
+                (true, json!(false)),
+            ]
+        );
+        let unset = GuildSettings::from_value(&json!({}));
+        assert_eq!(
+            guild_switch(&unset, "notify_highlights"),
+            (false, json!(HIGHLIGHTS_OFF))
+        );
+        assert_eq!(dc_intl::t("OWiWAp"), "Suppress @everyone and @here");
+        for (label, _) in GUILD_SWITCHES {
+            assert!(!dc_intl::t(label).is_empty(), "{label}");
+        }
+    }
+
+    #[test]
+    fn show_all_channels_is_in_a_community_servers_menu() {
+        let shown = |show_all| {
+            labels(&guild_items(
+                GuildFacts {
+                    show_all,
+                    ..GuildFacts::default()
+                },
+                "x",
+            ))
+        };
+        assert!(shown(Some(true)).contains(&"Show All Channels".to_owned()));
+        assert!(!shown(None).contains(&"Show All Channels".to_owned()));
     }
 
     #[test]
