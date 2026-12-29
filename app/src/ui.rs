@@ -320,6 +320,7 @@ mod member_avatars;
 mod member_filters;
 mod member_onboarding;
 mod member_row;
+mod members_list;
 mod members_table;
 pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
@@ -4833,6 +4834,9 @@ impl Root {
                     self.refresh_search_suggestions();
                     self.request_role_popout_images();
                     self.request_private_access_avatars();
+                    if let Some(guild) = self.members_guild() {
+                        self.members_list_arrived(guild, false, cx);
+                    }
                 } else if self.quick_switcher.is_some()
                     && matches!(
                         name.as_str(),
@@ -10541,6 +10545,7 @@ impl Root {
                 .as_ref()
                 .map(|view| view.state.search.clone()),
         );
+        list.extend(self.members_list_editor());
         if let Some(settings) = self.server_settings.as_ref() {
             list.push(settings.name.clone());
             list.push(settings.description.clone());
@@ -23715,6 +23720,7 @@ impl Render for Root {
             .children(self.members_join_layer(window, cx))
             .children(self.members_filter_layer(window, cx))
             .children(self.members_prune_modal(cx))
+            .children(self.members_list_modal(window, cx))
             .children(self.engagement_select_layer(window, cx))
             .children(self.sound_dialog_modal(cx))
             .children(self.stream_report_modal(cx))

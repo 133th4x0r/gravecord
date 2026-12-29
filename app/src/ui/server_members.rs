@@ -135,6 +135,8 @@ pub(crate) struct MembersState {
     pub(super) hovered: Option<Id>,
     /// The Members view's own scroller.
     pub(super) page_scroll: ScrollHandle,
+    /// The Select by List dialog.
+    pub(super) list: Option<super::members_list::SelectByList>,
     _events: Subscription,
     _join_events: Subscription,
 }
@@ -522,7 +524,7 @@ impl Root {
         let Some(state) = self.members_state_mut() else {
             return false;
         };
-        if state.bulk_ban.take().is_some() {
+        if state.bulk_ban.take().is_some() || state.list.take().is_some() {
             return true;
         }
         if let Some(prune) = state.prune.as_mut() {
@@ -628,6 +630,7 @@ impl Root {
             filter_menu: None,
             hovered: None,
             page_scroll: ScrollHandle::new(),
+            list: None,
             _events: events,
             _join_events: join_events,
         }
@@ -854,6 +857,10 @@ impl Root {
         let Some(rest) = key.strip_prefix(MEMBERS_PREFIX) else {
             return;
         };
+        if key.starts_with(super::members_list::PREFIX) {
+            self.members_list_fetched(key, cx);
+            return;
+        }
         if key.starts_with(INVITES_PREFIX) {
             let codes = self.fetched.get(key).map(invite_codes).unwrap_or_default();
             if let Some(state) = self.members_state_mut() {
@@ -1195,6 +1202,7 @@ impl Root {
             && !state.join.filtered()
             && state.filters == Default::default()
             && state.search.read(cx).text().is_empty();
+        let list = self.members_list_offered(guild);
         div()
             .h(px(48.))
             .flex_none()
@@ -1241,6 +1249,7 @@ impl Root {
                     .child(div().flex_1().min_w(px(0.)).child(state.search.clone())),
             )
             .child(self.members_sort_button(cx))
+            .when(list, |this| this.child(self.members_list_button(cx)))
             .when(self.can_prune(guild), |this| {
                 this.child(self.members_prune_button(guild, cx))
             })
