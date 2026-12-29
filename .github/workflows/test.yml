@@ -1,6 +1,7 @@
 name: test
 
-# Runs the tests and the lints of a branch named gate/... on GitHub's own runners. It has no secret and publishes nothing.
+# Runs the tests and the lints of a branch named gate/... on GitHub's own runners. It has no secret and releases
+# nothing. The app with the capture feature, which draws scripted screenshots, stays on the run for three days.
 
 on:
   push:
@@ -38,6 +39,8 @@ jobs:
             run: cargo clippy --locked --no-deps --all-targets -p gravecord -p dc-detect -p dc-hotkey -p dc-media -p dc-overlay -p dc-state -p dc-voice --features gravecord/capture -- -D warnings
           - name: clippy of the release app
             run: cargo clippy --locked --no-deps -p gravecord -- -D warnings
+          - name: app with capture
+            run: cargo build --locked -p gravecord --features capture
     # The same image and tools as in build.yml.
     runs-on: windows-2022
     timeout-minutes: 350
@@ -116,3 +119,12 @@ jobs:
       - name: ${{ matrix.name }}
         shell: pwsh
         run: ${{ matrix.run }}
+
+      - name: Keep the app with capture
+        if: matrix.name == 'app with capture'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gravecord-capture
+          path: target/debug/gravecord.exe
+          if-no-files-found: error
+          retention-days: 3
