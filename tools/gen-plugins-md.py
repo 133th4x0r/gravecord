@@ -414,7 +414,7 @@ PORTED = {
     'CleanChannelName': 'plugins/clean_channel_name.rs + plugin_hooks/clean_channel_name.rs + ui.rs + context_menu.rs: strips emojis, small caps, and decorative separators from channel names (preserving unedited names when in `ignoredChannels` or open in channel settings) with a "Keep Original Name" channel context menu toggle.',
     'CleanerChannelGroups': 'ui.rs + plugin_hooks.rs: hides all child channels of collapsed categories even when they have unread activity.',
     'CopyFileContents': 'plugin_hooks/copy_file_contents.rs + files.rs + file_actions.rs: adds a Copy File Contents button to plaintext attachment cards and the expanded file preview dialog.',
-    'CopyProfileColors': 'plugin_hooks/copy_profile_colors.rs + context_menu.rs: adds "Copy Profile Colors" and "Copy Server Profile Colors" user context menu entries that copy formatted primary and secondary hex colors.',
+    'CopyProfileColors': 'plugin_hooks/copy_profile_colors.rs + context_menu.rs: adds "Copy Profile Colors" and "Copy Server Profile Colors" user context menu entries that copy formatted primary and secondary hex colors, with the original\'s icon.',
     'CopyStatusUrls': 'plugin_hooks/copy_status_urls.rs + live_activity.rs: right-clicking a presence activity button copies its `button_urls[index]` link.',
     'DisableCameras': 'dm_call.rs + plugin_hooks.rs: prevents starting or accepting a DM/group call from turning on the camera automatically.',
     'FixCodeblockGap': 'dc-markdown `parse_with` + ui.rs: consumes an extra trailing newline after closing a fenced code block so text right below has no extra blank gap.',
