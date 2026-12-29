@@ -233,6 +233,10 @@ impl Root {
         item: &ClipboardItem,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Not in the pinned client: AddAttachments (`plugin_hooks/add_attachments.rs`).
+        if self.add_attachments_paste(item, cx) {
+            return true;
+        }
         if super::plugin_hooks::better_image_editor::on()
             && let Some(purpose) = self
                 .image_crop

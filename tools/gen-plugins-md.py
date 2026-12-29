@@ -343,7 +343,7 @@ PORTED = {
     'VoiceDownload': "voice_message.rs: a download arrow after a voice message's volume that opens the file in the browser (the original's desktop behaviour).",
     'CallTimer': "plugin_hooks/call_timer.rs: your time under the connection panel's channel line (seconds always, code font); with `allCallTimers` everyone's time by their voice row, as the clock icon with a tooltip or, with `showWithoutHover`, as text under the name. Join times start when the app first sees someone in a channel.",
     'MemberCount': "plugin_hooks/member_count.rs: online, total and in-voice counts with their tooltips at the top of the member list, online and total in the server tooltip. Not ported: the original's gateway requests (`preload` of a server's online count, member list subscriptions while the list is hidden); plugin code sends nothing, so an unopened server shows '?' online until its count arrives.",
-    'AnonymiseFileNames': "uploads.rs: files are renamed as they are sent, by the original's four methods; a switch first in each upload card's bar turns it off for that file. A spoilered file stays one. Its /Spoiler command is not ported: the app runs no client-side slash commands of plugins.",
+    'AnonymiseFileNames': "uploads.rs: files are renamed as they are sent, by the original's four methods; a switch first in each upload card's bar turns it off for that file. A spoilered file stays one. Its /Spoiler command turns `spoilerMessages` (plugin_commands.rs).",
     'ReverseImageSearch': 'menu.rs: "Search Image" at the end of the link group when a picture is right-clicked; a '
                           'submenu of its seven engines and All, opened in the browser. The engine favicons (fetched '
                           'from DuckDuckGo by the original) are not drawn: plugin code fetches nothing.',
@@ -546,7 +546,7 @@ PORTED = {
     'Timezones': 'plugins/timezones.rs + plugin_hooks/timezones.rs + net.rs + ui.rs + ui/full_profile.rs + ui/profile_other.rs + ui/context_menu.rs: shows local times on message headers and profiles with database lookups and local per-user overrides (`showOwnTimezone`, `twentyFourHourFormat`, `showTimezoneInfo`, `showMessageHeaderTime`, `recipientTimezoneInDms`, `showProfileTime`, `useDatabase`, `preferDatabaseOverLocal`, `databaseUrl`, `showLocalTimezone`, `askedTimezone`).',
     'ToastNotifications': 'plugins/toast_notifications.rs + plugin_hooks/toast_notifications.rs + ui/notifications.rs + ui.rs: shows configurable in-window toast cards for DMs, groups, friends, and servers (`position`, `timeout`, `opacity`, `maxNotifications`, `disableInStreamerMode`, `respectDoNotDisturb`, `directMessages`, `groupMessages`, `friendServerNotifications`, `ignoreUsers`, `notifyFor`).',
     'Translate': 'plugins/translate_ext.rs + plugin_hooks/translate.rs + net.rs + ui/menu.rs + ui/hover_bar.rs + ui.rs: translates received messages on demand and outgoing composer text automatically (`service`, `deeplApiKey`, `kagiSession`, `receivedInput`, `receivedOutput`, `sentInput`, `sentOutput`, `autoTranslate`, `showAutoTranslateTooltip`).',
-    'AddAttachments': 'plugins/add_attachments.rs + plugin_hooks/add_attachments.rs + net.rs + ui/hover_bar.rs + ui/menu.rs + ui.rs: adds a toolbar, message menu, and edit-box attach button to upload and append files to your own edited messages.',
+    'AddAttachments': 'plugins/add_attachments.rs + plugin_hooks/add_attachments.rs + net.rs + ui/hover_bar.rs + ui/menu.rs + ui.rs: adds a toolbar, message menu, and edit-box attach button to upload and append files to your own edited messages; files pasted while editing join the message (paste.rs).',
     'ChannelTabs': 'plugins/channel_tabs.rs + plugin_hooks/channel_tabs.rs + ui/context_menu.rs + ui/settings/voice/extra.rs + ui/keyboard/focus.rs: browser-style top or bottom channel tab strip and bookmark bar with persisted tabs, folders, unread dots, keyboard shortcuts, and context menus.',
     'CollapsibleUI': 'plugins/collapsible_ui.rs + plugin_hooks/collapsible_ui.rs + ui/settings/voice/extra.rs + ui.rs: adds header collapse buttons for server rail, channel list, members list, chat buttons, titlebar, header, and user panel with draggable detached user area.',
     'MarkdownTables': 'plugins/markdown_tables.rs + plugin_hooks/markdown_tables.rs + ui.rs: parses GitHub-Flavored Markdown and loose pipe tables outside code blocks and renders native aligned tables with Table/Raw toggle (`hideToggle`).',
@@ -886,7 +886,7 @@ TESTS = {
     'Timezones': '`plugins::timezones::tests` (2), `plugin_hooks::timezones::tests` (1)',
     'ToastNotifications': '`plugins::toast_notifications::tests` (1), `plugin_hooks::toast_notifications::tests` (1)',
     'Translate': '`plugins::translate_ext::tests` (1), `plugin_hooks::translate::tests` (1)',
-    'AddAttachments': '`plugins::add_attachments::tests` (2)',
+    'AddAttachments': '`plugins::add_attachments::tests` (2), `plugin_hooks::add_attachments::tests` (1)',
     'ChannelTabs': '`plugins::channel_tabs::tests` (2), `plugin_hooks::channel_tabs::tests` (1)',
     'CollapsibleUI': '`plugins::collapsible_ui::tests` (1), `plugin_hooks::collapsible_ui::tests` (1)',
     'MarkdownTables': '`plugins::markdown_tables::tests` (3), `plugin_hooks::markdown_tables::tests` (1)',

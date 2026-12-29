@@ -9639,6 +9639,19 @@ impl Root {
         if self.autocomplete_key(keys, window, cx) {
             return true;
         }
+        // Not in the pinned client: files pasted into an edit are AddAttachments' (`plugin_hooks/add_attachments.rs`).
+        if self.editing.is_some()
+            && keys.key == "v"
+            && keys.modifiers.control
+            && !keys.modifiers.alt
+            && !keys.modifiers.shift
+            && !is_held
+            && plugin_hooks::add_attachments::on()
+            && let Some(item) = cx.read_from_clipboard()
+            && self.add_attachments_paste(&item, cx)
+        {
+            return true;
+        }
         // Ctrl+V in the form of a new forum post: pictures and files join the post.
         if keys.key == "v"
             && keys.modifiers.control

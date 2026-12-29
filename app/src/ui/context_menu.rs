@@ -9412,8 +9412,10 @@ impl Root {
                     if target == Target::Composer {
                         return self.paste_clipboard_item(&item, cx);
                     }
-                    self.context_field(target)
-                        .is_some_and(|field| self.paste_into_post(&field, &item, cx))
+                    self.add_attachments_paste(&item, cx)
+                        || self
+                            .context_field(target)
+                            .is_some_and(|field| self.paste_into_post(&field, &item, cx))
                 });
                 if !attached && let Some(field) = self.context_field(target) {
                     field.update(cx, |field, cx| field.paste_clipboard(cx));
