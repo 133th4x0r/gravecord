@@ -11436,7 +11436,7 @@ impl super::Root {
                 if unghost {
                     items.push(Entry::Row(Row::new(
                         Act::PluginUnghostDm,
-                        "Mark as Not Ghosted",
+                        "unghost",
                     )));
                 }
                 if rdb_on {

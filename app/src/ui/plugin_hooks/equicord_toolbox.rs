@@ -237,10 +237,9 @@ impl Root {
             .when(plugins::on("Ghosted"), |this| {
                 this.child(
                     action_btn("tb-ghosted", "View Ghosted DMs").on_click(cx.listener(
-                        |_, _, _, cx| {
+                        |this, _, _, cx| {
                             close();
-                            super::ghosted::open_modal();
-                            cx.notify();
+                            this.ghosted_open(cx);
                         },
                     )),
                 )

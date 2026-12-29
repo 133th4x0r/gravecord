@@ -1083,7 +1083,37 @@ impl Root {
             .into_any_element()
     }
 
-    fn rail_dm_art(&self, channel: &PrivateChannel, highlighted: bool) -> AnyElement {
+    /// The pictures [`Self::rail_dm_art`] draws for a conversation, with their addresses.
+    pub(super) fn rail_dm_pictures(&self, channel: Id) -> Vec<(String, String)> {
+        let Some(channel) = self
+            .stores
+            .private_channels
+            .iter()
+            .find(|known| known.id == channel)
+        else {
+            return Vec::new();
+        };
+        if uses_diagonal_facepile(channel) {
+            return channel
+                .recipients
+                .iter()
+                .take(2)
+                .filter_map(|id| self.stores.users.get(id))
+                .map(|user| avatar(user, 32))
+                .collect();
+        }
+        if channel.kind == 1 {
+            return self
+                .stores
+                .dm_recipient(channel)
+                .map(|user| avatar(user, 48))
+                .into_iter()
+                .collect();
+        }
+        vec![group_icon(channel)]
+    }
+
+    pub(super) fn rail_dm_art(&self, channel: &PrivateChannel, highlighted: bool) -> AnyElement {
         let facepile = uses_diagonal_facepile(channel);
         if facepile {
             let scale = if highlighted { 1.1 } else { 1. };
