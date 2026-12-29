@@ -2622,6 +2622,8 @@ pub struct Root {
     search: Option<search::Search>,
     search_filters: Option<search_filters::SearchFilters>,
     add_server: Option<add_server::AddServer>,
+    /// The request of a new server, whichever dialog it came from (`add_server::create`).
+    guild_creation: add_server::create::GuildCreation,
     /// The account's date-of-birth state and the age gate dialogs (`birthday.rs`).
     birthday: birthday::State,
     file_menu: Option<file_actions::FileMenu>,
@@ -3505,6 +3507,7 @@ impl Root {
             search: None,
             search_filters: None,
             add_server: None,
+            guild_creation: Default::default(),
             birthday: birthday::State::default(),
             file_menu: None,
             file_unwrapped: HashSet::new(),
@@ -5106,12 +5109,17 @@ impl Root {
                         self.sync_community_overview(gid, &data, cx);
                     }
                 }
-                if name == "GUILD_CREATE"
+                // A server made while the connection was down comes with the next `READY`.
+                let guilds_came = matches!(name.as_str(), "GUILD_CREATE" | "READY");
+                if guilds_came
                     && let Some(joined) = self.pending_join
                     && self.stores.guilds.iter().any(|guild| guild.id == joined)
                 {
                     self.pending_join = None;
                     self.select(joined, None);
+                }
+                if guilds_came {
+                    self.guild_create_arrived();
                 }
                 if name == "TYPING_START" {
                     self.wake_chat_fade(cx);
@@ -5349,6 +5357,7 @@ impl Root {
                     return;
                 }
                 self.rest_captcha_answered(&key, &body);
+                self.create_once_answered(&key);
                 self.profile_answered(&key, &body);
                 if let Some(orig) = key.strip_prefix("attachment-refresh:") {
                     // Module 740024 (`679164.AN`): copy refreshed signed attachment CDN URL (or fallback to original).
@@ -5793,8 +5802,8 @@ impl Root {
                     cx.notify();
                     return;
                 }
-                if key == discover::hub_add_server::HUB_ADD_ENTRY_KEY {
-                    self.hub_add_server_fetched(&body);
+                if key.starts_with(discover::hub_add_server::HUB_ADD_ENTRY_KEY) {
+                    self.hub_add_server_fetched(&key, &body);
                     cx.notify();
                     return;
                 }
@@ -5803,13 +5812,8 @@ impl Root {
                     cx.notify();
                     return;
                 }
-                if key.starts_with(add_server::TEMPLATE_CREATE_PREFIX) {
-                    self.template_accept_created(&key, &body);
-                    cx.notify();
-                    return;
-                }
-                if key == add_server::CREATE_GUILD_KEY {
-                    self.add_server_created(&body, cx);
+                if key.starts_with(add_server::create::CREATE_GUILD_KEY) {
+                    self.guild_create_answered(&key, &body, cx);
                     return;
                 }
                 if key == channel_status::STATUS_KEY {
@@ -25055,7 +25059,7 @@ impl Render for Root {
             .children(self.library_launch_menu_layer(cx))
             .children(self.boost_cancel_modal_layer(cx))
             .children(self.channel_link_modal_layer(cx))
-            .children(self.hub_add_server_modal_layer(cx))
+            .children(self.hub_add_server_modal_layer(window, cx))
             .children(self.role_subscription_modal_layer(cx))
             .children(self.search_feedback_modal_layer(cx))
             .children(self.payment_source_picker_layer(cx))
@@ -25222,7 +25226,7 @@ impl Render for Root {
             .children(self.claim_before_purchase_layer(cx))
             .children(self.nitro_upload_badge_upsell(cx))
             .children(self.nitro_required_modal(cx))
-            .children(self.template_accept_modal_layer(cx))
+            .children(self.template_accept_modal_layer(window, cx))
             .children(self.activity_invite_modal_layer(cx))
             .children(self.wishlist_nux_overlay(cx))
             .children(self.nitro_upsell_overlay(cx))
