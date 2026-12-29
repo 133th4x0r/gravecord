@@ -104,6 +104,8 @@ pub struct Config {
     /// Handshakes per application per `throttle_window` (`new RateLimiter(2, 60 s)`).
     pub throttle_capacity: u32,
     pub throttle_window: Duration,
+    /// How long a handshake waits for the answer about its application before it is refused.
+    pub application_timeout: Duration,
 }
 
 impl Default for Config {
@@ -116,6 +118,7 @@ impl Default for Config {
             handshake_timeout: HANDSHAKE_TIMEOUT,
             throttle_capacity: 2,
             throttle_window: Duration::from_secs(60),
+            application_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -175,10 +178,18 @@ pub fn sandbox_names() -> Vec<Vec<String>> {
     Vec::new()
 }
 
-/// Module 898467: a token bucket per client id. A handshake waits for a token instead of failing.
+/// The application whose handshakes get `UNTHROTTLED_CAPACITY` tokens (`h` in module 546983).
+const UNTHROTTLED_APPLICATION: &str = "207646673902501888";
+/// `new RateLimiter(60, 60 s)`, module 90924 `e2` with its second argument false.
+const UNTHROTTLED_CAPACITY: u32 = 60;
+/// Buckets held before the full ones, which say nothing a new bucket would not, are dropped.
+const MAX_BUCKETS: usize = 256;
+
+/// Module 898467: a token bucket per client id. A handshake waits for a token instead of failing. The token is
+/// taken when the wait ends, so one that is given up (the client left) costs the next handshake nothing.
 pub struct Throttle {
     capacity: u32,
-    interval: Duration,
+    window: Duration,
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
 }
 
@@ -186,27 +197,36 @@ impl Throttle {
     pub fn new(capacity: u32, window: Duration) -> Self {
         Self {
             capacity: capacity.max(1),
-            interval: window / capacity.max(1),
+            window,
             buckets: Mutex::new(HashMap::new()),
         }
     }
 
     pub async fn acquire(&self, key: &str) {
+        let capacity = if key == UNTHROTTLED_APPLICATION {
+            UNTHROTTLED_CAPACITY.max(self.capacity)
+        } else {
+            self.capacity
+        };
+        let interval = self.window / capacity;
+        let capacity = f64::from(capacity);
         loop {
             let wait = {
                 let mut buckets = self.buckets.lock().expect("throttle");
                 let now = Instant::now();
-                let capacity = f64::from(self.capacity);
+                if buckets.len() >= MAX_BUCKETS {
+                    let window = self.window;
+                    buckets.retain(|_, (_, at)| now.duration_since(*at) < window);
+                }
                 let bucket = buckets.entry(key.to_owned()).or_insert((capacity, now));
-                let refill =
-                    now.duration_since(bucket.1).as_secs_f64() / self.interval.as_secs_f64();
+                let refill = now.duration_since(bucket.1).as_secs_f64() / interval.as_secs_f64();
                 bucket.0 = (bucket.0 + refill).min(capacity);
                 bucket.1 = now;
                 if bucket.0 >= 1.0 {
                     bucket.0 -= 1.0;
                     return;
                 }
-                self.interval.mul_f64(1.0 - bucket.0)
+                interval.mul_f64(1.0 - bucket.0)
             };
             tokio::time::sleep(wait).await;
         }

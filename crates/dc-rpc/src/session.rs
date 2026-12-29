@@ -7,6 +7,9 @@ use crate::commands::COMMANDS;
 use crate::frame::{Decoder, Opcode, encode};
 use crate::{Event, RpcError, Shared, close_codes, codes, validate};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -14,6 +17,12 @@ use tokio::sync::watch;
 
 /// The scope every IPC client has (`RPC_LOCAL_SCOPE`); the only commands it may run are those whose scope lists it.
 const LOCAL_SCOPE_COMMANDS: &[&str] = &["SET_ACTIVITY"];
+
+/// Requests kept for a client that sends them before its `READY`; what follows stays undecoded in the buffer.
+const MAX_HELD: usize = 32;
+
+/// The wait between a client's handshake and its `READY`: the application, or how the connection ends.
+type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Value, Close>> + Send + 'a>>;
 
 /// A close frame the server sends before it hangs up.
 struct Close {
@@ -48,6 +57,11 @@ fn version_number(value: Option<&Value>) -> f64 {
         Some(Value::Null) => 0.0,
         Some(_) => f64::NAN,
     }
+}
+
+/// Whether `id` can be an application id: digits, no more than a 64 bit number has.
+pub(crate) fn is_snowflake(id: &str) -> bool {
+    (1..=20).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn show_number(number: f64) -> String {
@@ -91,23 +105,12 @@ impl Session<'_> {
         )
     }
 
-    /// One decoded frame.
-    async fn frame(&mut self, opcode: Opcode, payload: Value) -> Result<Vec<Vec<u8>>, Close> {
-        match opcode {
-            Opcode::Ping => Ok(vec![encode(Opcode::Pong, &payload)]),
-            Opcode::Pong => Ok(Vec::new()),
-            Opcode::Close => Err(Close::new(close_codes::NORMAL, "client disconnect")),
-            Opcode::Handshake => self.handshake(&payload).await,
-            Opcode::Frame => {
-                if !self.did_handshake {
-                    return Err(Close::new(close_codes::UNSUPPORTED, "did not handshake"));
-                }
-                Ok(self.request(payload).await)
-            }
-        }
-    }
-
-    async fn handshake(&mut self, payload: &Value) -> Result<Vec<Vec<u8>>, Close> {
+    /// The checks of a handshake, then the wait for the limiter and the application (`j7`). The wait is a future of
+    /// its own, so the connection keeps reading meanwhile; dropping it takes nothing from the limiter.
+    fn handshake<'b>(&mut self, payload: &Value) -> Result<Connecting<'b>, Close>
+    where
+        Self: 'b,
+    {
         if self.did_handshake {
             return Err(Close::new(
                 close_codes::UNSUPPORTED,
@@ -135,28 +138,36 @@ impl Session<'_> {
                 "No Client ID Specified",
             ));
         }
-        self.shared.throttle.acquire(&client_id).await;
-        let Some(application) = self
-            .shared
-            .cache
-            .application(self.shared.dir.as_ref(), &client_id)
-            .await
-        else {
-            return Err(Close::new(
-                close_codes::INVALID_CLIENTID,
-                "Invalid Client ID",
-            ));
-        };
+        let shared = self.shared;
+        Ok(Box::pin(async move {
+            // A client id is a snowflake; anything else is no application and never reaches a route.
+            let application = if is_snowflake(&client_id) {
+                shared.throttle.acquire(&client_id).await;
+                tokio::time::timeout(
+                    shared.config.application_timeout,
+                    shared.cache.application(shared.dir.as_ref(), &client_id),
+                )
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            application.ok_or_else(|| Close::new(close_codes::INVALID_CLIENTID, "Invalid Client ID"))
+        }))
+    }
+
+    /// `handleConnect`: `{v, config, user}` as the `READY` dispatch.
+    fn connected(&mut self, application: Value) -> Result<Vec<u8>, Close> {
         let Some(user) = self.shared.dir.current_user() else {
             return Err(Close::new(close_codes::NORMAL, "User logged out"));
         };
         self.application = Some(application.clone());
         self.shared.emit(Event::Connected {
             socket: self.id,
-            application: application.clone(),
+            application,
         });
-        // `handleConnect`: `{v, config, user}` as the `READY` dispatch.
-        let ready = self.dispatch(
+        Ok(self.dispatch(
             Value::Null,
             "DISPATCH",
             json!("READY"),
@@ -169,8 +180,7 @@ impl Session<'_> {
                 },
                 "user": user,
             }),
-        );
-        Ok(vec![ready])
+        ))
     }
 
     /// `handleRequest`: nonce, command, scope, validation, then the handler.
@@ -279,8 +289,51 @@ where
     let mut buffer = vec![0u8; 16 * 1024];
     let handshake_timeout = tokio::time::sleep(shared.config.handshake_timeout);
     tokio::pin!(handshake_timeout);
-    let mut waiting_for_handshake = true;
+    let mut connecting: Option<Connecting> = None;
+    let mut held: VecDeque<Value> = VecDeque::new();
     let farewell = 'connection: loop {
+        // Everything decoded so far. A request that comes before `READY` waits for it; the rest is answered at once.
+        while held.len() < MAX_HELD {
+            let (opcode, payload) = match decoder.next_frame() {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(error) => {
+                    break 'connection Some(Close::new(close_codes::UNSUPPORTED, error.0));
+                }
+            };
+            match opcode {
+                Opcode::Ping => {
+                    if writer.write_all(&encode(Opcode::Pong, &payload)).await.is_err() {
+                        break 'connection None;
+                    }
+                }
+                Opcode::Pong => {}
+                Opcode::Close => {
+                    break 'connection Some(Close::new(close_codes::NORMAL, "client disconnect"));
+                }
+                Opcode::Handshake => match session.handshake(&payload) {
+                    Ok(wait) => connecting = Some(wait),
+                    Err(close) => break 'connection Some(close),
+                },
+                Opcode::Frame if !session.did_handshake => {
+                    break 'connection Some(Close::new(
+                        close_codes::UNSUPPORTED,
+                        "did not handshake",
+                    ));
+                }
+                Opcode::Frame => held.push_back(payload),
+            }
+        }
+        if connecting.is_none()
+            && let Some(request) = held.pop_front()
+        {
+            for frame in session.request(request).await {
+                if writer.write_all(&frame).await.is_err() {
+                    break 'connection None;
+                }
+            }
+            continue;
+        }
         tokio::select! {
             read = reader.read(&mut buffer) => {
                 let count = match read {
@@ -290,30 +343,23 @@ where
                 if let Err(error) = decoder.push(&buffer[..count]) {
                     break 'connection Some(Close::new(close_codes::UNSUPPORTED, error.0));
                 }
-                loop {
-                    let (opcode, payload) = match decoder.next_frame() {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) => break,
-                        Err(error) => {
-                            break 'connection Some(Close::new(close_codes::UNSUPPORTED, error.0));
-                        }
-                    };
-                    if opcode == Opcode::Handshake {
-                        waiting_for_handshake = false;
-                    }
-                    match session.frame(opcode, payload).await {
-                        Ok(frames) => {
-                            for frame in frames {
-                                if writer.write_all(&frame).await.is_err() {
-                                    break 'connection None;
-                                }
-                            }
-                        }
-                        Err(close) => break 'connection Some(close),
-                    }
+            }
+            outcome = async {
+                match connecting.as_mut() {
+                    Some(wait) => wait.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                connecting = None;
+                let ready = match outcome.and_then(|application| session.connected(application)) {
+                    Ok(ready) => ready,
+                    Err(close) => break 'connection Some(close),
+                };
+                if writer.write_all(&ready).await.is_err() {
+                    break 'connection None;
                 }
             }
-            () = &mut handshake_timeout, if waiting_for_handshake => {
+            () = &mut handshake_timeout, if !session.did_handshake => {
                 break 'connection Some(Close::new(close_codes::ABNORMAL, "Handshake timeout"));
             }
             changed = stop.changed() => {
