@@ -1654,7 +1654,12 @@ impl Root {
                             cx.stop_propagation();
                             choose(this, sort, cx);
                         }))
-                        .child(text(14., 18., 500., "--text-strong").child(dc_intl::tr(name)))
+                        .child(
+                            text(14., 18., 500., "--text-strong")
+                                .min_w_0()
+                                .truncate()
+                                .child(dc_intl::tr(name)),
+                        )
                         .into_any_element()
                 })
                 .collect();

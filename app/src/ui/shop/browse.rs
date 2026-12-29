@@ -251,7 +251,12 @@ fn secondary_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpu
         .justify_center()
         .gap(px(8.))
         .cursor_pointer()
-        .child(text(16., 20., 500., "--control-secondary-text-default").child(dc_intl::t(label)))
+        .child(
+            text(16., 20., 500., "--control-secondary-text-default")
+                .min_w_0()
+                .truncate()
+                .child(dc_intl::t(label)),
+        )
 }
 
 impl State {
@@ -676,15 +681,12 @@ impl Root {
 
     /// Skeleton cards in the grid's place while its cards are read.
     fn shop_skeletons(count: usize, grid: Grid, window: &mut Window) -> gpui::Div {
-        div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .gap(px(COLUMN_GAP))
-            .children(
-                (0..count)
-                    .map(|index| super::featured::skeleton_card(index, Some(grid.column), window)),
-            )
+        crate::ui::tile_rows::tile_rows(
+            grid.columns,
+            COLUMN_GAP,
+            (0..count).map(|index| super::featured::skeleton_card(index, Some(grid.column), window)),
+        )
+        .w_full()
     }
 
     /// `paginationContainer_Mqg79R`: a line, 20px, and the paginator 16px under it.
@@ -923,6 +925,7 @@ impl Root {
             .flex_col()
             .items_center()
             .justify_center()
+            .text_center()
             .gap(px(25.))
             .child(
                 div()
@@ -1124,7 +1127,8 @@ impl Root {
         let checkbox = |id: String, label: &'static str, checked: bool| {
             div()
                 .id(SharedString::from(id))
-                .h(px(20.))
+                .min_h(px(20.))
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(12.))
@@ -1148,7 +1152,11 @@ impl Root {
                             box_.child(icon("checkbox_check", 14., "--white"))
                         }),
                 )
-                .child(text(16., 20., 500., "--text-default").child(dc_intl::t(label)))
+                .child(
+                    text(16., 20., 500., "--text-default")
+                        .min_w_0()
+                        .child(dc_intl::t(label)),
+                )
         };
         let mut types = list();
         for (label, kind) in ITEM_TYPES {
@@ -1174,7 +1182,11 @@ impl Root {
                             this.shop_filters_changed(cx);
                         })),
                 )
-                .child(super::cards::badge(dc_intl::t("nb5PC/"), Some("shop_tag")))
+                .child(
+                    div()
+                        .flex_none()
+                        .child(super::cards::badge(dc_intl::t("nb5PC/"), Some("shop_tag"))),
+                )
         });
         let only = list()
             .child(
@@ -1328,6 +1340,7 @@ fn theme_tag(
     let tag = div()
         .id(SharedString::from(format!("shop-filter-theme-{name}")))
         .flex_none()
+        .max_w_full()
         .border_1()
         .flex()
         .items_center()
@@ -1351,7 +1364,8 @@ fn theme_tag(
         .child(icon(art, if round { 20. } else { 16. }, tint))
         .child(
             text(16., 20., if round { 400. } else { 500. }, tint)
-                .whitespace_nowrap()
+                .min_w_0()
+                .truncate()
                 .child(label.to_owned()),
         )
 }
