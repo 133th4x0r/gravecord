@@ -66,8 +66,10 @@ window.relay={open:s=>{fr.src=s},post:(d,o)=>{if(fr&&fr.contentWindow)fr.content
 if(document.getElementById('frame'))start();else document.addEventListener('DOMContentLoaded',start);
 })();"#;
 
-fn lower_corners_script(radius: f32) -> String {
-    format!("document.getElementById('frame').style.borderRadius='0 0 {radius}px {radius}px'")
+fn corners_script(upper: f32, lower: f32) -> String {
+    format!(
+        "document.getElementById('frame').style.borderRadius='{upper}px {upper}px {lower}px {lower}px'"
+    )
 }
 
 /// The frame attributes the official client gives a provider's player (`Z` of module 265705, `PE` of module 693942),
@@ -877,6 +879,8 @@ enum Command {
     Post(String, String),
     Place(Placement),
     Visible(bool),
+    /// Presses over the page go to the app's window under it, or to the page ([`WebHost::set_click_through`]).
+    ClickThrough(bool),
     Close,
     /// Take one picture of the page ([`WebHost::capture`]).
     Still,
@@ -1351,6 +1355,9 @@ mod owner_events {
 /// (never above the windows over it), hides with the owner's minimizing, and is positioned by screen coordinates. It
 /// covers only the visible part of its box ([`layout`]), so it never draws outside the view that holds the box nor
 /// outside the app window.
+///
+/// The page's own windows are children of this one, so everything the pointer does over it goes to WebView2 and the
+/// app's window hears nothing of it, unless the popup lets it through ([`Popup::click_through`]).
 #[cfg(windows)]
 struct Popup {
     hwnd: windows::Win32::Foundation::HWND,
@@ -1497,6 +1504,34 @@ impl Popup {
             let above = GetWindow(self.owner, GW_HWNDPREV).ok()?;
             let topmost = GetWindowLongPtrW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
             (!topmost).then_some(above)
+        }
+    }
+
+    /// Whether the pointer goes through the popup and the page's windows in it to the window under them: Windows
+    /// leaves a layered transparent window and everything inside it out when it looks for the one under the pointer.
+    fn click_through(&self, through: bool) {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes,
+            SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        };
+        let through_style = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
+        // SAFETY: the popup is this thread's own window.
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let wanted = if through {
+                style | through_style
+            } else {
+                style & !through_style
+            };
+            if wanted == style {
+                return;
+            }
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, wanted);
+            if through {
+                // A layered window shows nothing before it has its attributes.
+                let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
         }
     }
 
@@ -1891,6 +1926,7 @@ fn run(
                     dirty |= wanted != surface.wanted;
                     surface.wanted = wanted;
                 }
+                Ok(Command::ClickThrough(through)) => popup.click_through(through),
                 Ok(Command::Close) => {
                     let _ = view.evaluate_script("relay.close()");
                 }
@@ -2188,6 +2224,12 @@ impl WebHost {
         self.send(Command::Visible(visible));
     }
 
+    /// Lets the pointer through to the app's window under the page, which then gets every press, move and turn of the
+    /// wheel over it as if the page were a picture (`pointer-events: none`), or gives them back to the page.
+    pub fn set_click_through(&self, through: bool) {
+        self.send(Command::ClickThrough(through));
+    }
+
     /// Runs `script` in the page.
     pub fn evaluate(&self, script: &str) {
         self.send(Command::Evaluate(script.to_owned()));
@@ -2198,9 +2240,9 @@ impl WebHost {
         self.send(Command::Reload);
     }
 
-    /// Rounds the lower corners of the framed page, in CSS pixels; the app shows through where they were.
-    pub fn round_lower_corners(&self, radius: f32) {
-        self.evaluate(&lower_corners_script(radius));
+    /// Rounds the upper and the lower corners of the framed page, in CSS pixels; the app shows through where they were.
+    pub fn round_corners(&self, upper: f32, lower: f32) {
+        self.evaluate(&corners_script(upper, lower));
     }
 
     /// Asks for one picture of the page (PNG), read with [`WebHost::take_still`] once WebView2 has made it.
@@ -2269,6 +2311,98 @@ mod tests {
         raise_from_idle(parent.id());
         assert!(all.iter().all(|&one| class(one) == NORMAL_PRIORITY_CLASS.0));
         let _ = parent.wait();
+    }
+
+    /// Runs `f` on a thread of a desktop of its own that is never shown.
+    #[cfg(windows)]
+    fn on_hidden_desktop(f: impl FnOnce() + Send + 'static) {
+        use windows::Win32::Foundation::GENERIC_ALL;
+        use windows::Win32::System::StationsAndDesktops::{
+            CloseDesktop, CreateDesktopW, HDESK, SetThreadDesktop,
+        };
+        let name = format!("gravecord-webhost-test-{}\0", std::process::id());
+        let name: Vec<u16> = name.encode_utf16().collect();
+        // SAFETY: a private desktop nothing switches to; `name` outlives the call.
+        let desk = unsafe {
+            CreateDesktopW(
+                windows::core::PCWSTR(name.as_ptr()),
+                None,
+                None,
+                Default::default(),
+                GENERIC_ALL.0,
+                None,
+            )
+        }
+        .expect("a desktop");
+        let raw = desk.0 as usize;
+        let ran = std::thread::spawn(move || {
+            // SAFETY: a fresh thread without windows; the desktop is closed after it has ended.
+            unsafe { SetThreadDesktop(HDESK(raw as *mut std::ffi::c_void)) }.expect("the desktop");
+            f();
+        })
+        .join();
+        // SAFETY: made above, and its thread is gone.
+        let _ = unsafe { CloseDesktop(desk) };
+        if let Err(panic) = ran {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    /// What the pointer meets over a surface: the page's window inside the popup, or with `click_through` the app's
+    /// window under both.
+    #[cfg(windows)]
+    #[test]
+    fn a_press_over_the_page_reaches_the_app_only_when_it_is_let_through() {
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_STYLE, WS_CHILD, WS_POPUP, WS_VISIBLE,
+            WindowFromPoint,
+        };
+        use windows::core::w;
+        on_hidden_desktop(|| {
+            // `SS_NOTIFY`: a STATIC window without it lets the pointer through by itself.
+            let window = |style: WINDOW_STYLE, size: i32, parent: Option<HWND>| {
+                // SAFETY: a plain window of this thread, on its hidden desktop.
+                unsafe {
+                    CreateWindowExW(
+                        Default::default(),
+                        w!("STATIC"),
+                        w!(""),
+                        style | WS_VISIBLE | WINDOW_STYLE(0x0100),
+                        0,
+                        0,
+                        size,
+                        size,
+                        parent,
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .expect("a window")
+            };
+            for transparent in [true, false] {
+                let app = window(WS_POPUP, 400, None);
+                let owner = NonZeroIsize::new(app.0 as isize).unwrap();
+                let mut popup = Popup::new(owner, transparent).expect("the popup");
+                let page = window(WS_CHILD, 200, Some(popup.hwnd));
+                popup.apply(Some(Layout {
+                    window: Px { left: 50, top: 50, right: 250, bottom: 250 },
+                    view: Px::default(),
+                }));
+                // SAFETY: a read of the windows made above.
+                let under = |x: i32, y: i32| unsafe { WindowFromPoint(POINT { x, y }) };
+                assert_eq!(under(10, 10), app);
+                assert_eq!(under(100, 100), page);
+                popup.click_through(true);
+                assert_eq!(under(100, 100), app);
+                popup.click_through(false);
+                assert_eq!(under(100, 100), page);
+                drop(popup);
+                // SAFETY: made on this thread.
+                let _ = unsafe { DestroyWindow(app) };
+            }
+        });
     }
 
     #[test]
@@ -2404,8 +2538,8 @@ mod tests {
         assert!(RELAY_PAGE.contains("<link rel=\"icon\" href=\"data:,\">"));
         assert!(RELAY_PAGE.contains("<iframe id=\"frame\""));
         assert_eq!(
-            lower_corners_script(8.),
-            "document.getElementById('frame').style.borderRadius='0 0 8px 8px'"
+            corners_script(0., 8.),
+            "document.getElementById('frame').style.borderRadius='0px 0px 8px 8px'"
         );
     }
 
