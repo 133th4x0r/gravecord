@@ -561,7 +561,6 @@ pub(crate) fn popular_tags(primary: u64) -> &'static [&'static str] {
         .map_or(&[], |(_, tags)| tags)
 }
 
-/// `Math.ceil(minimumGuildAge / 7)` weeks, in en-US plural.
 /// `toLocaleString` for a count.
 pub(super) fn grouped(value: u64) -> String {
     let digits = value.to_string();
@@ -590,6 +589,7 @@ fn checklist_items(requirements: &Value, guild: Id, partnered: bool) -> Vec<Item
             .unwrap_or_default();
     let pass_date = long_date(created + chrono::Duration::days(minimum_age as i64));
     let size = grouped(minimum_size);
+    // `Math.ceil(minimumGuildAge / 7)`: weeks.
     let age = minimum_age.div_ceil(7);
     let pending = flag("health_score_pending");
     let mut items = Vec::new();
@@ -1496,9 +1496,13 @@ mod tests {
     fn counts_and_weeks_read_in_english() {
         assert_eq!(grouped(1000), "1,000");
         assert_eq!(grouped(999), "999");
-        assert_eq!(weeks(56), "8 weeks");
-        assert_eq!(weeks(7), "1 week");
-        assert_eq!(weeks(8), "2 weeks");
+        for (days, weeks) in [(56, "8 weeks"), (7, "1 week"), (8, "2 weeks")] {
+            let items = checklist_items(&json!({"minimum_age": days, "age": true}), 1568692564637524109, false);
+            assert!(
+                items.iter().any(|item| matches!(&item.description, Row::Text(text) if text.contains(weeks))),
+                "{weeks}"
+            );
+        }
     }
 
     #[test]
