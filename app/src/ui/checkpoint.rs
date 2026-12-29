@@ -3396,6 +3396,17 @@ fn checkpoint_screen(viewport_w: f32) -> gpui::Div {
         .px(px(screen_inline_padding(viewport_w)))
 }
 
+/// The words beside the server cards. A title of one word keeps to one line, as a browser does not break words, and the
+/// cards give it the room.
+fn servers_column(title: &str) -> gpui::Div {
+    div()
+        .flex_1()
+        .when(title.contains(' '), |column| column.min_w_0().max_w(px(510.)))
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+}
+
 /// Official `iy`: md icon and a heading-lg/semibold label at weight 800, uppercase, in the primary colour.
 fn stat_label(icon_name: &str, text: &str, primary: u32) -> gpui::Div {
     div()
@@ -7919,14 +7930,9 @@ impl Root {
                     .justify_between()
                     .gap(px(80.))
                     .child(
-                        div()
-                            .flex_1()
-                            .max_w(px(510.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
+                        servers_column(cp_str("F0fkrh"))
                             .child(heading)
-                            .child(stat_description(text, primary, false)),
+                            .child(stat_description(text, primary, false).max_w(px(510.))),
                     )
                     .child(
                         div()
@@ -10073,6 +10079,33 @@ impl Root {
                 self.open_checkpoint_with_body(&body, cx);
                 "checkpoint opened (home)".to_owned()
             }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod servers_title_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_title_of_one_word_gets_its_width_from_the_cards(cx: &mut gpui::TestAppContext) {
+        // 1152px at most: 460px of cards, 80px between, the rest for the words.
+        for (title, wide, words) in [("ONE", 300., 612.), ("ONE", 640., 640.), ("TWO WORDS", 640., 510.)] {
+            let (_, cx) = crate::harness::overflow::sticking_out(cx, move || {
+                div()
+                    .w(px(1152.))
+                    .flex()
+                    .gap(px(80.))
+                    .child(
+                        servers_column(title)
+                            .debug_selector(|| "words".into())
+                            .child(div().w(px(wide)).child(title)),
+                    )
+                    .child(div().flex_1().min_w_0().max_w(px(460.)).h(px(20.)))
+                    .into_any_element()
+            });
+            let column = cx.debug_bounds("words").expect("the words");
+            assert_eq!(column.size.width, px(words), "{title} {wide}");
         }
     }
 }
