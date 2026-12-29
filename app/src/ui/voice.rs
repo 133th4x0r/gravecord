@@ -64,6 +64,16 @@ pub(crate) struct Call {
 }
 
 impl Call {
+    /// `RTCConnection.hostname`: the voice server's host without its port, empty before one is known.
+    pub(super) fn hostname(&self) -> &str {
+        let endpoint = self
+            .rtc_server
+            .as_ref()
+            .map_or("", |(endpoint, _)| endpoint.as_str());
+        let host = endpoint.rsplit("//").next().unwrap_or(endpoint);
+        host.split([':', '/']).next().unwrap_or(host)
+    }
+
     /// `getUserIds()` is more than this client (module 83942 `c`).
     pub fn has_others(&self, me: Option<Id>) -> bool {
         self.rtc_users.iter().any(|user| Some(*user) != me)
@@ -887,6 +897,7 @@ impl Root {
                 }
                 self.overlay.tally.1 = self.overlay.tally.1.saturating_add(1);
                 self.orbolay_speaking(user_id, speaking);
+                self.rpc_speaking(user_id, speaking);
             }
             dc_voice::Event::Ping { ms } => {
                 if let Some(call) = self.call.as_mut() {

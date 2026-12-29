@@ -33,6 +33,8 @@ pub(super) const GUILD_INSTALL: u64 = 0;
 pub(super) const CALLER: &str = "caller-";
 /// The nonce prefix of a flow opened from a clicked link (`next_link_nonce`).
 const LINK: &str = "link-";
+/// The nonce prefix of a flow a companion program asked for over the local RPC server: `rpc-<request>`.
+const RPC: &str = "rpc-";
 pub(super) const USER_INSTALL: u64 = 1;
 /// `APPLICATIONS_COMMANDS` and `BOT`, the scopes that need a server chosen in a guild install.
 const COMMANDS: &str = "applications.commands";
@@ -360,10 +362,10 @@ pub(super) fn cancel_reply() -> Result<Value, (u32, String)> {
 }
 
 /// Whether an activity's `AUTHORIZE` may use `nonce`: never the prefix of a flow the client opens itself (a link's
-/// `link-`, a caller's `caller-`), so a late POST answer of that flow can never be routed to the activity, nor the
-/// activity's answer to a caller.
+/// `link-`, a caller's `caller-`, a companion program's `rpc-`), so a late POST answer of that flow can never be routed
+/// to the activity, nor the activity's answer to a caller.
 pub(super) fn activity_nonce_allowed(nonce: &str) -> bool {
-    !nonce.starts_with(LINK) && !nonce.starts_with(CALLER)
+    !nonce.starts_with(LINK) && !nonce.starts_with(CALLER) && !nonce.starts_with(RPC)
 }
 
 fn percent_decode(text: &str) -> String {
@@ -1202,17 +1204,49 @@ impl Root {
             );
             return;
         }
-        let args = match parse_args(args) {
-            Ok(args) => args,
-            Err(error) => {
-                self.activity_reply("AUTHORIZE", &nonce, Err(error), cx);
-                return;
-            }
-        };
+        if let Err(error) = self.oauth_start(nonce.clone(), args, cx) {
+            self.activity_reply("AUTHORIZE", &nonce, Err(error), cx);
+        }
+    }
+
+    /// `AUTHORIZE` of the local RPC server: the same flow, whose end goes to `rpc_authorized`. Never while another
+    /// flow is open.
+    pub(super) fn oauth_begin_rpc(
+        &mut self,
+        id: u64,
+        args: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), (u32, String)> {
+        self.oauth_start(format!("{RPC}{id}"), args, cx)
+    }
+
+    /// Whether the open flow is the one of the RPC request `id`.
+    pub(super) fn oauth_is_rpc(&self, id: u64) -> bool {
+        self.activities.oauth.as_ref().is_some_and(|flow| {
+            flow.nonce
+                .strip_prefix(RPC)
+                .is_some_and(|asked| asked == id.to_string())
+        })
+    }
+
+    /// Closes the open flow without an answer: nobody waits for it any more.
+    pub(super) fn oauth_drop(&mut self, cx: &mut Context<Self>) {
+        self.activities.oauth = None;
+        self.drop_combobox();
+        cx.notify();
+    }
+
+    fn oauth_start(
+        &mut self,
+        nonce: String,
+        args: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), (u32, String)> {
+        let args = parse_args(args)?;
         tracing::info!(
             scopes = args.scopes.len(),
             prompt = args.prompt.as_deref().unwrap_or("-"),
-            "activity asked to authorize"
+            "asked to authorize"
         );
         let client = args.client_id.clone();
         let known = args.integration_type;
@@ -1231,6 +1265,7 @@ impl Root {
             }
         }
         cx.notify();
+        Ok(())
     }
 
     /// A grant asked for by the client itself (610056 with a `callback`): the application's install type decides the
@@ -1462,6 +1497,10 @@ impl Root {
             Some(message) => View::Failed(message),
             None => View::Consent,
         };
+        // The program that asked has the focus, not this window.
+        if flow.nonce.starts_with(RPC) {
+            self.rpc_show_window();
+        }
         cx.notify();
     }
 
@@ -1589,6 +1628,12 @@ impl Root {
         if let Some(caller) = flow.nonce.strip_prefix(CALLER) {
             // Not in the pinned client: a plugin's sign-in to its service (`plugin_hooks/service_auth.rs`).
             self.service_auth_answered(caller, result, cx);
+            cx.notify();
+            return;
+        }
+        let rpc = flow.nonce.strip_prefix(RPC).and_then(|id| id.parse().ok());
+        if let Some(id) = rpc {
+            self.rpc_authorized(id, result);
             cx.notify();
             return;
         }
@@ -3480,6 +3525,7 @@ mod tests {
         assert!(!activity_nonce_allowed(&next_link_nonce()));
         assert!(!activity_nonce_allowed("link-7"));
         assert!(!activity_nonce_allowed("caller-plugin"));
+        assert!(!activity_nonce_allowed("rpc-3"));
         // Only the prefix counts.
         assert!(activity_nonce_allowed("my-link-7"));
     }

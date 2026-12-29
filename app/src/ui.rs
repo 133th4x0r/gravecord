@@ -410,6 +410,7 @@ mod role_subscription_card;
 mod route_mentions;
 mod rtc_channel;
 mod running_game_panel;
+mod rpc_commands;
 mod running_games;
 mod safety_notice;
 mod safety_tools;
@@ -2200,6 +2201,8 @@ pub struct Root {
     notification_runtime: crate::notifications::Runtime,
     /// Game detection and the Registered Games page (`running_games`).
     detect: running_games::Games,
+    /// The questions and subscriptions of companion programs (the local RPC server).
+    rpc: rpc_commands::Rpc,
     /// "Report game time to Discord" (`game_time`).
     game_time: game_time::Reporter,
     category_save: Option<gpui::Task<()>>,
@@ -3243,6 +3246,7 @@ impl Root {
             official_messages: official_messages::OfficialMessages::default(),
             notification_runtime: crate::notifications::Runtime::new(updates.clone()),
             detect: running_games::Games::new(updates.clone()),
+            rpc: Default::default(),
             game_time: game_time::Reporter::default(),
             category_save: None,
             overlay: overlay::Overlay::default(),
@@ -4128,6 +4132,8 @@ impl Root {
         let counts_kept = counts_kept && !crate::perf::legacy("count_free");
         let applying = std::time::Instant::now();
         self.apply_update(update, cx);
+        // Not every update draws, and a companion program may follow what this one changed.
+        self.rpc_touch(cx);
         if let Some(stage) = stage {
             crate::start_trace::mark(stage);
             match stage {
@@ -4830,6 +4836,7 @@ impl Root {
                     announced = self.notify_message(&data, cx);
                 }
                 self.orbolay_on_dispatch(&name, &data);
+                self.rpc_on_dispatch(&name, &data);
                 if name == "THREAD_CREATE" {
                     self.notify_forum_post(&data, cx);
                 }

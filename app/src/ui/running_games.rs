@@ -463,7 +463,13 @@ impl Root {
     /// activity.
     pub(super) fn rpc_event(&mut self, event: dc_rpc::Event, cx: &mut Context<Self>) {
         let changed = match event {
-            dc_rpc::Event::Connected { .. } => false,
+            event @ (dc_rpc::Event::Connected { .. }
+            | dc_rpc::Event::Ask { .. }
+            | dc_rpc::Event::Withdrawn { .. }
+            | dc_rpc::Event::Subscribed { .. }) => {
+                self.rpc_client_event(event, cx);
+                false
+            }
             dc_rpc::Event::Activity {
                 socket,
                 pid,
