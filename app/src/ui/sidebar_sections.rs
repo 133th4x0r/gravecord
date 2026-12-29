@@ -291,6 +291,16 @@ impl Root {
             })
     }
 
+    /// `UNREAD_IMPORTANT` against `UNREAD_LESS_IMPORTANT` (module 166444): the channel counts every message, or
+    /// mentions the account. Any other unread channel keeps the colours of a read one, with a grey dot.
+    pub(super) fn unread_is_important(&self, channel: Id) -> bool {
+        self.stores.read_states.mentions(channel) > 0
+            || self
+                .stores
+                .guild_of_channel(channel)
+                .is_none_or(|guild| self.stores.channel_counts_all_unreads(guild.id, channel))
+    }
+
     /// `isCollapsed || category.isCollapsed` of a voice row: Hide Names is on for it, or it is in the collapsed voice
     /// section. Who is in it shows as a strip of avatars.
     pub(super) fn voice_row_collapsed(&self, channel: &Channel) -> bool {
@@ -681,6 +691,63 @@ mod list_tests {
                 "session_id": "s"}),
         );
         root.data_revision += 1;
+    }
+
+    /// Reported: a channel of a muted server that only counts mentions stood out like one with a mention.
+    #[test]
+    fn an_unread_channel_that_only_counts_mentions_is_the_less_important_one() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let mut context = gpui::TestAppContext::single();
+                let (root, cx) = root(&mut context, false);
+                root.update(cx, |root, _| {
+                    assert!(root.stores.is_unread(21) && root.unread_is_important(21));
+                    root.stores.notification_flags = 16;
+                    // `UNREADS_ONLY_MENTIONS` of the server.
+                    root.stores.guild_settings.guilds.get_mut(&GUILD).unwrap().flags = 4096;
+                    assert!(root.stores.is_unread(21) && !root.unread_is_important(21));
+                    root.stores.read_states.states.entry(21).or_default().mention_count = 1;
+                    assert!(root.unread_is_important(21));
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// Reported: the line above a reply had neither the server tag nor the app tag of the author.
+    #[test]
+    fn a_reply_line_has_the_authors_app_and_server_tags() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let mut context = gpui::TestAppContext::single();
+                let (root, cx) = root(&mut context, false);
+                root.update(cx, |root, cx| {
+                    let message = |author: Value| {
+                        dc_state::Message::from_value(&json!({
+                            "id": "900", "channel_id": "11", "content": "meow",
+                            "timestamp": "2026-01-01T00:00:00Z", "author": author,
+                        }))
+                        .unwrap()
+                    };
+                    let plain = message(json!({"id": "7", "username": "a"}));
+                    let tags = root.reply_author_tags(901, &plain, Some(cx));
+                    assert!(tags.0.is_none() && tags.1.is_none());
+                    let tagged = message(json!({"id": "7", "username": "a", "primary_guild": {
+                        "identity_enabled": true, "identity_guild_id": "5", "tag": "TAG", "badge": "b"}}));
+                    let tags = root.reply_author_tags(901, &tagged, Some(cx));
+                    assert!(tags.0.is_none() && tags.1.is_some());
+                    let bot = message(json!({"id": "7", "username": "a", "bot": true}));
+                    // The inbox draws the line without its buttons.
+                    let tags = root.reply_author_tags(901, &bot, None);
+                    assert!(tags.0.is_some() && tags.1.is_none());
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

@@ -107,6 +107,8 @@ mod code_color_tests;
 #[cfg(all(test, feature = "capture"))]
 mod deletion_tests;
 #[cfg(all(test, feature = "capture"))]
+mod gradient_theme_tests;
+#[cfg(all(test, feature = "capture"))]
 mod menu_and_tab_tests;
 #[cfg(all(test, feature = "capture"))]
 mod popout_member_tests;
@@ -277,6 +279,7 @@ mod billing_address;
 mod boost_cancel;
 mod boost_page;
 mod burst_colors;
+mod burst_effects;
 pub(crate) mod cdn;
 mod channel_browser;
 mod channel_link;
@@ -449,6 +452,7 @@ pub(crate) use plugin_hooks::{
 };
 #[cfg(feature = "capture")]
 pub(crate) use server_discovery::FORCE_ELIGIBLE;
+pub(crate) use settings::client_theme::message_placeholder;
 mod server_discovery_form;
 mod server_emoji;
 mod server_engagement;
@@ -1067,6 +1071,15 @@ impl Density {
             Self::Compact => 10.,
             Self::Default => 12.,
             Self::Spacious => 16.,
+        }
+    }
+
+    /// `--space-xl` (stylesheet 952007): 20 / 24 / 30.
+    pub(in crate::ui) fn space_xl(self) -> f32 {
+        match self {
+            Self::Compact => 20.,
+            Self::Default => 24.,
+            Self::Spacious => 30.,
         }
     }
 
@@ -2103,6 +2116,8 @@ pub struct Root {
     profile_fetches: profile_fetch::ProfileFetches,
     inline_videos: Rc<RefCell<inline_video::Cache>>,
     gif_tiles: Rc<RefCell<gif_tiles::Cache>>,
+    /// The super reaction effects that play (`burst_effects.rs`).
+    burst_playing: Rc<RefCell<burst_effects::Playing>>,
     video_hub: Rc<RefCell<video_player::VideoHub>>,
     /// When each failed `Request::Fetch` key failed (`fetch_failures`).
     fetch_failures: HashMap<String, std::time::Instant>,
@@ -3117,7 +3132,7 @@ impl Root {
         let mut setting_choices = voice.choices();
         setting_choices.extend(settings::prefs::restore());
         let composer = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::new(message_box_style(), cx);
             editor.set_spellcheck(true);
             editor.set_markdown_preview(true);
             editor.set_ellipsis_placeholder(true);
@@ -3185,6 +3200,7 @@ impl Root {
             profile_fetches: Default::default(),
             inline_videos: Default::default(),
             gif_tiles: Default::default(),
+            burst_playing: Default::default(),
             video_hub: Rc::new(RefCell::new(video_player::VideoHub::new())),
             fetch_failures: HashMap::new(),
             batch_game_ids: HashMap::new(),
@@ -3877,7 +3893,7 @@ impl Root {
     fn chat_column_width(&self, beside_messages: bool, extra_right: f32) -> f32 {
         let left_w = self.combined_sidebar_width();
         let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
-        let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
+        let search_open = self.search_results_open();
         let search_w = if beside_messages && search_open {
             side_panel_width(419.)
         } else {
@@ -4766,6 +4782,7 @@ impl Root {
                 plugin_hooks::reaction_timestamps::observe_dispatch(&name, &data);
                 self.who_reacted_dispatch(&name, &data);
                 self.reactors_dispatch(&name, &data);
+                self.burst_dispatch(&name, &data, cx);
                 if name == "MESSAGE_REACTION_ADD"
                     && let Some(cid) = data["channel_id"]
                         .as_str()
@@ -4812,6 +4829,7 @@ impl Root {
                 if name == "GUILD_MEMBERS_CHUNK" {
                     self.refresh_autocomplete(true, cx);
                     self.refresh_quick_switcher();
+                    self.refresh_search_suggestions();
                     self.request_role_popout_images();
                     self.request_private_access_avatars();
                 } else if self.quick_switcher.is_some()
@@ -5145,6 +5163,7 @@ impl Root {
                     hooked.as_ref().unwrap_or(&page),
                     started_ms,
                 );
+                self.message_logger_put_back(channel);
                 self.message_peek_on_messages_loaded(channel);
                 self.reinsert_local_sends(channel);
                 self.send_pump();
@@ -5273,10 +5292,13 @@ impl Root {
                     }
                 }
             }
-            Update::Fetched { key, body } => {
-                let Some(key) = self.search_response_key(key) else {
+            Update::Fetched { key, mut body } => {
+                let Some(key) = self.search_response_key(key, &body) else {
                     return;
                 };
+                if key.starts_with("profile:") {
+                    profile::keep_known_servers(&mut body, &self.stores.guilds);
+                }
                 if let Some(serial) = key.strip_prefix("focus-mode:").and_then(|s| s.parse().ok()) {
                     self.focus_mode_answered(serial, body["ok"].as_bool() == Some(true), cx);
                     return;
@@ -6345,40 +6367,7 @@ impl Root {
                 }
                 // Search results: their authors' avatars, attachments, embeds, and custom emojis.
                 if key == search::RESULTS_KEY {
-                    let raw_messages: Vec<serde_json::Value> =
-                        search::results_body(&self.fetched[&key])["messages"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|group| {
-                                group.as_array().and_then(|group| group.first()).cloned()
-                            })
-                            .collect();
-                    for raw in &raw_messages {
-                        self.stores.merge_message_users(raw);
-                    }
-                    let messages: Vec<Message> = raw_messages
-                        .iter()
-                        .filter_map(Message::from_value)
-                        .collect();
-                    self.prefetch_pin_assets(&messages);
-                    // Search can surface a system message from a channel that
-                    // has never been opened. Fetch its icons without loading
-                    // the source channel's history or acknowledging it.
-                    for (key, url) in message_kinds::wanted(&messages) {
-                        self.request_image(key, url);
-                    }
-                    for message in messages.iter().filter(|m| m.kind == dm::USER_JOIN) {
-                        self.request_image("inbox:join".into(), dm::JOIN_ARROW.into());
-                        if self.welcome_cta_shown(message) {
-                            let me = self.stores.current_user.as_ref().map(|me| me.id);
-                            let (id, format) = dm::welcome_sticker(me, message.id);
-                            self.request_image(
-                                stickers::art_key(id),
-                                stickers::format_art_url(id, dc_state::stickers::Format::from_wire(format)),
-                            );
-                        }
-                    }
+                    self.search_answered(cx);
                 }
                 // Who reacted: their avatars.
                 if key.starts_with(reactions_modal::REACTORS_PREFIX) {
@@ -7876,6 +7865,13 @@ impl Root {
                         .iter()
                         .filter_map(|m| m.extra.interaction.as_ref().map(|(_, u)| u.id)),
                 );
+                // Module 949744: the people a Server Hub message names.
+                users.extend(
+                    messages
+                        .iter()
+                        .filter_map(|m| m.extra.guild_space.as_ref())
+                        .flat_map(|data| data.users()),
+                );
             }
             if let Some(channel) = self.current_channel()
                 && self.channel_icon_facts(channel, false).private
@@ -8208,16 +8204,21 @@ impl Root {
         }
     }
 
-    /// A message author's name with their display name style (315934): in a server the font alone; in a DM or group
-    /// DM the effect too when the pointer is on the name.
-    fn author_name(&self, key: String, user: &User) -> AnyElement {
+    fn guild_author_color_opt(&self, user: Id, member_list: bool) -> Option<Rgba> {
+        self.guild_author_color_opt_in(self.guild, user, member_list)
+    }
+
+    /// A message author's name with their display name style (315934): in a server the font and the role's gradient, in
+    /// a DM or group DM the font. While the pointer is `over` the message (the `animate` of module 491182's context)
+    /// the gradient slides, and in a DM the effect shows and moves.
+    fn author_name(&self, key: String, user: &User, over: bool) -> AnyElement {
         let group = SharedString::from(format!("underline-{key}"));
         div()
             .id(group.clone())
             .group(group.clone())
             .relative()
             .cursor_pointer()
-            .child(self.styled_author_name(key, user))
+            .child(self.styled_author_name(key, user, over))
             .child(
                 div()
                     .absolute()
@@ -8242,7 +8243,11 @@ impl Root {
                 self.selection.clone(),
                 hsla_from(SELECTION),
             ))
-            .child(self.author_name(format!("author-{}", message.id), author))
+            .child(self.author_name(
+                format!("author-{}", message.id),
+                author,
+                self.hovered == Some(message.id),
+            ))
             .into_any_element()
     }
 
@@ -8255,54 +8260,46 @@ impl Root {
         .unwrap_or_else(|| self.guild_display_name(author))
     }
 
-    fn styled_author_name(&self, key: String, user: &User) -> AnyElement {
-        if let Some(el) = self.smyn_author_element(
-            key.clone(),
-            user,
-            if key.starts_with("reply-") {
-                plugin_hooks::show_me_your_name::Place::Replies
-            } else {
-                plugin_hooks::show_me_your_name::Place::Messages
-            },
-        ) {
+    fn styled_author_name(&self, key: String, user: &User, over: bool) -> AnyElement {
+        let place = if key.starts_with("reply-") {
+            plugin_hooks::show_me_your_name::Place::Replies
+        } else {
+            plugin_hooks::show_me_your_name::Place::Messages
+        };
+        // Not in the pinned client: AlwaysAnimate's `animate:!0` for every message (`plugin_hooks/always_animate.rs`).
+        let moves = over
+            || plugin_hooks::always_animate(plugin_hooks::AnimatePart::ChatAndMemberGradients);
+        if let Some(el) = self.smyn_author_element(key.clone(), user, place, moves) {
             return el;
         }
-        if self
-            .irc_color_for(user.id, self.role_color_of(user.id), false)
-            .is_none()
-            && plugin_hooks::custom_user_colors::chat_color_rgb(
-                user.id,
-                self.current_guild().is_some(),
-            )
-            .is_none()
-            && let Some(colors) = self.role_gradient_of(user)
-            && self.name_styles(user, self.guild).is_none()
-        {
-            // Not in the pinned client: AlwaysAnimate slides it (`plugin_hooks/always_animate.rs`).
-            return role_gradient::name(self.guild_display_name(user), colors)
-                .animate(plugin_hooks::always_animate(
-                    plugin_hooks::AnimatePart::ChatAndMemberGradients,
-                ))
-                .into_any_element();
-        }
-        let in_dm = self.current_guild().is_none() && self.current_dm().is_some();
+        let private = self.current_guild().is_none() && self.current_dm().is_some();
         name_styles::name(
             key,
             self.guild_display_name(user),
             self.name_styles(user, self.guild).as_ref(),
-            if in_dm {
-                if plugin_hooks::always_animate(
-                    plugin_hooks::AnimatePart::ChatAndMemberGradients,
-                ) {
-                    name_styles::Display::Animated
-                } else {
-                    name_styles::Display::FontOnHover
-                }
-            } else {
-                name_styles::Display::Font
-            },
+            name_styles::Display::moving(private && moves, name_styles::Display::Font),
+        )
+        .role_gradient(
+            self.name_gradient_of(user, false)
+                .map(|colors| (colors, moves)),
         )
         .into_any_element()
+    }
+
+    /// [`Self::role_gradient_of`] for a name in chat or in the member list, where the colour IrcColors or
+    /// CustomUserColors gives the person takes the gradient's place (the latter's `wrapMessageColorProps` keeps
+    /// `primaryColor` alone).
+    fn name_gradient_of(&self, user: &User, member_list: bool) -> Option<dc_state::RoleColors> {
+        let colors = self.role_gradient_of(user)?;
+        let taken = self
+            .irc_color_for(user.id, self.role_color_of(user.id), member_list)
+            .is_some()
+            || plugin_hooks::custom_user_colors::chat_color_rgb(
+                user.id,
+                self.current_guild().is_some(),
+            )
+            .is_some();
+        (!taken).then_some(colors)
     }
 
     /// The gradient pair of the user's colour role in the open server, when names show role colours in the name
@@ -10336,7 +10333,13 @@ impl Root {
                 }
             })
             .when(!poll_result, |row| {
-                let name = self.author_name(format!("reply-{row_id}"), &referenced.author);
+                let (app_tag, server_tag) =
+                    self.reply_author_tags(row_id, referenced, press.as_deref_mut());
+                let name = self.author_name(
+                    format!("reply-{row_id}"),
+                    &referenced.author,
+                    self.hovered == Some(row_id),
+                );
                 let name = match press {
                     Some(cx) => self.message_author_trigger(
                         format!("reply-name-{row_id}"),
@@ -10346,7 +10349,7 @@ impl Root {
                     ),
                     None => name,
                 };
-                row.child(
+                row.children(app_tag).child(
                     div()
                         .ml(px(4.))
                         .flex_none()
@@ -10365,6 +10368,7 @@ impl Root {
                         })
                         .child(name),
                 )
+                .children(server_tag)
             })
             .child(
                 div()
@@ -11694,7 +11698,7 @@ impl Root {
             && !plugin_hooks::collapsible_ui::members_list_collapsed()
             && self.new_thread.is_none()
             && self.thread_side.is_none()
-            && self.search.as_ref().is_none_or(|search| search.shown.is_none())
+            && !self.search_results_open()
     }
 
     /// `--custom-category-channel-space-before-category`: 16px, `--space-8` at Compact.
@@ -11856,7 +11860,8 @@ impl Root {
                 .call
                 .as_ref()
                 .is_some_and(|call| call.channel == channel.id);
-        // `modeUnreadImportant`: an unread channel reads in `--text-strong`, with a pill at the sidebar's edge.
+        // `modeUnreadImportant`: an unread channel reads in `--text-strong`, with a pill at the sidebar's edge. One
+        // that only counts mentions keeps its resting colours beside a grey pill.
         // `modeMuted`: a muted channel never reads unread, and dims to half in `--text-muted`.
         let muted = self.guild.is_some_and(|guild| {
             self.stores
@@ -11869,6 +11874,7 @@ impl Root {
                 || channel.is_forum())
             && self.sidebar_row_unread(channel);
         let mentions = self.stores.read_states.mentions(channel.id);
+        let important = unread && self.unread_is_important(channel.id);
         let forum_count = self.forum_row_count(channel, muted);
         let dim = muted && !selected && !in_call && mentions == 0;
         // A live Stage this client is connected to: green glyph and the three row actions, like a voice row
@@ -11879,7 +11885,7 @@ impl Root {
                 .call
                 .as_ref()
                 .is_some_and(|call| call.channel == channel.id);
-        let tint = if selected || in_call || unread || mentions > 0 {
+        let tint = if selected || in_call || important || mentions > 0 {
             "--text-strong"
         } else if dim {
             "--text-muted"
@@ -11890,6 +11896,9 @@ impl Root {
         // name at rest and selected (f4b2f93f), and lose to its unread, muted and connected ones; its
         // `.wrapper_TNyK-N:hover .name_TNyK-N` wins on every hovered row.
         let names = theme_text_surfaces();
+        let muted_color = dim
+            .then(settings::client_theme::muted_channel_color)
+            .flatten();
         let name_color = if selected {
             names.channel_name_selected_color
         } else if tint == "--channels-default" {
@@ -11898,6 +11907,7 @@ impl Root {
             None
         }
         .map(rgba)
+        .or(muted_color)
         .unwrap_or_else(|| color(tint));
         let name_hover = names.channel_name_hover_color.map(rgba);
         let rules = self
@@ -11923,6 +11933,9 @@ impl Root {
         };
         let name_group = group.clone();
         let glyph_hover_group = group.clone();
+        let glyph_muted = muted_color
+            .filter(|_| !in_stage)
+            .map(|muted| (muted, group.clone()));
         let name_dim_group = group.clone();
         let primary_badge = unread_badges::animated_number(
             motion::key(&("channel-badge", channel.id)),
@@ -12092,21 +12105,31 @@ impl Root {
                 this.opacity(0.5)
                     .group_hover(glyph_hover_group, |style| style.opacity(1.))
             })
-            .child(icon(
-                name,
-                20.,
-                if in_call || in_stage || occupied_voice {
-                    "--icon-voice-connected"
-                } else if selected {
-                    "--icon-strong"
-                } else if dim {
-                    "--icon-muted"
-                } else if unread || mentions > 0 {
-                    "--icon-subtle"
-                } else {
-                    tint
-                },
-            ));
+            .child(
+                icon(
+                    name,
+                    20.,
+                    if in_call || in_stage || occupied_voice {
+                        "--icon-voice-connected"
+                    } else if selected {
+                        "--icon-strong"
+                    } else if dim {
+                        "--icon-muted"
+                    } else if important || mentions > 0 {
+                        "--icon-subtle"
+                    } else {
+                        tint
+                    },
+                )
+                .when_some(
+                    glyph_muted.filter(|_| !occupied_voice),
+                    |glyph, (muted, group)| {
+                        glyph.text_color(muted).group_hover(group, |style| {
+                            style.text_color(color("--interactive-text-hover"))
+                        })
+                    },
+                ),
+            );
         let glyph = match channel_icon::label(&facts) {
             Some(label) => self
                 .with_tip(
@@ -12145,7 +12168,7 @@ impl Root {
             }))
             .pt(px(1.))
             .pl(px(space_xs))
-            .when(unread, |this| this.child(slide.unread_dot()))
+            .when(unread, |this| this.child(slide.unread_dot(important)))
             .child(
                 self.group_stop_hollow(
                     div().id(SharedString::from(format!("channel-row-{}", channel.id))),
@@ -12286,7 +12309,7 @@ impl Root {
                                 // uses `--font-weight-semibold` (600).
                                 .font_weight(FontWeight(
                                     if settings::client_theme::high_contrast_enabled()
-                                        && (selected || unread || in_call || in_stage)
+                                        && (selected || important || in_call || in_stage)
                                     {
                                         600.
                                     } else {
@@ -14783,7 +14806,7 @@ impl Root {
             }
             "pin" => self.pins_open.is_some(),
             "threads" => self.thread_browser.is_some(),
-            "members" => self.show_members,
+            "members" => self.show_members && !self.search_results_open(),
             _ => false,
         };
         // `hasUnreadPins`: the pin button carries the `unread` badge at the bottom (module 287074 -> 58736): an 8px
@@ -14792,7 +14815,7 @@ impl Root {
         let pins_unread = self
             .channel
             .is_some_and(|channel| self.stores.has_unread_pins(channel));
-        let header_fill = settings::client_theme::header_bar_background();
+        let header_fill = settings::client_theme::chat_header_bar_background();
         let members_title = (!in_call_area && self.member_list_shown())
             .then(theme_members_title)
             .flatten();
@@ -14873,7 +14896,7 @@ impl Root {
                 this.when(!theme_chat_header_border_none(), |this| {
                     this.border_b_1().border_color(color("--border-subtle"))
                 })
-                .bg(settings::client_theme::header_bar_background())
+                .bg(settings::client_theme::chat_header_bar_background())
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
             .pr(px(right))
@@ -15070,6 +15093,12 @@ impl Root {
                     .ml(px(1.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        // Not in the pinned client: ViewIcons opens the picture (`plugin_hooks/view_icons.rs`).
+                        if plugin_hooks::view_icons_on() {
+                            this.tip = None;
+                            this.view_icons_open_avatar(user_id, false, cx);
+                            return;
+                        }
                         this.open_full_profile(user_id, window, cx);
                     }))
                     .when_some(dm_channel, |d, channel| {
@@ -15246,7 +15275,7 @@ impl Root {
                 },
             ))
             .when(dm_user.is_some() && !system_dm, |this| {
-                let shown = self.show_dm_profile;
+                let shown = self.show_dm_profile && !self.search_results_open();
                 // `l2` of module 289287: the button is disabled while the call panel shows, joined or not, and in a
                 // window narrower than 1132px, and then says so (`iconDisabled_ybUK7Z`, opacity .6).
                 let profile_disabled = self.dm_call_shown() || self.viewport.0 < 1132.;
@@ -15338,7 +15367,7 @@ impl Root {
                                         .when(!profile_disabled, |this| {
                                             this.cursor_pointer().on_click(cx.listener(
                                                 |this, _, _, cx| {
-                                                    this.show_dm_profile = !this.show_dm_profile;
+                                                    this.show_dm_profile = this.toggled_beside_search(this.show_dm_profile, cx);
                                                     this.sections_toggled();
                                                     cx.notify();
                                                 },
@@ -15422,7 +15451,7 @@ impl Root {
                             self.header_stop(div().id("toggle-members"), "toggle-members", cx)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.group_members = !this.group_members;
+                                    this.group_members = this.toggled_beside_search(this.group_members, cx);
                                     cx.notify();
                                 }))
                                 .child(
@@ -15434,7 +15463,7 @@ impl Root {
                                         .child(icon(
                                             "members",
                                             20.,
-                                            if self.group_members {
+                                            if self.group_members && !self.search_results_open() {
                                                 "--text-strong"
                                             } else {
                                                 "--text-muted"
@@ -15542,7 +15571,7 @@ impl Root {
                                 self.with_tip(
                                     "toggle-members",
                                     Tip::text(
-                                        if self.show_members {
+                                        if self.show_members && !self.search_results_open() {
                                             dc_intl::t("Axvx8c")
                                         } else {
                                             dc_intl::t("gxChDx")
@@ -15558,7 +15587,7 @@ impl Root {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.tip = None;
-                                this.show_members = !this.show_members;
+                                this.show_members = this.toggled_beside_search(this.show_members, cx);
                                 this.sections_toggled();
                                 cx.notify();
                             })),
@@ -15706,9 +15735,9 @@ impl Root {
                             .justify_center()
                             .when(typed, |this| {
                                 this.cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.clear_search(cx);
+                                        this.press_search_clear(window, cx);
                                     }))
                             })
                             .child(icon(
@@ -16014,7 +16043,7 @@ impl Root {
             }
             _ if mention => hsla("--mention-foreground"),
             // A hidden spoiler paints its text in the box's own color.
-            _ if style.spoiler => hsla("--spoiler-hidden-background"),
+            _ if style.spoiler => hsla(embed::spoiler_token()),
             _ => base,
         };
         let soundmoji = match span.kind {
@@ -16025,7 +16054,7 @@ impl Root {
             Some(self.soundmoji_box(sound, size, (size * 1.375).round()))
         } else if style.spoiler {
             // `.obscuredTextContentInner_0_7_Rr code { opacity: 0 }`: no box of its own that the text would show on.
-            Some(spoiler_box("--spoiler-hidden-background", style.code))
+            Some(spoiler_box(embed::spoiler_token(), style.code))
         } else if style.code {
             Some(inline_code_box())
         } else if let Some((icon, _)) = channel_pill {
@@ -16260,13 +16289,8 @@ impl Root {
         Vec<Option<plugin_hooks::message_colors::SpanDecor>>,
         Vec<bool>,
     ) {
-        let needles: Vec<&str> = words
-            .iter()
-            .map(String::as_str)
-            .filter(|word| !word.is_empty())
-            .collect();
         let has_decor = !decor.is_empty();
-        if needles.is_empty() {
+        if words.is_empty() {
             return (spans.to_vec(), decor.to_vec(), vec![false; spans.len()]);
         }
         let mut out_spans = Vec::with_capacity(spans.len());
@@ -16279,7 +16303,7 @@ impl Root {
                 Kind::Text | Kind::Link(_) | Kind::AttachmentLink(_)
             );
             if !span.style.spoiler && split_kind {
-                let ranges = search::match_ranges(&span.text, &needles);
+                let ranges = search::stem::marked(&span.text, words);
                 if !ranges.is_empty() {
                     let mut index = 0;
                     for found in ranges {
@@ -16997,6 +17021,8 @@ impl Root {
             .account
             .premium_type
             .is_some_and(|tier| tier > 0);
+        let own_themed = settings::client_theme::reaction_look(true);
+        let others_themed = settings::client_theme::reaction_look(false);
         let pills: Vec<AnyElement> = bar
             .pills
             .into_iter()
@@ -17012,6 +17038,7 @@ impl Root {
                 } else {
                     reaction.me
                 };
+                let themed = if mine { own_themed } else { others_themed };
                 let count = if burst {
                     reaction.burst_count
                 } else {
@@ -17099,8 +17126,16 @@ impl Root {
                 // A super reaction's popout waits 750ms (`t?750:500`); the pointer can cross onto it.
                 .held(reaction_tip::timing(burst))
                 .spaced(8.);
+                let effect = look
+                    .filter(|_| !leaving)
+                    .map(|look| self.burst_effect(message, reaction, look.accent, image.clone()));
+                let effect_target = effect.as_ref().map(burst_effects::Effect::target);
                 let emoji_el = {
                     let base = self.reaction_emoji(reaction, image);
+                    let base = match &effect {
+                        Some(effect) => effect.emoji(base),
+                        None => base,
+                    };
                     if (frame.emoji_scale - 1.).abs() > 1e-4 || frame.emoji_opacity < 0.999 {
                         div()
                             .flex_none()
@@ -17142,7 +17177,10 @@ impl Root {
                     .when_some(look, |this, look| {
                         this.bg(rgba_of(look.background, look.opacity))
                             .border_color(rgba_of(look.background, if mine { 1. } else { 0. }))
-                            .when(!mine && !leaving, |this| {
+                            .when_some(themed.filter(|_| !mine), |this, (_, border)| {
+                                this.border_color(border)
+                            })
+                            .when(!mine && !leaving && themed.is_none(), |this| {
                                 this.hover(|this| {
                                     this.border_color(color("--reaction-border-hover"))
                                 })
@@ -17156,11 +17194,14 @@ impl Root {
                                 inset: false,
                             }])
                     })
-                    .when(look.is_none() && mine, |this| {
+                    .when_some(themed.filter(|_| look.is_none()), |this, (fill, border)| {
+                        this.bg(fill).border_color(border)
+                    })
+                    .when(look.is_none() && mine && themed.is_none(), |this| {
                         this.bg(color("--reaction-background-reacted-default"))
                             .border_color(color("--reaction-border-reacted-default"))
                     })
-                    .when(look.is_none() && !mine, |this| {
+                    .when(look.is_none() && !mine && themed.is_none(), |this| {
                         // `17256`: `.high-contrast-mode .reaction_MmKct8` uses `--border-subtle` (`--border-strong` on hover).
                         let high_contrast = settings::client_theme::high_contrast_enabled();
                         this.bg(color("--reaction-background-default"))
@@ -17188,7 +17229,10 @@ impl Root {
                     })
                     .rule(motion::Rule::Reaction)
                     .when(!leaving, |this| {
-                        this.on_hover(cx.listener(move |this, inside: &bool, _, _| {
+                        this.on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                            if *inside && let Some(target) = &effect_target {
+                                this.burst_hovered(target, cx);
+                            }
                             if *inside && this.requested.insert(fetch_key.clone()) {
                                 let _ = this.requests.send(Request::Fetch {
                                     key: fetch_key.clone(),
@@ -17246,7 +17290,7 @@ impl Root {
                             .line_height(px(16.))
                             .font_weight(FontWeight(600.))
                             .text_color(if mine {
-                                color("--reaction-text-reacted-default")
+                                settings::client_theme::own_reaction_count()
                             } else {
                                 color("--text-subtle")
                             })
@@ -17290,6 +17334,10 @@ impl Root {
                         cx,
                     )
                     .into_any_element()
+                };
+                let pill_el = match effect {
+                    Some(effect) => effect.pill(pill_el),
+                    None => pill_el,
                 };
                 let styled = if (frame.pill_scale - 1.).abs() > 1e-4 || frame.pill_opacity < 0.999 {
                     div()
@@ -17346,21 +17394,30 @@ impl Root {
                     } else {
                         gpui::transparent_black()
                     })
-                    .bg(color("--reaction-background-default"))
-                    .hover(|this| {
-                        this.bg(color("--reaction-background-hover"))
-                            .border_color(color(
-                                if settings::client_theme::high_contrast_enabled() {
-                                    "--border-strong"
-                                } else {
-                                    "--reaction-border-hover"
-                                },
-                            ))
-                    })
-                    // `.reaction_MmKct8:active, .reactionBtn_MmKct8:active` (17256).
-                    .active(|this| {
-                        this.bg(color("--reaction-background-active"))
-                            .border_color(color("--reaction-border-active"))
+                    .map(|this| match others_themed {
+                        Some((fill, border)) => this
+                            .bg(fill)
+                            .when(!settings::client_theme::high_contrast_enabled(), |this| {
+                                this.border_color(border)
+                            })
+                            .hover(move |this| this.border_color(border)),
+                        None => this
+                            .bg(color("--reaction-background-default"))
+                            .hover(|this| {
+                                this.bg(color("--reaction-background-hover"))
+                                    .border_color(color(
+                                        if settings::client_theme::high_contrast_enabled() {
+                                            "--border-strong"
+                                        } else {
+                                            "--reaction-border-hover"
+                                        },
+                                    ))
+                            })
+                            // `.reaction_MmKct8:active, .reactionBtn_MmKct8:active` (17256).
+                            .active(|this| {
+                                this.bg(color("--reaction-background-active"))
+                                    .border_color(color("--reaction-border-active"))
+                            }),
                     })
                     .rule(motion::Rule::Reaction)
                     .child(self.anchor_probe(format!("{scope}reaction-add-{}", message.id)))
@@ -18250,8 +18307,12 @@ impl Root {
                             .items_center()
                             .justify_center()
                             // `.divider_4TfzT5` (`560338`): `border-top: thin solid var(--border-subtle)`, in
-                            // `--divider-color` with `.isUnread_4TfzT5`.
-                            .bg(if unread { red } else { color("--border-subtle") })
+                            // `--border-strong` under a colour theme and `--divider-color` with `.isUnread_4TfzT5`.
+                            .bg(if unread {
+                                red
+                            } else {
+                                color(settings::client_theme::menu_border())
+                            })
                             .when(unread, |line| {
                                 line.child(Self::new_pill((width - 1.) * 0.5, red))
                             })
@@ -19280,8 +19341,9 @@ impl Root {
         };
         // `.hoverBarButton:hover .icon` is `scale(1.1)` over `.4s` (module 194085, stylesheet 28636); the button's
         // colour is `--interactive-text-default`, `-hover` under the pointer, `-active` when selected (319714).
-        let button = |name: &str| {
-            let over = motion::hovered(motion::messages::hover_key(name));
+        // `key` tells the buttons apart (`hover_bar::key`), `name` is the icon.
+        let keyed_button = |key: &str, name: &str| {
+            let over = motion::hovered(motion::messages::hover_key(key));
             let selected = name == "msg_more" && more_open;
             let dangerous = name == "msg_trash";
             let tint = match (dangerous, over || selected) {
@@ -19292,7 +19354,7 @@ impl Root {
                 (false, true) => "--interactive-text-hover",
             };
             div()
-                .id(SharedString::from(format!("toolbar-button-{name}")))
+                .id(SharedString::from(format!("toolbar-button-{key}")))
                 .relative()
                 .size(px(28.))
                 .rounded(px(6.))
@@ -19307,15 +19369,16 @@ impl Root {
                 // `.hoverBarButton:active:not([aria-disabled=true])` (28636).
                 .active(|style| style.bg(color("--interactive-background-active")))
                 .child(motion::messages::icon_box(
-                    name,
+                    key,
                     icon(name, 20., tint).when_some(
                         theme_icon_tint(dc_themes::IconBox::MessageToolbar),
                         |icon, tint| icon.text_color(tint),
                     ),
                 ))
-                .child(motion::hover_probe(motion::messages::hover_key(name)))
-                .child(motion::messages::press_probe(name))
+                .child(motion::hover_probe(motion::messages::hover_key(key)))
+                .child(motion::messages::press_probe(key))
         };
+        let button = |name: &str| keyed_button(name, name);
         let mut bar = div().items_center().flex();
         let list = hover_bar::buttons(caps);
         let track_width = hover_bar::track_width(&list, quick.len());
@@ -19334,12 +19397,13 @@ impl Root {
         );
         for which in list {
             let (label, name) = hover_bar::label_icon(which, caps);
-            let tip_key = format!("toolbar-{name}");
+            let key = hover_bar::key(which, caps);
+            let tip_key = format!("toolbar-{key}");
             let tipped = |cx: &mut Context<Self>| {
                 self.with_tip(
                     tip_key.clone(),
                     Tip::text(label, Side::Top),
-                    button(name),
+                    keyed_button(key, name),
                     cx,
                 )
                 .cursor_pointer()
@@ -21101,9 +21165,7 @@ impl Root {
                                                         .truncate()
                                                         .text_size(px(crate::editor::FONT_SIZE))
                                                         .line_height(px(crate::editor::LINE_HEIGHT))
-                                                        .text_color(color(
-                                                            "--channel-text-area-placeholder",
-                                                        ))
+                                                        .text_color(message_placeholder())
                                                         .child(placeholder.clone()),
                                                 )
                                             }),
@@ -21312,6 +21374,14 @@ fn editor_style() -> EditorStyle {
             dark: hsla_from(SELECTION),
         },
         caret: crate::editor::StyleColor::Token("--text-default"),
+    }
+}
+
+/// [`editor_style`] for the box a message is written in, whose hint has a colour of its own under some colour themes.
+fn message_box_style() -> EditorStyle {
+    EditorStyle {
+        placeholder: crate::editor::StyleColor::MessagePlaceholder,
+        ..editor_style()
     }
 }
 
@@ -21604,7 +21674,7 @@ pub(crate) fn inline_code_box() -> BoxStyle {
         padding_x: px(3.72),
         height: px(20.),
         top: px(1.),
-        background: hsla("--background-code"),
+        background: settings::client_theme::code_fill().into(),
         border: hsla("--background-mod-strong"),
         radius: px(4.),
         text_line_height: px(18.),
@@ -21637,7 +21707,7 @@ fn preview_code_box() -> BoxStyle {
         padding_x: px(3.38),
         height: px(18.),
         top: px(0.),
-        background: hsla("--background-code"),
+        background: settings::client_theme::code_fill().into(),
         border: hsla("--background-mod-strong"),
         radius: px(4.),
         text_line_height: px(18.),
@@ -21996,7 +22066,6 @@ impl Render for Root {
         if autoscroll::active(&self.autoscroll) {
             self.hovered = None;
         }
-        self.interaction_modal_frame(window, cx);
         self.sync_timeout_banner(cx);
         let timeout_until = self.timeout_banner_until();
         let timeout_notice = self.timeout_notice(cx);
@@ -22099,6 +22168,8 @@ impl Render for Root {
             top.item_ix + usize::from(top.offset_in_item > px(0.)),
         );
         self.sync_focus(window, cx);
+        // After it, as a layer that opens takes the focus from the page below.
+        self.interaction_modal_frame(window, cx);
         self.passcode_frame(window, cx);
         self.composer_focus
             .set(self.composer.read(cx).focus_handle(cx).is_focused(window));
@@ -22330,7 +22401,7 @@ impl Render for Root {
         // The chat column less the message's 72px gutter and its 24 + 16px right padding.
         // The member list in a guild or group DM, the profile beside a 1:1 DM.
         let members_collapsed = plugin_hooks::collapsible_ui::members_list_collapsed();
-        let search_open = self.search.as_ref().is_some_and(|s| s.shown.is_some());
+        let search_open = self.search_results_open();
         let sidebar_chat_w = if plugin_hooks::sidebar_chat::active_sidebar_channel().is_some() {
             crate::plugins::sidebar_chat::current_width()
         } else {
@@ -22422,7 +22493,10 @@ impl Render for Root {
             .track_focus(&self.focus)
             // Not in the pinned client: MessageClickActions follows held keys and presses (`plugin_hooks.rs`).
             .when(!crate::plugins::bypassed(), |root| {
-                plugin_hooks::follow_message_clicks(root, window.is_window_active())
+                plugin_hooks::follow_message_clicks(
+                    root,
+                    window.is_window_active() || self.input_in_popout(cx),
+                )
             })
             .on_key_down(cx.listener(Self::on_key))
             // Escape closes settings before the focused field, which would take it for itself, sees it.
@@ -22559,7 +22633,7 @@ impl Render for Root {
                         return;
                     }
                 }
-                if this.inline_search_key(keys, window, cx) {
+                if this.search_popout_key(keys, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -23228,6 +23302,7 @@ impl Render for Root {
                         return;
                     }
                 }
+                this.interaction_modal_key(event, window, cx);
                 if this.keyboard_key(event, window, cx) {
                     cx.stop_propagation();
                     return;

@@ -722,12 +722,12 @@ impl Root {
             }
         } else if let Some(kind) = self.current_dm().map(|dm| dm.kind) {
             if kind == 3 {
-                self.group_members = !self.group_members;
+                self.group_members = self.toggled_beside_search(self.group_members, cx);
             } else {
-                self.show_dm_profile = !self.show_dm_profile;
+                self.show_dm_profile = self.toggled_beside_search(self.show_dm_profile, cx);
             }
         } else {
-            self.show_members = !self.show_members;
+            self.show_members = self.toggled_beside_search(self.show_members, cx);
         }
         self.sections_toggled();
         cx.notify();

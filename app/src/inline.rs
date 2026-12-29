@@ -2135,6 +2135,11 @@ pub fn middle_press_on_link(position: Point<Pixels>) -> bool {
         .is_some_and(|bounds| bounds.contains(&position))
 }
 
+/// Autoscroll took the middle press that is down on a link: its release opens nothing.
+pub fn forget_middle_press() {
+    AUX_PRESS.set(None);
+}
+
 fn press_target(selectable: Option<&Selectable>, bounds: Bounds<Pixels>) -> PressTarget {
     match selectable {
         Some(selectable) => PressTarget::Selectable(selectable.key),
