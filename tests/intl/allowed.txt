@@ -1,0 +1,40 @@
+# Texts that stay as they are in every language: brands, products, codecs, units. A line is a text, or a file, a tab
+# and a text.
+App Store
+Apple Music
+Bluesky
+Crunchyroll
+Discord
+Discord Nitro
+Epic Games
+Facebook
+GIF
+Instagram
+League of Legends
+Linux
+Meta Quest
+Nitro
+PlayStation Network
+Reddit
+Roblox
+Spotify
+Steam
+Twitch
+Twitter
+Windows
+Xbox
+YouTube
+gg sans
+ FPS
+{:.1} MB
+{:.2} KB
+{:.2} MB
+{megabytes:.2} MB
+plugins/shiki_codeblocks.rs	Go
+plugins/shiki_codeblocks.rs	Ruby
+plugins/keyboard_navigation.rs	Shift
+plugins/keyboard_navigation.rs	Alt
+plugins/command_palette.rs	Shift
+plugins/command_palette.rs	Alt
+ui/full_profile.rs	Domain
+ui/settings/connections.rs	Domain

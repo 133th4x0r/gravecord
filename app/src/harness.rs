@@ -1768,11 +1768,12 @@ pub async fn run(
             // Capture only: the interface language as the Language select would set it, on this run only (nothing is
             // sent). The catalog is loaded before the step returns, so the next frame is in that language.
             ["locale", code] => {
-                let widest = (*code == "widest").then(|| cx.update(overflow::install_widest));
-                let code: &str = match &widest {
+                let made = ["widest", "marked"].into_iter().find(|made| made == code);
+                let made = made.map(|made| cx.update(|cx| overflow::install_made(made, cx)));
+                let code: &str = match &made {
                     Some(Ok(stands_in)) => stands_in,
                     Some(Err(error)) => {
-                        let _ = writeln!(output, "locale widest: {error}");
+                        let _ = writeln!(output, "locale {code}: {error}");
                         continue;
                     }
                     None => code,

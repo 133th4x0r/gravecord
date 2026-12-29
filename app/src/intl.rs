@@ -12,6 +12,9 @@
 use gpui::App;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(test)]
+mod scan;
+
 const STORAGE_KEY: &str = "intl.locale";
 
 /// The locale shown until the account's arrives: last run's choice, else the system language.
@@ -390,860 +393,128 @@ fn fetch_all(files: &[&'static str]) -> Result<Vec<Fetched>, String> {
     }))
 }
 
-/// Keeps the adopted surfaces adopted: a string literal whose text is exactly a literal en-US message must reach the
-/// screen through `dc_intl::tr` / `t!` (or be listed in [`guard::ALLOWED`] with its reason).
-#[cfg(test)]
-mod guard {
-    /// The files whose interface text is adopted, relative to `app/src`.
-    pub(super) const ADOPTED: &[&str] = &[
-        "ui.rs",
-        "ui/message_kinds.rs",
-        "ui/message_header.rs",
-        "ui/unread.rs",
-        "ui/jump.rs",
-        "ui/reaction_tip.rs",
-        "ui/embed.rs",
-        "ui/sent_attachment.rs",
-        "ui/uploads.rs",
-        "ui/upload_error.rs",
-        "ui/upload_progress.rs",
-        "ui/hover_bar.rs",
-        "ui/message_tips.rs",
-        "ui/send_state.rs",
-        "ui/composer_plus.rs",
-        "ui/dm.rs",
-        "ui/dm_call.rs",
-        "ui/dm_profile.rs",
-        "ui/invite_embed.rs",
-        "ui/pins.rs",
-        "ui/context_menu.rs",
-        "ui/menu.rs",
-        "ui/guild_menu.rs",
-        "ui/rail_folder_menu.rs",
-        "ui/rail_mentions.rs",
-        "ui/guild_navigation.rs",
-        "ui/channel_icon.rs",
-        "ui/friends.rs",
-        "ui/quickswitcher.rs",
-        "ui/destructive.rs",
-        "ui/mfa_step.rs",
-        "ui/modal.rs",
-        "ui/settings.rs",
-        "ui/settings/account_dialogs.rs",
-        "ui/settings/account_nested.rs",
-        "ui/settings/account_panels.rs",
-        "ui/settings/actions.rs",
-        "ui/settings/appearance.rs",
-        "ui/settings/billing.rs",
-        "ui/settings/client_theme.rs",
-        "ui/settings/clips.rs",
-        "ui/settings/connection_dialogs.rs",
-        "ui/settings/connections.rs",
-        "ui/settings/content_filters.rs",
-        "ui/settings/controls.rs",
-        "ui/settings/custom_theme.rs",
-        "ui/settings/gift_inventory_page.rs",
-        "ui/settings/gift_redeem.rs",
-        "ui/settings/keybinds.rs",
-        "ui/settings/mfa.rs",
-        "ui/settings/nitro_page.rs",
-        "ui/settings/notifications_page.rs",
-        "ui/settings/privacy.rs",
-        "ui/settings/render.rs",
-        "ui/settings/server_boost_page.rs",
-        "ui/settings/soundboard.rs",
-        "ui/settings/streamer.rs",
-        "ui/settings/system.rs",
-        "ui/settings/voice.rs",
-        "ui/settings/voice_camera.rs",
-        "ui/settings/voice_camera/background.rs",
-        "ui/settings/voice/extra.rs",
-        "ui/profile_editor.rs",
-        "ui/profile_editor/panel.rs",
-        "ui/profile_editor/widgets.rs",
-        "ui/profile_editor/servers.rs",
-        "ui/profile_editor/styles.rs",
-        "ui/timestamps.rs",
-        "ui/full_profile.rs",
-        "ui/home.rs",
-        "ui/saved.rs",
-        "ui/inbox.rs",
-        "ui/settings/pages.rs",
-        "ui/settings/overlay_page.rs",
-        "ui/overlay.rs",
-        "ui/overlay_widgets.rs",
-        "ui/overlay_panel.rs",
-        "ui/overlay_chat.rs",
-        "ui/voice_panel.rs",
-        "ui/voice_panel/rtc_debug.rs",
-        "ui/video_player.rs",
-        "ui/picker/nitro_packs.rs",
-        "ui/nitro.rs",
-        "ui/boost_page.rs",
-    ];
-
-    /// Literals that read like a message but are not shown as written, with why: (file, text, reason).
-    pub(super) const ALLOWED: &[(&str, &str, &str)] = &[
-        // The input profiles are saved under their en-US names; the page draws them through `Profile::label`.
-        (
-            "ui/settings/voice.rs",
-            "Voice Isolation",
-            "saved name, shown through Profile::label",
-        ),
-        (
-            "ui/settings/voice.rs",
-            "Studio",
-            "saved name, shown through Profile::label",
-        ),
-        (
-            "ui/settings/voice.rs",
-            "Custom",
-            "saved name, shown through Profile::label",
-        ),
-        // The System page's General rows sit in the `system_general!` macro, which the guard does not read as an item;
-        // the page draws their labels through `tr` like every other row.
-        (
-            "ui/settings/pages.rs",
-            "Automatically open Discord when your computer starts up",
-            "a System row in system_general!, translated where drawn",
-        ),
-        (
-            "ui/settings/pages.rs",
-            "Start Discord minimized",
-            "a System row in system_general!, translated where drawn",
-        ),
-        (
-            "ui/settings/pages.rs",
-            "Minimize Discord to System Tray",
-            "a System row in system_general!, translated where drawn",
-        ),
-        (
-            "ui/settings/pages.rs",
-            "Enable Hardware Acceleration",
-            "a System row in system_general!, translated where drawn",
-        ),
-        // Not in the pinned client: Translate+'s own labels, English in the original whatever the locale.
-        (
-            "ui/hover_bar.rs",
-            "Translate",
-            "a plugin's own label, not translated by the original",
-        ),
-        (
-            "ui/menu.rs",
-            "Translate",
-            "a plugin's own label, not translated by the original",
-        ),
-        // Not in the pinned client: MoreUserTags's BOT tag replacement, English in the original.
-        (
-            "ui/message_header.rs",
-            "BOT",
-            "a plugin's own label, not translated by the original",
-        ),
-        // The Mute/Unmute pairs are looked up by their English text and shown through `tr`.
-        (
-            "ui/context_menu.rs",
-            "Mute Channel",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Unmute Channel",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Mute Category",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Unmute Category",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Mute Thread",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Unmute Thread",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Mute Server",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Unmute Server",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Mute Conversation",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Unmute Conversation",
-            "lookup key, shown through tr",
-        ),
-        (
-            "ui/context_menu.rs",
-            "Unmute",
-            "fallback replace of an English label",
-        ),
-        // The connection dialogs' feature lists: (glyph, label, note) tables drawn through `tr`.
-        (
-            "ui/settings/connection_dialogs.rs",
-            "Display the Crunchyroll show you\u{2019}re watching on Discord.",
-            "props table",
-        ),
-        (
-            "ui/settings/connection_dialogs.rs",
-            "Join voice calls directly from Xbox",
-            "props table",
-        ),
-        (
-            "ui/settings/connection_dialogs.rs",
-            "Stream and watch streams on Xbox",
-            "props table",
-        ),
-        (
-            "ui/settings/connection_dialogs.rs",
-            "See what Discord friends are currently doing on your Xbox",
-            "props table",
-        ),
-        (
-            "ui/settings/connection_dialogs.rs",
-            "Display the Xbox game you're playing on Discord",
-            "props table",
-        ),
-        (
-            "ui/settings/connection_dialogs.rs",
-            "Join voice calls directly from PlayStation",
-            "props table",
-        ),
-        (
-            "ui/settings/connection_dialogs.rs",
-            "Only available on PS5",
-            "props table",
-        ),
-        (
-            "ui/settings/connection_dialogs.rs",
-            "Display the game you're playing on Discord",
-            "props table",
-        ),
-        // A plugin's row keeps the English label of the original plugin.
-        ("ui/context_menu.rs", "Remix", "RemixRevived plugin row"),
-        // Module 338659 `getStats` writes the unknown resolution in English.
-        (
-            "ui/video_player.rs",
-            "Unknown",
-            "the official stats text is untranslated",
-        ),
-    ];
-
-    /// `format!` templates that read as an en-US message taking values and still compose it in English: (file,
-    /// template). Each is a site to move to `t!`; the list only shrinks.
-    pub(super) const COMPOSED_IN_ENGLISH: &[(&str, &str)] = &[];
-
-    /// `format!` templates that read like a message but are not interface text: (file, template, reason).
-    pub(super) const COMPOSED_NOT_SHOWN: &[(&str, &str, &str)] = &[(
-        "ui/settings/clips.rs",
-        "save {outcome}",
-        "the capture harness's reply to its save command",
-    )];
-
-    /// The skeleton of a `format!` template: its words with each run of `{...}` arguments as one
-    /// `dc_intl::TEMPLATE_HOLE`, `{{` and `}}` as braces.
-    pub(super) fn template_skeleton(template: &str) -> String {
-        let mut out = String::new();
-        let mut chars = template.chars().peekable();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '{' if chars.peek() == Some(&'{') => {
-                    chars.next();
-                    out.push('{');
-                }
-                '}' if chars.peek() == Some(&'}') => {
-                    chars.next();
-                    out.push('}');
-                }
-                '{' => {
-                    for inner in chars.by_ref() {
-                        if inner == '}' {
-                            break;
-                        }
-                    }
-                    if !out.ends_with(dc_intl::TEMPLATE_HOLE) {
-                        out.push(dc_intl::TEMPLATE_HOLE);
-                    }
-                }
-                other => out.push(other),
-            }
-        }
-        out
-    }
-
-    /// The `format!` templates of `file` that compose an en-US message taking values in English, with its key.
-    pub(super) fn composed(file: &str, source: &str) -> Vec<String> {
-        let tests = tests_start(source);
-        literals(source)
-            .into_iter()
-            .filter(|literal| literal.start < tests)
-            .filter(|literal| source[..literal.start].trim_end().ends_with("format!("))
-            .filter(|literal| {
-                !COMPOSED_IN_ENGLISH
-                    .iter()
-                    .any(|(known, text)| *known == file && *text == literal.text)
-                    && !COMPOSED_NOT_SHOWN
-                        .iter()
-                        .any(|(known, text, _)| *known == file && *text == literal.text)
-            })
-            .filter_map(|literal| {
-                let skeleton = template_skeleton(&literal.text);
-                // Words, not punctuation around values (`#{}`, `{} ({})`).
-                let worded = skeleton
-                    .split(|ch: char| !ch.is_alphabetic())
-                    .any(|word| word.chars().count() >= 3);
-                if !worded || !skeleton.contains(dc_intl::TEMPLATE_HOLE) {
-                    return None;
-                }
-                let key = dc_intl::template_key(&skeleton)?;
-                let line = source[..literal.start].matches('\n').count() + 1;
-                Some(format!("{file}:{line}: {:?} is {key}", literal.text))
-            })
-            .collect()
-    }
-
-    /// Functions whose literals are lookup keys (sidebar labels the navigation matches) or are translated where they
-    /// are drawn (the message menu's items go through `tr` in `menu_row`).
-    const KEY_FUNCTIONS: &[&str] = &[
-        "destination_of",
-        "link_destination",
-        "message_items",
-        "message_items_saved",
-        "push_saved_image_rows",
-        "saved_link_rows",
-        "search_result_items",
-    ];
-
-    /// Calls whose string argument is an id, a key, a pattern or a log line, never interface text.
-    const KEY_CALLS: &[&str] = &[
-        ".id",
-        "parity",
-        "parity_with_border",
-        ".path",
-        "icon",
-        "mask_icon",
-        "color",
-        "hsla",
-        "request_image",
-        "insert",
-        "get",
-        "remove",
-        "contains",
-        "contains_key",
-        "starts_with",
-        "ends_with",
-        "strip_prefix",
-        "find",
-        "split",
-        "replace",
-        "replacen",
-        "matches!",
-        "anchor_probe",
-        "group",
-        "format!",
-        "write!",
-        "panic!",
-        "assert!",
-        "assert_eq!",
-        "debug_assert!",
-        "concat!",
-        "include_str!",
-        "position",
-        "any",
-        "eq",
-        "expect",
-        "storage::get",
-        "storage::set",
-        "script_menu_run",
-        "run_label",
-        "font",
-        "log_effect",
-        "open_settings_section",
-    ];
-
-    pub(super) struct Literal {
-        pub start: usize,
-        pub end: usize,
-        pub text: String,
-    }
-
-    /// The normal string literals of a source outside comments, raw strings, byte strings and char literals.
-    pub(super) fn literals(source: &str) -> Vec<Literal> {
-        let bytes = source.as_bytes();
-        let mut out = Vec::new();
-        let mut i = 0;
-        let ident =
-            |at: usize| at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
-        while i < bytes.len() {
-            let rest = &source[i..];
-            if rest.starts_with("//") {
-                i += rest.find('\n').unwrap_or(rest.len());
-            } else if rest.starts_with("/*") {
-                i += rest.find("*/").map_or(rest.len(), |end| end + 2);
-            } else if (rest.starts_with("r\"") || rest.starts_with("r#")) && !ident(i) {
-                let hashes = rest[1..].bytes().take_while(|b| *b == b'#').count();
-                let close = format!("\"{}", "#".repeat(hashes));
-                let open = 1 + hashes + 1;
-                i += rest[open..]
-                    .find(&close)
-                    .map_or(rest.len(), |end| open + end + close.len());
-            } else if rest.starts_with("b\"") && !ident(i) {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-            } else if bytes[i] == b'\'' {
-                // A char literal ('x', '\n', '\u{..}') or a lifetime.
-                let close = rest[1..]
-                    .char_indices()
-                    .take(12)
-                    .find(|(_, ch)| *ch == '\'');
-                match close {
-                    Some((at, _)) if at > 0 && (at <= 4 || rest[1..].starts_with("\\u")) => {
-                        i += at + 2
-                    }
-                    _ => i += 1,
-                }
-            } else if bytes[i] == b'"' {
-                let start = i;
-                i += 1;
-                let mut text = String::new();
-                while i < bytes.len() && bytes[i] != b'"' {
-                    if bytes[i] == b'\\' {
-                        let next = source[i + 1..].chars().next().unwrap_or(' ');
-                        match next {
-                            'n' => text.push('\n'),
-                            't' => text.push('\t'),
-                            'u' => {
-                                let close = source[i..].find('}').unwrap_or(2);
-                                let hex = source[i + 3..i + close].to_owned();
-                                if let Some(ch) =
-                                    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
-                                {
-                                    text.push(ch);
-                                }
-                                i += close + 1;
-                                continue;
-                            }
-                            '\n' | '\r' => {
-                                i += 1;
-                                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                                    i += 1;
-                                }
-                                continue;
-                            }
-                            other => text.push(other),
-                        }
-                        i += 1 + next.len_utf8();
-                    } else {
-                        let ch = source[i..].chars().next().unwrap_or(' ');
-                        text.push(ch);
-                        i += ch.len_utf8();
-                    }
-                }
-                i += 1;
-                out.push(Literal {
-                    start,
-                    end: i,
-                    text,
-                });
-            } else {
-                i += 1;
-            }
-        }
-        out
-    }
-
-    /// Where the first `#[cfg(test)]` module starts.
-    fn tests_start(source: &str) -> usize {
-        source
-            .match_indices("#[cfg(test)]")
-            .find(|(at, _)| {
-                source[at + "#[cfg(test)]".len()..]
-                    .trim_start()
-                    .starts_with("mod ")
-            })
-            .map_or(source.len(), |(at, _)| at)
-    }
-
-    /// The spans of `const` and `static` items: their literals are drawn through `tr` where they are used.
-    fn item_spans(source: &str) -> Vec<(usize, usize)> {
-        let mut spans = Vec::new();
-        for (index, line) in source.lines().enumerate() {
-            let trimmed = line.trim_start();
-            let trimmed = trimmed
-                .strip_prefix("pub(in crate::ui) ")
-                .or_else(|| trimmed.strip_prefix("pub(super) "))
-                .or_else(|| trimmed.strip_prefix("pub(crate) "))
-                .or_else(|| trimmed.strip_prefix("pub "))
-                .unwrap_or(trimmed);
-            let named = |rest: &str| {
-                rest.chars()
-                    .next()
-                    .is_some_and(|ch| ch.is_ascii_uppercase())
-            };
-            if !(trimmed.strip_prefix("const ").is_some_and(named)
-                || trimmed.strip_prefix("static ").is_some_and(named))
-            {
-                continue;
-            }
-            let start: usize = source.split_inclusive('\n').take(index).map(str::len).sum();
-            // `;` at a line's end, CRLF too: a checkout with `core.autocrlf` would otherwise run the item to
-            // the end of the file.
-            let end = source[start..]
-                .find(";\n")
-                .into_iter()
-                .chain(source[start..].find(";\r\n"))
-                .min()
-                .map_or(source.len(), |end| start + end);
-            spans.push((start, end));
-        }
-        spans
-    }
-
-    /// Whether the literal sits inside `tr(...)`, `t!(...)`, `format(...)` or `string(...)` of `dc_intl`, possibly
-    /// inside an `if`/`else` there.
-    fn translated(source: &str, start: usize) -> bool {
-        let before = &source[..start];
-        let mut depth = 0i32;
-        for (at, ch) in before.char_indices().rev() {
-            match ch {
-                ')' | '}' | ']' => depth += 1,
-                '(' | '[' if depth > 0 => depth -= 1,
-                '{' if depth > 0 => depth -= 1,
-                '(' => {
-                    let head = before[..at].trim_end();
-                    return [
-                        "tr",
-                        "t!",
-                        "dc_intl::t",
-                        "dc_intl::format",
-                        "dc_intl::string",
-                        "format_runs",
-                        "set_placeholder_message",
-                    ]
-                    .iter()
-                    .any(|name| head.ends_with(name));
-                }
-                '{' => {
-                    let head = before[..at].trim_end();
-                    let line = head.rsplit(['\n', ';']).next().unwrap_or(head);
-                    if !(head.ends_with("else") || line.contains("if ")) {
-                        return false;
-                    }
-                }
-                '[' => return false,
-                ';' if depth == 0 => return false,
-                _ => {}
-            }
-        }
-        false
-    }
-
-    /// Why a literal is not interface text, if it is not.
-    fn exempt(source: &str, literal: &Literal) -> Option<&'static str> {
-        let text = &literal.text;
-        if text
-            .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || "_.-".contains(ch))
-        {
-            return Some("identifier");
-        }
-        let before = source[..literal.start].trim_end();
-        let after = source[literal.end..].trim_start();
-        if before.ends_with("==")
-            || before.ends_with("!=")
-            || after.starts_with("==")
-            || after.starts_with("!=")
-        {
-            return Some("comparison");
-        }
-        if let Some(head) = before.strip_suffix("Some(")
-            && (head.trim_end().ends_with("==") || head.trim_end().ends_with("!="))
-        {
-            return Some("comparison");
-        }
-        // A part of a settings text (`Runs`): drawn through `tr` when it is the only part; the parts of a longer
-        // text are the fragments of a keyed message, left in English.
-        let compact: String = after
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .take(7)
-            .collect();
-        if compact.starts_with(",false") || compact.starts_with(",true") {
-            return Some("runs part");
-        }
-        // An analytics location (`location: "Message"`), sent with the request and never drawn.
-        if before.ends_with("location:") {
-            return Some("analytics location");
-        }
-        if after.starts_with("=>") || after.starts_with('|') || before.ends_with('|') {
-            return Some("pattern");
-        }
-        if [
-            ".len",
-            ".is_empty",
-            ".starts_with",
-            ".ends_with",
-            ".contains",
-            ".split",
-            ".eq",
-        ]
-        .iter()
-        .any(|method| after.starts_with(method))
-        {
-            return Some("method");
-        }
-        if let Some(head) = before.strip_suffix('(') {
-            let head = head.trim_end();
-            if KEY_CALLS.iter().any(|call| head.ends_with(call)) {
-                return Some("key argument");
-            }
-        }
-        let line = source[..literal.start]
-            .rsplit('\n')
-            .next()
-            .unwrap_or_default()
-            .trim_start();
-        if line.starts_with("#[") || line.starts_with("tracing::") {
-            return Some("attribute or log");
-        }
-        // Inside a `json!(...)` that has not closed before the literal; a deeper literal after a closed one is not.
-        if source[..literal.start]
-            .match_indices("json!(")
-            .any(|(at, call)| {
-                let mut depth = 0i32;
-                source[at + call.len() - 1..literal.start]
-                    .chars()
-                    .all(|ch| {
-                        match ch {
-                            '(' | '[' | '{' => depth += 1,
-                            ')' | ']' | '}' => depth -= 1,
-                            _ => {}
-                        }
-                        depth > 0
-                    })
-            })
-        {
-            return Some("json");
-        }
-        let function = source[..literal.start]
-            .rmatch_indices("fn ")
-            .next()
-            .map(|(at, _)| {
-                source[at + 3..]
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                    .next()
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
-        KEY_FUNCTIONS.contains(&function).then_some("lookup keys")
-    }
-
-    /// The literals of `file` that are exact en-US messages and reach the screen untranslated.
-    pub(super) fn untranslated(file: &str, source: &str) -> Vec<String> {
-        let tests = tests_start(source);
-        let items = item_spans(source);
-        literals(source)
-            .into_iter()
-            .filter(|literal| literal.start < tests)
-            .filter(|literal| !items.iter().any(|(a, b)| (*a..*b).contains(&literal.start)))
-            .filter(|literal| literal.text.chars().any(|ch| ch.is_alphabetic()))
-            .filter(|literal| dc_intl::keys_of(&literal.text).next().is_some())
-            .filter(|literal| !translated(source, literal.start))
-            .filter(|literal| exempt(source, literal).is_none())
-            .filter(|literal| {
-                !ALLOWED
-                    .iter()
-                    .any(|(known, text, _)| *known == file && *text == literal.text)
-            })
-            .map(|literal| {
-                let line = source[..literal.start].matches('\n').count() + 1;
-                format!("{file}:{line}: {:?}", literal.text)
-            })
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    /// Every literal of the adopted files that an en-US message reads goes through `tr` / `t!`: a new one added
-    /// without fails here, so the adoption does not rot.
-    #[test]
-    fn adopted_files_draw_no_untranslated_message() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut found = Vec::new();
-        for file in super::guard::ADOPTED {
-            let source = std::fs::read_to_string(src.join(file))
-                .unwrap_or_else(|error| panic!("{file}: {error}"));
-            found.extend(super::guard::untranslated(file, &source));
-        }
-        assert!(
-            found.is_empty(),
-            "untranslated messages (wrap them in dc_intl::tr, or list them in guard::ALLOWED): {found:#?}"
-        );
+    use super::scan;
+    use std::collections::BTreeMap;
+
+    fn sources() -> BTreeMap<String, String> {
+        scan::sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
     }
 
-    /// A `format!` template that reads as a message taking values is a message composed in English: it fails here
-    /// unless it is a known site in `COMPOSED_IN_ENGLISH`, which only shrinks.
-    #[test]
-    fn adopted_files_compose_no_message_in_english() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut found = Vec::new();
-        for file in super::guard::ADOPTED {
-            let source = std::fs::read_to_string(src.join(file))
-                .unwrap_or_else(|error| panic!("{file}: {error}"));
-            found.extend(super::guard::composed(file, &source));
-        }
-        assert!(
-            found.is_empty(),
-            "messages composed in English (format them with dc_intl::t! and their key): {found:#?}"
-        );
-        // A fixed site leaves the list.
-        for (file, text) in super::guard::COMPOSED_IN_ENGLISH {
-            let source = std::fs::read_to_string(src.join(file))
-                .unwrap_or_else(|error| panic!("{file}: {error}"));
-            assert!(
-                source.contains(text),
-                "{file}: {text:?} is gone, drop it from COMPOSED_IN_ENGLISH"
-            );
-        }
+    fn rules() -> scan::Rules {
+        scan::Rules::read(
+            include_str!("../../tests/intl/places.txt"),
+            include_str!("../../tests/intl/allowed.txt"),
+        )
     }
 
+    /// Every text an en-US message reads, whole or as a part of it, goes through the catalog. A new one fails here:
+    /// give it to `dc_intl::tr`, `dc_intl::t!` or `ui::message_text`, or say in `tests/intl/places.txt` why nobody
+    /// reads it (`cargo xtask literals --kind ab` prints the same list).
     #[test]
-    fn the_composition_guard_reads_words_around_values() {
-        let source = concat!(
-            "fn view() {\n",
-            "    let a = format!(\"Cooldown until {date}\");\n",
-            "    let b = format!(\"#{}\", name);\n",
-            "    let c = format!(\"{CDN}{path}\");\n",
-            "    let d = dc_intl::t!(\"YJlswH\", date = when);\n",
-            "}\n",
-        );
-        let found = super::guard::composed("example.rs", source);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].starts_with("example.rs:2: \"Cooldown until {date}\""));
-        assert_eq!(
-            super::guard::template_skeleton("{{x}} {a}{b} left"),
-            format!("{{x}} {} left", dc_intl::TEMPLATE_HOLE)
-        );
+    fn no_text_with_a_message_stays_english() {
+        let (sources, rules, catalog) = (sources(), rules(), scan::Catalog::read());
+        let tests = scan::test_files(&sources);
+        let found: Vec<String> = sources
+            .iter()
+            .filter(|(file, _)| !tests.contains(*file))
+            .flat_map(|(file, source)| scan::untranslated(file, source, &rules, &catalog))
+            .filter(|found| found.kind != scan::Kind::Own)
+            .map(|found| {
+                format!(
+                    "{}:{} [{}] {:?} {:?}",
+                    found.file,
+                    found.literal.line,
+                    found.literal.place.name(),
+                    found.literal.text,
+                    found.keys
+                )
+            })
+            .collect();
+        assert!(found.is_empty(), "{} texts stay English: {found:#?}", found.len());
     }
 
-    /// The guard sees a bare message, and passes the translated, compared, keyed and test ones.
+    /// A literal given to `tr` is a message's whole text, or the lookup finds nothing.
     #[test]
-    fn the_guard_flags_a_bare_message_only() {
-        let source = concat!(
-            "fn view() {\n",
-            "    div().child(\"Settings\");\n",
-            "    div().child(dc_intl::tr(\"Settings\"));\n",
-            "    div().child(dc_intl::tr(if on { \"Mute\" } else { \"Unmute\" }));\n",
-            "    if label == \"Settings\" {}\n",
-            "    div().id(\"Settings\");\n",
-            "    send(json!({ \"name\": \"Settings\" }));\n",
-            "    if open { div().child(\"Settings\"); }\n",
-            "}\n",
-            "const LABELS: [&str; 1] = [\"Settings\"];\n",
-            "#[cfg(test)]\nmod tests {\n    const X: &str = \"Settings\";\n    fn t() { div().child(\"Settings\"); }\n}\n",
-        );
-        let found = super::guard::untranslated("example.rs", source);
-        assert_eq!(
-            found,
-            ["example.rs:2: \"Settings\"", "example.rs:8: \"Settings\""]
-        );
-        // A CRLF checkout ends a `const` at its own line too.
-        let crlf = "const KEY: &str = \"Settings\";\r\nfn view() {\r\n    div().child(\"Settings\");\r\n}\r\n";
-        assert_eq!(
-            super::guard::untranslated("example.rs", crlf),
-            ["example.rs:3: \"Settings\""]
-        );
-    }
-
-    /// The string literals inside every `dc_intl::tr(...)` of the app's sources.
-    fn adopted_literals() -> Vec<(String, String)> {
-        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, out);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && path.file_name().is_some_and(|name| name != "intl.rs")
-                {
-                    let source = std::fs::read_to_string(&path).unwrap_or_default();
-                    for (start, _) in source.match_indices("dc_intl::tr(") {
-                        let rest = &source[start + "dc_intl::tr(".len()..];
-                        // The argument: up to the parenthesis that closes the call.
-                        let mut depth = 0;
-                        let mut end = rest.len();
-                        let mut in_string = false;
-                        let mut escaped = false;
-                        for (index, ch) in rest.char_indices() {
-                            if in_string {
-                                match (escaped, ch) {
-                                    (true, _) => escaped = false,
-                                    (false, '\\') => escaped = true,
-                                    (false, '"') => in_string = false,
-                                    _ => {}
-                                }
-                                continue;
-                            }
-                            match ch {
-                                '"' => in_string = true,
-                                '(' | '[' | '{' => depth += 1,
-                                ')' | ']' | '}' if depth == 0 => {
-                                    end = index;
-                                    break;
-                                }
-                                ')' | ']' | '}' => depth -= 1,
-                                _ => {}
-                            }
-                        }
-                        let argument = &rest[..end];
-                        for literal in super::guard::literals(argument) {
-                            out.push((path.display().to_string(), literal.text));
-                        }
-                    }
+    fn every_literal_given_to_tr_is_a_message() {
+        let mut looked_up = 0;
+        let mut unknown = Vec::new();
+        for (file, source) in sources() {
+            for literal in scan::literals(&source) {
+                if !matches!(&literal.place, scan::Place::Call(name, 0) if name == "tr" || name == "dc_intl::tr") {
+                    continue;
+                }
+                looked_up += 1;
+                if dc_intl::keys_of(&literal.text).next().is_none() {
+                    unknown.push(format!("{file}:{} {:?}", literal.line, literal.text));
                 }
             }
         }
-        let mut out = Vec::new();
-        walk(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut out,
+        assert!(looked_up > 1000, "{looked_up} literals");
+        assert!(unknown.is_empty(), "no en-US message: {unknown:#?}");
+    }
+
+    fn found(source: &str) -> Vec<(char, usize, String)> {
+        let rules = scan::Rules::read(
+            "translates tr\nhidden .id\nhidden json!\ndrawn example.rs const DRAWN\nown example.rs fn half\n",
+            "Nitro\nother.rs\tMute\n",
         );
-        out
+        scan::untranslated("example.rs", source, &rules, &scan::Catalog::read())
+            .into_iter()
+            .map(|found| (found.kind.letter(), found.literal.line, found.literal.text))
+            .collect()
     }
 
     #[test]
-    fn every_adopted_literal_is_an_en_us_message() {
-        let adopted = adopted_literals();
-        assert!(adopted.len() > 40, "{} literals", adopted.len());
-        let unknown: Vec<String> = adopted
-            .iter()
-            .filter(|(_, text)| dc_intl::keys_of(text).next().is_none())
-            .map(|(file, text)| format!("{file}: {text:?}"))
-            .collect();
-        assert!(unknown.is_empty(), "no literal en-US message: {unknown:#?}");
+    fn the_scan_finds_a_text_wherever_it_is_written() {
+        let source = concat!(
+            "const LABELS: [&str; 1] = [\"Settings\"];\n",
+            "fn view() {\n",
+            "    div().child(\"Settings\");\n",
+            "    let row = Row { label: \"Settings\".into(), on };\n",
+            "    toast(if on { \"Mute\" } else { \"Unmute\" });\n",
+            "    div().child(format!(\"{name} is typing...\"));\n",
+            "    div().child(\"Nobody else wrote this sentence before\");\n",
+            "}\n",
+        );
+        let lines: Vec<_> = found(source).into_iter().map(|(kind, line, _)| (kind, line)).collect();
+        assert_eq!(lines, [('a', 1), ('a', 3), ('a', 4), ('a', 5), ('a', 5), ('b', 6), ('c', 7)]);
+    }
+
+    #[test]
+    fn the_scan_leaves_what_is_translated_or_never_read() {
+        let source = concat!(
+            "const DRAWN: [&str; 1] = [\"Settings\"];\n",
+            "fn view() {\n",
+            "    // \"Settings\"\n",
+            "    div().child(dc_intl::tr(if on { \"Mute\" } else { \"Unmute\" }));\n",
+            "    if label == \"Settings\" {}\n",
+            "    match label { \"Settings\" => 1, _ => 2 };\n",
+            "    div().id(\"Settings\").child(\"Nitro\");\n",
+            "    send(json!({ \"name\": \"Settings\" }));\n",
+            "}\n",
+            "#[cfg(test)]\nmod tests {\n    fn t() { div().child(\"Settings\"); }\n}\n",
+            "#[cfg(all(test, feature = \"capture\"))]\nmod more {\n    fn t() { div().child(\"Settings\"); }\n}\n",
+        );
+        assert_eq!(found(source), []);
+        // A checkout with CRLF reads the same.
+        assert_eq!(found(&source.replace('\n', "\r\n")), []);
+    }
+
+    /// A piece of a text of the client's own is not the message that happens to read like it.
+    #[test]
+    fn a_place_can_be_the_clients_own() {
+        let source = "fn half() -> &'static str {\n    \"Settings\"\n}\n";
+        assert_eq!(found(source), [('c', 2, "Settings".to_owned())]);
+    }
+
+    #[test]
+    fn a_template_reads_as_words_around_holes() {
+        assert_eq!(
+            scan::skeleton("{{x}} {a}{b} left"),
+            format!("{{x}} {} left", dc_intl::TEMPLATE_HOLE)
+        );
     }
 
     /// The fetch of a normal run, stood in for: the main catalog arrives (the other chunks fail), the locale installs

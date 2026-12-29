@@ -11557,6 +11557,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "crc32fast",
+ "dc-intl",
  "dc-proto",
  "dc-release",
  "dc-setup",
