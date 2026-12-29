@@ -234,6 +234,19 @@ impl Root {
                     ),
                 )
             })
+            .when(plugins::on("VoiceChannelLog"), |this| {
+                this.child(
+                    action_btn("tb-voice-channel-log", "Voice Channel Logs").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            close();
+                            if let Some(channel) = this.call.as_ref().map(|call| call.channel) {
+                                this.open_voice_channel_log(channel, cx);
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .when(plugins::on("Ghosted"), |this| {
                 this.child(
                     action_btn("tb-ghosted", "View Ghosted DMs").on_click(cx.listener(

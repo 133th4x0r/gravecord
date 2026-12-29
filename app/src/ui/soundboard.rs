@@ -3279,11 +3279,21 @@ impl Root {
     /// `audio/ogg` ogg, anything else fails), and a save dialog takes `{id}.{ext}`; any failure shows Sound Download
     /// Failed. The fetch and the write run off the UI thread.
     pub(super) fn download_sound(&mut self, sound: &Sound, cx: &mut Context<Self>) {
-        if sound.id.is_empty() || !sound.id.bytes().all(|byte| byte.is_ascii_digit()) {
+        self.download_sound_as(&sound.id, None, cx);
+    }
+
+    /// [`Self::download_sound`] of the sound with `id`, offered as `name` when there is one.
+    pub(super) fn download_sound_as(
+        &mut self,
+        id: &str,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
             return;
         }
-        let url = format!("{CDN}{}", sound.id);
-        let id = sound.id.clone();
+        let url = format!("{CDN}{id}");
+        let id = id.to_owned();
         let (sender, fetched) = tokio::sync::oneshot::channel();
         let spawned = std::thread::Builder::new()
             .name("gravecord-sound-download".into())
@@ -3316,7 +3326,7 @@ impl Root {
                 .or_else(|| std::env::var_os("HOME"))
                 .map(std::path::PathBuf::from)
                 .unwrap_or_default();
-            let name = format!("{id}.{extension}");
+            let name = name.unwrap_or_else(|| format!("{id}.{extension}"));
             let Ok(chosen) =
                 this.update(cx, |_, cx| cx.prompt_for_new_path(&directory, Some(&name)))
             else {

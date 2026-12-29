@@ -4355,7 +4355,8 @@ impl Root {
                         Some((guild, user, self.voice_channel_of(guild, user)))
                     })
                     .flatten();
-                let vcl_prev = (name == "VOICE_STATE_UPDATE")
+                let vcl_prev = (name == "VOICE_STATE_UPDATE"
+                    && plugin_hooks::voice_channel_log::on())
                     .then(|| {
                         data["user_id"]
                             .as_str()
@@ -4896,7 +4897,7 @@ impl Root {
                     {
                         self.request_display_members(guild.id, [user]);
                     }
-                    self.voice_channel_log_on_voice_state(vcl_guild, &data, vcl_prev);
+                    self.voice_channel_log_on_voice_state(&data, vcl_prev);
                     self.random_voice_on_voice_state(&data, cx);
                 }
                 if name.starts_with("RELATIONSHIP_") {
@@ -11183,6 +11184,8 @@ impl Root {
                     })
                 },
             )
+            // Not in the pinned client: VoiceChannelLog's logs (`plugin_hooks/voice_channel_log.rs`).
+            .children(self.voice_channel_log_button(cx))
             // Not in the pinned client: MessageLoggerEnhanced's Open Logs
             // (`plugin_hooks/message_logger_enhanced.rs`).
             .children(self.message_logger_enhanced_button(cx))
@@ -15393,7 +15396,6 @@ impl Root {
                                 .flatten(),
                         )
                         .children(self.voice_messages_background_bar(cx))
-                        .children(self.voice_channel_log_toolbar_button(self.channel, cx))
                         .children(self.equicord_toolbox_button(cx))
                         .children(self.sidebar_chat_header_button(cx))
                         .children(self.collapsible_ui_toolbar(cx))
@@ -15565,7 +15567,6 @@ impl Root {
                         .flex()
                         .gap(px(8.))
                         .children(self.voice_messages_background_bar(cx))
-                        .children(self.voice_channel_log_toolbar_button(self.channel, cx))
                         .children(self.equicord_toolbox_button(cx))
                         .children(self.sidebar_chat_header_button(cx))
                         .children(self.collapsible_ui_toolbar(cx))
@@ -22268,6 +22269,9 @@ impl Render for Root {
         self.video_note_window(window, cx);
         // Not in the pinned client: VoiceStats follows its own switch (`plugin_hooks/voice_stats.rs`).
         self.voice_stats_observe(cx);
+        // Not in the pinned client: VoiceChannelLog follows the call and its own switch
+        // (`plugin_hooks/voice_channel_log.rs`).
+        self.voice_channel_log_observe();
         self.font_loader_ensure_registered(window);
         note_ui_letter_spacing(window);
         self.themes_sync_runtime(window, cx);

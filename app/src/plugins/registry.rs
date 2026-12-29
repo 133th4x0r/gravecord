@@ -14178,49 +14178,49 @@ pub(crate) const DEFS: &[Def] = &[
             Setting {
                 key: "logJoinLeave",
                 label: "Log Joins and Leaves",
-                description: "Record users joining, moving between, and leaving voice channels",
+                description: "Log when users join, leave, or move between voice channels.",
                 kind: Kind::Switch { default: true },
             },
             Setting {
                 key: "logSoundboard",
                 label: "Log Soundboard",
-                description: "Record soundboard effects played in voice channels",
+                description: "Log when users play soundboard sounds.",
                 kind: Kind::Switch { default: true },
             },
             Setting {
                 key: "logMuteDeafen",
                 label: "Log Mute and Deafen",
-                description: "Record self and server mute or deafen changes",
+                description: "Log when users are server muted or deafened.",
                 kind: Kind::Switch { default: true },
             },
             Setting {
                 key: "logVideo",
                 label: "Log Camera",
-                description: "Record camera on/off changes",
+                description: "Log when users turn their camera on or off.",
                 kind: Kind::Switch { default: true },
             },
             Setting {
                 key: "logStream",
                 label: "Log Screenshare",
-                description: "Record Go Live screenshare start and stop changes",
+                description: "Log when users start or stop screensharing.",
                 kind: Kind::Switch { default: true },
             },
             Setting {
                 key: "logActivity",
                 label: "Log Activity",
-                description: "Record stage requests and voice status changes",
+                description: "Log when users start embedded activities.",
                 kind: Kind::Switch { default: true },
             },
             Setting {
                 key: "ignoreBlockedUsers",
                 label: "Ignore Blocked Users",
-                description: "Do not record events from blocked users",
+                description: "Do not log blocked users.",
                 kind: Kind::Switch { default: false },
             },
             Setting {
                 key: "soundboardFileType",
                 label: "Soundboard File Type",
-                description: "Audio file extension used when downloading soundboard sounds",
+                description: "File format for downloading soundboard sounds.",
                 kind: Kind::Select {
                     options: VOICE_LOG_AUDIO_TYPES,
                     default: 0,
@@ -14229,7 +14229,7 @@ pub(crate) const DEFS: &[Def] = &[
             Setting {
                 key: "soundboardVolume",
                 label: "Soundboard Volume",
-                description: "Playback volume for soundboard previews in the log modal",
+                description: "Preview volume for soundboard sounds (0 to disable).",
                 kind: Kind::Number {
                     default: 0.5,
                     min: 0.,

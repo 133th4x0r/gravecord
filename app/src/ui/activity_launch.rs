@@ -1086,7 +1086,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         match name {
-            "EMBEDDED_ACTIVITY_UPDATE_V2" => self.activity_instance_update(data, cx),
+            "EMBEDDED_ACTIVITY_UPDATE_V2" => {
+                self.activity_instance_update(data, cx);
+                // Not in the pinned client: VoiceChannelLog (`plugin_hooks/voice_channel_log.rs`).
+                if super::plugin_hooks::voice_channel_log::on()
+                    && let Some(instance) = parse_instance(data)
+                {
+                    self.voice_channel_log_on_activity(&instance);
+                }
+            }
             // `CONNECTION_OPEN_SUPPLEMENTAL`: what is listed now is all there is.
             "READY_SUPPLEMENTAL" => {
                 self.activities.instances.clear();
