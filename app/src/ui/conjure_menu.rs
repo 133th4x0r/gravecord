@@ -237,6 +237,7 @@ impl Root {
                     .child(div().flex().flex_col().gap(px(8.)).children(rows))
                     .child(
                         div()
+                            .flex_wrap()
                             .mt(px(4.))
                             .flex()
                             .justify_end()
@@ -387,6 +388,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .flex_wrap()
                             .mt(px(8.))
                             .flex()
                             .justify_end()

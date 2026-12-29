@@ -654,6 +654,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(12.))
                                     .text_color(color("--text-muted"))
                                     .child(dc_intl::t("EjVVI7")),

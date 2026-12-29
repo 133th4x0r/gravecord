@@ -834,6 +834,7 @@ impl Root {
                     .child(separator())
                     .child(
                         div()
+                            .flex_wrap()
                             .flex()
                             .gap(px(8.))
                             .when(developer, |this| {
@@ -1758,6 +1759,7 @@ impl Root {
                             .gap(px(6.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(600.))

@@ -903,12 +903,14 @@ impl Root {
                     .when(paused, |row| {
                         row.child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
                                 .child(icon("shop_circle_error", 20., "--yellow-300"))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(14.))
                                         .line_height(px(18.))
                                         .text_color(color("--text-default"))

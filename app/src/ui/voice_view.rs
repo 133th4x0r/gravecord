@@ -4169,6 +4169,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .flex()
                             .gap(px(8.))
                             .child(

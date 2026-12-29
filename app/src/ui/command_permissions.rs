@@ -1221,6 +1221,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .flex_wrap()
                                 .mt(px(6.))
                                 .flex()
                                 .justify_end()

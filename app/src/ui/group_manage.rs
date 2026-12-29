@@ -1099,7 +1099,12 @@ impl Root {
                                                     20.,
                                                     "--control-secondary-text-default",
                                                 ))
-                                                .child(dc_intl::t("NB5DFD"))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(dc_intl::t("NB5DFD")),
+                                                )
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.open_add_to_dm(window, cx);
                                                 })),

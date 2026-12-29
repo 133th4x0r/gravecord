@@ -302,6 +302,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .px(px(20.))
                             .py(px(14.))
                             .bg(color("--background-base-lower"))
@@ -464,6 +465,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .px(px(20.))
                             .py(px(14.))
                             .bg(color("--background-base-lower"))

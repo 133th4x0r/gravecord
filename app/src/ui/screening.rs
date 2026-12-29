@@ -1096,7 +1096,7 @@ impl Root {
                                             box_.child(icon("checkbox_check", 18., "--white"))
                                         }),
                                 )
-                                .child(dc_intl::t("2EXfGJ")),
+                                .child(div().min_w_0().child(dc_intl::t("2EXfGJ"))),
                         )
                     })
             });

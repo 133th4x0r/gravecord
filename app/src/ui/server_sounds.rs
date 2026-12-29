@@ -1959,6 +1959,7 @@ impl Root {
                 .items_center()
                 .child(
                     div()
+                        .min_w_0()
                         .flex_1()
                         .pl(px(16.))
                         .flex()

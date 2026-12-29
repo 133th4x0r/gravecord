@@ -673,8 +673,8 @@ impl Root {
                                         "--text-default"
                                     },
                                 )
-                                .overflow_hidden()
-                                .whitespace_nowrap()
+                                .min_w_0()
+                                .truncate()
                                 .child(if selected_summary.is_empty() {
                                     dc_intl::t("J019jZ").to_owned()
                                 } else {

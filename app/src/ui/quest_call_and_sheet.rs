@@ -258,6 +258,7 @@ impl Root {
                             // Footer CTAs
                             .child(match phase {
                                 QuestCallPhase::Unenrolled => div()
+                                    .flex_wrap()
                                     .flex()
                                     .gap(px(8.))
                                     .child(
@@ -387,6 +388,7 @@ impl Root {
                                 .gap(px(12.))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(20.))
                                         .line_height(px(24.))
                                         .font_weight(FontWeight(700.))
@@ -395,6 +397,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .id("sponsored-sheet-err-x")
                                         .size(px(28.))
                                         .rounded(px(6.))

@@ -1567,6 +1567,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .px(px(24.))
                             .py(px(16.))
                             .border_t_1()
@@ -1839,6 +1840,7 @@ impl Root {
                             // Full-width side-by-side footer (`actionsFullWidth: true`)
                             .child(
                                 div()
+                                    .flex_wrap()
                                     .px(px(24.))
                                     .py(px(16.))
                                     .border_t_1()
@@ -2183,6 +2185,7 @@ impl Root {
                             // Full-width footer (`actionsFullWidth: true`)
                             .child(
                                 div()
+                                    .flex_wrap()
                                     .px(px(24.))
                                     .py(px(16.))
                                     .border_t_1()
@@ -2686,6 +2689,7 @@ impl Root {
                                     .child(icon("circle_info", 16., "--background-base-lowest"))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--background-base-lowest"))
@@ -3322,6 +3326,7 @@ impl Root {
                             // Footer: Create (`ETE/oC`, `pvcruO`) vs Edit (`d8pizZ`, `TDc9mW`)
                             .child(
                                 div()
+                                    .flex_wrap()
                                     .px(px(20.))
                                     .py(px(14.))
                                     .border_t_1()

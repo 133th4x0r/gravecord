@@ -1103,6 +1103,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .flex_wrap()
                                 .px(px(20.))
                                 .py(px(14.))
                                 .bg(color("--modal-footer-background"))

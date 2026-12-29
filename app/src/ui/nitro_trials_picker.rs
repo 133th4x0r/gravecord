@@ -431,6 +431,7 @@ impl Root {
                         .gap(px(12.))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(20.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
@@ -475,6 +476,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
@@ -1276,6 +1278,7 @@ impl Root {
             )
             .child(
                 div()
+                    .flex_wrap()
                     .px(px(24.))
                     .py(px(16.))
                     .bg(color("--background-base-lower"))

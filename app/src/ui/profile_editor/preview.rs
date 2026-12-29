@@ -1006,7 +1006,7 @@ impl Root {
                 .child(
                     div()
                         .flex()
-                        .child(div().flex_1().child(tinted_text(
+                        .child(div().min_w_0().flex_1().child(tinted_text(
                             dc_intl::tr("Amp up your profile"),
                             14.,
                             18.,
@@ -1030,6 +1030,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .flex_wrap()
                         .flex()
                         .gap(px(8.))
                         .child(
@@ -1859,6 +1860,7 @@ impl Root {
         };
         let buttons = if nitro {
             div()
+                .flex_wrap()
                 .flex()
                 .gap(px(8.))
                 .child(
@@ -1904,6 +1906,7 @@ impl Root {
                 )
         } else {
             div()
+                .flex_wrap()
                 .flex()
                 .gap(px(8.))
                 .child(

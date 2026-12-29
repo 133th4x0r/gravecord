@@ -652,6 +652,7 @@ impl Root {
                         .justify_between()
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(color("--text-strong"))
@@ -737,6 +738,7 @@ impl Root {
                                     )
                                     .child(
                                         div()
+                                            .flex_wrap()
                                             .flex()
                                             .items_center()
                                             .gap(px(8.))
@@ -1476,6 +1478,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .px(px(20.))
                             .py(px(14.))
                             .border_t_1()

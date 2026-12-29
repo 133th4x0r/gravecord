@@ -1084,8 +1084,8 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
             div()
                 .id(id)
                 .cursor_pointer()
-                .when(!modal, |button| button.flex_1())
-                .when(modal, |button| button.flex_none().px(px(11.)))
+                .when(!modal, |button| button.flex_1().min_w_0().px(px(4.)))
+                .when(modal, |button| button.flex_none().max_w_full().px(px(11.)))
                 .h(px(32.))
                 .rounded(px(crate::ui::theme_radius(8.)))
                 .border_1()
@@ -1100,7 +1100,7 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
                 .font_weight(FontWeight(500.))
                 .text_color(color("--control-secondary-text-default"))
                 .child(icon(icon_name, 20., "--control-secondary-text-default"))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.status_popout = None;
                     this.profile = None;
@@ -1127,12 +1127,13 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
         .child(
             div()
                 .mb(px(12.))
-                .h(px(18.))
+                .min_h(px(18.))
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .text_color(color("--text-strong"))
@@ -1154,6 +1155,7 @@ fn upsell(premium: bool, modal: bool, cx: &mut Context<Root>) -> impl IntoElemen
         .child(
             div()
                 .flex()
+                .when(modal, |row| row.flex_wrap())
                 .gap(px(8.))
                 .child({
                     let (icon_name, label) = upsell_first_button(premium);

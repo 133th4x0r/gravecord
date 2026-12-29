@@ -175,6 +175,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .flex_wrap()
                         .mt(px(8.))
                         .flex()
                         .gap(px(10.))
@@ -437,6 +438,8 @@ impl Root {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .flex_wrap()
+                        .gap(px(8.))
                         .child(
                             div()
                                 .id("sf-parent-toggle-invite")

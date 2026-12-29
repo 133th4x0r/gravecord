@@ -533,6 +533,7 @@ impl Root {
 
                 let footer = Some(
                     div()
+                        .flex_wrap()
                         .flex()
                         .items_center()
                         .justify_between()

@@ -1450,6 +1450,8 @@ impl Root {
             .items_center()
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .flex_1()
                     .pl(px(10.))
                     .line_height(px(20.))
@@ -1530,6 +1532,7 @@ impl Root {
                                 .child(super::server_onboarding::checkbox(never_expires, false))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(14.))
                                         .line_height(px(18.))
                                         .text_color(color("--text-default"))

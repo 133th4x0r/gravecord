@@ -555,6 +555,7 @@ impl Root {
                     .gap(px(12.))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(20.))
                             .line_height(px(26.))
                             .font_weight(FontWeight(700.))
@@ -563,6 +564,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .id("server-shop-description-close")
                             .size(px(28.))
                             .rounded(px(6.))
@@ -874,6 +876,7 @@ impl Root {
                                     .gap(px(12.))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .flex()
                                             .flex_col()
                                             .gap(px(2.))
@@ -920,6 +923,7 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(12.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-muted"))
@@ -1790,6 +1794,7 @@ impl Root {
             )
             .child(
                 div()
+                    .flex_wrap()
                     .px(px(20.))
                     .py(px(14.))
                     .bg(color("--modal-footer-background"))

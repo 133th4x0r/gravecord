@@ -459,6 +459,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -580,6 +581,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -790,6 +792,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -1101,6 +1104,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .px(px(24.))
                             .py(px(16.))
                             .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))

@@ -440,12 +440,14 @@ impl Root {
                         .gap(px(8.))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
                                 .child(super::icon("nitro_wheel", 16., "--text-default"))
                                 .child(
                                     text(14., 18., 500., "--text-default")
+                                        .min_w_0()
                                         .child(dc_intl::t("leUgZw")),
                                 ),
                         )

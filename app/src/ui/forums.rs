@@ -2176,7 +2176,7 @@ impl Root {
                         .text_size(px(11.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-muted"))
-                        .child(dc_intl::t("FlNoSV"))
+                        .child(div().max_w_full().text_center().child(dc_intl::t("FlNoSV")))
                         .into_any_element(),
                 )
             } else {

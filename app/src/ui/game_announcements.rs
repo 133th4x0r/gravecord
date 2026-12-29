@@ -877,6 +877,7 @@ impl Root {
                         .gap(px(8.))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(20.))
                                 .line_height(px(24.))
                                 .font_weight(FontWeight(500.))

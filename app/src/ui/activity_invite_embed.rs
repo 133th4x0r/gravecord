@@ -644,6 +644,7 @@ impl Root {
                                 .child(
                                     details().child(title_text(track.clone())).child(
                                         div()
+                                            .min_w_0()
                                             .mt(px(2.))
                                             .font_weight(FontWeight(500.))
                                             .child(dc_intl::t("84qx9r")),
@@ -1093,6 +1094,7 @@ impl Root {
                             .gap(px(10.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(12.))
                                     .text_color(color("--text-muted"))
                                     .child(if *expired {
@@ -1762,7 +1764,8 @@ impl Root {
                     div()
                         .id(format!("activity-invite-btn-{prefix}-{idx}"))
                         .flex_none()
-                        .w(px(72.))
+                        .min_w(px(72.))
+                        .px(px(8.))
                         .h(px(32.))
                         .rounded(px(6.))
                         .border_1()

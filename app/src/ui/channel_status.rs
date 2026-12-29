@@ -550,14 +550,17 @@ impl Root {
             .relative()
             .flex_none()
             .w(px(HEADER_WIDTH as f32))
-            .h(px(HEADER_HEIGHT as f32))
+            .min_h(px(HEADER_HEIGHT as f32))
+            .pt(px(168.))
+            .px(px(32.))
+            .pb(px(16.))
             .child(
                 img(gradient)
                     .absolute()
                     .top(px(0.))
                     .left(px(0.))
                     .w(px(HEADER_WIDTH as f32))
-                    .h(px(HEADER_HEIGHT as f32)),
+                    .h_full(),
             )
             // `headerGraphicContainer_dvN-MP`: 288 wide at 32px in and 36px down; the image is 175 by 108, centred.
             .children(art.map(|art| {
@@ -569,13 +572,8 @@ impl Root {
             }))
             .child(
                 div()
-                    .absolute()
-                    .top(px(168.))
-                    .left(px(32.))
-                    .w(px(414.))
-                    .h(px(32.))
-                    .flex()
-                    .justify_center()
+                    .relative()
+                    .text_center()
                     .text_size(px(24.))
                     .line_height(px(32.))
                     .font_weight(FontWeight(600.))
@@ -584,13 +582,9 @@ impl Root {
             )
             .child(
                 div()
-                    .absolute()
-                    .top(px(208.))
-                    .left(px(32.))
-                    .w(px(414.))
-                    .h(px(20.))
-                    .flex()
-                    .justify_center()
+                    .relative()
+                    .mt(px(8.))
+                    .text_center()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-subtle"))

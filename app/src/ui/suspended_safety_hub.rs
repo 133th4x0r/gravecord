@@ -397,6 +397,7 @@ pub(super) fn age_verification_modal_layout(
                         .justify_between()
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(18.))
                                 .line_height(px(24.))
                                 .font_weight(FontWeight(700.))
@@ -405,6 +406,7 @@ pub(super) fn age_verification_modal_layout(
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .id("age-verify-close")
                                 .size(px(28.))
                                 .rounded(px(6.))
@@ -561,6 +563,7 @@ impl Root {
                 .gap(px(12.))
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(14.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
@@ -874,6 +877,7 @@ impl Root {
                         .justify_between()
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
@@ -984,6 +988,7 @@ impl Root {
                         .justify_between()
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))

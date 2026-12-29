@@ -1602,6 +1602,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .mr(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
@@ -1610,6 +1611,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .mr(px(16.))
                             .w(px(1.))
                             .h(px(24.))
@@ -1620,6 +1622,7 @@ impl Root {
                         // colour, so a focused box shows a 2px ring (`--input-border-active`); unfocused it is
                         // `--input-border-default`.
                         div()
+                            .flex_none()
                             .w(px(220.5))
                             .h(px(32.))
                             .when(search_focused, |this| this.pl(px(3.)).border_2())
@@ -1745,7 +1748,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child(dc_intl::tr("All Active Threads"))
+                    .child(div().min_w_0().child(dc_intl::tr("All Active Threads")))
                     // The X is a 14 px glyph centred at (850.5, 84.5) of the golden: a 40 px button 8 px from the
                     // right edge and 7.5 px from the top of the modal.
                     .child(
@@ -1989,6 +1992,7 @@ impl Root {
                         }))
                         .child(
                             div()
+                                .flex_none()
                                 .size(px(20.))
                                 .rounded(px(4.))
                                 .border_1()
@@ -2011,6 +2015,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .line_height(px(20.))
                                 .text_color(color("--text-default"))
                                 .child(dc_intl::tr(

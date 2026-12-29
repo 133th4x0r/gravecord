@@ -1801,7 +1801,13 @@ impl Root {
                                     "--text-brand",
                                     dc_intl::t("k7Kqj7").to_owned(),
                                 ));
-                            line.child(div().size(px(4.)).rounded_full().bg(color("--icon-muted")))
+                            line.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(4.))
+                                    .rounded_full()
+                                    .bg(color("--icon-muted")),
+                            )
                                 .child(self.with_tip(
                                     format!("mod-view-elevated-{flag}"),
                                     super::tooltip::Tip::text(
@@ -1813,14 +1819,20 @@ impl Root {
                                 ))
                         })
                         .when(moderator, |line| {
-                            line.child(div().size(px(4.)).rounded_full().bg(color("--icon-muted")))
+                            line.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(4.))
+                                    .rounded_full()
+                                    .bg(color("--icon-muted")),
+                            )
                                 .child(text(
                                     12.,
                                     16.,
                                     400.,
                                     "--text-muted",
                                     dc_intl::t("IfqUEM").to_owned(),
-                                ))
+                                ).min_w_0())
                         });
                     let count = dc_intl::format("KmJI4A", &[("roleCount", ids.len().into())]);
                     list = list.child(

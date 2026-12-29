@@ -1476,6 +1476,7 @@ impl Root {
                         .justify_between()
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(18.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(color("--text-strong"))
@@ -1483,6 +1484,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .id("app-prod-unavail-close")
                                 .size(px(28.))
                                 .rounded(px(6.))
@@ -1902,6 +1904,7 @@ impl Root {
                     .gap(px(12.))
                     .child(if terms_url.is_some() || privacy_url.is_some() {
                         div()
+                            .flex_wrap()
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -2236,6 +2239,7 @@ impl Root {
                                                     .gap(px(10.))
                                                     .child(if let Some(g) = selected_guild {
                                                         div()
+                                                            .min_w_0()
                                                             .flex()
                                                             .items_center()
                                                             .gap(px(10.))
@@ -2287,6 +2291,7 @@ impl Root {
                                                             .into_any_element()
                                                     } else {
                                                         div()
+                                                            .min_w_0()
                                                             .text_size(px(14.))
                                                             .text_color(color("--text-muted"))
                                                             .child(dc_intl::t("5qyruI"))

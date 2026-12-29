@@ -409,6 +409,7 @@ impl Root {
                                 // Footer: "No thanks" (`f3Pet9`) + "Get Nitro" (`pj0XBN`)
                                 .child(
                                     div()
+                                        .flex_wrap()
                                         .px(px(24.))
                                         .py(px(16.))
                                         .border_t_1()
@@ -554,6 +555,7 @@ impl Root {
                         ))
                         .child(
                             div()
+                                .flex_wrap()
                                 .mt(px(8.))
                                 .w_full()
                                 .flex()

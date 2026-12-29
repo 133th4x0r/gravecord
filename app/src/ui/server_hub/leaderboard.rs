@@ -1185,7 +1185,11 @@ impl Root {
             .items_center()
             .gap(px(4.))
             .child(icon("mod_refresh", 12., "--icon-subtle"))
-            .child(text(12., 500., "--text-subtle").child(dc_intl::t("/nma+a")));
+            .child(
+                text(12., 500., "--text-subtle")
+                    .min_w_0()
+                    .child(dc_intl::t("/nma+a")),
+            );
         let content = match board.computed_at.and_then(local) {
             Some(computed) => {
                 let when = timestamps::calendar_time(computed, Local::now(), false).to_lowercase();

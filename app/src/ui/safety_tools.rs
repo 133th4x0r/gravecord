@@ -442,6 +442,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .flex_wrap()
                                 .mt(px(16.))
                                 .w_full()
                                 .flex()
@@ -821,7 +822,7 @@ impl Root {
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-strong"))
-                                    .child(dc_intl::t("MAhAp6"))
+                                    .child(div().min_w_0().child(dc_intl::t("MAhAp6")))
                                     .child(icon("shop_arrow_right", 14., "--text-muted"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(m) = this.safety_tools.as_mut() {

@@ -781,13 +781,14 @@ impl Root {
                         cx.notify();
                     })),
             )
-            .child(div().w(px(18.)).flex().justify_center().child(icon(
+            .child(div().flex_none().w(px(18.)).flex().justify_center().child(icon(
                 "settings_chevron",
                 12.,
                 "--text-muted",
             )))
             .child(
                 div()
+                    .min_w_0()
                     .text_color(color("--text-strong"))
                     .child(dc_intl::t("OrV60r")),
             );
@@ -1642,6 +1643,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .mt(px(11.))
                             .text_size(px(14.))
                             .line_height(px(18.))
@@ -1655,6 +1657,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .flex()
                             .gap(px(8.))
                             .child({

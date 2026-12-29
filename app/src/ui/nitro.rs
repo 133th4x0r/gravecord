@@ -2202,7 +2202,7 @@ impl Root {
                                     .h(px(63.))
                                     .flex()
                                     .items_start()
-                                    .child(div().flex_1().child(Self::nitro_text(
+                                    .child(div().min_w_0().flex_1().child(Self::nitro_text(
                                         dc_intl::tr("Pricing and Features"),
                                         24.,
                                         32.,
@@ -2331,6 +2331,7 @@ impl Root {
             .justify_between()
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))

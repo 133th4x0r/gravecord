@@ -6119,8 +6119,8 @@ impl Root {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-muted"))
-                                    .child(dc_intl::t("2eh+Co"))
-                                    .child(dc_intl::t("GGn3pp")),
+                                    .child(div().min_w_0().child(dc_intl::t("2eh+Co")))
+                                    .child(div().min_w_0().child(dc_intl::t("GGn3pp"))),
                             )
                             .child(
                                 div()
@@ -6129,7 +6129,7 @@ impl Root {
                                     .justify_between()
                                     .text_size(px(12.))
                                     .text_color(color("--text-muted"))
-                                    .child(dc_intl::format(
+                                    .child(div().min_w_0().child(dc_intl::format(
                                         "MR4VnX",
                                         &[(
                                             "renewalDate",
@@ -6137,8 +6137,8 @@ impl Root {
                                                 renewal_date_str.clone(),
                                             )),
                                         )],
-                                    ))
-                                    .child(dc_intl::t("yvUaHi")),
+                                    )))
+                                    .child(div().min_w_0().child(dc_intl::t("yvUaHi"))),
                             )
                             .when(review.is_upgrade, |col| {
                                 let _totals = (
@@ -6368,9 +6368,10 @@ impl Root {
                     .gap(px(6.))
                     .text_size(px(13.))
                     .text_color(color("--text-muted"))
-                    .child(dc_intl::t("Paa4v4"))
+                    .child(div().min_w_0().child(dc_intl::t("Paa4v4")))
                     .child(if resent {
                         div()
+                            .min_w_0()
                             .font_weight(FontWeight(600.))
                             .text_color(color("--status-positive"))
                             .child(dc_intl::t("StGVvC"))

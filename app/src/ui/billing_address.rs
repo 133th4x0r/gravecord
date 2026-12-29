@@ -1000,9 +1000,14 @@ impl Root {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(text(18., 22., 700., "--text-strong").child(dc_intl::t("onRIxS")))
+                        .child(
+                            text(18., 22., 700., "--text-strong")
+                                .min_w_0()
+                                .child(dc_intl::t("onRIxS")),
+                        )
                         .child(
                             div()
+                                .flex_none()
                                 .id("billing-receipt-close")
                                 .size(px(28.))
                                 .rounded(px(6.))

@@ -497,6 +497,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .flex_wrap()
                                 .mt(px(16.))
                                 .w_full()
                                 .flex()

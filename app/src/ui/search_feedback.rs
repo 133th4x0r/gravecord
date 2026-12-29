@@ -283,6 +283,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(20.))
                             .line_height(px(24.))
                             .font_weight(FontWeight(600.))
@@ -291,6 +292,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .id("search-fb-close")
                             .size(px(32.))
                             .rounded(px(8.))
@@ -344,6 +346,7 @@ impl Root {
                                     .justify_between()
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(15.))
                                             .line_height(px(20.))
                                             .font_weight(FontWeight(600.))
@@ -375,6 +378,7 @@ impl Root {
             )
             .child(
                 div()
+                    .flex_wrap()
                     .px(px(24.))
                     .py(px(16.))
                     .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))

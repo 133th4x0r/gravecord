@@ -685,6 +685,7 @@ impl Root {
                             .into_any_element()
                     });
                 let btns = div()
+                    .flex_wrap()
                     .w_full()
                     .flex()
                     .items_center()

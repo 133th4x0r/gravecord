@@ -454,6 +454,8 @@ impl Root {
                             .flex()
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .flex_1()
                                     .text_size(px(20.))
                                     .line_height(px(24.))
@@ -463,6 +465,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .id("leaving-close")
                                     .mt(px(-16.))
                                     .mr(px(-16.))
@@ -586,6 +589,7 @@ impl Root {
             )
             .child(
                 div()
+                    .flex_wrap()
                     .mt(px(8.))
                     .pt(px(16.))
                     .px(px(24.))

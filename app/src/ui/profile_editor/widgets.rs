@@ -2711,9 +2711,10 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(text(dc_intl::t!("grUgR+"), 18., 22., 600., "--text-strong"))
+                    .child(text(dc_intl::t!("grUgR+"), 18., 22., 600., "--text-strong").min_w_0())
                     .child(
                         div()
+                            .flex_none()
                             .id("widget-modal-close")
                             .size(px(32.))
                             .rounded(px(crate::ui::theme_radius(8.)))

@@ -787,6 +787,7 @@ impl Root {
                 .justify_between()
                 .child(
                     div()
+                        .min_w_0()
                         .flex_1()
                         .mr(px(16.))
                         .text_size(px(14.))

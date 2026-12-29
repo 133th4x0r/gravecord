@@ -441,6 +441,7 @@ impl Root {
                             // Footer action bar: Learn More link (left) + Get Started CTA (right)
                             .child(
                                 div()
+                                    .flex_wrap()
                                     .px(px(24.))
                                     .py(px(16.))
                                     .border_t_1()
@@ -1218,6 +1219,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .flex_wrap()
                                         .pt(px(8.))
                                         .w_full()
                                         .flex()

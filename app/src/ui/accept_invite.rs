@@ -698,6 +698,7 @@ impl Root {
                                             }))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .flex()
                                                     .flex_col()
                                                     .child(
@@ -802,12 +803,14 @@ impl Root {
                                                             cx.notify();
                                                         }
                                                     }))
-                                                    .child(dc_intl::t("bN4m1G"))
-                                                    .child(if show_activity {
-                                                        "ON"
-                                                    } else {
-                                                        "OFF"
-                                                    }),
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .child(dc_intl::t("bN4m1G")),
+                                                    )
+                                                    .child(div().flex_none().child(
+                                                        if show_activity { "ON" } else { "OFF" },
+                                                    )),
                                             )
                                     }),
                             )

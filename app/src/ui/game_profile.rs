@@ -825,6 +825,7 @@ impl Root {
             .gap(px(16.))
             .child(
                 div()
+                    .flex_none()
                     .size(px(24.))
                     .rounded(px(4.))
                     .overflow_hidden()
@@ -832,6 +833,7 @@ impl Root {
             )
             .child(
                 div()
+                    .min_w_0()
                     .flex_1()
                     .flex()
                     .gap(px(32.))

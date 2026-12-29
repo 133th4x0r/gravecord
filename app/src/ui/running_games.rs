@@ -930,6 +930,7 @@ impl Root {
             ))
             .child(
                 div()
+                    .flex_wrap()
                     .flex()
                     .items_center()
                     .justify_end()
@@ -971,7 +972,7 @@ impl Root {
             .text_size(px(14.))
             .line_height(px(14.))
             .text_color(color("--text-muted"))
-            .child(div().child(dc_intl::tr("Not seeing your game?")))
+            .child(div().min_w_0().child(dc_intl::tr("Not seeing your game?")))
             .child(
                 div()
                     .id("registered-games-add-it")

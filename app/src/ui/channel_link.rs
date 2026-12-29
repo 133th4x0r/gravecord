@@ -440,6 +440,7 @@ impl Root {
                     )
                     .into_any_element();
                 let footer = div()
+                    .flex_wrap()
                     .flex()
                     .items_center()
                     .justify_end()
@@ -537,6 +538,7 @@ impl Root {
                     })
                     .into_any_element();
                 let footer = div()
+                    .flex_wrap()
                     .flex()
                     .items_center()
                     .justify_end()
