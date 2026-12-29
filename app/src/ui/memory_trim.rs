@@ -1968,10 +1968,20 @@ mod tests {
             ..Default::default()
         });
         state.owned_skus.insert("owned".to_owned());
+        state.collections = std::rc::Rc::new(vec![super::super::shop::data::Category::default()]);
+        state.catalog_page = 3;
+        state.catalog_shown = Some(3);
+        state.results = Some(vec!["drop".to_owned()]);
+        state.results_total = 40;
+        state.results_offset = 20;
 
         let keep = std::collections::HashSet::from(["keep".to_owned()]);
         state.release_idle_catalog(&keep);
         assert!(state.home.categories.is_empty());
+        assert!(state.collections.is_empty() && state.results.is_none());
+        // The catalog and the search start again at their first page.
+        assert_eq!((state.catalog_page, state.catalog_shown), (0, None));
+        assert_eq!((state.results_total, state.results_offset), (0, 0));
         assert!(state.products.contains_key("keep"));
         assert!(!state.products.contains_key("drop"));
         assert!(state.sku_batches.is_empty());

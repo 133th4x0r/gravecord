@@ -1719,8 +1719,17 @@ impl Root {
 
     /// Opens a collection (a category's own page): its banner and every product.
     pub(super) fn shop_open_collection(&mut self, category: &str, cx: &mut Context<Self>) {
+        // The catalog page the collection may come from stays loaded behind its page.
         self.shop.collection = Some(category.to_owned());
-        self.shop_set_tab(super::Tab::Browse, cx);
+        self.shop.tab = super::Tab::Browse;
+        self.shop.anim_visible.borrow_mut().clear();
+        self.shop.game_shop = None;
+        self.shop.wishlist_open = false;
+        self.shop.close_menu();
+        self.shop.modal = None;
+        self.shop.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.shop_browse_enter();
+        cx.notify();
     }
 }
 
@@ -1858,6 +1867,17 @@ pub(super) fn skeleton_card(index: usize, width: Option<f32>, window: &mut Windo
         .gap(px(8.))
         .child(bar(0.6))
         .child(bar(0.4))
+        .into_any_element()
+}
+
+/// A skeleton of a catalog banner (module 821816): its box pulsing.
+pub(super) fn skeleton_banner(height: f32, window: &mut Window) -> AnyElement {
+    div()
+        .flex_none()
+        .w_full()
+        .h(px(height))
+        .rounded(px(crate::ui::theme_radius(32.)))
+        .bg(pulse(0, window))
         .into_any_element()
 }
 
