@@ -350,6 +350,8 @@ mod streaks;
 mod streaming_codec_disabler;
 pub(in crate::ui) use streaming_codec_disabler::sync_streaming_codecs;
 mod super_reaction_tweaks;
+#[cfg(all(test, feature = "capture"))]
+mod test_root;
 mod text_replace;
 pub(crate) mod title;
 pub(in crate::ui) mod tone_indicators;

@@ -497,8 +497,9 @@ pub(super) enum Act {
     PluginCopyStickerLink,
     PluginOpenStickerLink,
     PluginRemoveFromRecents,
-    /// Not in the pinned client: IgnoreCalls' "Ignore Calls" / "Unignore Calls" (`plugin_hooks/ignore_calls.rs`).
+    /// Not in the pinned client: IgnoreCalls' two check rows (`plugin_hooks/ignore_calls.rs`).
     PluginIgnoreCalls,
+    PluginIgnoreCallsForNow,
     /// Not in the pinned client: HideServers' "Hide Server" (`plugin_hooks/hide_servers.rs`).
     PluginHideServer,
     /// Not in the pinned client: ClientSideBlock's "Block Locally" / "Unblock Locally" (`plugin_hooks/client_side_block.rs`).
@@ -852,6 +853,7 @@ impl Act {
         Act::PluginOpenStickerLink,
         Act::PluginRemoveFromRecents,
         Act::PluginIgnoreCalls,
+        Act::PluginIgnoreCallsForNow,
         Act::PluginHideServer,
         Act::PluginClientSideBlock,
         Act::PluginCleanChannelNameIgnore,
@@ -1164,6 +1166,7 @@ impl Act {
             Act::PluginCopyUserMention => 204,
             Act::PluginCopyEmojiMarkdown => 205,
             Act::PluginIgnoreCalls => 206,
+            Act::PluginIgnoreCallsForNow => 276,
             Act::PluginHideServer => 207,
             Act::PluginClientSideBlock => 208,
             Act::PluginCleanChannelNameIgnore => 209,
@@ -1335,6 +1338,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginOpenStickerLink
         | Act::PluginRemoveFromRecents
         | Act::PluginIgnoreCalls
+        | Act::PluginIgnoreCallsForNow
         | Act::PluginHideServer
         | Act::PluginClientSideBlock
         | Act::PluginCleanChannelNameIgnore
@@ -6981,8 +6985,8 @@ impl Root {
         let items = self.with_gif_maker_row(items, target);
         // Not in the pinned client: GifCollections' rows (`plugin_hooks/gif_collections.rs`).
         let items = self.with_gif_collections_rows(items, target);
-        // Not in the pinned client: IgnoreCalls' row (`plugin_hooks/ignore_calls.rs`).
-        let items = self.with_ignore_calls_row(items, target);
+        // Not in the pinned client: IgnoreCalls' rows (`plugin_hooks/ignore_calls.rs`).
+        let items = self.with_ignore_calls_rows(items, target);
         // Not in the pinned client: HideServers' row (`plugin_hooks/hide_servers.rs`).
         let items = self.with_hide_server_row(items, target);
         // Not in the pinned client: ClientSideBlock's row (`plugin_hooks/client_side_block.rs`).
@@ -7538,6 +7542,7 @@ impl Root {
             }
             // Not in the pinned client: IgnoreCalls (`plugin_hooks/ignore_calls.rs`).
             (Act::PluginIgnoreCalls, target) => self.ignore_calls_toggle(target, cx),
+            (Act::PluginIgnoreCallsForNow, target) => self.ignore_calls_for_now(target, cx),
             // Not in the pinned client: HideServers (`plugin_hooks/hide_servers.rs`).
             (Act::PluginHideServer, Target::Guild(guild)) => {
                 self.hide_server_action(guild, cx);
