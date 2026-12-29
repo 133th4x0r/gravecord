@@ -1464,6 +1464,7 @@ impl Root {
             )
             .into_any_element();
         let stats: AnyElement = div()
+            .debug_selector(|| "invite-stats".to_owned())
             .flex()
             .flex_wrap()
             .gap_x(px(8.))
@@ -1507,6 +1508,7 @@ impl Root {
                     .children(tag_chip)
                     .children(expiry_badge.map(|el| div().ml_auto().flex_none().child(el))),
             )
+            .children(inviter_row)
             .child(stats)
             .child(
                 div()
@@ -1682,7 +1684,6 @@ impl Root {
                 .child(banner)
                 .child(avatar)
                 .child(header)
-                .children(inviter_row)
                 .child(body_slot)
                 .children(hide_details)
                 .children(self.invite_roles_list(&roles, cx))

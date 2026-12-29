@@ -161,6 +161,7 @@ impl Root {
         crate::plugins::note(ID);
         Some(
             div()
+                .debug_selector(|| "bi-inviter-row".to_owned())
                 .mb(px(5.))
                 .flex()
                 .items_center()
@@ -228,6 +229,64 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "capture")]
+    struct Host(gpui::Entity<Root>);
+
+    #[cfg(feature = "capture")]
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let message = dc_state::Message::from_value(&json!({
+                "id": "900", "channel_id": "30", "content": "https://discord.gg/abc", "type": 0,
+                "timestamp": "2026-12-20T10:00:00.000000+00:00", "attachments": [],
+                "author": {"id": "20", "username": "ivy", "discriminator": "0"}
+            }))
+            .unwrap();
+            let card = self
+                .0
+                .update(cx, |root, cx| root.invite_card("abc", &message, (900, 0), cx));
+            div().size_full().children(card)
+        }
+    }
+
+    /// The line stands under the server's name and above the counts, in the same column.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_inviter_stands_above_the_counts() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let root = gpui::AppContext::new(&mut app, |cx| Root::new(requests, updates, cx));
+                root.update(&mut app, |root, _| {
+                    root.fetched.insert(
+                        "invite:abc".to_owned(),
+                        json!({
+                            "code": "abc", "type": 0,
+                            "guild": {"id": "77", "name": "Book Club", "features": []},
+                            "channel": {"id": "78", "name": "lobby", "type": 0},
+                            "inviter": {"id": "20", "username": "ivy", "avatar": null},
+                            "approximate_member_count": 120, "approximate_presence_count": 14
+                        }),
+                    );
+                });
+                crate::plugins::update_on_this_thread(|state| {
+                    state.master = true;
+                    state.set_enabled(ID, true);
+                });
+                let (_, cx) = app.add_window_view(|_, _| Host(root));
+                cx.run_until_parked();
+                let line = cx.debug_bounds("bi-inviter-row").expect("the inviter");
+                let counts = cx.debug_bounds("invite-stats").expect("the counts");
+                assert_eq!(line.left(), counts.left());
+                assert!(line.bottom() <= counts.top());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[test]
     fn an_inviter_without_a_picture_gets_the_default_one() {
