@@ -258,7 +258,7 @@ fn component_media_item(key: String, media: &dc_state::components::Media) -> Ite
     } else {
         name
     };
-    let animated = filename.to_ascii_lowercase().ends_with(".gif")
+    let animated = media.is_animated()
         || url.contains("animated=true")
         || proxy.contains("animated=true");
     Item {
