@@ -101,16 +101,9 @@ impl Hub {
 
     /// Whether anybody follows a state the app has to compare.
     pub fn follows_state(&self) -> bool {
-        [
-            Topic::GuildStatus,
-            Topic::VoiceStateCreate,
-            Topic::VoiceStateUpdate,
-            Topic::VoiceStateDelete,
-            Topic::VoiceConnectionStatus,
-            Topic::VoiceSettingsUpdate,
-        ]
-        .into_iter()
-        .any(|topic| self.wants(topic))
+        Topic::ALL
+            .into_iter()
+            .any(|topic| topic.follows_state() && self.wants(topic))
     }
 
     /// The channels whose voice states somebody follows, each once.

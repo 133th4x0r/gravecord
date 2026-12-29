@@ -112,7 +112,7 @@ pub enum Event {
     Ask { id: u64, socket: u64, ask: Ask },
     /// Nobody waits for the answer to `id` any more.
     Withdrawn { id: u64 },
-    /// A subscription to a state started: the app gives the state as it is now.
+    /// A subscription started. The app gives a topic that follows a state that state as it is now.
     Subscribed { topic: Topic },
 }
 

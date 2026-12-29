@@ -103,7 +103,7 @@ pub enum Topic {
 impl Topic {
     pub(crate) const COUNT: usize = 11;
 
-    const ALL: [Self; Self::COUNT] = [
+    pub(crate) const ALL: [Self; Self::COUNT] = [
         Self::GuildStatus,
         Self::VoiceStateCreate,
         Self::VoiceStateUpdate,

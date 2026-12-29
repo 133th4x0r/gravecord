@@ -652,15 +652,13 @@ impl Core {
         Ok(json!({"evt": request["evt"]}))
     }
 
-    /// Starts the subscription of an answered `SUBSCRIBE`: the app is told, so one that follows a state gets it.
+    /// Starts the subscription of an answered `SUBSCRIBE` and tells the app.
     fn start(&self, topic: Topic, args: Option<Value>, number: u64) {
         if self.taken_back(number) {
             return;
         }
         self.shared.hub.subscribe(self.id, topic, args);
-        if topic.follows_state() {
-            self.shared.emit(Event::Subscribed { topic });
-        }
+        self.shared.emit(Event::Subscribed { topic });
     }
 }
 

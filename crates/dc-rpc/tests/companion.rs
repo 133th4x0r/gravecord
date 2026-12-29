@@ -505,11 +505,12 @@ async fn dispatched_events_reach_every_subscriber() {
         (Topic::VoiceChannelSelect, json!({"channel_id": null, "guild_id": null})),
     ] {
         rig.subscribe(topic, json!({})).await;
+        assert_eq!(rig.event().await, Event::Subscribed { topic });
         rig.hub.publish(topic, None, &data);
         let message = rig.message().await;
         assert_eq!((&message["evt"], &message["data"]), (&json!(topic.name()), &data));
     }
-    assert!(rig.events.try_recv().is_err(), "none of these follows a state");
+    assert!(!rig.hub.follows_state());
 }
 
 fn person(id: &str, muted: bool) -> Value {
