@@ -12,9 +12,7 @@ use super::super::menu_slider::{MenuSliderConfig, ThemePalette, percent_format};
 use super::{Choice, Page, Root, color, sections};
 use crate::ui::audio_menu::Side;
 use dc_tokens::Theme;
-use gpui::{
-    AnyElement, Bounds, Context, IntoElement, Pixels, SharedString, Window, prelude::*, px,
-};
+use gpui::{AnyElement, Bounds, Context, IntoElement, Pixels, SharedString, Window, prelude::*};
 
 /// `groupLabel_M3qk4j`.
 pub(in crate::ui) const LABEL_HEIGHT: f32 = 36.;
@@ -342,7 +340,7 @@ mod tests {
     use super::*;
     use crate::ui::activity_host::call_tests::{root, with_stack};
     use crate::ui::context_menu::Target;
-    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
     fn settle(root: &Entity<Root>, cx: &mut VisualTestContext) {
         for _ in 0..2 {
