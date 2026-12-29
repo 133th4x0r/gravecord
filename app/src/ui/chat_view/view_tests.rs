@@ -555,6 +555,44 @@ fn the_search_box_keeps_its_width_beside_a_thread_when_there_is_room() {
     });
 }
 
+/// The chat ends in a round corner beside a panel, and its header leaves that corner free.
+#[test]
+fn the_header_beside_a_thread_follows_the_corner_of_the_chat() {
+    beside(|root, _queue, cx| {
+        let corners = |root: &Entity<Root>, cx: &mut VisualTestContext| -> Vec<f32> {
+            cx.simulate_resize(gpui::size(px(1_900.), px(900.)));
+            cx.run_until_parked();
+            let search = root.read_with(cx, |root, _| {
+                let at = root.tip_anchors.borrow().get("header-search").copied();
+                at.expect("the search box is drawn").center()
+            });
+            let (quads, scale) =
+                cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+            quads
+                .into_iter()
+                .filter(|quad| {
+                    let left = quad.bounds.origin.x.as_f32() / scale;
+                    let top = quad.bounds.origin.y.as_f32() / scale;
+                    let right = left + quad.bounds.size.width.as_f32() / scale;
+                    let height = quad.bounds.size.height.as_f32() / scale;
+                    let over = (left..right).contains(&f32::from(search.x))
+                        && (top..top + height).contains(&f32::from(search.y));
+                    let filled = quad.background.as_solid().is_some_and(|fill| fill.a > 0.);
+                    over && filled && (height - crate::ui::channel_header_height()).abs() < 1.5
+                })
+                .map(|quad| quad.corner_radii.top_right.as_f32() / scale)
+                .collect()
+        };
+        let beside = corners(&root, cx);
+        assert!(!beside.is_empty(), "the header has a fill");
+        assert!(beside.iter().all(|radius| (radius - 11.).abs() < 0.5), "{beside:?}");
+        root.update(cx, |root, cx| root.close_thread_side(cx));
+        cx.run_until_parked();
+        let alone = corners(&root, cx);
+        assert!(!alone.is_empty() && alone.iter().all(|radius| *radius == 0.), "{alone:?}");
+    });
+}
+
 #[test]
 fn what_a_message_of_the_view_opens_is_about_its_channel() {
     beside(|root, _queue, cx| {

@@ -14976,6 +14976,13 @@ impl Root {
                     this.border_b_1().border_color(color("--border-subtle"))
                 })
                 .bg(settings::client_theme::chat_header_bar_background())
+                // The chat's 12px corner beside a panel (`hasSidebar_z_gUBg`), inside its 1px border. Under a colour
+                // theme `frame_corner` cuts it out of everything there.
+                .when(
+                    settings::client_theme::active().is_none()
+                        && (self.side_panel_open() || self.sidebar_chat_docked()),
+                    |this| this.rounded_tr(px(11.)),
+                )
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
             .pr(px(right))
