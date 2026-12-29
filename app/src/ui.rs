@@ -25553,7 +25553,6 @@ impl Root {
                     .flex()
                     .items_start()
                     .justify_between()
-                    .gap(px(8.))
                     .child(
                         div()
                             .min_w_0()

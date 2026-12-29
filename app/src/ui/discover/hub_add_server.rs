@@ -803,7 +803,9 @@ impl Root {
                                             .child(dc_intl::t("5bQcoa")),
                                     )
                                     .child(
+                                        // The line runs under the close button, up to the dialog's padding.
                                         text(14., 18., 400., "--text-default")
+                                            .mr(px(-44.))
                                             .child(dc_intl::t("Ie60Wc")),
                                     ),
                             )
