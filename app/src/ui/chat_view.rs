@@ -1,5 +1,6 @@
 //! One code path for every chat of the client. The main window's chat keeps its rows, its composer and its jumps on
-//! [`Root`] itself; a chat beside it (a thread's panel, the popped-out call's chat) keeps its own in a [`SideView`].
+//! [`Root`] itself; a chat beside it (a thread's panel, the popped-out call's chat, SidebarChat's panel and windows)
+//! keeps its own in a [`SideView`].
 //! [`Root::in_view`] puts a view's in the chat's place while something runs, so the composer, the message window and
 //! what they open work in a view with the code the chat uses. The state that waits meanwhile is in `Root::parked`,
 //! never in the view, so a view that closes while it stands in takes nothing of the chat with it.
@@ -14,6 +15,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListState, Pixels, ScrollHandle, SharedString,
     Window,
 };
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -80,17 +82,22 @@ pub(super) struct LayerViews {
     pub(super) schedule: Option<SideKind>,
     pub(super) warning: Option<SideKind>,
     pub(super) attachment: Option<SideKind>,
+    pub(super) gift: Option<SideKind>,
     /// The menu of the text area.
     pub(super) text: Option<SideKind>,
 }
 
 /// What the names of an element of `kind`'s view start with.
-fn prefix(kind: SideKind) -> &'static str {
+fn prefix(kind: SideKind) -> Cow<'static, str> {
     match kind {
-        SideKind::Thread => "thread-side",
-        SideKind::Popout => "popout-chat",
+        SideKind::Thread => "thread-side".into(),
+        SideKind::Popout => "popout-chat".into(),
+        SideKind::Sidebar => "sidebar-chat".into(),
+        SideKind::Window(number) => format!("{WINDOW_PREFIX}{number}").into(),
     }
 }
+
+const WINDOW_PREFIX: &str = "chat-window-";
 
 /// The name `key` has in `kind`'s copy of an element the chat draws too, made once.
 fn named(kind: SideKind, key: &'static str) -> &'static str {
@@ -116,14 +123,27 @@ pub(super) fn message_list_of(name: &str) -> Option<Option<SideKind>> {
     if name == LIST {
         return Some(None);
     }
-    [SideKind::Thread, SideKind::Popout]
+    let view = name.strip_suffix(LIST)?.strip_suffix('-')?;
+    if let Some(number) = view.strip_prefix(WINDOW_PREFIX) {
+        return number
+            .parse()
+            .ok()
+            .map(|number| Some(SideKind::Window(number)));
+    }
+    [SideKind::Thread, SideKind::Popout, SideKind::Sidebar]
         .into_iter()
-        .find(|kind| {
-            name.strip_prefix(prefix(*kind))
-                .and_then(|rest| rest.strip_prefix('-'))
-                == Some(LIST)
-        })
+        .find(|kind| prefix(*kind) == view)
         .map(Some)
+}
+
+/// `key` with the name of `kind`'s view before it, once.
+fn name_in(kind: SideKind, key: SharedString) -> SharedString {
+    let view = prefix(kind);
+    if key.starts_with(view.as_ref()) {
+        key
+    } else {
+        format!("{view}-{key}").into()
+    }
 }
 
 impl Chat {
@@ -231,9 +251,51 @@ impl Root {
     pub(super) fn view_name(&self, key: SharedString) -> SharedString {
         match self.view() {
             None => key,
-            Some(kind) if key.starts_with(prefix(kind)) => key,
-            Some(kind) => format!("{}-{key}", prefix(kind)).into(),
+            Some(kind) => name_in(kind, key),
         }
+    }
+
+    /// The name of what a message row draws once for each message. A row of a chat that can show the main chat's channel
+    /// once more takes its view's name, as the same message is then drawn twice.
+    pub(super) fn copy_name(&self, key: SharedString) -> SharedString {
+        match self.rows_view() {
+            Some(kind @ (SideKind::Sidebar | SideKind::Window(_))) => name_in(kind, key),
+            _ => key,
+        }
+    }
+
+    /// [`Self::view_name`] and [`Self::copy_name`], for what a composer and a message row both draw.
+    pub(super) fn row_name(&self, key: SharedString) -> SharedString {
+        self.view_name(self.copy_name(key))
+    }
+
+    /// The composer of the main window's chat, also while a view stands in its place.
+    pub(super) fn main_composer(&self) -> &Entity<Editor> {
+        self.parked
+            .as_ref()
+            .and_then(|parked| parked.chat.composer.as_ref())
+            .map_or(&self.composer, |composer| &composer.editor)
+    }
+
+    /// Whether the message rows being drawn or acted on are the copy that `view` has: a channel can be open in more
+    /// than one chat, and what the pointer, a menu or an edit does to a message shows in the chat it was done in. A
+    /// channel open once has one copy.
+    pub(super) fn rows_are_of(&self, view: Option<SideKind>) -> bool {
+        self.rows_view() == view || !self.shown_twice()
+    }
+
+    /// Whether another chat on screen shows the channel of the one standing in.
+    fn shown_twice(&self) -> bool {
+        let here = self.rows_view();
+        let Some(channel) = self.channel else {
+            return false;
+        };
+        (here.is_some() && self.main_channel() == Some(channel))
+            || self.side_views().any(|side| {
+                Some(side.kind) != here
+                    && side.channel == channel
+                    && (side.kind != SideKind::Sidebar || self.sidebar_chat_shown())
+            })
     }
 
     /// Puts `side` on screen in the place of its kind, with the reply, the files and the sticker that wait for its
@@ -246,6 +308,8 @@ impl Root {
             match side.kind {
                 SideKind::Thread => this.thread_side = Some(side),
                 SideKind::Popout => this.popout_chat = Some(side),
+                SideKind::Sidebar => this.sidebar_chat = Some(side),
+                SideKind::Window(_) => this.chat_windows.push(side),
             }
         });
     }
@@ -258,6 +322,12 @@ impl Root {
             let taken = match kind {
                 SideKind::Thread => this.thread_side.take(),
                 SideKind::Popout => this.popout_chat.take(),
+                SideKind::Sidebar => this.sidebar_chat.take(),
+                SideKind::Window(_) => this
+                    .chat_windows
+                    .iter()
+                    .position(|side| side.kind == kind)
+                    .map(|at| this.chat_windows.remove(at)),
             };
             let Some(mut side) = taken else {
                 return false;
@@ -296,6 +366,9 @@ impl Root {
         }
         if here(&mut views.attachment) {
             self.modify_attachment = None;
+        }
+        if here(&mut views.gift) {
+            self.gift_menu_open = false;
         }
         self.layer_views = views;
     }
@@ -403,9 +476,7 @@ impl Root {
     ) -> Option<R> {
         self.in_main(|this| {
             let channel = this.side_view(kind)?.channel;
-            // The channel's server stands in too: a popped-out call's channel need not be in the server open in the
-            // main window, and its rows look up their members, roles and emoji there.
-            let guild = this.guild_of_channel(channel).or(this.guild);
+            let guild = this.guild_shown_with(channel);
             let mut chat = Chat::of(this.side_view_mut(kind)?, guild, writing);
             this.exchange(&mut chat);
             this.parked = Some(Box::new(Parked { kind, chat }));
@@ -421,6 +492,21 @@ impl Root {
             }
             Some(out)
         })
+    }
+
+    /// The server that stands in with `channel`, none with a private one: a view's channel need not be in the server
+    /// open in the main window, and its rows look up their members, roles and emoji there.
+    pub(super) fn guild_shown_with(&self, channel: Id) -> Option<Id> {
+        let found = self.guild_of_channel(channel);
+        let private = || {
+            let mut known = self.stores.private_channels.iter();
+            known.any(|known| known.id == channel)
+        };
+        if found.is_some() || private() {
+            found
+        } else {
+            self.guild
+        }
     }
 
     /// The open view `chat` was taken from.
@@ -487,14 +573,15 @@ impl Root {
         self.in_view(view, f)
     }
 
-    /// Runs `f`, which draws a layer opened from `view`, when that layer belongs to the window being drawn.
+    /// Runs `f`, which draws a layer opened from `view`, when that layer belongs to the window being drawn (`window`,
+    /// as [`SideKind::window`] names it).
     pub(super) fn layer_of<R>(
         &mut self,
         view: Option<SideKind>,
-        popout: bool,
+        window: Option<SideKind>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> Option<R> {
-        if (view == Some(SideKind::Popout)) != popout {
+        if view.and_then(SideKind::window) != window {
             return None;
         }
         self.in_view(view, f)
@@ -519,17 +606,41 @@ impl Root {
         (returns && !composer.is_disabled()).then(|| composer.focus_handle(cx))
     }
 
+    /// Runs `f` with the rows of the chat `view` names in place, and the main window's composer.
+    pub(super) fn with_rows_of<R>(
+        &mut self,
+        view: Option<SideKind>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        match view {
+            None => Some(self.in_main(f)),
+            Some(kind) => self.with_side_rows(kind, f),
+        }
+    }
+
+    /// The chat the message being edited is in.
+    pub(super) fn editing_view(&self, cx: &App) -> Option<SideKind> {
+        let message = self.editing.as_ref().map(|(message, _)| *message)?;
+        let channel = self.message_channel(message);
+        self.editing_in
+            .filter(|kind| {
+                self.side_view(*kind)
+                    .is_some_and(|side| Some(side.channel) == channel)
+            })
+            .or_else(|| self.view_of_message(message, cx))
+    }
+
     /// Runs `f` for the main window's chat and for every view open beside it.
     pub(super) fn each_chat(&mut self, mut f: impl FnMut(&mut Self)) {
         self.in_main(&mut f);
-        for kind in [SideKind::Thread, SideKind::Popout] {
+        for kind in self.side_kinds() {
             self.in_view(Some(kind), &mut f);
         }
     }
 
     /// Runs `f` in every view beside the chat that shows `channel`.
     pub(super) fn each_side_view_of(&mut self, channel: Id, mut f: impl FnMut(&mut Self)) {
-        for kind in [SideKind::Thread, SideKind::Popout] {
+        for kind in self.side_kinds() {
             if self
                 .side_view(kind)
                 .is_some_and(|side| side.channel == channel)
@@ -641,5 +752,7 @@ impl Root {
     }
 }
 
+#[cfg(all(test, feature = "capture"))]
+mod sidebar_tests;
 #[cfg(all(test, feature = "capture"))]
 mod view_tests;

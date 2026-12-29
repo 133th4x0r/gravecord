@@ -1996,23 +1996,24 @@ impl Root {
         self.voice_record_start(cx).starts_with("voice: recording")
     }
 
-    /// Enter while the recorder bar is up in a chat of the popped-out call window (`popout`) or of the main one: it
-    /// stops the recording or sends the draft, unless the key was typed in the composer of another chat.
+    /// Enter while the recorder bar is up in the chat of a window of its own (`popout`) or in one of the main window:
+    /// it stops the recording or sends the draft, unless the key was typed in the composer of another chat.
     pub(super) fn voice_record_enter(
         &mut self,
-        popout: bool,
+        popout: Option<super::thread_side::SideKind>,
         window: &gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
         use super::thread_side::SideKind;
-        let main = !popout
+        let main = popout.is_none()
             && self
                 .channel
                 .is_some_and(|channel| self.voice_rec.borrow().active_in(channel));
         let view = match (popout, main) {
-            (true, _) => Some(SideKind::Popout),
-            (false, true) => None,
-            (false, false) => Some(SideKind::Thread),
+            (Some(view), _) => Some(view),
+            (None, true) => None,
+            (None, false) if self.sidebar_chat_shown() => Some(SideKind::Sidebar),
+            (None, false) => Some(SideKind::Thread),
         };
         let elsewhere = match self.focused_view(window, cx) {
             Some(focused) => view != Some(focused),

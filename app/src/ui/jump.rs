@@ -1025,6 +1025,7 @@ impl Root {
             self.sync_window_scroll_state(channel);
             self.take_opening(channel);
         }
+        self.note_shown_twice(channel);
         self.stores.messages_loaded(&spec, &page);
         self.message_logger_put_back(channel);
         // No jump sequence was counted, so the target is not scrolled to (module 730276).
@@ -1051,7 +1052,8 @@ impl Root {
     /// Every chat that shows `channel`, the main one and the views beside it, with the place its list is at.
     fn window_anchors(&mut self, channel: Id) -> Vec<Place> {
         let mut anchors = Vec::new();
-        for view in [None, Some(SideKind::Thread), Some(SideKind::Popout)] {
+        let views = self.side_kinds().into_iter().map(Some);
+        for view in std::iter::once(None).chain(views) {
             let shown = match view {
                 None => self.main_channel(),
                 Some(kind) => self.side_view(kind).map(|side| side.channel),

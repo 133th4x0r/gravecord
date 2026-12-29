@@ -173,10 +173,17 @@ impl Root {
         false
     }
 
-    /// Whether the popout is open in the popped-out call window (`popout`) or in the main one.
-    pub(super) fn content_warning_shown(&self, popout: bool) -> bool {
+    /// Whether the popout is open in `window` (`SideKind::window`; `None` for the main one).
+    pub(super) fn content_warning_shown(
+        &self,
+        window: Option<super::thread_side::SideKind>,
+    ) -> bool {
         self.content_warning.is_some()
-            && (self.layer_views.warning == Some(super::thread_side::SideKind::Popout)) == popout
+            && self
+                .layer_views
+                .warning
+                .and_then(super::thread_side::SideKind::window)
+                == window
     }
 
     /// Cancels module `926262` ("Edit Message" / `Escape` / backdrop click), keeping the draft

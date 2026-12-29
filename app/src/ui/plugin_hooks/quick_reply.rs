@@ -90,9 +90,9 @@ impl Root {
         };
         // The chat the key was typed in: that of the message box with the focus, or of the message being edited.
         let view = self.focused_view(window, cx).or_else(|| {
-            let (message, editor) = self.editing.as_ref()?;
+            let (_, editor) = self.editing.as_ref()?;
             let typing = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
-            typing.then(|| self.view_of_message(*message, cx)).flatten()
+            typing.then(|| self.editing_view(cx)).flatten()
         });
         self.in_view(view, |this| {
             this.quick_reply_step(settings, up, edit, window, cx)

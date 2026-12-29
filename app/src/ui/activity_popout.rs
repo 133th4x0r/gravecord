@@ -271,7 +271,7 @@ impl Root {
         }
     }
 
-    /// Whether the press being handled came from the activity's window (`input_in_popout`).
+    /// Whether the press being handled came from the activity's window (`input_window`).
     pub(super) fn input_in_activity_window(&self, cx: &gpui::App) -> bool {
         self.activities.window.is_some_and(|handle| {
             cx.active_window()

@@ -103,7 +103,7 @@ impl Root {
         mention: Option<Id>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let anchors = self.tip_anchors.clone();
+        let anchors = self.keeps_anchor().then(|| self.tip_anchors.clone());
         let stored = SharedString::from(key.clone());
         let lookup = stored.clone();
         let trigger = div()
@@ -145,7 +145,9 @@ impl Root {
             .child(
                 canvas(
                     move |bounds, _, _| {
-                        anchors.borrow_mut().insert(stored.clone(), bounds);
+                        if let Some(anchors) = &anchors {
+                            anchors.borrow_mut().insert(stored.clone(), bounds);
+                        }
                     },
                     |_, _, _, _| {},
                 )
@@ -158,7 +160,7 @@ impl Root {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _, _, _| this.press_profile(user)),
             )
-            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+            .on_click(self.on_row(cx, move |this, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if event.modifiers().shift
                     && let Some(channel) = mention

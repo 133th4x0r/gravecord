@@ -16,36 +16,39 @@ use gpui::{
 };
 
 /// Which window an overlay a message opens (the emoji picker, the delete confirmation, a profile) was opened in, so
-/// that window draws it, as each window draws the menus opened in it (`menu_drawn_here`). It follows the overlay's
+/// that window draws it, as each window draws the menus opened in it (`OpenMenu::window`). It follows the overlay's
 /// identity: one that opens, or turns into another (a second profile), belongs to the window active at that moment,
 /// the one the press or key came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Origin {
     open: Option<u64>,
-    in_popout: bool,
+    window: Option<SideKind>,
 }
 
 impl Origin {
-    /// Notes the overlay now (`open`: what it shows, `None` when closed) while the popped-out window is the active one
-    /// (`active_popout`) or not, and whether that window is still there (`popped_out`): with the window gone, an
-    /// overlay it opened falls back to the main window.
-    pub(super) fn note(&mut self, open: Option<u64>, active_popout: bool, popped_out: bool) {
+    /// Notes the overlay now (`open`: what it shows, `None` when closed) while `active` is the window in use
+    /// ([`SideKind::window`]). `there` says whether a window is still open: with it gone, an overlay it opened falls
+    /// back to the main window.
+    pub(super) fn note(
+        &mut self,
+        open: Option<u64>,
+        active: Option<SideKind>,
+        there: impl Fn(SideKind) -> bool,
+    ) {
         if open != self.open {
             self.open = open;
-            self.in_popout = open.is_some() && active_popout;
+            self.window = open.and(active);
         }
-        if !popped_out {
-            self.in_popout = false;
-        }
+        self.window = self.window.filter(|window| there(*window));
     }
 
-    /// Whether the popped-out window draws it.
-    pub(super) fn in_popout(self) -> bool {
-        self.in_popout
+    /// The window with a chat of its own that draws it; `None` for the main one.
+    pub(super) fn window(self) -> Option<SideKind> {
+        self.window
     }
 }
 
-/// The overlays of a message the popped-out window can draw, each with the window it was opened in.
+/// The overlays of a message a window with a chat of its own can draw, each with the window it was opened in.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PopoutLayers {
     pub(super) picker: Origin,
@@ -56,12 +59,6 @@ pub(super) struct PopoutLayers {
 /// One number for a point in window coordinates, telling one anchor from another.
 fn point_key(x: Pixels, y: Pixels) -> u64 {
     (u64::from(f32::from(x).to_bits()) << 32) | u64::from(f32::from(y).to_bits())
-}
-
-/// Whether a menu opened in the popped-out window (``opened_in_popout``) or the main one is drawn by the window being
-/// drawn (``drawing_popout``): each window draws only the menus opened in it, at its own size.
-pub(super) fn menu_drawn_here(opened_in_popout: bool, drawing_popout: bool) -> bool {
-    opened_in_popout == drawing_popout
 }
 
 /// The root view of the popped-out window: the call view of the app's `Root`, at this window's size.
@@ -148,7 +145,7 @@ impl Render for Popout {
         // when this window drew it last time, however often the main window was drawn in between. Counted against
         // the main window's draws instead, an open menu here was taken for a new one and faded in again (it blinked).
         let view = cx.entity_id();
-        let (body, modal, menus, tips, read_only, edit_focus, takes_focus) = self
+        let (body, modal, menus, tips, focus) = self
             .root
             .upgrade()
             .map(|root| {
@@ -160,81 +157,25 @@ impl Render for Popout {
                     root.upload_area_frame(cx);
                     super::motion::begin_view(view);
                     let body = root.call_popout_body((width, height), active, window, cx);
-                    // A read-only composer takes no focus (`canFocus: false`): one that had it when the permission
-                    // went keeps no caret, the window's document takes the keys.
-                    let read_only = root
-                        .popout_chat
-                        .as_ref()
-                        .map(|view| view.composer.read(cx))
-                        .filter(|composer| composer.is_disabled())
-                        .map(|composer| gpui::Focusable::focus_handle(composer, cx));
-                    // A newly opened inline edit box has focus before its first paint enters this view's dispatch tree.
-                    let edit_focus = root
-                        .editing
-                        .as_ref()
-                        .map(|(_, editor)| gpui::Focusable::focus_handle(editor.read(cx), cx));
-                    let takes_focus = root
-                        .view_takes_focus(SideKind::Popout, cx)
-                        .filter(|_| edit_focus.is_none());
+                    let focus = root.window_focus(SideKind::Popout, cx);
                     let modal = root.popout_voice_alert_modal(false, cx);
-                    let menus = root.popout_menus(window, width, height, cx);
+                    let menus = root.window_menus(SideKind::Popout, window, width, height, cx);
                     root.flush_image_demands(cx);
                     let tips = root.tip_layer_in(id, false);
                     super::motion::leave_view();
-                    (body, modal, menus, tips, read_only, edit_focus, takes_focus)
+                    (body, modal, menus, tips, focus)
                 })
             })
             .unwrap_or_default();
-        if let Some(composer) = takes_focus {
-            window.focus(&composer, cx);
-        }
-        if read_only.is_some_and(|composer| composer.is_focused(window)) {
-            window.focus(&self.focus, cx);
-        }
-        // Its document keeps the keys when nothing in it has focus (a press that blurred a control, a menu row gone).
-        if window.focused(cx).is_none_or(|handle| {
-            !self.focus.contains_focused(window, cx)
-                && handle != self.focus
-                && edit_focus.as_ref() != Some(&handle)
-        }) {
-            window.focus(&self.focus, cx);
-        }
+        focus.apply(&self.focus, window, cx);
         let root_esc = self.root.clone();
-        let root_press = self.root.clone();
         div()
             .id("call-popout")
             .track_focus(&self.focus)
             .relative()
             .size_full()
             .bg(rgb(0x000000))
-            // Each press here starts a new one, as the main window's root does: the latch that lets a press outside
-            // close one menu at a time is reset, so a menu open in this window closes on the next press outside it.
-            // A listener of the window itself, first in the capture phase: an element's press capture runs only
-            // while it is hovered, and the call and its chat occlude this root.
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, _| {
-                        let root = root_press.clone();
-                        window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
-                            if phase != gpui::DispatchPhase::Capture {
-                                return;
-                            }
-                            let _ = root.update(cx, |root, _| {
-                                if event.button != gpui::MouseButton::Right
-                                    && !(event.button == gpui::MouseButton::Left
-                                        && event.modifiers.shift)
-                                {
-                                    root.selection.borrow_mut().clear();
-                                }
-                                root.keys.pointer_used();
-                            });
-                        });
-                    },
-                )
-                .absolute()
-                .size_0(),
-            )
+            .child(press_listener(self.root.clone()))
             .child(super::menu_slider::drag_listener(self.root.clone()))
             // Its chat's rows take MessageClickActions' clicks as the main window's do.
             .when(!crate::plugins::bypassed(), |root| {
@@ -250,11 +191,7 @@ impl Render for Popout {
                 }
                 let handled = root_esc
                     .update(cx, |root, cx| {
-                        root.popout_warning_key(event, window, cx)
-                            || root.composer_key(&event.keystroke, event.is_held, window, cx)
-                            || (event.keystroke.key == "enter"
-                                && !event.keystroke.modifiers.modified()
-                                && root.voice_record_enter(true, window, cx))
+                        root.window_key(SideKind::Popout, event, window, cx)
                     })
                     .unwrap_or(false);
                 if handled {
@@ -280,7 +217,7 @@ impl Render for Popout {
                             cx.notify();
                             return;
                         }
-                        root.popout_escape(window, cx);
+                        root.window_escape(SideKind::Popout, window, cx);
                     });
                 }
             })
@@ -296,12 +233,117 @@ impl Render for Popout {
     }
 }
 
+/// Which composer of a window with a chat of its own takes or gives up the focus on this frame.
+#[derive(Default)]
+pub(super) struct WindowFocus {
+    read_only: Option<gpui::FocusHandle>,
+    edit: Option<gpui::FocusHandle>,
+    takes: Option<gpui::FocusHandle>,
+}
+
+impl WindowFocus {
+    /// Moves the focus of `window`, whose document is `document`.
+    pub(super) fn apply(
+        self,
+        document: &gpui::FocusHandle,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if let Some(composer) = self.takes {
+            window.focus(&composer, cx);
+        }
+        if self
+            .read_only
+            .is_some_and(|composer| composer.is_focused(window))
+        {
+            window.focus(document, cx);
+        }
+        // Its document keeps the keys when nothing in it has focus (a press that blurred a control, a menu row gone).
+        if window.focused(cx).is_none_or(|handle| {
+            !document.contains_focused(window, cx)
+                && handle != *document
+                && self.edit.as_ref() != Some(&handle)
+        }) {
+            window.focus(document, cx);
+        }
+    }
+}
+
+/// Each press in a window with a chat of its own starts a new one, as the main window's root does: the latch that lets
+/// a press outside close one menu at a time is reset, so a menu open in the window closes on the next press outside it.
+/// A listener of the window itself, first in the capture phase: an element's press capture runs only while it is
+/// hovered, and what the window shows occludes its root.
+pub(super) fn press_listener(root: WeakEntity<Root>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
+                if phase != gpui::DispatchPhase::Capture {
+                    return;
+                }
+                let _ = root.update(cx, |root, _| {
+                    if event.button != gpui::MouseButton::Right
+                        && !(event.button == gpui::MouseButton::Left && event.modifiers.shift)
+                    {
+                        root.selection.borrow_mut().clear();
+                    }
+                    root.keys.pointer_used();
+                });
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 impl Root {
-    /// Each frame of either window, before anything is drawn: notes which window each overlay of a message was opened
+    /// The focus of the window whose chat is the view `here`, once its body is built.
+    pub(super) fn window_focus(&mut self, here: SideKind, cx: &gpui::App) -> WindowFocus {
+        // A read-only composer takes no focus (`canFocus: false`): one that had it when the permission went keeps no
+        // caret, the window's document takes the keys.
+        let read_only = self
+            .side_view(here)
+            .map(|view| view.composer.read(cx))
+            .filter(|composer| composer.is_disabled())
+            .map(|composer| gpui::Focusable::focus_handle(composer, cx));
+        // A newly opened inline edit box has focus before its first paint enters the window's dispatch tree.
+        let edit = self
+            .editing
+            .as_ref()
+            .map(|(_, editor)| gpui::Focusable::focus_handle(editor.read(cx), cx));
+        let takes = self.view_takes_focus(here, cx).filter(|_| edit.is_none());
+        WindowFocus {
+            read_only,
+            edit,
+            takes,
+        }
+    }
+
+    /// A key pressed in the window whose chat is the view `here`: its composer's, and what is open over it.
+    pub(super) fn window_key(
+        &mut self,
+        here: SideKind,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.window_warning_key(here, event, window, cx)
+            || self.composer_key(&event.keystroke, event.is_held, window, cx)
+            || (event.keystroke.key == "enter"
+                && !event.keystroke.modifiers.modified()
+                && self.voice_record_enter(Some(here), window, cx))
+    }
+
+    /// Each frame of any window, before anything is drawn: notes which window each overlay of a message was opened
     /// in (`Origin`).
     pub(super) fn note_popout_layers(&mut self, cx: &gpui::App) {
-        let active = self.input_in_popout(cx);
+        let active = self.input_window(cx);
         let popped_out = self.vv.popout.is_some();
+        let windows: Vec<SideKind> = self.chat_windows.iter().map(|view| view.kind).collect();
+        let there = |window: SideKind| match window {
+            SideKind::Popout => popped_out,
+            _ => windows.contains(&window),
+        };
         let picker = self
             .picker
             .as_ref()
@@ -316,19 +358,20 @@ impl Root {
             .profile
             .as_ref()
             .map(|popout| popout.user ^ point_key(popout.anchor.origin.x, popout.anchor.origin.y));
-        self.popout_layers.picker.note(picker, active, popped_out);
-        self.popout_layers.delete.note(delete, active, popped_out);
-        self.popout_layers.profile.note(profile, active, popped_out);
+        self.popout_layers.picker.note(picker, active, there);
+        self.popout_layers.delete.note(delete, active, there);
+        self.popout_layers.profile.note(profile, active, there);
     }
 
     /// Enter and Escape while the content warning of the window's composer is open, as in the main window.
-    fn popout_warning_key(
+    fn window_warning_key(
         &mut self,
+        here: SideKind,
         event: &gpui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.content_warning_shown(true) || event.is_held {
+        if !self.content_warning_shown(Some(here)) || event.is_held {
             return false;
         }
         match event.keystroke.key.as_str() {
@@ -340,96 +383,105 @@ impl Root {
     }
 
     /// The layer of the window's composer that is on top, closed; false when none is open.
-    fn close_popout_composer_layer(&mut self, cx: &mut Context<Self>) -> bool {
-        const HERE: Option<SideKind> = Some(SideKind::Popout);
+    fn close_window_composer_layer(&mut self, here: SideKind, cx: &mut Context<Self>) -> bool {
+        let opened_here = Some(here);
         let views = self.layer_views;
-        if self.too_long.is_some() && views.too_long == HERE {
+        if self.too_long.is_some() && views.too_long == opened_here {
             self.too_long = None;
-        } else if self.modify_attachment.is_some() && views.attachment == HERE {
+        } else if self.modify_attachment.is_some() && views.attachment == opened_here {
             self.modify_attachment = None;
-        } else if self.schedule.modal.is_some() && views.schedule == HERE {
+        } else if self.schedule.modal.is_some() && views.schedule == opened_here {
             self.schedule_escape(cx);
-        } else if self.poll.is_some() && views.poll == HERE {
+        } else if self.poll.is_some() && views.poll == opened_here {
             if !self.close_poll_duration_select() {
                 self.poll = None;
             }
-        } else if self.plus_menu && views.plus == HERE {
+        } else if self.plus_menu && views.plus == opened_here {
             self.plus_menu = false;
+        } else if self.gift_menu_open && views.gift == opened_here {
+            self.gift_menu_open = false;
         } else {
             return self
-                .popout_chat
-                .as_mut()
+                .side_view_mut(here)
                 .is_some_and(|view| view.writing.slash.launcher.take().is_some());
         }
         true
     }
 
     /// The layers the window's composer opened, drawn in it, bottom to top.
-    fn popout_composer_layers(
+    fn window_composer_layers(
         &mut self,
+        here: SideKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let views = self.layer_views;
+        let here = Some(here);
         let mut layers = Vec::new();
         layers.extend(
-            self.layer_of(views.plus, true, |this| this.plus_menu_layer(window, cx))
+            self.layer_of(views.plus, here, |this| this.plus_menu_layer(window, cx))
                 .flatten(),
         );
         layers.extend(
-            self.layer_of(views.warning, true, |this| this.content_warning_layer(cx))
+            self.layer_of(views.warning, here, |this| this.content_warning_layer(cx))
                 .flatten(),
         );
         layers.extend(
-            self.layer_of(views.poll, true, |this| this.poll_modal(cx))
+            self.layer_of(views.poll, here, |this| this.poll_modal(cx))
                 .flatten(),
         );
         layers.extend(
-            self.layer_of(views.schedule, true, |this| {
+            self.layer_of(views.schedule, here, |this| {
                 this.schedule_modal_layer(window, cx)
             })
             .into_iter()
             .flatten(),
         );
         layers.extend(
-            self.layer_of(views.attachment, true, |this| {
+            self.layer_of(views.attachment, here, |this| {
                 this.modify_attachment_modal(cx)
             })
             .flatten(),
         );
         layers.extend(
-            self.layer_of(views.too_long, true, |this| this.too_long_modal(cx))
+            self.layer_of(views.too_long, here, |this| this.too_long_modal(cx))
                 .flatten(),
         );
         layers
     }
 
-    /// Escape in the popped-out window below its call menus and alert, as the main window's chain (module 92960): what
-    /// was opened there closes, the top one first (a confirmation, the emoji picker, a profile, the message or
-    /// right-click menu); then an edit of one of its chat's messages ends, then its composer's reply goes. True when
-    /// something happened.
-    pub(super) fn popout_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Escape in the window whose chat is the view `here`, below the call menus and alert of the popped-out call, as
+    /// the main window's chain (module 92960): what was opened there closes, the top one first (a confirmation, the
+    /// emoji picker, a profile, the message or right-click menu); then an edit of one of its chat's messages ends,
+    /// then its composer's reply goes. True when something happened.
+    pub(super) fn window_escape(
+        &mut self,
+        here: SideKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let layers = self.popout_layers;
-        if layers.delete.in_popout() {
+        let opened_here = Some(here);
+        if layers.delete.window() == opened_here {
             if self.confirm_delete.take().is_none() {
                 self.menu_extra.reactions_confirm = None;
             }
-        } else if layers.picker.in_popout() {
+        } else if layers.picker.window() == opened_here {
             if !std::mem::take(&mut self.skin_menu) {
                 self.picker = None;
             }
-        } else if self.close_popout_composer_layer(cx) {
-        } else if layers.profile.in_popout() {
+        } else if self.close_window_composer_layer(here, cx) {
+        } else if layers.profile.window() == opened_here {
             self.close_popout_chain(super::keyboard::Layer::Profile, cx);
-        } else if self.message_menu_in_popout() {
+        } else if self.message_menu_window() == opened_here {
             // 165862 closes the whole menu on Escape, the submenu with it.
             self.submenu = None;
             self.menu = None;
-        } else if self.context.in_popout && self.context.open.is_some() {
+        } else if self.context.window == opened_here && self.context.open.is_some() {
             self.context.open = None;
-            self.context.in_popout = false;
+            self.context.window = None;
         } else {
-            let Some(view) = self.popout_chat.as_ref() else {
+            let Some(view) = self.side_view(here) else {
                 return false;
             };
             let edits_here = self.editing.as_ref().is_some_and(|(id, _)| {
@@ -442,8 +494,7 @@ impl Root {
             if edits_here {
                 self.clear_editing();
             } else if let Some(view) = self
-                .popout_chat
-                .as_mut()
+                .side_view_mut(here)
                 .filter(|view| view.draft.replying.is_some())
             {
                 view.draft.replying = None;
@@ -461,58 +512,57 @@ impl Root {
         self.vv.popout.is_some()
     }
 
-    /// Whether the press being handled came from the popped-out call window: the window a press lands in is the
-    /// active one, so a menu it opens belongs there.
-    pub(super) fn input_in_popout(&self, cx: &gpui::App) -> bool {
-        let Some(handle) = self.vv.popout else {
-            return false;
-        };
-        let popout = gpui::AnyWindowHandle::from(handle).window_id();
-        cx.active_window()
-            .is_some_and(|active| active.window_id() == popout)
+    /// The window with a chat of its own ([`SideKind::window`]) the press being handled came from: the window a press
+    /// lands in is the active one, so a menu it opens belongs there. `None` for the main window.
+    pub(super) fn input_window(&self, cx: &gpui::App) -> Option<SideKind> {
+        let active = cx.active_window()?.window_id();
+        let popout = self
+            .vv
+            .popout
+            .map(|handle| gpui::AnyWindowHandle::from(handle).window_id());
+        if popout == Some(active) {
+            return Some(SideKind::Popout);
+        }
+        super::plugin_hooks::sidebar_chat::window_number(active).map(SideKind::Window)
     }
 
-    /// Whether the open message menu was opened in the popped-out window.
-    pub(super) fn message_menu_in_popout(&self) -> bool {
-        self.menu.is_some_and(|menu| menu.in_popout)
+    /// The window with a chat of its own the open message menu was opened in.
+    pub(super) fn message_menu_window(&self) -> Option<SideKind> {
+        self.menu.and_then(|menu| menu.window)
     }
 
-    /// The menus opened in the popped-out window (a message's menu and its submenu, a right-click menu), drawn in it
-    /// at its size: they are placed and kept on screen against this window, not the main one.
-    fn popout_menus(
+    /// The menus opened in the window whose chat is the view `here` (a message's menu and its submenu, a right-click
+    /// menu), drawn in it at its size: they are placed and kept on screen against that window, not the main one.
+    pub(super) fn window_menus(
         &mut self,
+        here: SideKind,
         window: &mut Window,
         width: f32,
         height: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut menus = Vec::new();
-        let message_menu = menu_drawn_here(self.message_menu_in_popout(), true);
-        let context_menu = menu_drawn_here(self.context.in_popout, true);
+        let opened_here = Some(here);
+        let message_menu = self.message_menu_window() == opened_here;
+        let context_menu = self.context.window == opened_here;
         let layers = self.popout_layers;
+        let picker = layers.picker.window() == opened_here;
+        let delete = layers.delete.window() == opened_here;
+        let profile = layers.profile.window() == opened_here;
         let main = std::mem::replace(&mut self.viewport, (width, height));
-        let composer = self.popout_composer_layers(window, cx);
+        let composer = self.window_composer_layers(here, window, cx);
         self.viewport = main;
-        if !message_menu
-            && !context_menu
-            && !layers.picker.in_popout()
-            && !layers.delete.in_popout()
-            && !layers.profile.in_popout()
-        {
+        if !message_menu && !context_menu && !picker && !delete && !profile {
             return composer;
         }
         let main = std::mem::replace(&mut self.viewport, (width, height));
-        // What these read of "the open server" is the call's here (a profile's roles and nickname), not the main
+        // What these read of "the open server" is the chat's here (a profile's roles and nickname), not the main
         // window's.
         let server = self.guild;
-        if let Some(guild) = self
-            .popout_chat
-            .as_ref()
-            .and_then(|view| self.guild_of_channel(view.channel))
-        {
-            self.guild = Some(guild);
+        if let Some(channel) = self.side_view(here).map(|view| view.channel) {
+            self.guild = self.guild_shown_with(channel);
         }
-        if layers.profile.in_popout() {
+        if profile {
             menus.extend(self.profile_layer(window, cx));
         }
         if message_menu {
@@ -525,11 +575,11 @@ impl Root {
         if context_menu {
             menus.extend(self.context_menu_layer(window, cx));
         }
-        if layers.delete.in_popout() {
+        if delete {
             menus.extend(self.delete_modal(cx));
         }
         menus.extend(composer);
-        if layers.picker.in_popout() {
+        if picker {
             let view = self.layer_views.picker;
             menus.extend(
                 self.in_view(view, |this| this.picker_layer(window, cx))
@@ -689,17 +739,22 @@ impl Root {
         cx.notify();
     }
 
+    /// A menu of the window `here` that closed goes with it.
+    pub(super) fn drop_menus_of(&mut self, here: SideKind) {
+        if self.message_menu_window() == Some(here) {
+            self.menu = None;
+        }
+        if self.context.window == Some(here) {
+            self.context.window = None;
+            self.context.open = None;
+        }
+    }
+
     /// The popped-out window does not outlive the call, nor its chat view the window.
     pub(super) fn call_popout_frame(&mut self, cx: &mut Context<Self>) {
         self.drop_popout_chat_unless_kept();
-        // A menu of the window that closed goes with it.
         if self.vv.popout.is_none() {
-            if self.message_menu_in_popout() {
-                self.menu = None;
-            }
-            if std::mem::take(&mut self.context.in_popout) {
-                self.context.open = None;
-            }
+            self.drop_menus_of(SideKind::Popout);
         }
         if self.call.is_none() {
             // What belonged to the call that ended.
@@ -888,45 +943,40 @@ pub(crate) type Handle = WindowHandle<Popout>;
 
 #[cfg(feature = "capture")]
 impl Root {
-    /// The popped-out call window, for the harness's `popout click` and `popout shot`.
+    /// The popped-out call window, or without one a chat SidebarChat popped out, for the harness's `popout click` and
+    /// `popout shot`.
     pub(crate) fn call_popout_window(&self) -> Option<gpui::AnyWindowHandle> {
-        self.vv.popout.map(Into::into)
+        let chat = super::plugin_hooks::sidebar_chat::any_window;
+        self.vv.popout.map(Into::into).or_else(chat)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Origin, menu_drawn_here, should_confirm_popout_close};
+    use super::{Origin, should_confirm_popout_close};
+    use crate::ui::thread_side::SideKind;
 
     #[test]
     fn an_overlay_is_drawn_by_the_window_it_was_opened_in() {
+        let popout = Some(SideKind::Popout);
+        let chat = Some(SideKind::Window(0));
         let mut picker = Origin::default();
         // Opened while the popped-out window is the active one: drawn there, even once the main window is active.
-        picker.note(Some(1), true, true);
-        assert!(picker.in_popout());
-        picker.note(Some(1), false, true);
-        assert!(picker.in_popout());
+        picker.note(Some(1), popout, |_| true);
+        assert_eq!(picker.window(), popout);
+        picker.note(Some(1), None, |_| true);
+        assert_eq!(picker.window(), popout);
         // Closed, then opened from the main window.
-        picker.note(None, false, true);
-        assert!(!picker.in_popout());
-        picker.note(Some(2), false, true);
-        assert!(!picker.in_popout());
-        // Another one (a second profile) opened from the popped-out window takes it there.
-        picker.note(Some(3), true, true);
-        assert!(picker.in_popout());
+        picker.note(None, None, |_| true);
+        assert_eq!(picker.window(), None);
+        picker.note(Some(2), None, |_| true);
+        assert_eq!(picker.window(), None);
+        // Another one (a second profile) opened from another window takes it there.
+        picker.note(Some(3), chat, |_| true);
+        assert_eq!(picker.window(), chat);
         // The window closing hands it to the main window.
-        picker.note(Some(3), true, false);
-        assert!(!picker.in_popout());
-    }
-
-    #[test]
-    fn a_menu_opened_in_the_popped_out_window_is_drawn_there_only() {
-        // Opened in the popped-out window: drawn by it, not by the main window.
-        assert!(menu_drawn_here(true, true));
-        assert!(!menu_drawn_here(true, false));
-        // Opened in the main window: the other way round.
-        assert!(menu_drawn_here(false, false));
-        assert!(!menu_drawn_here(false, true));
+        picker.note(Some(3), chat, |window| Some(window) != chat);
+        assert_eq!(picker.window(), None);
     }
 
     #[test]
@@ -1115,7 +1165,7 @@ mod root_tests {
         let theirs = message(THEIRS, VOICE, OTHER);
         root.update_in(cx, |root, window, cx| {
             assert!(
-                root.input_in_popout(cx),
+                root.input_window(cx) == Some(SideKind::Popout),
                 "the popped-out window is the active one"
             );
             root.begin_reply(theirs, window, cx);

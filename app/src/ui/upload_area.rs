@@ -16,6 +16,8 @@ use std::sync::Arc;
 
 /// The place of the thread panel in the window, noted as it is drawn.
 pub(super) const THREAD_SIDE: &str = "thread-side-panel";
+/// The place of SidebarChat's panel.
+pub(super) const SIDEBAR_SIDE: &str = "sidebar-chat-panel";
 
 /// The art (`$8` of module 698638, `ir = [1, 0, 2]`) in paint order (`wrapOne`, `wrapThree`, `wrapTwo`): the asset,
 /// its turn in degrees and the centre of its 100 by 130 box from the top left of the 100 by 60 `.icons` box (the
@@ -235,7 +237,7 @@ impl Root {
     pub(super) fn file_drop_area(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         if !cx.has_active_drag()
             || !self.upload_area_allowed()
-            || (self.view().is_none() && self.over_thread_side(window))
+            || (self.view().is_none() && self.over_side_panel(window))
         {
             return None;
         }
@@ -366,15 +368,20 @@ impl Root {
         )
     }
 
-    /// Whether the pointer is over the thread panel, which has a drop area of its own (module 289287 mounts one with
-    /// the thread as its channel, as each chat does).
-    fn over_thread_side(&self, window: &Window) -> bool {
-        self.thread_side.is_some()
-            && self
-                .tip_anchors
-                .borrow()
-                .get(THREAD_SIDE)
+    /// Whether the pointer is over a panel beside the chat, which has a drop area of its own (module 289287 mounts one
+    /// with the thread as its channel, as each chat does).
+    fn over_side_panel(&self, window: &Window) -> bool {
+        let anchors = self.tip_anchors.borrow();
+        [
+            (THREAD_SIDE, self.thread_side.is_some()),
+            (SIDEBAR_SIDE, self.sidebar_chat_shown()),
+        ]
+        .into_iter()
+        .any(|(panel, open)| {
+            open && anchors
+                .get(panel)
                 .is_some_and(|panel| panel.contains(&window.mouse_position()))
+        })
     }
 
     /// The drop area of the view of `kind`, over the view alone, while files are dragged.

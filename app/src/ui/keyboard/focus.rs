@@ -14,6 +14,7 @@
 use super::{Facts, Route, route_where};
 use crate::editor::is_field;
 use crate::ui::Root;
+use crate::ui::thread_side::SideKind;
 use dc_state::Id;
 use gpui::{Context, FocusHandle, Focusable, KeyDownEvent, Keystroke, Window};
 
@@ -953,11 +954,15 @@ impl Root {
         } else if layers == 0 && edit_starts(before, now) {
             target = Some(Anchor::Edit);
         }
-        if let Some(handle) = self.view_takes_focus(crate::ui::thread_side::SideKind::Thread, cx)
-            && layers == 0
-            && !now.editing
-        {
-            target = Some(Anchor::Other(handle));
+        for kind in [SideKind::Thread, SideKind::Sidebar] {
+            let shown = kind != SideKind::Sidebar || self.sidebar_chat_shown();
+            if let Some(handle) = self.view_takes_focus(kind, cx)
+                && shown
+                && layers == 0
+                && !now.editing
+            {
+                target = Some(Anchor::Other(handle));
+            }
         }
         if let Some(anchor) = target {
             self.restore_anchor(&anchor, window, cx);
@@ -1015,7 +1020,7 @@ impl Root {
         self.watch_undrawn_focus(window, cx);
         self.recheck_live_chat(window, cx);
         self.finish_pending_live_read(window, cx);
-        self.read_side_thread(window.is_window_active(), cx);
+        self.read_side_chats(window.is_window_active(), cx);
         // Channel changes can render a placeholder first. Like FOCUS_CHANNEL_TEXT_AREA
         // (699344), verify the channel again after the new editor has mounted.
         if let Some(channel) = self.keys.opening_editor {
@@ -1148,11 +1153,7 @@ impl Root {
     /// `endEditMessage`).
     pub(in crate::ui) fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The composer of the chat the message is in.
-        let view = self
-            .editing
-            .as_ref()
-            .map(|(message, _)| *message)
-            .and_then(|message| self.view_of_message(message, cx));
+        let view = self.editing_view(cx);
         self.clear_editing();
         self.in_view(view, |this| this.focus_composer(window, cx));
         cx.notify();

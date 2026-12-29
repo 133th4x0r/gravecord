@@ -1847,7 +1847,7 @@ impl Root {
             return None;
         }
         // `isInteracting` of the message row (module 679636 `rH`): the pointer is over the message.
-        let interacting = self.hovered == Some(message);
+        let interacting = self.hovered_here() == Some(message);
         Some(
             div()
                 .flex_none()

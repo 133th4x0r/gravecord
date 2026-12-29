@@ -1,6 +1,7 @@
 //! The message menu (`message-actions`, module 761304) and the delete modal. Rows, icons, sizes and colors are from
 //! `design/dom/menus/message-more-darker-cozy.json` (opened from the hover bar's More) and the right-click capture.
 
+use super::thread_side::SideKind;
 use super::{Root, color, parse_block_text};
 use crate::net::Request;
 use crate::parity::Parity;
@@ -1323,8 +1324,11 @@ pub(super) struct OpenMenu {
     pub own: bool,
     /// The search result's menu (module 847342) instead of the chat's (761304).
     pub search: bool,
-    /// Opened in the popped-out call window (its chat): drawn there, not in the main window.
-    pub in_popout: bool,
+    /// The window with a chat of its own it was opened in ([`SideKind::window`]), which draws it; `None` for the main
+    /// window.
+    pub window: Option<SideKind>,
+    /// The chat beside the main one the message was drawn in.
+    pub view: Option<SideKind>,
 }
 
 pub(super) struct ReactionOp {
@@ -1659,6 +1663,10 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.last_menu = self.menu.take();
+        // The chat the message was acted on in: its own box, whichever others show the message too.
+        let view = self
+            .rows_view()
+            .or_else(|| self.last_menu.and_then(|open| open.view));
         let found = self.menu_message(message).cloned();
         let Some(found) = found else {
             return;
@@ -1673,8 +1681,14 @@ impl Root {
             self.full_search_context_open(&found, cx);
         }
         match action {
-            Action::Edit => self.begin_edit(message, &found.content, window, cx),
-            Action::Reply => self.begin_reply(found, window, cx),
+            Action::Edit => {
+                self.in_view(view, |this| {
+                    this.begin_edit(message, &found.content, window, cx);
+                });
+            }
+            Action::Reply => {
+                self.in_view(view, |this| this.begin_reply(found, window, cx));
+            }
             // Not in the pinned client: Translate+ / Translate (`plugin_hooks/translate_plus.rs`, `translate.rs`).
             Action::PluginTranslate => {
                 if super::plugin_hooks::translate_plus(&found.content) {
@@ -3026,7 +3040,8 @@ impl Root {
             message,
             own,
             search: false,
-            in_popout: self.input_in_popout(cx),
+            window: self.input_window(cx),
+            view: self.rows_view(),
         });
         self.request_quick_reaction_images();
         self.request_reaction_images(message);
@@ -3125,7 +3140,8 @@ impl Root {
             message: id,
             own,
             search,
-            in_popout: self.input_in_popout(cx),
+            window: self.input_window(cx),
+            view: self.rows_view(),
         });
         if !search {
             self.request_quick_reaction_images();

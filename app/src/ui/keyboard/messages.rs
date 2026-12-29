@@ -15,7 +15,6 @@
 use super::Keystroke;
 use crate::ui::Root;
 use crate::ui::menu::{Action, Anchor, Item, OpenMenu, SavedState, message_items_saved};
-use crate::ui::thread_side::SideKind;
 use dc_state::Id;
 use gpui::{Context, FocusHandle, Window, div, prelude::*, px, rgba};
 
@@ -139,7 +138,7 @@ impl Root {
             let bounds = self
                 .tip_anchors
                 .borrow()
-                .get(format!("message-box-{message}").as_str())
+                .get(&self.copy_name(format!("message-box-{message}").into()))
                 .copied();
             if let Some(bounds) = bounds {
                 self.last_menu = Some(OpenMenu {
@@ -150,7 +149,8 @@ impl Root {
                     message,
                     own,
                     search: false,
-                    in_popout: false,
+                    window: None,
+                    view: self.rows_view(),
                 });
             }
         }
@@ -172,7 +172,7 @@ impl Root {
         row: usize,
         cx: &mut gpui::App,
     ) -> E {
-        let key = format!("message-{message}");
+        let key = self.copy_name(format!("message-{message}").into());
         let handle = self.stop(&key, cx);
         self.join_member(
             self.rows_key("messages"),
@@ -185,7 +185,8 @@ impl Root {
         // The arrows reach the other messages; the list's one tab stop is its entry.
         let element = super::stops::tab_stop(element, &handle, false);
         // The box the reaction picker and Shift+F10's menu open beside (`message-box-{id}`, read in `message_key`).
-        let element = element.child(self.anchor_probe(format!("message-box-{message}")));
+        let box_name = self.copy_name(format!("message-box-{message}").into());
+        let element = element.child(self.anchor_probe(box_name));
         if focused {
             element.child(ring_overlay())
         } else {
@@ -213,7 +214,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.view().is_none() {
-            for kind in [SideKind::Thread, SideKind::Popout] {
+            for kind in self.side_kinds() {
                 if self.in_view(Some(kind), |this| this.enter_messages(focused, window, cx))
                     == Some(true)
                 {

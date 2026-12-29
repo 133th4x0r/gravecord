@@ -4497,8 +4497,9 @@ pub(super) struct State {
     pub picker_sound: Option<(super::soundboard::Sound, Option<Id>)>,
     /// The open menu was opened in the overlay window (its Chat widget's rail): it is drawn there, not in the app.
     pub in_overlay: bool,
-    /// The open menu was opened in the popped-out call window (its chat): it is drawn there, not in the app.
-    pub in_popout: bool,
+    /// The window with a chat of its own the open menu was opened in (`SideKind::window`): it is drawn there, not in
+    /// the app.
+    pub window: Option<super::thread_side::SideKind>,
     /// The open menu was opened in the activity's own window: it is drawn there, not in the app.
     pub in_activity_window: bool,
     /// The address and file name of the attachment chip whose menu is open.
@@ -5617,7 +5618,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.context.in_overlay = false;
-        self.context.in_popout = self.input_in_popout(cx);
+        self.context.window = self.input_window(cx);
         self.context.in_activity_window = self.input_in_activity_window(cx);
         let developer = self.developer_mode();
         let from_voice_row = std::mem::take(&mut self.context.voice_row);
@@ -11355,11 +11356,7 @@ impl super::Root {
                         existing_dm.is_some_and(super::plugin_hooks::sidebar_chat::has_popout_open);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open {
-                            "Close Popout Chat"
-                        } else {
-                            "Popout Chat"
-                        },
+                        super::plugin_hooks::sidebar_chat::popout_label(open),
                     )));
                 }
             }
@@ -11387,11 +11384,7 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open {
-                            "Close Popout Chat"
-                        } else {
-                            "Popout Chat"
-                        },
+                        super::plugin_hooks::sidebar_chat::popout_label(open),
                     )));
                 }
             }
@@ -11454,7 +11447,7 @@ impl super::Root {
                 let vcl = is_voice && super::plugin_hooks::voice_channel_log::on();
                 let ct = self.desktop_tabs_enabled
                     && super::plugin_hooks::channel_tabs::config().is_some();
-                let sc = super::plugin_hooks::sidebar_chat::on();
+                let sc = self.sidebar_chat_takes(id);
                 if vcl || ct || sc {
                     items.push(Entry::Separator);
                 }
@@ -11478,16 +11471,12 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open {
-                            "Close Popout Chat"
-                        } else {
-                            "Popout Chat"
-                        },
+                        super::plugin_hooks::sidebar_chat::popout_label(open),
                     )));
                 }
             }
             Target::Thread(id) => {
-                if super::plugin_hooks::sidebar_chat::on() {
+                if self.sidebar_chat_takes(id) {
                     items.push(Entry::Separator);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatOpen,
@@ -11496,11 +11485,7 @@ impl super::Root {
                     let open = super::plugin_hooks::sidebar_chat::has_popout_open(id);
                     items.push(Entry::Row(Row::new(
                         Act::PluginSidebarChatPopout,
-                        if open {
-                            "Close Popout Chat"
-                        } else {
-                            "Popout Chat"
-                        },
+                        super::plugin_hooks::sidebar_chat::popout_label(open),
                     )));
                 }
             }

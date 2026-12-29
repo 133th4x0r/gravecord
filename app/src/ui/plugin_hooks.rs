@@ -1473,7 +1473,6 @@ pub(in crate::ui) fn batch_d_editors() -> Vec<gpui::Entity<crate::editor::Editor
     out.extend(review_db::editors());
     out.extend(favorite_anything::editors());
     out.extend(more_stickers::editors());
-    out.extend(sidebar_chat::editors());
     out.extend(login_with_qr::editors());
     out.extend(sekai_stickers::editors());
     out.extend(song_spotlight::editors());
