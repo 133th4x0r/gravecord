@@ -700,7 +700,11 @@ impl Root {
                 }))
                 .child(
                     svg()
-                        .path("icons/menu_chat.svg")
+                        .path(if open {
+                            "icons/modal_close.svg"
+                        } else {
+                            "icons/voice_view_popout.svg"
+                        })
                         .size(px(18.))
                         .text_color(if open {
                             color("--interactive-text-active")

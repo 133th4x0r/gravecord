@@ -1105,7 +1105,7 @@ impl Root {
                                             .text_color(color("--text-link"))
                                             .hover(|s| s.underline())
                                             .child(dc_intl::t("K8+z4S"))
-                                            .child(icon("chevron_right", 14., "--text-link"))
+                                            .child(icon("overlay_chevron_small_right", 14., "--text-link"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.vv.activity_mini = false;
                                                 this.open_activity_shelf(window, cx);

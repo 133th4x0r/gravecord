@@ -364,7 +364,7 @@ impl Root {
                             div()
                                 .id(SharedString::from(format!("toast-notif-close-{seq}")))
                                 .cursor_pointer()
-                                .child(icon("close_small", 14., "--interactive-icon-default"))
+                                .child(icon("modal_close", 14., "--interactive-icon-default"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
                                     STATE.with(|c| {

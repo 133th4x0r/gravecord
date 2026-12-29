@@ -3278,7 +3278,8 @@ impl Root {
                 }))
                 .child(modal.posed(pose)),
         )
-        .with_priority(1)
+        // Above the profile editor and the settings, which plugins open it from.
+        .with_priority(4)
         .into_any_element()
     }
 }

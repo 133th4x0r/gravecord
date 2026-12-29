@@ -934,7 +934,7 @@ impl Root {
                             .justify_center()
                             .gap(px(8.))
                             .px(px(16.))
-                            .child(icon("warning", 24., "--interactive-icon-default"))
+                            .child(icon("emoji_error_file_warning", 24., "--interactive-icon-default"))
                             .when(wrapper.single_mosaic_item, |this| {
                                 this.child(
                                     div()
