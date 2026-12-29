@@ -2635,6 +2635,12 @@ pub fn split_silent_prefix(content: &str) -> (bool, &str) {
 }
 
 impl Message {
+    /// `canDeleteOwnMessage` (module 383233): `user` wrote the message, or ran the command it answers with an app of
+    /// their own account.
+    pub fn is_deletable_by(&self, user: Id) -> bool {
+        self.author.id == user || self.extra.own_app_user == Some(user)
+    }
+
     /// The forwarded copy drawn inside a forward: this message with the snapshot's content, attachments, embeds,
     /// flags, components, timestamp and stickers in place of its own, no reactions, no edit and no snapshot (`A` of
     /// module 387408), and the snapshot's `soundboard_sounds` for its soundmoji (module 470020 reads them there).

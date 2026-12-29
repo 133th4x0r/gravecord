@@ -799,7 +799,8 @@ impl Root {
             can_edit,
             can_react,
             can_publish: self.can_publish(message),
-            can_delete: (own || can(MANAGE_MESSAGES)) && !UNDELETABLE.contains(&kind),
+            can_delete: (own || self.may_delete_as_own(message) || can(MANAGE_MESSAGES))
+                && !UNDELETABLE.contains(&kind),
             expanded: false,
             quick_mention: super::plugin_hooks::quick_mention(private || can(SEND_MESSAGES)),
             download_all: super::plugin_hooks::download_all(message),

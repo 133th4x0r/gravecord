@@ -379,7 +379,8 @@ pub(super) struct SavedState {
     pub no_reply: bool,
     /// Pin/Unpin is unavailable (non-user message, voice/stage, or lacks `PIN_MESSAGES` / `READ_MESSAGE_HISTORY`).
     pub no_pin: bool,
-    /// May delete another person's message (`MANAGE_MESSAGES` on a deletable message type).
+    /// May delete another person's message: `MANAGE_MESSAGES`, or the answer to a command of an app of the account's own,
+    /// on a deletable message type.
     pub delete_other: bool,
     /// Developer Mode is enabled: append "Copy Message ID" at the bottom.
     pub developer: bool,
@@ -1580,9 +1581,11 @@ impl Root {
                 || can(
                     super::hover_bar::PIN_MESSAGES | dc_state::permissions::READ_MESSAGE_HISTORY,
                 ) == Some(false),
-            delete_other: found
-                .is_some_and(|known| !super::hover_bar::UNDELETABLE.contains(&known.kind))
-                && can(dc_state::permissions::MANAGE_MESSAGES) == Some(true),
+            delete_other: found.is_some_and(|known| {
+                !super::hover_bar::UNDELETABLE.contains(&known.kind)
+                    && (can(dc_state::permissions::MANAGE_MESSAGES) == Some(true)
+                        || self.may_delete_as_own(known))
+            }),
             developer: self.pref_on("developer_mode", false),
         }
     }
@@ -1881,6 +1884,14 @@ impl Root {
             other => self.run_message_action(other, found, window, cx),
         }
         cx.notify();
+    }
+
+    /// Whether the account may delete `message` without managing messages.
+    pub(super) fn may_delete_as_own(&self, message: &dc_state::Message) -> bool {
+        self.stores
+            .current_user
+            .as_ref()
+            .is_some_and(|me| message.is_deletable_by(me.id))
     }
 
     /// Harness: runs the open message menu's row with this label, as a click on it would.
