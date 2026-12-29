@@ -222,7 +222,7 @@ pub(crate) fn preview_snippet(
     if sticker_count > 0 {
         return dc_intl::tr("Sticker").to_owned();
     }
-    dc_intl::tr("Message").to_owned()
+    dc_intl::t("BAB0yK").to_owned()
 }
 
 #[cfg(test)]
