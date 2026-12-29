@@ -362,7 +362,7 @@ impl Root {
             .take_if(|(asked, _)| *asked == request)
         {
             match refusal(reply) {
-                None => self.show_success_toast(format!("Playing on {device}"), cx),
+                None => self.show_success_toast(dc_intl::msg!("A17aM8", platform = device), cx),
                 Some(why) => self.put_app_toast(why, false, cx),
             }
         }

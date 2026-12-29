@@ -428,14 +428,8 @@ pub(crate) fn render_awaiting_authentication_body(
                         .child(dc_intl::t("eALkIR")),
                 )
                 .when_some(redirect, |col, url| {
-                    let raw = intl_or("fJnl1h", "Don't see the payment window?");
-                    let prefix = raw
-                        .replace("{reopenHook}", "")
-                        .trim()
-                        .strip_suffix("Reopen")
-                        .unwrap_or(raw)
-                        .trim()
-                        .to_owned();
+                    let (prefix, reopen, _) =
+                        crate::ui::message_text::split_message("fJnl1h", &[], "reopenHook");
                     col.child(
                         div()
                             .flex()
@@ -444,14 +438,14 @@ pub(crate) fn render_awaiting_authentication_body(
                             .text_size(px(14.))
                             .line_height(px(20.))
                             .text_color(color("--text-default"))
-                            .child(SharedString::from(prefix))
+                            .child(SharedString::from(prefix.trim_end().to_owned()))
                             .child(
                                 div()
                                     .id("checkout-awaiting-auth-reopen")
                                     .cursor_pointer()
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-link"))
-                                    .child(dc_intl::tr("Reopen"))
+                                    .child(reopen)
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.open_url(&url);
                                     })),
@@ -578,9 +572,7 @@ pub(crate) fn render_express_checkout_block(
                 dc_intl::Arg::Str(std::borrow::Cow::Borrowed(amount)),
             )],
         ),
-        Some(amount) => format!(
-            "Pay the remaining {amount} in one step. We'll save your payment method for next time."
-        ),
+        Some(amount) => dc_intl::msg!("BMVyQO", amount = amount),
         None => intl_or("gVM8va", "Pay in one step. We'll save it for next time.").to_owned(),
     };
     div()

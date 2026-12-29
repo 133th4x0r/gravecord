@@ -1048,7 +1048,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(label("Clip Info"))
+            .child(label(dc_intl::tr("Clip Info")))
             .child(
                 card()
                     .flex()
@@ -1147,7 +1147,7 @@ impl Root {
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-default"))
-                                    .child("Speaker"),
+                                    .child(dc_intl::t("ai9fWO")),
                             )
                             .when(speaker_count > 1, |row| {
                                 row.child(
@@ -1244,7 +1244,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(label("Audio"))
+            .child(label(dc_intl::tr("Audio")))
             .child(card().child(audio));
         div()
             .parity("clips-editor-sidebar")
@@ -1271,7 +1271,7 @@ impl Root {
                     .child(
                         widgets::button(
                             "clips-share",
-                            "Share",
+                            dc_intl::t("RDE0Sc"),
                             Some("clips_share"),
                             widgets::Variant::Primary,
                             Size::Md,

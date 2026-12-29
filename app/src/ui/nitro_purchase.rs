@@ -474,8 +474,7 @@ pub(super) fn characters_left(text: &str) -> i64 {
 
 /// The Send a Gift banner's line (en-US string `0+xfd9` of module 213427: a cardinal plural, then the tier name).
 fn gifts_away(remaining: u64, tier: &str) -> String {
-    let gifts = if remaining == 1 { "gift" } else { "gifts" };
-    format!("{remaining} {gifts} away from the {tier} Badge!")
+    dc_intl::msg!("0+xfd9", giftsRemaining = remaining, nextTier = tier)
 }
 
 /// How far into its dip a pulsing dot is at `phase` of a cycle: 0 at the keyframes 0% and 100%, 1 at 50% (the
@@ -542,12 +541,7 @@ const GIFT_STYLE_OPTIONS: [(u32, &str); 5] = [
 ];
 
 fn format_short_date(dt: chrono::DateTime<chrono::Utc>) -> String {
-    use chrono::Datelike as _;
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let month = MONTHS[(dt.month().saturating_sub(1) as usize).min(11)];
-    format!("{month} {}, {}", dt.day(), dt.year())
+    super::timestamps::date_words(dt.date_naive(), "yMMMd")
 }
 
 /// The open purchase dialog.
@@ -1480,7 +1474,7 @@ impl Root {
                 let mut editor = Editor::new(style, cx);
                 editor.set_max_height(px(85.));
                 editor.set_max_utf16(GIFT_MESSAGE_LIMIT);
-                editor.set_text(DEFAULT_GIFT_MESSAGE);
+                editor.set_text(dc_intl::tr(DEFAULT_GIFT_MESSAGE));
                 editor
             });
             let subscription = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
@@ -2043,7 +2037,7 @@ impl Root {
                 .flex()
                 .flex_col()
                 .child(Self::nitro_heading(
-                    if nitro { "Nitro" } else { "Nitro Basic" },
+                    if nitro { "Nitro" } else { dc_intl::t("t9uG/o") },
                     if gift { 30. } else { 32. },
                     if gift { 25. } else { 27. },
                     true,
@@ -2196,7 +2190,7 @@ impl Root {
         let username = recipient_id
             .and_then(|uid| self.stores.users.get(&uid))
             .map(|u| u.display_name().to_owned())
-            .unwrap_or_else(|| "Friend".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Friend").to_owned());
 
         let nitro_sub = self.shop_has_nitro();
         let mut tiles: Vec<(String, String, Option<String>)> = Vec::new();
@@ -2721,7 +2715,7 @@ impl Root {
                         }
                         cx.notify();
                     }))
-                    .child(label)
+                    .child(dc_intl::tr(label))
             }));
         // The 435x338.3 picture ends 3px above its box's bottom (module 446263 renders it 900x700).
         let picture = div().relative().flex_none().h(px(312.)).child(
@@ -2865,7 +2859,7 @@ impl Root {
             .child(self.anchor_probe("gift-nitro-recipient-select"))
             .child(match selected_badge {
                 Some(badge_el) => badge_el,
-                None => Self::nitro_text("Select a friend", 14., 18., 400., "--text-muted")
+                None => Self::nitro_text(dc_intl::tr("Select a friend"), 14., 18., 400., "--text-muted")
                     .flex_1()
                     .into_any_element(),
             })
@@ -4750,7 +4744,7 @@ impl Root {
             .as_ref()
             .is_some_and(|p| p.sku == sku::TIER_0)
         {
-            "Nitro Basic"
+            dc_intl::t("t9uG/o")
         } else {
             "Nitro"
         };
@@ -4870,7 +4864,7 @@ impl Root {
                 .current_user
                 .as_ref()
                 .map(|u| u.display_name().to_owned())
-                .unwrap_or_else(|| "You".to_owned());
+                .unwrap_or_else(|| dc_intl::tr("You").to_owned());
             let me_pic = self.stores.current_user.as_ref().and_then(|u| {
                 let (k, _) = super::avatar_source(u);
                 self.images.get(&k).cloned()
@@ -5447,9 +5441,14 @@ impl Root {
                                     .text_color(color("--text-link"))
                                     .hover(|s| s.underline())
                                     .child(if kind == "guardian" {
-                                        "Ask your guardian"
+                                        super::message_text::split_message(
+                                            "mv/fF2",
+                                            &[],
+                                            "guardianHook",
+                                        )
+                                        .1
                                     } else {
-                                        "Learn More"
+                                        dc_intl::t("PuB1W7").to_owned()
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if kind == "guardian" {
@@ -5488,7 +5487,7 @@ impl Root {
         } else if is_gift {
             dc_intl::t("wKaVLC")
         } else {
-            "Review"
+            dc_intl::tr("Review")
         };
         let back_target = if is_gift {
             Step::GiftSelect
@@ -5859,7 +5858,7 @@ impl Root {
                                         .text_size(px(11.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--text-link"))
-                                        .child("Switch"),
+                                        .child(dc_intl::t("Wf421J")),
                                 )
                             })
                             .when(review.is_past_due, |row| {
@@ -6078,7 +6077,7 @@ impl Root {
                                     review
                                         .discount_percent
                                         .map(|p| format!("Discount (-{p}%)"))
-                                        .unwrap_or_else(|| "Discount".to_owned()),
+                                        .unwrap_or_else(|| dc_intl::tr("Discount").to_owned()),
                                 )
                                 .child(format_money(-discount_cents)),
                         )
@@ -6091,7 +6090,7 @@ impl Root {
                                 .justify_between()
                                 .text_size(px(13.))
                                 .text_color(color("--text-muted"))
-                                .child("Tax")
+                                .child(dc_intl::tr("Tax"))
                                 .child(format_money(tax_cents)),
                         )
                     })
@@ -6200,11 +6199,7 @@ impl Root {
                             .text_color(color("--text-link"))
                             .hover(|s| s.underline())
                             .child(icon("gift", 15., "--text-link"))
-                            .child(if dc_intl::has_key("iBFPMf") {
-                                dc_intl::t("iBFPMf")
-                            } else {
-                                "Redeem gift card"
-                            })
+                            .child(dc_intl::t("iBFPMf"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(p) = this.nitro.purchase.as_mut() {
                                     p.step = Step::GiftCardRedeem;
@@ -6226,7 +6221,7 @@ impl Root {
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-muted"))
                                     .hover(|s| s.underline())
-                                    .child("Refresh")
+                                    .child(dc_intl::t("wzzjk9"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_payment_sources();
                                         cx.notify();
@@ -6240,7 +6235,7 @@ impl Root {
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-link"))
                                     .hover(|s| s.underline())
-                                    .child("Add Payment Method")
+                                    .child(dc_intl::t("QiGOak"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_billing_browser_handoff(
                                             "/billing/payment-sources/create",
@@ -6284,9 +6279,9 @@ impl Root {
             .text_color(color("--white"))
             .when(expressive, |b| b.child(icon("nitro_wheel", 16., "--white")))
             .child(if is_submitting {
-                "Processing...".to_owned()
+                dc_intl::tr("Processing...").to_owned()
             } else if preview_loading {
-                "Loading...".to_owned()
+                dc_intl::tr("Loading...").to_owned()
             } else if purchase_uncertain {
                 "Check Billing History".to_owned()
             } else {
@@ -6551,7 +6546,7 @@ impl Root {
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(super::editor_style(), cx);
             ed.set_scrolling_single_line();
-            ed.set_placeholder("Search friends".to_owned());
+            ed.set_placeholder(dc_intl::tr("Search friends").to_owned());
             ed
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
@@ -7025,7 +7020,7 @@ impl Root {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
                     let sku_name = match sku {
-                        sku::TIER_0 => "Nitro Basic",
+                        sku::TIER_0 => dc_intl::t("t9uG/o"),
                         sku::TIER_1 => "Nitro Classic",
                         _ => "Nitro",
                     }

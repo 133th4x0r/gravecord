@@ -226,6 +226,9 @@ fn preset_after(now: DateTime<Local>, input: u32, unit: char) -> Option<i64> {
 /// `X` of module 920360, moment's `MMM Do, YYYY`: "Nov 24th, 2026".
 fn date_label(ms: i64) -> Option<String> {
     let at = Local.timestamp_millis_opt(ms).single()?;
+    if dc_intl::locale() != dc_intl::DEFAULT_LOCALE {
+        return Some(super::timestamps::date_words(at.date_naive(), "yMMMd"));
+    }
     let day = at.day();
     let suffix = match (day % 10, day % 100) {
         (_, 11..=13) => "th",

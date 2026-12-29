@@ -1,7 +1,7 @@
 //! The gallery's data: which clips a view lists, how they group into sections and how the grid lays out (module 409067
 //! `ad` for the facets and the sort, 657766 `tn` for the sections and the grid metrics, 995273 and 61491 for the
 //! texts on a card).
-use chrono::{Datelike, TimeZone};
+use chrono::TimeZone;
 use dc_clips::library::Clip;
 use std::collections::BTreeMap;
 
@@ -90,22 +90,7 @@ pub(super) struct Section {
     pub end: usize,
 }
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
-/// Groups a newest-first list by day (today) and month (`kB2R/0` "Today", else `en-US` long month and year).
+/// Groups a newest-first list by day (today) and month (`kB2R/0` "Today", else the long month and year).
 pub(super) fn sections(clips: &[&Clip], now: chrono::DateTime<chrono::Local>) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     for (index, clip) in clips.iter().enumerate() {
@@ -114,9 +99,9 @@ pub(super) fn sections(clips: &[&Clip], now: chrono::DateTime<chrono::Local>) ->
             .single()
             .unwrap_or(now);
         let title = if created.date_naive() == now.date_naive() {
-            "Today".to_owned()
+            dc_intl::tr("Today").to_owned()
         } else {
-            format!("{} {}", MONTHS[created.month0() as usize], created.year())
+            crate::ui::timestamps::date_words(created.date_naive(), "yMMMM")
         };
         match out.last_mut() {
             Some(last) if last.title == title => last.end = index + 1,

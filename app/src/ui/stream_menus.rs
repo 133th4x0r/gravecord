@@ -57,7 +57,7 @@ pub(super) const STREAM_RESOLUTIONS: [Resolution; 5] = [
 
 /// `bW+JCW`: "15 FPS".
 pub(super) fn frame_rate_label(fps: u32) -> String {
-    format!("{fps} FPS")
+    dc_intl::msg!("bW+JCW", value = fps)
 }
 
 fn frame_rate_shows_premium(prefs: &Prefs, account: go_live::Account, fps: u32) -> bool {

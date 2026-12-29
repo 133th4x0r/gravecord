@@ -98,7 +98,7 @@ fn command_entry(command: Value, application: Option<Value>) -> CommandEntry {
         .as_ref()
         .and_then(|a| a["name"].as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("App")
+        .unwrap_or(dc_intl::t("qwJHjo"))
         .to_owned();
     let app_icon = application
         .as_ref()

@@ -1535,11 +1535,11 @@ impl Root {
                     .stores
                     .guild(guild_id)
                     .map(|g| g.name.clone())
-                    .unwrap_or_else(|| "Server Shop".to_owned());
+                    .unwrap_or_else(|| dc_intl::tr("Server Shop").to_owned());
                 Some(self.coded_action_card(
                     CodedActionSpec {
                         id: format!("coded-server-shop-{guild_id}"),
-                        header_label: "Server Shop",
+                        header_label: dc_intl::tr("Server Shop"),
                         glyph: "storefront_badge",
                         image_key: self
                             .stores
@@ -1547,7 +1547,7 @@ impl Root {
                             .and_then(|g| g.icon.as_ref().map(|_| format!("guild:{guild_id}"))),
                         title: name,
                         detail: Some("Browse server products and perks".to_owned()),
-                        button_label: "View Shop",
+                        button_label: dc_intl::tr("View Shop"),
                     },
                     move |this, _, cx| {
                         this.open_server_shop(guild_id, cx);
@@ -1560,7 +1560,7 @@ impl Root {
                 let title = self
                     .stores
                     .guild(guild_id)
-                    .map(|g| format!("{} Shop", g.name))
+                    .map(|g| dc_intl::msg!("HDT/rg", applicationName = g.name))
                     .unwrap_or_else(|| "Server Product".to_owned());
                 let detail = sku_id.map(|sku| format!("Product #{sku}"));
                 Some(self.coded_action_card(
@@ -1591,9 +1591,9 @@ impl Root {
                 let header_label = if is_store {
                     "App Storefront"
                 } else {
-                    "App Directory"
+                    dc_intl::tr("App Directory")
                 };
-                let btn_label = if is_store { "View Shop" } else { "View App" };
+                let btn_label = if is_store { dc_intl::tr("View Shop") } else { dc_intl::tr("View App") };
                 let detail = summary.or_else(|| sku_id.map(|sku| format!("Item #{sku}")));
                 Some(self.coded_action_card(
                     CodedActionSpec {
@@ -1627,7 +1627,7 @@ impl Root {
                         title: name,
                         detail: summary
                             .or_else(|| Some("Add app to server or account".to_owned())),
-                        button_label: "Authorize",
+                        button_label: dc_intl::tr("Authorize"),
                     },
                     move |this, _, cx| {
                         this.follow_link(&url, &url, cx);
@@ -1644,7 +1644,7 @@ impl Root {
                 Some(self.coded_action_card(
                     CodedActionSpec {
                         id: format!("coded-activity-{code}"),
-                        header_label: "Activity",
+                        header_label: dc_intl::tr("Activity"),
                         glyph: "system_game_controller",
                         image_key: icon_key,
                         title: name,
@@ -1662,11 +1662,11 @@ impl Root {
                     .parse::<Id>()
                     .ok()
                     .map(app_summary)
-                    .unwrap_or_else(|| ("Game Profile".to_owned(), None, None));
+                    .unwrap_or_else(|| (dc_intl::tr("Game Profile").to_owned(), None, None));
                 Some(self.coded_action_card(
                     CodedActionSpec {
                         id: format!("coded-game-{code}"),
-                        header_label: "Game Profile",
+                        header_label: dc_intl::tr("Game Profile"),
                         glyph: "system_game_controller",
                         image_key: icon_key,
                         title: name,
@@ -1684,12 +1684,12 @@ impl Root {
                 Some(self.coded_action_card(
                     CodedActionSpec {
                         id: format!("coded-social-shop-{guild_or_tenant}"),
-                        header_label: "Game Shop",
+                        header_label: dc_intl::tr("Game Shop"),
                         glyph: "shop",
                         image_key: None,
                         title: "In-Game Storefront".to_owned(),
                         detail: None,
-                        button_label: "View Shop",
+                        button_label: dc_intl::tr("View Shop"),
                     },
                     move |this, _, cx| {
                         this.follow_link(&url, &url, cx);
@@ -1703,12 +1703,12 @@ impl Root {
                 Some(self.coded_action_card(
                     CodedActionSpec {
                         id: format!("coded-social-app-{app_id}"),
-                        header_label: "Game Shop",
+                        header_label: dc_intl::tr("Game Shop"),
                         glyph: "shop",
                         image_key: icon_key,
                         title: name,
                         detail: summary,
-                        button_label: "View Shop",
+                        button_label: dc_intl::tr("View Shop"),
                     },
                     move |this, _, cx| {
                         this.open_game_profile(app_id.to_string(), cx);
@@ -1719,7 +1719,7 @@ impl Root {
             Kind::CollectiblesShop => Some(self.coded_action_card(
                 CodedActionSpec {
                     id: "coded-collectibles-shop".to_owned(),
-                    header_label: "Discord Shop",
+                    header_label: dc_intl::tr("Discord Shop"),
                     glyph: "shop",
                     image_key: None,
                     title: "Collectibles Shop".to_owned(),
@@ -1765,9 +1765,9 @@ impl Root {
                             .map(|_| format!("{USER_AVATAR_KEY}{uid}"))
                     });
                 let (header_label, title, btn_label) = if wishlist {
-                    ("User Wishlist", format!("{display}'s Wishlist"), "View Wishlist")
+                    ("User Wishlist", dc_intl::msg!("YcL/Vr", username = display), dc_intl::tr("View Wishlist"))
                 } else {
-                    ("User Profile", display, "View Profile")
+                    (dc_intl::tr("User Profile"), display, dc_intl::tr("View Profile"))
                 };
                 Some(self.coded_action_card(
                     CodedActionSpec {

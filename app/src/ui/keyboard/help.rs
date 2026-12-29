@@ -116,18 +116,18 @@ pub(in crate::ui) fn caps(bind: &str) -> Vec<Cap> {
             "ctrl" | "mod" => Cap::Text("ctrl".into()),
             "cmd" => Cap::Text("cmd".into()),
             "alt" => Cap::Text("alt".into()),
-            "shift" => Cap::Text("Shift".into()),
+            "shift" => Cap::Text(dc_intl::t("q+/2+S").into()),
             "up" => Cap::Arrow(Arrow::Up),
             "down" => Cap::Arrow(Arrow::Down),
             "left" => Cap::Arrow(Arrow::Left),
             "right" => Cap::Arrow(Arrow::Right),
-            "pageup" => Cap::Text("Page Up".into()),
-            "pagedown" => Cap::Text("Page Down".into()),
-            "any-character" => Cap::Text("Any Key".into()),
+            "pageup" => Cap::Text(dc_intl::tr("Page Up").into()),
+            "pagedown" => Cap::Text(dc_intl::tr("Page Down").into()),
+            "any-character" => Cap::Text(dc_intl::tr("Any Key").into()),
             "plus" => Cap::Text("+".into()),
-            "return" | "enter" => Cap::Text("Enter".into()),
-            "escape" | "esc" => Cap::Text("Esc".into()),
-            "backspace" => Cap::Text("Backspace".into()),
+            "return" | "enter" => Cap::Text(dc_intl::t("yLNala").into()),
+            "escape" | "esc" => Cap::Text(dc_intl::tr("Esc").into()),
+            "backspace" => Cap::Text(dc_intl::t("4SnBzF").into()),
             other => Cap::Text(other.to_owned()),
         })
         .collect()
@@ -172,98 +172,98 @@ pub(in crate::ui) fn sections() -> Vec<Section> {
     use Action as A;
     vec![
         Section {
-            title: "Messages",
-            note: Some("These shortcuts work when focused on a message."),
+            title: dc_intl::tr("Messages"),
+            note: Some(dc_intl::tr("These shortcuts work when focused on a message.")),
             items: vec![
-                item("Edit Message", vec!["e"]),
-                item("Delete Message", vec!["backspace"]),
-                item("Pin Message", vec!["p"]),
-                item("Add Reaction", vec!["plus"]),
-                item("Reply", vec!["r"]),
-                item("Forward Message", vec!["f"]),
-                item("Speak Message", vec!["s"]),
-                item("Copy Text", vec!["mod+c"]),
-                item("Mark Unread", vec!["alt+enter"]),
-                item("Focus text area", vec!["escape"]),
+                item(dc_intl::tr("Edit Message"), vec!["e"]),
+                item(dc_intl::tr("Delete Message"), vec!["backspace"]),
+                item(dc_intl::tr("Pin Message"), vec!["p"]),
+                item(dc_intl::tr("Add Reaction"), vec!["plus"]),
+                item(dc_intl::tr("Reply"), vec!["r"]),
+                item(dc_intl::tr("Forward Message"), vec!["f"]),
+                item(dc_intl::tr("Speak Message"), vec!["s"]),
+                item(dc_intl::tr("Copy Text"), vec!["mod+c"]),
+                item(dc_intl::tr("Mark Unread"), vec!["alt+enter"]),
+                item(dc_intl::tr("Focus text area"), vec!["escape"]),
             ],
         },
         Section {
-            title: "Navigation",
+            title: dc_intl::t("yGE+jg"),
             note: None,
             items: vec![
-                action_item("Navigate between servers", &[A::ServerPrev, A::ServerNext]),
+                action_item(dc_intl::tr("Navigate between servers"), &[A::ServerPrev, A::ServerNext]),
                 action_item(
-                    "Navigate between channels",
+                    dc_intl::tr("Navigate between channels"),
                     &[A::ChannelPrev, A::ChannelNext],
                 ),
                 action_item(
-                    "Navigate forward and backward in page history",
+                    dc_intl::tr("Navigate forward and backward in page history"),
                     &[A::NavigateBack, A::NavigateForward],
                 ),
                 action_item(
-                    "Navigate between unread channels",
+                    dc_intl::tr("Navigate between unread channels"),
                     &[A::UnreadPrev, A::UnreadNext],
                 ),
                 action_item(
-                    "Navigate between unread channels with mentions",
+                    dc_intl::tr("Navigate between unread channels with mentions"),
                     &[A::MentionChannelPrev, A::MentionChannelNext],
                 ),
-                action_item("Navigate to current call", &[A::JumpToCurrentCall]),
+                action_item(dc_intl::tr("Navigate to current call"), &[A::JumpToCurrentCall]),
                 action_item(
-                    "Toggle between last server and DMs",
+                    dc_intl::tr("Toggle between last server and DMs"),
                     &[A::TogglePreviousGuild],
                 ),
-                action_item("Toggle QuickSwitcher", &[A::QuickSwitcherShow]),
-                action_item("Create or join a server", &[A::CreateGuild]),
+                action_item(dc_intl::tr("Toggle QuickSwitcher"), &[A::QuickSwitcherShow]),
+                action_item(dc_intl::tr("Create or join a server"), &[A::CreateGuild]),
             ],
         },
         Section {
-            title: "Voice and Video",
+            title: dc_intl::tr("Voice and Video"),
             note: None,
             items: vec![
-                action_item("Toggle mute", &[A::ToggleMute]),
-                action_item("Toggle deafen", &[A::ToggleDeafen]),
-                action_item("Answer incoming call", &[A::CallAccept]),
-                action_item("Decline incoming call", &[A::MarkChannelRead]),
-                action_item("Start call in private message or group", &[A::CallStart]),
-                action_item("Toggle soundboard", &[A::SearchSoundboard]),
+                action_item(dc_intl::tr("Toggle mute"), &[A::ToggleMute]),
+                action_item(dc_intl::tr("Toggle deafen"), &[A::ToggleDeafen]),
+                action_item(dc_intl::tr("Answer incoming call"), &[A::CallAccept]),
+                action_item(dc_intl::tr("Decline incoming call"), &[A::MarkChannelRead]),
+                action_item(dc_intl::tr("Start call in private message or group"), &[A::CallStart]),
+                action_item(dc_intl::tr("Toggle soundboard"), &[A::SearchSoundboard]),
             ],
         },
         Section {
-            title: "Chat",
+            title: dc_intl::t("hDhbb3"),
             note: None,
             items: vec![
-                action_item("Mark server read", &[A::MarkServerRead]),
-                action_item("Mark channel as read", &[A::MarkChannelRead]),
-                action_item("Create a private group", &[A::CreateDmGroup]),
-                action_item("Create a thread", &[A::CreateThread]),
-                action_item("Toggle pins popout", &[A::ToggleChannelPins]),
-                action_item("Toggle inbox popout", &[A::ToggleInbox]),
-                action_item("Mark top inbox channel read", &[A::MarkTopInboxChannelRead]),
+                action_item(dc_intl::tr("Mark server read"), &[A::MarkServerRead]),
+                action_item(dc_intl::tr("Mark channel as read"), &[A::MarkChannelRead]),
+                action_item(dc_intl::tr("Create a private group"), &[A::CreateDmGroup]),
+                action_item(dc_intl::tr("Create a thread"), &[A::CreateThread]),
+                action_item(dc_intl::tr("Toggle pins popout"), &[A::ToggleChannelPins]),
+                action_item(dc_intl::tr("Toggle inbox popout"), &[A::ToggleInbox]),
+                action_item(dc_intl::tr("Mark top inbox channel read"), &[A::MarkTopInboxChannelRead]),
                 action_item(
-                    "Toggle channel member list or voice text chat",
+                    dc_intl::tr("Toggle channel member list or voice text chat"),
                     &[A::ToggleUsers],
                 ),
-                action_item("Toggle emoji picker", &[A::SearchEmojis]),
-                action_item("Toggle GIF picker", &[A::SearchGifs]),
-                action_item("Toggle sticker picker", &[A::SearchStickers]),
-                action_item("Scroll chat up or down", &[A::ScrollUp, A::ScrollDown]),
-                action_item("Jump to oldest unread message", &[A::JumpToFirstUnread]),
-                item("Focus text area", vec!["any-character"]),
-                action_item("Record a voice message", &[A::RecordVoiceMessage]),
-                action_item("Upload a file", &[A::UploadFile]),
-                action_item("Copy channel link", &[A::CopyChannelLink]),
+                action_item(dc_intl::tr("Toggle emoji picker"), &[A::SearchEmojis]),
+                action_item(dc_intl::tr("Toggle GIF picker"), &[A::SearchGifs]),
+                action_item(dc_intl::tr("Toggle sticker picker"), &[A::SearchStickers]),
+                action_item(dc_intl::tr("Scroll chat up or down"), &[A::ScrollUp, A::ScrollDown]),
+                action_item(dc_intl::tr("Jump to oldest unread message"), &[A::JumpToFirstUnread]),
+                item(dc_intl::tr("Focus text area"), vec!["any-character"]),
+                action_item(dc_intl::tr("Record a voice message"), &[A::RecordVoiceMessage]),
+                action_item(dc_intl::t("sUJlPL"), &[A::UploadFile]),
+                action_item(dc_intl::tr("Copy channel link"), &[A::CopyChannelLink]),
             ],
         },
         Section {
-            title: "Miscellaneous",
+            title: dc_intl::tr("Miscellaneous"),
             note: None,
             items: vec![
-                action_item("Get help", &[A::ToggleHelp]),
-                action_item("Search", &[A::FocusSearch]),
-                action_item("Open context menu", &[A::OpenContextMenu]),
-                item("Raging Demon", vec!["h+h+right+n+k"]),
-                action_item("Listen to Lofi Beats with Wumpus", &[A::VibeWithWumpus]),
+                action_item(dc_intl::tr("Get help"), &[A::ToggleHelp]),
+                action_item(dc_intl::t("FJvZ87"), &[A::FocusSearch]),
+                action_item(dc_intl::tr("Open context menu"), &[A::OpenContextMenu]),
+                item(dc_intl::tr("Raging Demon"), vec!["h+h+right+n+k"]),
+                action_item(dc_intl::tr("Listen to Lofi Beats with Wumpus"), &[A::VibeWithWumpus]),
             ],
         },
     ]
@@ -543,7 +543,7 @@ impl Root {
                     }))
             }));
 
-        let title = "Keyboard Combos";
+        let title = dc_intl::tr("Keyboard Combos");
         let title_width = measure(window, title, 26., 400.);
         let modal = div()
             .parity("keyboard-help-modal")
@@ -588,7 +588,7 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-default"))
-                    .child("Master these to be the greatest Discord Discord Revolution player"),
+                    .child(dc_intl::tr("Master these to be the greatest Discord Discord Revolution player")),
             )
             .child(arrows)
             .child(

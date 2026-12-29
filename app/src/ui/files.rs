@@ -53,14 +53,14 @@ pub(super) fn kind(attachment: &Attachment) -> Kind {
 pub(super) fn format_size(bytes: u64) -> String {
     let kilobytes = bytes as f64 / 1000.;
     if kilobytes / 1000. < 1. {
-        return format!("{} KB", kilobytes.ceil() as u64);
+        return dc_intl::msg!("bTzRR6", size = kilobytes.ceil() as u64);
     }
     let megabytes = (kilobytes / 1000.).ceil();
     if megabytes < 1000. {
-        return format!("{} MB", megabytes as u64);
+        return dc_intl::msg!("cS889N", size = megabytes as u64);
     }
     let gigabytes = (megabytes / 1000. * 10.).round() / 10.;
-    format!("{gigabytes} GB")
+    dc_intl::msg!("yhEXX7", size = gigabytes)
 }
 
 pub(super) fn text_key(attachment: &Attachment) -> String {
@@ -597,7 +597,7 @@ impl Root {
                 }));
             buttons = buttons.child(self.with_tip(
                 format!("file-edit-tip-{}", attachment.id),
-                Tip::text("Modify Attachment", Side::Top),
+                Tip::text(dc_intl::tr("Modify Attachment"), Side::Top),
                 target,
                 cx,
             ));
@@ -612,7 +612,7 @@ impl Root {
             ));
             buttons = buttons.child(self.with_tip(
                 format!("file-remove-tip-{}", attachment.id),
-                Tip::text("Remove Message Attachment", Side::Top),
+                Tip::text(dc_intl::tr("Remove Message Attachment"), Side::Top),
                 target,
                 cx,
             ));
@@ -626,7 +626,7 @@ impl Root {
             }));
         buttons = buttons.child(self.with_tip(
             format!("file-download-tip-{}", attachment.id),
-            Tip::text("Download", Side::Top),
+            Tip::text(dc_intl::tr("Download"), Side::Top),
             target,
             cx,
         ));

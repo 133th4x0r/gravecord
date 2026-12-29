@@ -586,7 +586,7 @@ impl Root {
         let surface = open.surface;
         let is_orbs_intro = qid == ORBS_INTRO_QUEST_ID;
         let play_label = if quest.config.cta_button_label.is_empty() {
-            "Play Game".to_owned()
+            dc_intl::tr("Play Game").to_owned()
         } else {
             quest.config.cta_button_label.clone()
         };

@@ -191,15 +191,15 @@ pub(crate) fn downtime_schedule_preview(start: DowntimeTime, end: DowntimeTime) 
 }
 
 /// Official day numbers (`76573.ob`: Sun=7, Mon=1..Sat=6) in UI Sun..Sat order.
-pub(crate) const DOWNTIME_DAYS: [(u8, &str, &str); 7] = [
-    (7, "Sun", "Sunday"),
-    (1, "Mon", "Monday"),
-    (2, "Tue", "Tuesday"),
-    (3, "Wed", "Wednesday"),
-    (4, "Thu", "Thursday"),
-    (5, "Fri", "Friday"),
-    (6, "Sat", "Saturday"),
-];
+pub(crate) const DOWNTIME_DAYS: [u8; 7] = [7, 1, 2, 3, 4, 5, 6];
+
+/// The name of one of [`DOWNTIME_DAYS`]: "Mon" for `EEE`, "Monday" for `EEEE`.
+fn downtime_day(day: u8, skeleton: &'static str) -> String {
+    // November 9, 2026 is a Monday.
+    chrono::NaiveDate::from_ymd_opt(2026, 11, 8 + u32::from(day))
+        .map(|date| super::timestamps::date_words(date, skeleton))
+        .unwrap_or_default()
+}
 
 /// Module 362890: existing restricted-schedule rule used for edit mode & overlap detection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,7 +219,7 @@ pub(crate) fn downtime_overlap_entries(
     editing_rule_id: Option<&str>,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    for &(day_num, _, full_label) in &DOWNTIME_DAYS {
+    for day_num in DOWNTIME_DAYS {
         if !selected_days.contains(&day_num) {
             continue;
         }
@@ -229,7 +229,8 @@ pub(crate) fn downtime_overlap_entries(
             }
             if rule.days.contains(&day_num) {
                 out.push(format!(
-                    "{full_label}  {} – {}",
+                    "{}  {} – {}",
+                    downtime_day(day_num, "EEEE"),
                     rule.start.format_12h(),
                     rule.end.format_12h()
                 ));
@@ -3214,7 +3215,7 @@ impl Root {
                                             .child(
                                                 div().flex().gap(px(6.)).children(
                                                     DOWNTIME_DAYS.into_iter().map(
-                                                        |(day_num, short, _)| {
+                                                        |day_num| {
                                                             let sel = modal
                                                                 .selected_days
                                                                 .contains(&day_num);
@@ -3245,7 +3246,7 @@ impl Root {
                                                                 .text_color(color(
                                                                     "--control-secondary-text-default",
                                                                 ))
-                                                                .child(short)
+                                                                .child(downtime_day(day_num, "EEE"))
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
                                                                         if let Some(m) = this

@@ -1483,7 +1483,7 @@ pub(super) fn file_types_text(types: &[String]) -> Option<String> {
         [] => None,
         [one] => Some((*one).to_owned()),
         [one, two] => Some(format!("{one} or {two}")),
-        [first @ .., last] => Some(format!("{}, or {last}", first.join(", "))),
+        [first @ .., last] => Some(dc_intl::msg!("Z5Vt52", maxAge = first.join(", "), maxUses = last)),
     }
 }
 

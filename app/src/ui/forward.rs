@@ -392,12 +392,12 @@ impl Root {
         }
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_placeholder("Search".to_owned());
+            editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
             editor
         });
         let note = cx.new(|cx| {
             let mut editor = note_editor(cx);
-            editor.set_placeholder("Add an optional message...".to_owned());
+            editor.set_placeholder(dc_intl::tr("Add an optional message...").to_owned());
             editor
         });
         let search_events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -631,12 +631,12 @@ impl Root {
     ) {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_placeholder("Search".to_owned());
+            editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
             editor
         });
         let note = cx.new(|cx| {
             let mut editor = note_editor(cx);
-            editor.set_placeholder("Add an optional message...".to_owned());
+            editor.set_placeholder(dc_intl::tr("Add an optional message...").to_owned());
             editor
         });
         let search_events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -1037,7 +1037,7 @@ impl Root {
         }
         let Some(source) = forward.message.as_ref() else {
             self.go_to_destination(&forward.selected);
-            self.show_success_toast("Message forwarded!".to_owned(), cx);
+            self.show_success_toast(dc_intl::tr("Message forwarded!").to_owned(), cx);
             return;
         };
         let guild = self
@@ -1098,7 +1098,7 @@ impl Root {
             return;
         };
         if batch.failed.is_empty() {
-            self.show_app_toast("Message forwarded!", cx);
+            self.show_app_toast(dc_intl::tr("Message forwarded!"), cx);
             return;
         }
         // The rows keep the order the destinations were chosen in.
@@ -1238,7 +1238,7 @@ impl Root {
                         .into_any_element();
                     let name = self.private_channel_name(dm);
                     let members = dm.recipients.len() + 1;
-                    return (icon, name, format!("{members} Members"));
+                    return (icon, name, dc_intl::msg!("LM4ufZ", members = members));
                 }
                 let user = dm.and_then(|dm| self.stores.dm_recipient(dm)).cloned();
                 let picture = user.as_ref().and_then(|user| {
@@ -1877,7 +1877,7 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-muted"))
-                    .child("We searched far and wide. Unfortunately, no results were found.")
+                    .child(dc_intl::tr("We searched far and wide. Unfortunately, no results were found."))
                     .into_any_element(),
             ]
         } else {
@@ -1930,9 +1930,9 @@ impl Root {
             .or_else(|| forward.storefront.as_ref().map(ShareStorefront::share_url))
             .or_else(|| forward.music.as_ref().map(|music| music.url.clone()));
         let send_label = if count <= 1 {
-            "Send".to_owned()
+            dc_intl::t("TXNS7S").to_owned()
         } else {
-            format!("Send ({count})")
+            dc_intl::msg!("jWtYUm", count = count)
         };
         let modal = div()
             .parity_with_border("forward-modal", 1.)
@@ -1973,7 +1973,7 @@ impl Root {
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
                                     .child(if !forward.clips.is_empty() {
-                                        "Share Clip".to_owned()
+                                        dc_intl::tr("Share Clip").to_owned()
                                     } else if forward.moment.is_some() {
                                         dc_intl::t("r9qKow").to_owned()
                                     } else if forward.custom_theme.is_some() {
@@ -1983,12 +1983,12 @@ impl Root {
                                             .clone()
                                             .filter(|t| !t.is_empty())
                                             .unwrap_or_else(|| {
-                                                format!("Share {}", act.application_name)
+                                                dc_intl::msg!("4BDZf2", name = act.application_name)
                                             })
                                     } else if sharing.is_some() {
-                                        "Share Profile".to_owned()
+                                        dc_intl::tr("Share Profile").to_owned()
                                     } else {
-                                        "Forward To".to_owned()
+                                        dc_intl::tr("Forward To").to_owned()
                                     }),
                             )
                             .child(
@@ -2019,14 +2019,14 @@ impl Root {
                             .line_height(px(20.))
                             .text_color(color("--text-muted"))
                             .child(if full {
-                                format!("Maximum {MAX_DESTINATIONS} places at once.")
+                                dc_intl::msg!("3Fbkir", count = MAX_DESTINATIONS)
                             } else if forward.storefront.is_some() {
                                 dc_intl::t("yiaXeN").to_owned()
                             } else if !forward.clips.is_empty() {
                                 // `Ey7mOU`.
-                                "Share your clip to a channel or directly with friends!".to_owned()
+                                dc_intl::tr("Share your clip to a channel or directly with friends!").to_owned()
                             } else {
-                                "Select where you want to share this message.".to_owned()
+                                dc_intl::tr("Select where you want to share this message.").to_owned()
                             }),
                     ),
             )
@@ -2402,7 +2402,7 @@ impl Root {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         profile_link(user),
                                     ));
-                                    this.show_success_toast("Link Copied!".to_owned(), cx);
+                                    this.show_success_toast(dc_intl::t("L/PwZf").to_owned(), cx);
                                 })),
                         )
                     })

@@ -289,9 +289,7 @@ fn aspect(media: &Picture) -> f64 {
 fn long_date(timestamp: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(timestamp)
         .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%B %-d, %Y")
-                .to_string()
+            super::timestamps::date_words(time.with_timezone(&chrono::Local).date_naive(), "yMMMMd")
         })
         .unwrap_or_default()
 }
@@ -318,14 +316,14 @@ fn time_left(expiry: &str, now: chrono::DateTime<chrono::Utc>) -> Option<String>
     }
     let left = end - now;
     if left.num_days() > 1 {
-        return Some(format!("{}d left", left.num_days()));
+        return Some(dc_intl::msg!("dex68a", days = left.num_days()));
     }
     if left.num_hours() > 1 {
-        return Some(format!("{}h left", left.num_hours()));
+        return Some(dc_intl::msg!("BWqf0c", hours = left.num_hours()));
     }
     Some(match left.num_minutes() {
         0 => "< 1m left".to_owned(),
-        minutes => format!("{minutes}m left"),
+        minutes => dc_intl::msg!("7Z+aIf", minutes = minutes),
     })
 }
 
@@ -650,11 +648,7 @@ impl Root {
                                     .line_height(px(16.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-muted"))
-                                    .child(if more == 1 {
-                                        "+1 more option".to_owned()
-                                    } else {
-                                        format!("+{more} more options")
-                                    }),
+                                    .child(dc_intl::msg!("mv/nIa", count = more)),
                             )
                         }),
                 )

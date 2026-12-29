@@ -406,11 +406,7 @@ fn linked_lobby_notice_text(application_name: &str) -> String {
         .replace("**", "")
         .trim()
         .to_owned();
-    if stripped.is_empty() {
-        format!("This channel is linked to {application_name}")
-    } else {
-        stripped
-    }
+    stripped
 }
 
 impl Content {
@@ -684,23 +680,23 @@ impl Root {
         });
         let (text, label, step) = match (thread.archived, post) {
             (true, true) => (
-                "This post has been closed and locked. Only moderators can reopen it.",
-                "Open",
+                dc_intl::tr("This post has been closed and locked. Only moderators can reopen it."),
+                dc_intl::tr("Open"),
                 ThreadStep::Open,
             ),
             (true, false) => (
-                "This thread has been closed and locked. Only moderators can reopen it.",
-                "Open",
+                dc_intl::tr("This thread has been closed and locked. Only moderators can reopen it."),
+                dc_intl::tr("Open"),
                 ThreadStep::Open,
             ),
             (false, true) => (
-                "This post has been locked. Only moderators can send messages.",
-                "Unlock",
+                dc_intl::tr("This post has been locked. Only moderators can send messages."),
+                dc_intl::t("zA9d1J"),
                 ThreadStep::Unlock,
             ),
             (false, false) => (
-                "This thread has been locked. Only moderators can send messages.",
-                "Unlock",
+                dc_intl::tr("This thread has been locked. Only moderators can send messages."),
+                dc_intl::t("zA9d1J"),
                 ThreadStep::Unlock,
             ),
         };

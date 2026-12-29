@@ -390,7 +390,8 @@ const WHATS_NEW: [Bento; 3] = [
         youtube: true,
         caption: Some("youtube"),
         title: "Level up your YouTube with Premium",
-        body: "If you like YouTube, you'll love Premium. Take 20% off your next 6 months, whether you're new to YouTube Premium or already in. ",
+        // `3jY5i3`, its words up to the link.
+        body: "3jY5i3",
         link: Some("Terms apply"),
         button: Some("Unlock Offer"),
         poster: "https://cdn.discordapp.com/assets/content/67348bc7420d5ab8029fb93d7d514fcdbd39b9273c238123bb1ea90b656bfe13.webp",
@@ -1367,7 +1368,11 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child(dc_intl::tr(item.body))
+                    .child(if item.youtube {
+                        super::message_text::split_message(item.body, &[], "$link").0
+                    } else {
+                        dc_intl::tr(item.body).to_owned()
+                    })
                     .children(item.link.map(|link| {
                         let link_label = if link == "Terms apply" {
                             dc_intl::t("WQdkbb")

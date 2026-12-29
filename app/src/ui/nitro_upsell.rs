@@ -106,7 +106,7 @@ pub fn offer_cta_text(offer: &NitroOffer) -> String {
 
 /// Body copy for each upsell kind (`Ay` of module 811611).
 pub fn upsell_body_copy(kind: UpsellKind, is_tier0: bool) -> (Option<String>, String) {
-    let plan_name = if is_tier0 { "Nitro Basic" } else { "Nitro" };
+    let plan_name = if is_tier0 { dc_intl::t("t9uG/o") } else { "Nitro" };
     match kind {
         UpsellKind::EmptyStickerPicker => (
             Some(dc_intl::t("HEm04J").to_owned()),

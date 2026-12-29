@@ -1416,9 +1416,7 @@ pub(crate) fn clip_overflow_label(extra: usize) -> String {
 fn format_clip_date(raw: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(raw)
         .map(|dt| {
-            dt.with_timezone(&chrono::Local)
-                .format("%b %-d, %Y")
-                .to_string()
+            super::timestamps::date_words(dt.with_timezone(&chrono::Local).date_naive(), "yMMMd")
         })
         .unwrap_or_else(|_| raw.to_owned())
 }

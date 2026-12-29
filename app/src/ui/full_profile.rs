@@ -309,7 +309,7 @@ pub(in crate::ui) fn profile_date(value: &str) -> Option<String> {
                 .ok()
                 .map(|date| date.date())
         })?;
-    Some(local.format("%b %-d, %Y").to_string())
+    Some(super::timestamps::date_words(local, "yMMMd"))
 }
 
 fn encode_uri_segment(input: &str) -> String {

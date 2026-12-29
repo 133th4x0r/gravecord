@@ -592,7 +592,7 @@ impl Root {
         let search_editor = modal.search_editor.clone();
         let picker_scroll = modal.picker_scroll.clone();
         let send_btn_label = if modal.sending {
-            "Sending..."
+            dc_intl::tr("Sending...")
         } else {
             dc_intl::t("+EgwQn")
         };

@@ -110,7 +110,7 @@ impl Root {
             if dc_intl::has_key("H1wMHV") {
                 dc_intl::t("H1wMHV")
             } else {
-                "Go to Server"
+                dc_intl::t("DymAQt")
             }
         } else {
             dc_intl::t("cpT0Cq")

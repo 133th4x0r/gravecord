@@ -1140,8 +1140,8 @@ impl Root {
             "funds" => Some("Not enough Orbs."),
             "bundle" => Some("You already own one or more items in this bundle."),
             "expired" => Some("Your checkout session expired. Reopen checkout to continue."),
-            "late" => Some(data::ENTITLEMENTS_LATE),
-            "generic" => Some(data::GENERIC_CLAIM_ERROR),
+            "late" => Some(dc_intl::tr(data::ENTITLEMENTS_LATE)),
+            "generic" => Some(dc_intl::tr(data::GENERIC_CLAIM_ERROR)),
             _ => None,
         };
         let stage = if state.starts_with("done") {
@@ -2557,16 +2557,16 @@ impl Root {
                 179.,
                 // "Offer Eligible" leads while the account holds an earned targeted offer (module 513513 `ei`).
                 deals::offer_eligible(&self.shop.promotions)
-                    .then_some(OFFER_ELIGIBLE)
+                    .then(|| dc_intl::tr(OFFER_ELIGIBLE))
                     .into_iter()
                     .chain([
-                        "Avatar Decorations",
-                        "Nameplates",
-                        "Profile Effects",
-                        "Profile Frames",
-                        "Bundles",
-                        "Collabs",
-                        "Shop All",
+                        dc_intl::tr("Avatar Decorations"),
+                        dc_intl::tr("Nameplates"),
+                        dc_intl::tr("Profile Effects"),
+                        dc_intl::tr("Profile Frames"),
+                        dc_intl::tr("Bundles"),
+                        dc_intl::tr("Collabs"),
+                        dc_intl::t("xFcotU"),
                     ])
                     .map(|label| (label.to_owned(), None, false, Some(Tab::Browse), None, None))
                     .collect(),
@@ -2614,7 +2614,7 @@ impl Root {
             .into_iter()
             .map(|(label, icon_url, beta, tab, game, collection)| {
                 let art = icon_url.and_then(|url| self.shop_img_box(&url, 32., 32.));
-                let offer = menu == Menu::Browse && label == OFFER_ELIGIBLE;
+                let offer = menu == Menu::Browse && label == dc_intl::tr(OFFER_ELIGIBLE);
                 let shown = if game.is_some() || collection.is_some() {
                     label.clone()
                 } else {
@@ -2732,21 +2732,23 @@ impl Root {
     ) {
         self.shop.close_menu();
         if menu == Menu::Browse {
-            let kind = match label {
-                "Avatar Decorations" => Some("AVATAR_DECORATION"),
-                "Nameplates" => Some("NAMEPLATE"),
-                "Profile Effects" => Some("PROFILE_EFFECT"),
-                "Profile Frames" => Some("PROFILE_FRAME"),
-                "Bundles" => Some("BUNDLE"),
-                _ => None,
-            };
+            let kind = [
+                ("Avatar Decorations", "AVATAR_DECORATION"),
+                ("Nameplates", "NAMEPLATE"),
+                ("Profile Effects", "PROFILE_EFFECT"),
+                ("Profile Frames", "PROFILE_FRAME"),
+                ("Bundles", "BUNDLE"),
+            ]
+            .into_iter()
+            .find(|(name, _)| label == dc_intl::tr(name))
+            .map(|(_, kind)| kind);
             self.shop.filters = Filters::default();
             if let Some(kind) = kind {
                 self.shop.filters.item_types.push(kind.to_owned());
             }
-            self.shop.filters.collabs = label == "Collabs";
+            self.shop.filters.collabs = label == dc_intl::tr("Collabs");
             // `setOfferEligibleFilter`: the search sends `promotion_filter=true`.
-            self.shop.filters.offer_eligible = label == OFFER_ELIGIBLE;
+            self.shop.filters.offer_eligible = label == dc_intl::tr(OFFER_ELIGIBLE);
             self.shop.resort();
         }
         if let Some(tab) = tab {

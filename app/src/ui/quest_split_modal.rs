@@ -150,7 +150,7 @@ pub fn resolve_right_panel_copy(quest: &Quest, premium: PremiumType) -> RightPan
         };
     }
     let cta = if quest.config.cta_button_label.is_empty() {
-        "Play Game".to_owned()
+        dc_intl::tr("Play Game").to_owned()
     } else {
         quest.config.cta_button_label.clone()
     };

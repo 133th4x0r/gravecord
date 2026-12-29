@@ -170,9 +170,7 @@ pub(super) fn badge_description(body: &Value, id: &str, description: &str) -> St
             .as_str()
             .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
             .map(|date| {
-                date.with_timezone(&chrono::Local)
-                    .format("%b %-d, %Y")
-                    .to_string()
+                super::timestamps::date_words(date.with_timezone(&chrono::Local).date_naive(), "yMMMd")
             })
     };
     let with_date = |key: &'static str, date: String| {
@@ -279,13 +277,7 @@ fn obtained_at(badge: &Value) -> Option<&str> {
 fn short_date(iso: &str) -> Option<String> {
     let time = chrono::DateTime::parse_from_rfc3339(iso).ok()?;
     let local = time.with_timezone(&chrono::Local);
-    use chrono::Datelike;
-    Some(format!(
-        "{}/{}/{:02}",
-        local.month(),
-        local.day(),
-        local.year() % 100
-    ))
+    Some(super::timestamps::date_words(local.date_naive(), "yyMd"))
 }
 
 /// Whether a catalog icon URL points to an image format our pipeline decodes (skipping WebM/MP4/JSON/Rive).

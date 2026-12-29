@@ -569,9 +569,9 @@ pub(super) fn auto_clip_badge(meta: &ClipMetadata) -> Option<&'static str> {
         .and_then(|s| s.get("type"))
         .and_then(Value::as_str)
     {
-        Some("shouting") => Some("Shouting"),
+        Some("shouting") => Some(dc_intl::tr("Shouting")),
         Some("laughter") => Some("LOL"),
-        _ => Some("Auto"),
+        _ => Some(dc_intl::t("FMWYvb")),
     }
 }
 
@@ -592,9 +592,9 @@ pub(super) fn audio_event_markers(meta: &ClipMetadata, duration_secs: f64) -> Ve
     if let Some(events) = meta.audio_events.as_ref() {
         for ev in events {
             let label = match ev.get("type").and_then(Value::as_str) {
-                Some("shouting") => "Shouting",
+                Some("shouting") => dc_intl::tr("Shouting"),
                 Some("laughter") => "LOL",
-                _ => "Highlight",
+                _ => dc_intl::tr("Highlight"),
             };
             let secs = if let Some(offset_ms) = ev.get("offsetMs").and_then(Value::as_u64) {
                 offset_ms as f64 / 1000.0
@@ -655,7 +655,13 @@ pub(super) fn title(meta: &ClipMetadata) -> String {
     let when = chrono::Local
         .timestamp_millis_opt(meta.created_at as i64)
         .single()
-        .map(|when| when.format("%b %-d, %-I:%M %p").to_string())
+        .map(|when| {
+            format!(
+                "{}, {}",
+                crate::ui::timestamps::date_words(when.date_naive(), "MMMd"),
+                crate::ui::timestamps::time_words(when.time())
+            )
+        })
         .unwrap_or_default();
     format!("Clip from {when}")
 }

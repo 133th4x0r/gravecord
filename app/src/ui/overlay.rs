@@ -3815,7 +3815,7 @@ fn others_pill(
         .line_height(px(16.))
         .font_weight(FontWeight(500.))
         .text_color(onyx("--text-default"))
-        .child(format!("+{count} others in voice"));
+        .child(format!("+{}", dc_intl::msg!("d90MfZ", count = count)));
     div()
         .flex()
         .items_center()

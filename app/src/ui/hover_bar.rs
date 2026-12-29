@@ -864,7 +864,7 @@ pub(super) fn label_icon(button: Button, caps: Caps) -> (&'static str, &'static 
         Button::More => (dc_intl::tr("More"), "msg_more"),
         Button::QuickMention => ("Quick Mention", "plugin_mention"),
         Button::DownloadAll => (super::plugin_hooks::DOWNLOAD_ALL, "plugin_cloud_download"),
-        Button::Translate => ("Translate", "plugin_translate"),
+        Button::Translate => (dc_intl::tr("Translate"), "plugin_translate"),
         Button::DecryptInvisible => ("Decrypt Message", "channel_private_lock"),
         Button::ClearHistory => ("Clear history", "plugin_history"),
         Button::HideMedia => ("Hide / Show Media", "clips_eye"),

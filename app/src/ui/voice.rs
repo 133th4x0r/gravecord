@@ -2583,7 +2583,7 @@ impl Root {
                     } else {
                         right_icons.push(icon_with_tip(
                             "game",
-                            format!("Playing {game_name}").into(),
+                            dc_intl::msg!("nmMsyj", game = game_name).into(),
                             game_el,
                             cx,
                         ));

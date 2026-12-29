@@ -127,7 +127,7 @@ impl Root {
             })
             .unwrap_or_default();
         if roles.is_empty() && q.is_empty() {
-            roles.push((9001, "Moderators".to_owned()));
+            roles.push((9001, dc_intl::tr("Moderators").to_owned()));
             roles.push((9002, "VIP".to_owned()));
         }
 

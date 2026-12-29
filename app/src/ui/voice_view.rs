@@ -2718,7 +2718,7 @@ impl Root {
             .names
             .get(&app_id)
             .cloned()
-            .unwrap_or_else(|| "Activity".to_owned());
+            .unwrap_or_else(|| dc_intl::t("6gwSFY").to_owned());
 
         let participant_users: Vec<(Id, String, Option<std::sync::Arc<gpui::Image>>)> = instance
             .participants
@@ -2728,7 +2728,7 @@ impl Root {
                 let user = self.stores.users.get(&uid);
                 let name = user
                     .map(|u| u.display_name().to_owned())
-                    .unwrap_or_else(|| "Member".to_owned());
+                    .unwrap_or_else(|| dc_intl::tr("Member").to_owned());
                 let avatar = user.and_then(|u| {
                     let (key, _) = super::avatar_source(u);
                     self.images.get(&key).cloned()

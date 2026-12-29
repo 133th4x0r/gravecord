@@ -81,8 +81,8 @@ impl GameServerStatus {
 
     pub(super) fn label(&self) -> String {
         match self {
-            Self::Online => "Online".to_owned(),
-            Self::Starting => "Starting".to_owned(),
+            Self::Online => dc_intl::t("b9w3bO").to_owned(),
+            Self::Starting => dc_intl::tr("Starting").to_owned(),
             Self::Sleeping => dc_intl::t("y0z8ZO").to_owned(),
             Self::Offline => dc_intl::t("Vv0abJ").to_owned(),
             Self::Unknown(raw) => raw.clone(),
@@ -245,7 +245,7 @@ fn parse_plan(sku: &Value, fallback_name: Option<&str>, fallback_desc: Option<&s
         .map(str::to_owned)?;
     let name = non_empty_str(&sku["name"])
         .or(fallback_name)
-        .unwrap_or("Plan")
+        .unwrap_or(dc_intl::tr("Plan"))
         .to_owned();
     let description = non_empty_str(&sku["summary"])
         .or_else(|| non_empty_str(&sku["description"]))
@@ -860,7 +860,7 @@ impl Root {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.shop_game_servers_refresh(cx);
                             }))
-                            .child(text(14., 18., 500., "--text-strong").child("Refresh")),
+                            .child(text(14., 18., 500., "--text-strong").child(dc_intl::t("wzzjk9"))),
                     )
                 })
                 .into_any_element()
@@ -919,7 +919,7 @@ impl Root {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shop_game_servers_refresh(cx);
                                     }))
-                                    .child(text(13., 16., 500., "--text-default").child("Refresh")),
+                                    .child(text(13., 16., 500., "--text-default").child(dc_intl::t("wzzjk9"))),
                             ),
                     )
                     .when(regions_unavailable, |col| {

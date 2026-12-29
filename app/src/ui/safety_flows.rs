@@ -35,13 +35,13 @@ pub(crate) enum SafetyFlowTaskType {
 impl SafetyFlowTaskType {
     pub(crate) fn step_label(self) -> String {
         let (key, fb) = match self {
-            Self::RefreshApp => ("SzfxQ3", "Refresh your app"),
-            Self::EmailVerification => ("Qm6K/s", "Verify your email"),
-            Self::AgeVerification => ("dSkE/A", "Verify age group"),
+            Self::RefreshApp => ("SzfxQ3", dc_intl::tr("Refresh your app")),
+            Self::EmailVerification => ("Qm6K/s", dc_intl::tr("Verify your email")),
+            Self::AgeVerification => ("dSkE/A", dc_intl::tr("Verify age group")),
             Self::ParentalConsentConnection => {
-                ("dMMSA0", "Connect to a guardian to access your account")
+                ("dMMSA0", dc_intl::tr("Connect to a guardian to access your account"))
             }
-            Self::AppStoreParentalRevocation => ("Z87TFb", "Account locked by guardian"),
+            Self::AppStoreParentalRevocation => ("Z87TFb", dc_intl::tr("Account locked by guardian")),
         };
         sf_copy(key, fb)
     }

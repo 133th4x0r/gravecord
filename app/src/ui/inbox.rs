@@ -2090,7 +2090,7 @@ impl Root {
                 )
                 .into_any_element(),
         );
-        let date = first.local_time().format("%B %-d, %Y").to_string();
+        let date = super::timestamps::date_words(first.local_time().date_naive(), "yMMMMd");
         Some(
             div()
                 .mb(px(16.))

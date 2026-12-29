@@ -1286,7 +1286,7 @@ impl Root {
                     None,
                     &format!("@{name}"),
                     (*tint != 0).then_some(*tint),
-                    "Notify users with this role who have permission to view this channel."
+                    dc_intl::tr("Notify users with this role who have permission to view this channel.")
                         .to_owned(),
                     selected,
                 ),

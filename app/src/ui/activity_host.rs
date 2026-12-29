@@ -418,7 +418,7 @@ impl Root {
         );
         let leave = self.with_tip(
             "activity-leave-tip",
-            Tip::text("Leave Activity", Side::Top),
+            Tip::text(dc_intl::tr("Leave Activity"), Side::Top),
             div()
                 .id("activity-leave")
                 .size(px(32.))
@@ -866,7 +866,7 @@ impl Root {
             .and_then(|g| g.channels.iter().find(|c| c.id == running.channel))
             .map(|c| c.name.as_str());
         match pip_activity_title(app, channel) {
-            "" => "Activity".to_owned(),
+            "" => dc_intl::tr("Activity").to_owned(),
             title => title.to_owned(),
         }
     }
@@ -1638,7 +1638,7 @@ impl Root {
                     .running
                     .as_ref()
                     .map(|r| (r.application_id.clone(), r.name.clone()))
-                    .unwrap_or_else(|| ("0".to_owned(), "Activity".to_owned()));
+                    .unwrap_or_else(|| ("0".to_owned(), dc_intl::tr("Activity").to_owned()));
                 let me = self.stores.current_user.as_ref().map(|u| u.id.to_string());
                 let share_url = super::forward::build_activity_share_url(
                     &app_id,
@@ -1675,7 +1675,7 @@ impl Root {
                     .running
                     .as_ref()
                     .map(|r| (r.application_id.clone(), r.name.clone()))
-                    .unwrap_or_else(|| ("0".to_owned(), "Activity".to_owned()));
+                    .unwrap_or_else(|| ("0".to_owned(), dc_intl::tr("Activity").to_owned()));
                 let me = self.stores.current_user.as_ref().map(|u| u.id.to_string());
                 let custom_id = args["custom_id"].as_str();
                 let link_id = args["link_id"].as_str();
@@ -1753,7 +1753,7 @@ impl Root {
                     .running
                     .as_ref()
                     .map(|r| (r.application_id.clone(), r.name.clone()))
-                    .unwrap_or_else(|| ("0".to_owned(), "Activity".to_owned()));
+                    .unwrap_or_else(|| ("0".to_owned(), dc_intl::tr("Activity").to_owned()));
                 self.open_share_moment(
                     super::forward::ShareMoment {
                         application_id: app_id,
@@ -1802,7 +1802,7 @@ impl Root {
                     .running
                     .as_ref()
                     .map(|r| (r.application_id.clone(), r.name.clone()))
-                    .unwrap_or_else(|| ("0".to_owned(), "Activity".to_owned()));
+                    .unwrap_or_else(|| ("0".to_owned(), dc_intl::tr("Activity").to_owned()));
                 let is_private = self
                     .stores
                     .me()
@@ -2172,19 +2172,11 @@ pub(crate) fn voice_app_surface_status_copy(
     match state {
         VoiceAppSurfaceState::RenderingElsewhere => Some((dc_intl::t("2KIDX+").to_owned(), None)),
         VoiceAppSurfaceState::NoApplication => Some((
-            if dc_intl::has_key("TQptZV") {
-                dc_intl::t("TQptZV").to_owned()
-            } else {
-                "This app couldn't be found.".to_owned()
-            },
+            dc_intl::t("TQptZV").to_owned(),
             None,
         )),
         VoiceAppSurfaceState::DoesNotSupportSurface => Some((
-            if dc_intl::has_key("13FYwI") {
-                dc_intl::t("13FYwI").to_owned()
-            } else {
-                "This app can't run in a voice channel.".to_owned()
-            },
+            dc_intl::t("13FYwI").to_owned(),
             None,
         )),
         VoiceAppSurfaceState::Error => Some((
@@ -2280,7 +2272,7 @@ impl Root {
                 .names
                 .get(&app_id)
                 .cloned()
-                .unwrap_or_else(|| "Activity".to_owned())
+                .unwrap_or_else(|| dc_intl::tr("Activity").to_owned())
         } else {
             running.name.clone()
         };
@@ -2523,7 +2515,7 @@ impl Root {
                 .names
                 .get(&running.application_id)
                 .cloned()
-                .unwrap_or_else(|| "Activity".to_owned())
+                .unwrap_or_else(|| dc_intl::tr("Activity").to_owned())
         } else {
             running.name.clone()
         };

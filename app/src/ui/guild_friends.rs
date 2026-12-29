@@ -127,11 +127,7 @@ impl Root {
     pub(super) fn guild_friends_modal_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.guild_friends_modal.as_ref()?;
         let fetching = state.fetch_state == GuildFriendsFetchState::Fetching;
-        let title = if dc_intl::has_key("kYxEcH") {
-            dc_intl::t("kYxEcH").to_owned()
-        } else {
-            "Friends in Server".to_owned()
-        };
+        let title = dc_intl::t("kYxEcH").to_owned();
         let subtitle = guild_friends_subtitle(fetching, state.rows.len(), &state.guild_name);
 
         let list_body: AnyElement = if fetching {

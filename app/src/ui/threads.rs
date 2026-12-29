@@ -120,16 +120,16 @@ pub(super) fn short_ago(milliseconds: i64) -> String {
     if seconds < 60 {
         "1m ago".to_owned()
     } else if seconds < 3600 {
-        format!("{}m ago", seconds / 60)
+        dc_intl::msg!("N9M4N1", count = seconds / 60)
     } else if seconds < 86_400 {
-        format!("{}h ago", seconds / 3600)
+        dc_intl::msg!("p0KedC", count = seconds / 3600)
     } else if seconds < 2_592_000 {
-        format!("{}d ago", seconds / 86_400)
+        dc_intl::msg!("gjK5av", count = seconds / 86_400)
     } else if seconds < 31_104_000 {
         dc_intl::t("kHo4Or").to_owned()
     } else {
         let then = chrono::Utc::now() - chrono::Duration::milliseconds(milliseconds);
-        then.format("%B %-d, %Y").to_string()
+        super::timestamps::date_words(then.date_naive(), "yMMMMd")
     }
 }
 
@@ -1010,7 +1010,7 @@ impl Root {
             // As TRAFFIC/thread-from-message.json records it.
             Some(starter) => (
                 format!("/channels/{}/messages/{}/threads", form.parent, starter.id),
-                "Message",
+                dc_intl::t("BAB0yK"),
             ),
             None => (
                 format!("/channels/{}/threads", form.parent),

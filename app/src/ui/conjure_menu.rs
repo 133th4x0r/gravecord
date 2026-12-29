@@ -310,14 +310,10 @@ impl Root {
                         conjure_intl("HsOGKK", "Reviewing your app. This can take a minute."),
                     )),
                     ConjureSafetyStatus::Held(reason) => {
-                        let msg = if dc_intl::has_key("t8GlRz") {
-                            dc_intl::format(
-                                "t8GlRz",
-                                &[("reason", Arg::Str(Cow::Borrowed(reason)))],
-                            )
-                        } else {
-                            format!("Your app is still on hold: {reason}")
-                        };
+                        let msg = dc_intl::format(
+                            "t8GlRz",
+                            &[("reason", Arg::Str(Cow::Borrowed(reason)))],
+                        );
                         Some((0xda373c22, "--text-feedback-critical", msg))
                     }
                     ConjureSafetyStatus::Limited { daily } => Some((
@@ -1341,14 +1337,10 @@ impl Root {
                             .children(modal.fields.iter().map(|f| {
                                 let hosts_line = (!f.hosts.is_empty()).then(|| {
                                     let joined = f.hosts.join(", ");
-                                    if dc_intl::has_key("Ww9HFO") {
-                                        dc_intl::format(
-                                            "Ww9HFO",
-                                            &[("hosts", Arg::Str(Cow::Owned(joined)))],
-                                        )
-                                    } else {
-                                        format!("Only these sites will get it: {joined}")
-                                    }
+                                    dc_intl::format(
+                                        "Ww9HFO",
+                                        &[("hosts", Arg::Str(Cow::Owned(joined)))],
+                                    )
                                 });
                                 div()
                                     .flex()

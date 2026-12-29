@@ -897,7 +897,7 @@ impl Root {
             .text_size(px(14.))
             .line_height(px(18.))
             .text_color(color("--text-muted"))
-            .child("Please update Discord to view this message")
+            .child(dc_intl::tr("Please update Discord to view this message"))
             .into_any_element()
     }
 
@@ -1736,7 +1736,7 @@ impl Root {
         let placeholder = select
             .placeholder
             .clone()
-            .unwrap_or_else(|| "Make a selection".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Make a selection").to_owned());
         let value: AnyElement = if shown.is_empty() {
             div()
                 .overflow_hidden()
@@ -2071,7 +2071,7 @@ impl Root {
                                 .p(px(12.))
                                 .text_size(px(14.))
                                 .text_color(color("--text-muted"))
-                                .child("No results"),
+                                .child(dc_intl::tr("No results")),
                         )
                     })
                     .children(items),

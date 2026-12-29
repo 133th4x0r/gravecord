@@ -779,17 +779,17 @@ impl Root {
                             BillingField::Country => BILLING_COUNTRIES
                                 .iter()
                                 .find(|(c, _)| *c == raw_val)
-                                .map_or(raw_val, |(_, n)| *n)
+                                .map_or(raw_val, |(_, n)| dc_intl::tr(n))
                                 .to_owned(),
                             BillingField::State if country == "US" => US_STATES
                                 .iter()
                                 .find(|(c, _)| *c == raw_val)
-                                .map_or(raw_val, |(_, n)| *n)
+                                .map_or(raw_val, |(_, n)| dc_intl::tr(n))
                                 .to_owned(),
                             BillingField::State if country == "CA" => CA_PROVINCES
                                 .iter()
                                 .find(|(c, _)| *c == raw_val)
-                                .map_or(raw_val, |(_, n)| *n)
+                                .map_or(raw_val, |(_, n)| dc_intl::tr(n))
                                 .to_owned(),
                             _ => raw_val.to_owned(),
                         };
@@ -961,7 +961,7 @@ impl Root {
                                                         }
                                                         cx.notify();
                                                     }))
-                                                    .child(text(13., 18., 400., "--text-default").child(name))
+                                                    .child(text(13., 18., 400., "--text-default").child(dc_intl::tr(name)))
                                             })),
                                     )
                                     .with_priority(4),
@@ -1355,7 +1355,7 @@ impl Root {
                                 .child(if confirm_delete {
                                     "Confirm Delete"
                                 } else {
-                                    "Delete Payment Method"
+                                    dc_intl::tr("Delete Payment Method")
                                 }),
                             )
                             .into_any_element(),
@@ -1447,7 +1447,7 @@ impl Root {
                                                 if is_busy {
                                                     "Saving..."
                                                 } else {
-                                                    "Save"
+                                                    dc_intl::tr("Save")
                                                 }
                                             } else {
                                                 dc_intl::t("PDTjLN")

@@ -148,7 +148,7 @@ impl Root {
         });
         let search = cx.new(|cx| {
             let mut editor = Editor::search(editor_style(), cx);
-            editor.set_placeholder("Search".to_owned());
+            editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -466,20 +466,18 @@ impl Root {
                 .map(|known| known.kind == 3)
         });
         let title = match group {
-            None => "New Message",
-            Some(true) => "Invite to Group DM",
-            Some(false) => "Add to DM",
+            None => dc_intl::tr("New Message"),
+            Some(true) => dc_intl::tr("Invite to Group DM"),
+            Some(false) => dc_intl::tr("Add to DM"),
         };
         // `getSubtitle`: the room left, counting you and the people already there.
         let remaining = GROUP_LIMIT as i64 - (members.len() + picker.selected.len() + 1) as i64;
         let subtitle = if picker.channel.is_none() {
-            format!("Group DMs can have up to {GROUP_LIMIT} members.")
+            dc_intl::msg!("t9mhPt", number = GROUP_LIMIT)
         } else if remaining <= 0 {
-            format!("This group has a {GROUP_LIMIT} member limit.")
-        } else if remaining == 1 {
-            "You can add 1 more person.".to_owned()
+            dc_intl::msg!("xYr004", number = GROUP_LIMIT)
         } else {
-            format!("You can add {remaining} more people.")
+            dc_intl::msg!("barkEr", number = remaining)
         };
         let waiting = picker.channel.is_some() && picker.selected.is_empty();
         let rows = self.group_dm_rows();
@@ -495,7 +493,7 @@ impl Root {
         let empty_tags = tags.is_empty();
         search.update(cx, |editor, _| {
             editor.set_placeholder(if empty_tags {
-                "Search".to_owned()
+                dc_intl::t("5h0QOP").to_owned()
             } else {
                 String::new()
             })
@@ -559,7 +557,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--control-primary-text-default"))
-            .child("Add")
+            .child(dc_intl::tr("Add"))
             .when(waiting, |this| this.opacity(0.5))
             .when(!waiting, |this| {
                 this.cursor_pointer()
@@ -578,7 +576,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Or, send an invite link"),
+                    .child(dc_intl::tr("Or, send an invite link")),
             )
             .child(
                 div()
@@ -623,9 +621,9 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(color("--control-primary-text-default"))
                             .child(if invite_code.is_some() {
-                                "Copy"
+                                dc_intl::tr("Copy")
                             } else {
-                                "Create"
+                                dc_intl::tr("Create")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let Some(channel) = invite_channel else {
@@ -716,7 +714,7 @@ impl Root {
                 } else if picker.channel.is_some() {
                     vec![modal::button(
                         "group-dm-create",
-                        "Create Group Message",
+                        dc_intl::tr("Create Group Message"),
                         if waiting {
                             modal::Tone::PrimaryDisabled
                         } else {
@@ -728,16 +726,16 @@ impl Root {
                     vec![
                         modal::button(
                             "group-dm-cancel",
-                            "Cancel",
+                            dc_intl::t("ETE/oC"),
                             modal::Tone::Secondary,
                             |this, _, _| this.group_dm = None,
                         ),
                         modal::button(
                             "group-dm-create",
                             if several {
-                                "Create Group Message"
+                                dc_intl::tr("Create Group Message")
                             } else {
-                                "Create Message"
+                                dc_intl::tr("Create Message")
                             },
                             if waiting {
                                 modal::Tone::PrimaryDisabled

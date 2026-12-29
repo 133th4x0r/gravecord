@@ -229,6 +229,7 @@ mod member_actions;
 mod message_header;
 mod message_kinds;
 mod message_requests;
+mod message_text;
 mod message_tips;
 mod platform_presence;
 mod premium_announcement_modal;

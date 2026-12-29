@@ -321,7 +321,7 @@ impl VideoHub {
                 Some((width, height)) if width > 0 && height > 0 => {
                     (width, height, format!("{width}x{height}"))
                 }
-                _ => (0, 0, "Unknown".to_owned()),
+                _ => (0, 0, dc_intl::t("yWkgeO").to_owned()),
             },
         };
         let duration = entry.effective_duration();

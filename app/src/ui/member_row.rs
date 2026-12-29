@@ -9,7 +9,6 @@ use super::{
     theme_interactions, theme_radii,
 };
 use crate::parity::Parity;
-use chrono::Datelike;
 use dc_state::User;
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
@@ -309,12 +308,7 @@ impl Root {
                                 let date_label = chrono::DateTime::parse_from_rfc3339(since)
                                     .map(|dt| {
                                         let local = dt.with_timezone(&chrono::Local);
-                                        format!(
-                                            "{} {}, {}",
-                                            local.format("%b"),
-                                            local.day(),
-                                            local.year()
-                                        )
+                                        super::timestamps::date_words(local.date_naive(), "yMMMd")
                                     })
                                     .unwrap_or_else(|_| since.to_owned());
                                 self.with_tip(

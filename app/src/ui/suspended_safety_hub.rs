@@ -100,7 +100,7 @@ pub(in crate::ui) fn violation_text(
     guild_name: Option<&str>,
     description: &str,
 ) -> (String, Vec<Range<usize>>) {
-    let guild = Arg::Str(Cow::Borrowed(guild_name.unwrap_or("Server")));
+    let guild = Arg::Str(Cow::Borrowed(guild_name.unwrap_or(dc_intl::t("5qyruI"))));
     let described = Arg::Str(Cow::Borrowed(description));
     let runs = match origin {
         ViolationOrigin::OwnedGuild => dc_intl::format_runs(
@@ -1295,7 +1295,7 @@ impl Root {
                                                     .line_height(px(30.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-strong"))
-                                                    .child("Account Standing"),
+                                                    .child(dc_intl::tr("Account Standing")),
                                             )
                                             .child(
                                                 div()

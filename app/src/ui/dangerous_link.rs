@@ -428,20 +428,8 @@ impl Root {
             color("--expressive-gradient-blue-start"),
             color("--expressive-gradient-blue-end"),
         );
-        // `jnHyYU`: the `$b` part is "a known abusive domain" (in another language it is drawn without the bold).
-        let bold = "a known abusive domain";
-        let subtitle = dc_intl::t("jnHyYU").to_owned();
-        let bold_at = subtitle.find(bold);
-        let subtitle_text = match bold_at {
-            Some(at) => StyledText::new(subtitle.clone()).with_highlights([(
-                at..at + bold.len(),
-                gpui::HighlightStyle {
-                    font_weight: Some(FontWeight(600.)),
-                    ..Default::default()
-                },
-            )]),
-            None => StyledText::new(subtitle.clone()),
-        };
+        // `jnHyYU`: the `$b` part is "a known abusive domain".
+        let subtitle_text = super::message_text::bold_message("jnHyYU", &[]);
         let header = div()
             .relative()
             .flex_none()

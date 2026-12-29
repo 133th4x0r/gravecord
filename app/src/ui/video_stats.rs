@@ -43,11 +43,11 @@ impl VideoStats {
                     kinds.push("Fragmented");
                 }
                 let format = if kinds.is_empty() {
-                    "Standard".to_owned()
+                    dc_intl::tr("Standard").to_owned()
                 } else {
                     kinds.join(", ")
                 };
-                rows.push(("Format", format, false));
+                rows.push((dc_intl::tr("Format"), format, false));
             }
             let rate = self
                 .frame_rate
@@ -58,7 +58,7 @@ impl VideoStats {
                 String::new()
             };
             rows.push((
-                "Resolution",
+                dc_intl::tr("Resolution"),
                 format!("{} @ {rate}{dropped}", self.resolution),
                 false,
             ));
@@ -75,7 +75,7 @@ impl VideoStats {
                 let rate = codec
                     .video_bitrate
                     .map_or(String::new(), |bits| format!(" @ {}", bitrate_text(bits)));
-                rows.push(("Video", format!("{name}{rate}"), false));
+                rows.push((dc_intl::t("+3s/V/"), format!("{name}{rate}"), false));
             }
             if let Some(raw) = &codec.audio_codec {
                 let name = codec
@@ -85,7 +85,7 @@ impl VideoStats {
                 let rate = codec
                     .audio_bitrate
                     .map_or(String::new(), |bits| format!(" @ {}", bitrate_text(bits)));
-                rows.push(("Audio", format!("{name}{rate}"), false));
+                rows.push((dc_intl::tr("Audio"), format!("{name}{rate}"), false));
             }
             if let Some(channels) = codec.audio_channels {
                 let rate = codec.audio_sample_rate.map_or(String::new(), |rate| {
@@ -101,7 +101,7 @@ impl VideoStats {
         let health = if self.buffered_seconds.is_finite() {
             format!("{:.1}s", self.buffered_seconds)
         } else {
-            "Live".to_owned()
+            dc_intl::t("dI3q4h").to_owned()
         };
         rows.push(("Buffer Health", health, false));
         if let Some((code, message)) = &self.error {
@@ -110,7 +110,7 @@ impl VideoStats {
             } else {
                 format!("{code}: {message}")
             };
-            rows.push(("Error", text, true));
+            rows.push((dc_intl::tr("Error"), text, true));
         }
         rows
     }
@@ -203,7 +203,7 @@ impl Root {
         let json = stats.json();
         let copy = self.with_tip(
             format!("video-stats-copy-{src}"),
-            Tip::text(if copied { "Copied!" } else { "Copy to JSON" }, Side::Top),
+            Tip::text(if copied { dc_intl::tr("Copied!") } else { "Copy to JSON" }, Side::Top),
             button("video-stats-copy", "clips_copy").on_click(cx.listener(
                 move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -215,7 +215,7 @@ impl Root {
         );
         let close = self.with_tip(
             format!("video-stats-close-{src}"),
-            Tip::text("Close", Side::Top),
+            Tip::text(dc_intl::tr("Close"), Side::Top),
             button("video-stats-close", "x_small").on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.video_hub.borrow_mut().toggle_stats(&close_src);

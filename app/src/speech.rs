@@ -265,7 +265,7 @@ pub fn utterance(
             break;
         };
         body.push_str(&rest[..start]);
-        body.push_str("Spoiler");
+        body.push_str(dc_intl::tr("Spoiler"));
         rest = &rest[start + 2 + end + 2..];
     }
     body.push_str(rest);
@@ -297,7 +297,7 @@ pub fn utterance(
     }
     out.push_str(text);
     match reply_to {
-        Some(reply) => format!("{username} replied to {reply} {out}"),
+        Some(reply) => dc_intl::msg!("Ix4H+j", username = username, replyUsername = reply, body = out),
         None => format!("{username} said {out}"),
     }
 }

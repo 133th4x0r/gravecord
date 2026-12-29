@@ -577,7 +577,7 @@ impl Root {
         Some(modal::render(
             modal::Spec {
                 id: "view-reactions-modal",
-                title: "Reactions".into(),
+                title: dc_intl::tr("Reactions").into(),
                 subtitle: None,
                 body: Some(body),
                 buttons: Vec::new(),

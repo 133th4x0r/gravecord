@@ -210,9 +210,7 @@ impl Root {
             .and_then(|url| self.images.get(&url).cloned());
         let added = app.added_ms().and_then(|ms| {
             chrono::DateTime::from_timestamp_millis(ms).map(|at| {
-                at.with_timezone(&chrono::Local)
-                    .format("%b %-d, %Y")
-                    .to_string()
+                super::timestamps::date_words(at.with_timezone(&chrono::Local).date_naive(), "yMMMd")
             })
         });
         let detail = added.map(|date| match &app.user {
@@ -400,9 +398,7 @@ impl Root {
             .and_then(|url| self.images.get(&url).cloned());
         let added = app.added_ms().and_then(|ms| {
             chrono::DateTime::from_timestamp_millis(ms).map(|at| {
-                at.with_timezone(&chrono::Local)
-                    .format("%b %-d, %Y")
-                    .to_string()
+                super::timestamps::date_words(at.with_timezone(&chrono::Local).date_naive(), "yMMMd")
             })
         });
         let mut details: Vec<(&'static str, String)> = Vec::new();
@@ -532,7 +528,7 @@ impl Root {
                     .id("server-app-back")
                     .cursor_pointer()
                     .text_color(color("--text-default"))
-                    .child("Integrations")
+                    .child(dc_intl::t("s69NLF"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(open) = this.server_settings.as_mut() {
                             open.app_open = None;
@@ -738,7 +734,7 @@ impl Root {
                 buttons: vec![
                     super::modal::button(
                         "app-remove-cancel",
-                        "Cancel",
+                        dc_intl::t("xNhj0O"),
                         super::modal::Tone::Secondary,
                         move |this, _, _| close(this),
                     ),

@@ -389,7 +389,7 @@ impl Root {
             .current_user
             .as_ref()
             .map(|u| u.global_name.as_deref().unwrap_or(&u.username).to_owned())
-            .unwrap_or_else(|| "User".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("User").to_owned());
 
         let card: AnyElement = match &modal.phase {
             AcceptInvitePhase::Loading => div()
@@ -630,9 +630,7 @@ impl Root {
                                                     div()
                                                         .text_size(px(13.))
                                                         .text_color(color("--text-muted"))
-                                                        .child(SharedString::from(format!(
-                                                            "{online} Online"
-                                                        ))),
+                                                        .child(SharedString::from(dc_intl::msg!("LC+S+m", membersOnline = online))),
                                                 ),
                                         )
                                     })
@@ -652,9 +650,7 @@ impl Root {
                                                     div()
                                                         .text_size(px(13.))
                                                         .text_color(color("--text-muted"))
-                                                        .child(SharedString::from(format!(
-                                                            "{members} Members"
-                                                        ))),
+                                                        .child(SharedString::from(dc_intl::msg!("LM4ufZ", members = members))),
                                                 ),
                                         )
                                     }),
@@ -782,7 +778,7 @@ impl Root {
                                                         }
                                                     }))
                                                     .child(dc_intl::t("/2ed37"))
-                                                    .child(if allow_dms { "ON" } else { "OFF" }),
+                                                    .child(if allow_dms { dc_intl::tr("ON") } else { dc_intl::tr("OFF") }),
                                             )
                                             .child(
                                                 div()
@@ -807,7 +803,7 @@ impl Root {
                                                             .child(dc_intl::t("bN4m1G")),
                                                     )
                                                     .child(div().flex_none().child(
-                                                        if show_activity { "ON" } else { "OFF" },
+                                                        if show_activity { dc_intl::tr("ON") } else { dc_intl::tr("OFF") },
                                                     )),
                                             )
                                     }),

@@ -117,14 +117,11 @@ fn fallback_body_with(message: &Value, text: &dyn Fn(&dc_markdown::Span) -> Stri
         .as_array()
         .and_then(|items| items.first())
     {
-        return format!(
-            "Sent a sticker: {}",
-            sticker["name"].as_str().unwrap_or_default()
-        );
+        return dc_intl::msg!("zY4v1B", stickerName = sticker["name"].as_str().unwrap_or_default());
     }
     // `slFYgi` (module 119173): a voice message has no text, so the preview says what it is.
     if message["flags"].as_u64().unwrap_or(0) & dc_state::VOICE_MESSAGE_FLAG != 0 {
-        return "Sent a voice message".to_owned();
+        return dc_intl::tr("Sent a voice message").to_owned();
     }
     if let Some(question) = message["poll"]["question"]["text"].as_str() {
         return format!("[poll] {question}");
@@ -168,13 +165,13 @@ fn fallback_body_with(message: &Value, text: &dyn Fn(&dc_markdown::Span) -> Stri
         }
     }
     if message["flags"].as_u64().unwrap_or(0) & (1 << 13) != 0 {
-        return "Sent a voice message".to_owned();
+        return dc_intl::tr("Sent a voice message").to_owned();
     }
     message["attachments"]
         .as_array()
         .and_then(|files| files.first())
         .and_then(|file| file["filename"].as_str())
-        .map(|name| format!("Uploaded {name}"))
+        .map(|name| dc_intl::msg!("51OkwL", filename = name))
         .unwrap_or_default()
 }
 

@@ -555,7 +555,7 @@ impl Root {
                 .into_any_element(),
         );
         rows.push(
-            row("schedule-custom".into(), "Custom...")
+            row("schedule-custom".into(), dc_intl::t("stHooC"))
                 .on_click(self.on_view(cx, |this, _, window, cx| {
                     this.plus_menu = false;
                     this.open_schedule_modal(None, window, cx);
@@ -688,7 +688,7 @@ impl Root {
             if is_update {
                 dc_intl::t("VZANAD")
             } else {
-                "Set Schedule"
+                dc_intl::tr("Set Schedule")
             },
             if error.is_some() || modal.submitting {
                 Tone::PrimaryDisabled
@@ -707,7 +707,7 @@ impl Root {
             title: if is_update {
                 dc_intl::t("jbdHj3").into()
             } else {
-                "Schedule Message".into()
+                dc_intl::tr("Schedule Message").into()
             },
             subtitle: None,
             body: Some(body),
@@ -981,7 +981,7 @@ impl Root {
                     self.stores.scheduled_messages.removal_failure(id);
                     let err = body["body"]["message"]
                         .as_str()
-                        .unwrap_or("Something went wrong.");
+                        .unwrap_or(dc_intl::tr("Something went wrong."));
                     self.put_app_toast(dc_intl::t!("sUvyW3", error = err).to_string(), false, cx);
                 }
                 #[cfg(feature = "capture")]
@@ -1004,7 +1004,7 @@ impl Root {
                     self.stores.scheduled_messages.removal_failure(id);
                     let err = body["body"]["message"]
                         .as_str()
-                        .unwrap_or("Something went wrong.");
+                        .unwrap_or(dc_intl::tr("Something went wrong."));
                     self.put_app_toast(dc_intl::t!("uy++C+", error = err).to_string(), false, cx);
                 }
             }
@@ -1056,7 +1056,7 @@ impl Root {
                 } else {
                     let err = body["body"]["message"]
                         .as_str()
-                        .unwrap_or("Something went wrong.");
+                        .unwrap_or(dc_intl::tr("Something went wrong."));
                     self.put_app_toast(dc_intl::t!("slM6In", error = err).to_string(), false, cx);
                 }
             }
@@ -1421,7 +1421,7 @@ impl Root {
         }
         let error = body["body"]["message"]
             .as_str()
-            .unwrap_or("Something went wrong. Please try again.");
+            .unwrap_or(dc_intl::tr("Something went wrong. Please try again."));
         self.put_app_toast(dc_intl::t!("PsJmUe", error = error).to_string(), false, cx);
     }
 

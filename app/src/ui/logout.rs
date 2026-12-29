@@ -76,23 +76,23 @@ impl Root {
         }
         let spec = super::modal::Spec {
             id: "log-out",
-            title: "Log Out".into(),
+            title: dc_intl::tr("Log Out").into(),
             subtitle: Some(
                 div()
-                    .child("Are you sure you want to logout?")
+                    .child(dc_intl::tr("Are you sure you want to logout?"))
                     .into_any_element(),
             ),
             body: None,
             buttons: vec![
                 super::modal::button(
                     "logout-cancel",
-                    "Cancel",
+                    dc_intl::t("ETE/oC"),
                     super::modal::Tone::Secondary,
                     |this, _, _| this.logout_confirm = false,
                 ),
                 super::modal::button(
                     "logout-confirm",
-                    "Log Out",
+                    dc_intl::tr("Log Out"),
                     super::modal::Tone::Critical,
                     |this, _, cx| {
                         this.logout_confirm = false;

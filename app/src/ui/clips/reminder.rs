@@ -487,7 +487,7 @@ impl Root {
                                 .child(
                                     super::widgets::button(
                                         SharedString::from("clips-reminder-review"),
-                                        "Review them",
+                                        dc_intl::tr("Review them"),
                                         None,
                                         super::widgets::Variant::Secondary,
                                         super::widgets::Size::Sm,

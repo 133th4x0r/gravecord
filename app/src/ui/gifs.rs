@@ -1703,11 +1703,11 @@ impl Root {
                     .flex()
                     .flex_wrap()
                     .child(card(
-                        "Click the star in the corner of a gif to favorite it",
+                        dc_intl::tr("Click the star in the corner of a gif to favorite it"),
                         true,
                     ))
-                    .child(card("Favorites will show up here!", false))
-                    .child(card("So uhh\u{2026} maybe go favorite some GIFs?", false)),
+                    .child(card(dc_intl::tr("Favorites will show up here!"), false))
+                    .child(card(dc_intl::tr("So uhh\u{2026} maybe go favorite some GIFs?"), false)),
             )
             .into_any_element()
     }

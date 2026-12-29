@@ -120,7 +120,7 @@ pub(crate) fn parse_invite_target(body: &Value) -> InviteTarget {
         let guild_name = guild
             .get("name")
             .and_then(|v| v.as_str())
-            .unwrap_or("Server")
+            .unwrap_or(dc_intl::t("5qyruI"))
             .to_owned();
         let flags = body["flags"].as_u64().unwrap_or(0);
         let target_type = body["target_type"].as_u64();
@@ -769,7 +769,7 @@ impl Root {
                                                     .rounded_full()
                                                     .bg(gpui::rgb(0x23a55a)),
                                             )
-                                            .child(format!("{n} Online"))
+                                            .child(dc_intl::msg!("LC+S+m", membersOnline = n))
                                     }))
                                     .children(counts.1.map(|n| {
                                         div()
@@ -784,7 +784,7 @@ impl Root {
                                                     .rounded_full()
                                                     .bg(color("--text-muted")),
                                             )
-                                            .child(format!("{n} Members"))
+                                            .child(dc_intl::msg!("LM4ufZ", members = n))
                                     })),
                             )
                         })
@@ -861,7 +861,7 @@ impl Root {
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--white"))
-                                            .child(application.unwrap_or("Accept Invite")),
+                                            .child(application.unwrap_or(dc_intl::tr("Accept Invite"))),
                                     )
                                 }),
                         ),

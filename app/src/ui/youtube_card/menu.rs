@@ -752,13 +752,13 @@ impl Root {
     #[cfg(all(feature = "capture", not(test)))]
     fn youtube_copy(&mut self, link: String, cx: &mut Context<Self>) {
         self.youtube_cards.borrow_mut().write(format!("= copies {link}"));
-        self.show_success_toast("Link Copied!".into(), cx);
+        self.show_success_toast(dc_intl::tr("Link Copied!").into(), cx);
     }
 
     #[cfg(not(all(feature = "capture", not(test))))]
     fn youtube_copy(&mut self, link: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-        self.show_success_toast("Link Copied!".into(), cx);
+        self.show_success_toast(dc_intl::tr("Link Copied!").into(), cx);
     }
 
     #[cfg(all(feature = "capture", not(test)))]

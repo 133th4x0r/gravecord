@@ -70,7 +70,7 @@ pub fn build_origin_url(
     port: &str,
 ) -> Result<String, &'static str> {
     if app_id.is_empty() || !is_valid_application_id(app_id) {
-        return Err("Invalid application ID");
+        return Err(dc_intl::tr("Invalid application ID"));
     }
     match origin {
         OriginType::Localhost => {

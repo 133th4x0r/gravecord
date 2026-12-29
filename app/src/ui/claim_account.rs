@@ -446,9 +446,9 @@ impl Root {
                                                 }
                                             }))
                                             .child(if modal.show_password {
-                                                "Hide"
+                                                dc_intl::tr("Hide")
                                             } else {
-                                                "Show"
+                                                dc_intl::tr("Show")
                                             }),
                                     ),
                             )

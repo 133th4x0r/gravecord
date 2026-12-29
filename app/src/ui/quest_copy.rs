@@ -96,7 +96,7 @@ pub fn format_short_date(iso: &str) -> String {
         .ok()
         .map(|dt| {
             let local = dt.with_timezone(&Local);
-            format!("{}/{}/{}", local.month(), local.day(), local.year())
+            super::timestamps::date_words(local.date_naive(), "yMd")
         })
         .unwrap_or_default()
 }
@@ -107,7 +107,7 @@ pub fn format_month_day(iso: &str) -> String {
         .ok()
         .map(|dt| {
             let local = dt.with_timezone(&Local);
-            format!("{}/{}", local.month(), local.day())
+            super::timestamps::date_words(local.date_naive(), "Md")
         })
         .unwrap_or_default()
 }

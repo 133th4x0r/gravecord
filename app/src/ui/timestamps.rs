@@ -16,7 +16,9 @@
 #[cfg(windows)]
 use super::settings::prefs::hour_cycle;
 use super::settings::prefs::{clock, clock_seconds};
-use chrono::{DateTime, Local, Timelike};
+use chrono::{DateTime, Local, NaiveDate, NaiveTime, Timelike};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// How long the pointer rests on the time before the tooltip opens.
 pub(super) const DELAY_MS: u64 = 750;
@@ -294,9 +296,87 @@ pub(super) fn intl_format(millis: i64, skeleton: &str) -> String {
     };
     let local = time.with_timezone(&Local);
     match skeleton {
-        "yMMMd" => local.format("%b %-d, %Y").to_string(),
         "Mdjm" => local.format("%-m/%-d, %-I:%M %p").to_string(),
-        _ => local.format("%-m/%-d/%Y").to_string(),
+        _ => local.format(english_pattern(skeleton)).to_string(),
+    }
+}
+
+/// A day as `Intl.DateTimeFormat` writes the options `skeleton` stands for, in the interface locale: `yMMMd` is
+/// "Oct 29, 2021" in en-US and "29 Eki 2021" in Turkish.
+pub(crate) fn date_words(date: NaiveDate, skeleton: &'static str) -> String {
+    let english = || date.format(english_pattern(skeleton)).to_string();
+    let locale = dc_intl::locale();
+    if locale == dc_intl::DEFAULT_LOCALE {
+        return english();
+    }
+    type Words = HashMap<(&'static str, &'static str, NaiveDate), String>;
+    thread_local! {
+        // ICU opens a pattern generator for each text, and lists ask for theirs every frame.
+        static WORDS: RefCell<Words> = RefCell::new(HashMap::new());
+    }
+    WORDS.with_borrow_mut(|words| {
+        if words.len() >= 512 {
+            words.clear();
+        }
+        words
+            .entry((locale, skeleton, date))
+            .or_insert_with(|| {
+                // Noon: no change of the clocks moves it to another day.
+                date.and_hms_opt(12, 0, 0)
+                    .and_then(|noon| noon.and_local_timezone(Local).earliest())
+                    .map_or_else(english, |noon| {
+                        intl_format(noon.timestamp_millis(), skeleton)
+                    })
+            })
+            .clone()
+    })
+}
+
+/// `LT`: "2:00 PM" in en-US, the interface locale's own form in any other.
+pub(crate) fn time_words(time: NaiveTime) -> String {
+    let local = (dc_intl::locale() != dc_intl::DEFAULT_LOCALE)
+        .then(|| Local::now().date_naive().and_time(time))
+        .and_then(|time| time.and_local_timezone(Local).earliest());
+    match local {
+        Some(local) => long("LT", &local),
+        None => time.format("%-I:%M %p").to_string(),
+    }
+}
+
+/// The calendar's "Today at", "Yesterday at" and "Tomorrow at" around a time already written; `None` for another
+/// day. `days` counts from today, `hour` is the time's own.
+pub(crate) fn near_day(days: i64, hour: u32, time: &str) -> Option<String> {
+    let kind = match days {
+        -1 => Calendar::Last,
+        0 => Calendar::Same,
+        1 => Calendar::Next,
+        _ => return None,
+    };
+    Some(
+        calendar(dc_intl::locale(), kind, hour)
+            .replace(['[', ']'], "")
+            .replace("LT", time),
+    )
+}
+
+/// en-US's pattern for a skeleton of [`date_words`].
+fn english_pattern(skeleton: &str) -> &'static str {
+    match skeleton {
+        "yMMMd" => "%b %-d, %Y",
+        "yMMMMd" => "%B %-d, %Y",
+        "yMMMMEEEEd" => "%A, %B %-d, %Y",
+        "Md" => "%-m/%-d",
+        "yyMd" => "%-m/%-d/%y",
+        "yMMM" => "%b %Y",
+        "yMMMM" => "%B %Y",
+        "MMMd" => "%b %-d",
+        "MMM" => "%b",
+        "MMMM" => "%B",
+        "MMMEd" => "%a, %b %-d",
+        "yMMMEd" => "%a, %b %-d, %Y",
+        "EEE" => "%a",
+        "EEEE" => "%A",
+        _ => "%-m/%-d/%Y",
     }
 }
 
@@ -525,6 +605,20 @@ mod tests {
     fn the_divider_is_the_long_date_without_the_weekday() {
         let at = Local.with_ymd_and_hms(2026, 11, 8, 9, 5, 0).unwrap();
         assert_eq!(long_date(at), "November 8, 2026");
+    }
+
+    /// What the pages wrote with `format!` before stays as it was in en-US.
+    #[test]
+    fn dates_in_words_keep_their_english_form() {
+        let day = NaiveDate::from_ymd_opt(2026, 3, 5).unwrap();
+        assert_eq!(date_words(day, "yMMMd"), "Mar 5, 2026");
+        assert_eq!(date_words(day, "yMMMMEEEEd"), "Thursday, March 5, 2026");
+        assert_eq!(date_words(day, "yyMd"), "3/5/26");
+        assert_eq!(time_words(NaiveTime::from_hms_opt(14, 5, 0).unwrap()), "2:05 PM");
+        assert_eq!(near_day(0, 14, "2:05 PM").as_deref(), Some("Today at 2:05 PM"));
+        assert_eq!(near_day(-1, 14, "2:05 PM").as_deref(), Some("Yesterday at 2:05 PM"));
+        assert_eq!(near_day(1, 14, "2:05 PM").as_deref(), Some("Tomorrow at 2:05 PM"));
+        assert_eq!(near_day(2, 14, "2:05 PM"), None);
     }
 
     #[test]
