@@ -2824,10 +2824,11 @@ impl Root {
                 })
                 .child(label)
         };
-        let mut tabs = vec![
-            tab("picker-tab-gifs", "GIFs", Tab::Gifs),
-            tab("picker-tab-stickers", "Stickers", Tab::Stickers),
-        ];
+        let mut tabs: Vec<_> = super::plugin_hooks::favorite_anything::first_tabs()
+            .iter()
+            .map(|&(id, label, which)| tab(id, label, which))
+            .collect();
+        tabs.push(tab("picker-tab-stickers", "Stickers", Tab::Stickers));
         if super::plugin_hooks::more_stickers::on() {
             tabs.push(tab(
                 "picker-tab-more-stickers",
@@ -2836,9 +2837,6 @@ impl Root {
             ));
         }
         tabs.push(tab("picker-tab-emoji", "Emoji", Tab::Emoji));
-        if super::plugin_hooks::favorite_anything::on() {
-            tabs.push(tab("picker-tab-files", "Files", Tab::Files));
-        }
         let show_sort = matches!(picker.target, Target::Composer | Target::Reaction { .. })
             && current == Tab::Emoji
             && !viewing_packs;
