@@ -2949,6 +2949,8 @@ pub struct Root {
     panel: voice_panel::PanelState,
     soundboard: soundboard::Board,
     self_mute: bool,
+    /// A Push to Mute key is held down (`vad_permission.rs`).
+    temporary_mute: bool,
     self_deaf: bool,
     /// PermissionVADStore (`vad_permission.rs`).
     vad: vad_permission::VadState,
@@ -3726,6 +3728,7 @@ impl Root {
             raw_modifiers: settings::RawModifierTrack::default(),
             ptt_down: false,
             self_mute,
+            temporary_mute: false,
             self_deaf,
             vad: vad_permission::VadState::default(),
             speaking: HashSet::new(),
