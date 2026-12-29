@@ -196,11 +196,6 @@ pub(super) enum Target {
     OverlayVoiceChannel(Id),
     /// Overlay Guild Text channel context menu (`overlay-channel-context`, module 813407).
     OverlayChannel(Id),
-    /// Member Application context menu (`member-application-context-menu`, module 772063).
-    MemberApplication {
-        guild: Id,
-        user: Id,
-    },
     /// Channel Tab context menu (`channel-tab-context`, module 774448).
     #[allow(dead_code)]
     ChannelTab(u64),
@@ -577,8 +572,6 @@ pub(super) enum Act {
     OpenLink,
     /// Module 468389 (`useActivityMenuItems`): Join / Ask to Join / Invite / Spotify / Embedded Activity.
     ActivityAction(usize),
-    /// Module 772063 (`121127.A`): "Open in Mod View" (`kj3tz2`).
-    OpenModView,
     /// Module 774448 (`channel-tab-context`): "Pin Tab" (`Aiucjd`) / "Unpin Tab" (`LvKSA8`).
     PinChannelTab,
     /// The individual and bulk close actions in the tab context menu.
@@ -670,7 +663,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 271] = [
+    pub(super) const ALL: [Act; 270] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -889,7 +882,6 @@ impl Act {
         Act::SaveImage,
         Act::OpenLink,
         Act::ActivityAction(0),
-        Act::OpenModView,
         Act::PinChannelTab,
         Act::CloseChannelTab,
         Act::SetVoiceStatus,
@@ -1136,7 +1128,6 @@ impl Act {
             Act::OpenLink => 186,
             Act::ActivityAction(_) => 187,
             Act::OpenInNewTab => 188,
-            Act::OpenModView => 189,
             Act::PinChannelTab => 190,
             Act::CloseChannelTab => 191,
             Act::SetVoiceStatus => 192,
@@ -1217,7 +1208,7 @@ impl Act {
             Act::CloseOtherChannelTabs => 267,
             Act::CloseChannelTabsRight => 268,
             Act::MemberRole(_) => 269,
-            Act::PluginHideUserPresence => 270,
+            Act::PluginHideUserPresence => 189,
         }
     }
 }
@@ -1484,7 +1475,6 @@ pub(super) fn status(act: Act) -> Status {
         | Act::DownloadSound
         | Act::Noop
         | Act::ActivityAction(_)
-        | Act::OpenModView
         | Act::PinChannelTab
         | Act::CloseChannelTab
         | Act::CloseOtherChannelTabs
@@ -2616,7 +2606,6 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
             Some(dc_intl::t("zp+z/E"))
         }
         Target::OverlayVoiceChannel(_) | Target::OverlayChannel(_) => Some(dc_intl::t("Xm41aV")),
-        Target::MemberApplication { .. } => Some(dc_intl::t("liqwPJ")),
         Target::ModerationRoles { .. } => Some(dc_intl::t("liqwPJ")),
         Target::ChannelTab(_) => Some(dc_intl::t("dd5Eyn")),
         Target::OverlayUser { .. } => Some(dc_intl::t("ogxXGq")),
@@ -3752,30 +3741,6 @@ pub(super) fn overlay_voice_channel_items(
     tidy(out)
 }
 
-/// Member Application context menu (`member-application-context-menu`, module 772063,
-/// `aria-label` `liqwPJ` "User Settings Actions"): Group 1 optional "Open in Mod View" (`kj3tz2`),
-/// Group 2 optional "Ban User" (`I+Cbum`, danger, HammerIcon) + always-shown "Copy User ID" (`/AXYnE`, IdIcon).
-pub(super) fn member_application_items(can_mod_view: bool, can_ban: bool) -> Vec<Entry> {
-    let mut out = Vec::new();
-    if can_mod_view {
-        group(
-            &mut out,
-            vec![Row::new(Act::OpenModView, dc_intl::t("kj3tz2"))],
-        );
-    }
-    let mut mod_group = Vec::new();
-    if can_ban {
-        mod_group.push(
-            Row::new(Act::Ban, dc_intl::t("I+Cbum"))
-                .icon("oauth_entry_hammer")
-                .danger(),
-        );
-    }
-    mod_group.push(Row::new(Act::CopyId, dc_intl::t("/AXYnE")).icon("menu_id"));
-    group(&mut out, mod_group);
-    tidy(out)
-}
-
 /// Channel Tab context menu (`channel-tab-context`, module 774448, `aria-label` `dd5Eyn` "Tab actions"):
 /// The December desktop update also lets the user close other unpinned tabs.
 pub(super) fn channel_tab_items(pinned: bool) -> Vec<Entry> {
@@ -4842,6 +4807,17 @@ impl Root {
     /// Whether our roles outrank everything the person holds, and they do not own the server: what
     /// `canManageUser` asks (module 576705).
     pub(super) fn outranks(&self, guild: Id, user: Id) -> bool {
+        let theirs = self
+            .stores
+            .members
+            .get(guild, user)
+            .map(|member| member.roles.clone())
+            .unwrap_or_default();
+        self.outranks_roles(guild, user, &theirs)
+    }
+
+    /// The same for somebody who holds `theirs`, which the member store may not have.
+    pub(super) fn outranks_roles(&self, guild: Id, user: Id, theirs: &[Id]) -> bool {
         let Some(me) = self.stores.current_user.as_ref().map(|me| me.id) else {
             return false;
         };
@@ -4851,12 +4827,6 @@ impl Root {
         if known.owner_id == Some(user) {
             return false;
         }
-        let theirs = self
-            .stores
-            .members
-            .get(guild, user)
-            .map(|member| member.roles.clone())
-            .unwrap_or_default();
         theirs.iter().all(|role| {
             *role == guild || permissions::role_is_higher(known, me, &known.my_roles, *role)
         })
@@ -6399,11 +6369,6 @@ impl Root {
                     level,
                     developer,
                 )
-            }
-            Target::MemberApplication { guild, .. } => {
-                let can_mod = self.my_permission(guild, None, dc_state::permissions::MANAGE_GUILD);
-                let can_ban = self.my_permission(guild, None, dc_state::permissions::BAN_MEMBERS);
-                member_application_items(can_mod, can_ban)
             }
             Target::ChannelTab(tab_id) => {
                 let pinned = self
@@ -8195,12 +8160,6 @@ impl Root {
                     self.open_invite_in(guild, Some(channel), cx);
                 }
             }
-            (Act::OpenModView, Target::MemberApplication { user, .. }) => {
-                self.open_full_profile(user, window, cx);
-            }
-            (Act::Ban, Target::MemberApplication { guild, user }) => {
-                self.open_member_action(super::member_actions::Kind::Ban, guild, user, window, cx);
-            }
             (Act::PinChannelTab, Target::ChannelTab(id)) => self.pin_desktop_tab(Some(id), cx),
             (Act::CloseChannelTab, Target::ChannelTab(id)) => {
                 self.close_desktop_tab(Some(id), super::desktop_tabs::Close::One, cx)
@@ -8443,7 +8402,6 @@ impl Root {
                     Target::User { user, .. }
                     | Target::OverlayUser { user, .. }
                     | Target::ModerationUser { user, .. }
-                    | Target::MemberApplication { user, .. }
                     | Target::InventoryAuthor { user }
                     | Target::SpotifyActivity { user, .. }
                     | Target::GameActivity { user, .. }
@@ -13269,7 +13227,7 @@ mod tests {
     }
 
     #[test]
-    fn phase3an_context_menus_769192_772063_774448() {
+    fn phase3an_context_menus_769192_774448() {
         // Module 769192: overlay voice/stage channel context menu (4 groups, aria-label Xm41aV).
         assert_eq!(
             menu_aria_label(Target::OverlayVoiceChannel(1)),
@@ -13292,19 +13250,6 @@ mod tests {
         assert!(voice_rows.iter().any(|l| l == "Set Channel Status"));
         assert!(voice_rows.iter().any(|l| l == "Unmute Channel"));
         assert!(!voice_rows.iter().any(|l| l == "Notification Settings"));
-
-        // Module 772063: member-application-context-menu.
-        assert_eq!(
-            menu_aria_label(Target::MemberApplication { guild: 1, user: 2 }),
-            Some("User Settings Actions")
-        );
-        let mod_rows = labels(&member_application_items(true, true));
-        assert_eq!(
-            mod_rows,
-            vec!["Open in Mod View", "-", "Ban User", "Copy User ID"]
-        );
-        let basic_rows = labels(&member_application_items(false, false));
-        assert_eq!(basic_rows, vec!["Copy User ID"]);
 
         // Module 774448: channel-tab-context.
         assert_eq!(menu_aria_label(Target::ChannelTab(1)), Some("Tab actions"));

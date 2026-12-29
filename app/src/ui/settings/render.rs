@@ -25,7 +25,12 @@ fn description_max_width(window: &mut Window) -> Pixels {
     measure(window, "0", 14., 400.) * 70.
 }
 
-pub(super) fn measure_text(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
+pub(in crate::ui) fn measure_text(
+    window: &mut Window,
+    text: &str,
+    size: f32,
+    weight: f32,
+) -> Pixels {
     measure(window, text, size, weight)
 }
 

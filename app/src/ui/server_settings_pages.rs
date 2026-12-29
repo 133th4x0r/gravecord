@@ -1423,7 +1423,7 @@ impl Root {
     }
 
     /// The "+N" of an invite's roles: `invite-roles-menu` (module 551309) at the click.
-    fn open_invite_roles_menu(
+    pub(super) fn open_invite_roles_menu(
         &mut self,
         at: gpui::Point<gpui::Pixels>,
         roles: Vec<(String, u32)>,

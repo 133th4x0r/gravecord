@@ -459,7 +459,7 @@ fn signal_age(seconds: i64) -> String {
 
 /// The countdown of module 576470 with `showUnits` and `stopAtOneSec` (`Tf` of module 5377): days (left out at none),
 /// hours, minutes and seconds, two digits each with its unit; one second once less than 1.2 seconds are left.
-fn timeout_left(now_ms: i64, deadline_ms: i64) -> String {
+pub(super) fn timeout_left(now_ms: i64, deadline_ms: i64) -> String {
     let mut parts = [0i64, 0, 0, 1];
     if now_ms + 1_200 <= deadline_ms {
         let mut left = deadline_ms - now_ms;
@@ -550,7 +550,14 @@ fn card_status_dot(status: &str) -> impl IntoElement {
 /// The words and icon of a join source (`v` of module 589935 over `getEnhancedMember`, mapped by module 11541 `h`):
 /// `None` when the source is unknown (no type, or type 0).
 fn join_label(entry: &serde_json::Value) -> Option<(String, Option<&'static str>)> {
-    let kind = entry["join_source_type"].as_u64()?;
+    join_source_label(entry["join_source_type"].as_u64()?, entry)
+}
+
+/// The same for a source whose type the caller has settled.
+pub(super) fn join_source_label(
+    kind: u64,
+    entry: &serde_json::Value,
+) -> Option<(String, Option<&'static str>)> {
     let code = entry["source_invite_code"].as_str();
     let label = match kind {
         1 => dc_intl::t("HumZAi").to_owned(),
@@ -1969,6 +1976,21 @@ impl Root {
                 )
             })
             .into_any_element()
+    }
+
+    /// The panel as it slides in and out beside a page of its server.
+    pub(super) fn mod_view_side(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use super::motion::side_panel::{Slot, snap, step, wrap};
+        if !self.mod_view_here() {
+            snap(Slot::ModView, false, 0.);
+            return None;
+        }
+        let frame = step(Slot::ModView, true, 480.)?;
+        Some(wrap(frame, self.mod_view_panel(window, cx)?))
     }
 
     /// The panel itself, beside the chat in place of the member list.

@@ -320,6 +320,7 @@ mod member_avatars;
 mod member_filters;
 mod member_onboarding;
 mod member_row;
+mod members_table;
 pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
 mod menu;
@@ -23923,7 +23924,14 @@ impl Render for Root {
                             .is_some_and(|view| Some(view.guild) == self.guild)
                         {
                             chat_page = layout.is_some();
-                            self.member_safety_view(cx)
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .child(self.member_safety_view(cx))
+                                .children(self.mod_view_side(window, cx))
+                                .into_any_element()
                         } else if self.onboarding_flow_active() {
                             self.onboarding_flow_page(window, cx)
                         } else if !self.guild_guide_open
@@ -24441,31 +24449,7 @@ impl Render for Root {
                                         })
                                     },
                                 )
-                                .when_some(
-                                    {
-                                        if self.mod_view_here() {
-                                            let frame = motion::side_panel::step(
-                                                motion::side_panel::Slot::ModView,
-                                                true,
-                                                480.,
-                                            );
-                                            frame.and_then(|frame| {
-                                                self.mod_view_panel(window, cx)
-                                                    .map(|panel| (frame, panel))
-                                            })
-                                        } else {
-                                            motion::side_panel::snap(
-                                                motion::side_panel::Slot::ModView,
-                                                false,
-                                                0.,
-                                            );
-                                            None
-                                        }
-                                    },
-                                    |this, (frame, panel)| {
-                                        this.child(motion::side_panel::wrap(frame, panel))
-                                    },
-                                )
+                                .children(self.mod_view_side(window, cx))
                                 .children(self.sidebar_chat_panel(cx))
                                 .into_any_element()
                         };
