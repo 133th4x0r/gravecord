@@ -412,14 +412,10 @@ impl Root {
                                     // Feature cards (`.featureCardGroup_FNz3hO`)
                                     .when(!cards.is_empty(), |col| {
                                         col.child(
-                                            div()
+                                            super::tile_rows::tile_rows(if wide { 2 } else { 3 }, 12., cards)
                                                 .w(px(620.))
                                                 .pt(px(6.))
-                                                .flex()
-                                                .flex_wrap()
-                                                .justify_center()
-                                                .gap(px(12.))
-                                                .children(cards),
+                                                .items_center(),
                                         )
                                     })
                                     // Footer CTA + disclaimer (`.footerContainer_FNz3hO`)

@@ -1067,12 +1067,12 @@ impl Root {
                                     .bg(palette.token("--background-mod-subtle")),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(8.))
-                                    .w(px(content_width))
-                                    .children((0..6).map(|_| skeleton(stat, 15., 12.))),
+                                crate::ui::tile_rows::tile_rows(
+                                    3,
+                                    8.,
+                                    (0..6).map(|_| skeleton(stat, 15., 12.)),
+                                )
+                                .w(px(content_width)),
                             ),
                     )
                     .child(art)

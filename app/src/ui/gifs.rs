@@ -1425,7 +1425,7 @@ impl Root {
             config.hide_favorites,
             super::plugin_hooks::gif_collections::only_show_collections(),
         );
-        let mut tiles: Vec<AnyElement> = Vec::new();
+        let mut tiles = super::tile_rows::TileRows::new(columns, GAP);
         if show_collections {
             for (idx, (col_name, display_name, cover_url)) in
                 self.gif_collections_tiles().into_iter().enumerate()
@@ -1555,7 +1555,7 @@ impl Root {
                 }))
                 .into_any_element(),
             );
-            let leading = tiles.len();
+            let leading = tiles.count();
             let (scroll_top, view_height) = (
                 -f32::from(categories_scroll.offset().y),
                 f32::from(categories_scroll.bounds().size.height),
@@ -1601,8 +1601,11 @@ impl Root {
                     }
                     continue;
                 }
-                if row == rows.start && (leading + index).is_multiple_of(columns) {
-                    tiles.extend(room(rows.start - first_row));
+                if row == rows.start
+                    && (leading + index).is_multiple_of(columns)
+                    && let Some(room) = room(rows.start - first_row)
+                {
+                    tiles.push_line(room);
                 }
                 let query = name.clone();
                 tiles.push(
@@ -1624,7 +1627,9 @@ impl Root {
                     .into_any_element(),
                 );
             }
-            tiles.extend(room(row_count - rows.end));
+            if let Some(room) = room(row_count - rows.end) {
+                tiles.push_line(room);
+            }
         }
         div()
             .relative()
@@ -1636,10 +1641,7 @@ impl Root {
                     .track_scroll(&categories_scroll)
                     .overflow_y_scroll()
                     .p(px(12.))
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(GAP))
-                    .children(tiles),
+                    .child(tiles.finish()),
             )
             // Masonry `297778.f` with `fade: true` (`thin_tqapBM fade_tqapBM`).
             .child(super::scrollbar::thin_vertical_fade(categories_scroll))

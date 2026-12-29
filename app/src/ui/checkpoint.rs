@@ -9253,7 +9253,11 @@ impl Root {
                                         })),
                                 )
                             })
-                            .child(div().flex().flex_wrap().gap(px(16.)).children(tiles)),
+                            .child(super::tile_rows::tile_rows(
+                                super::tile_rows::columns_in(picker_w, 72., 16.),
+                                16.,
+                                tiles,
+                            )),
                     )
                     .child(details_box),
             );

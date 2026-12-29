@@ -1292,14 +1292,10 @@ impl Root {
                     })
                     .collect();
                 Some(
-                    div()
+                    super::tile_rows::tile_rows(2, 16., items)
                         .pt(px(24.))
                         .px(px(16.))
                         .pb(px(16.))
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(16.))
-                        .children(items)
                         .into_any_element(),
                 )
             }

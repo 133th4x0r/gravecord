@@ -478,14 +478,10 @@ impl Root {
                     ),
             )
             .child(
-                div()
+                super::tile_rows::tile_rows(7, 12., icons)
                     .max_w(px(324.))
                     .py(px(8.))
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(12.))
-                    .children(icons),
+                    .items_center(),
             )
             .child(
                 div()

@@ -2479,13 +2479,15 @@ impl Root {
                         } else {
                             games.len().min(limit)
                         };
-                        let (_, gap) = super::profile_board::game_grid(content_width);
+                        let (columns, gap) = super::profile_board::game_grid(content_width);
                         let (cover, _) = super::profile_board::cover_size(content_width);
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(div().flex().flex_wrap().gap(px(gap)).children(
+                            .child(super::tile_rows::tile_rows(
+                                columns,
+                                gap,
                                 games.iter().take(shown).map(|entry| {
                                     self.board_game_cover_link(
                                         &key,

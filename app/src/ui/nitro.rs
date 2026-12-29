@@ -1296,9 +1296,14 @@ impl Root {
         bento_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut grid = div().flex().flex_wrap().gap(px(32.)).w_full();
+        let mut grid = super::tile_rows::TileRows::new(2, 32.);
         for item in boxes {
-            grid = grid.child(self.bento_box(item, bento_w, cx));
+            let tile = self.bento_box(item, bento_w, cx);
+            if item.large {
+                grid.push_line(tile);
+            } else {
+                grid.push(tile);
+            }
         }
         div()
             .id(id)
@@ -1307,7 +1312,7 @@ impl Root {
             .items_center()
             .w(px(bento_w))
             .child(Self::nitro_heading(title, 32., 34., true))
-            .child(div().w_full().mt(px(32.)).child(grid))
+            .child(grid.finish().w_full().mt(px(32.)))
             .into_any_element()
     }
 

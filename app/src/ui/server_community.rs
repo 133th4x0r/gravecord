@@ -513,7 +513,8 @@ impl Root {
             .into_iter()
             .map(|name| {
                 div()
-                    .w(px(179.))
+                    .flex_1()
+                    .min_w_0()
                     .h(px(18.))
                     .flex()
                     .items_center()
@@ -554,12 +555,8 @@ impl Root {
                     .child(title),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_y(px(8.))
-                    .gap_x(px(32.))
-                    .children(rows),
+                // `permissionsTable_DvUIKH`: two equal columns 32px apart, the rows 8px apart.
+                super::tile_rows::tile_rows(2, 32., rows).gap(px(8.)),
             )
             .into_any_element()
     }

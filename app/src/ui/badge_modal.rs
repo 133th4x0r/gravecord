@@ -1011,7 +1011,7 @@ impl Root {
         } else {
             tabs(&earnable, cx)
         };
-        let grid = |tabs: Vec<AnyElement>| div().flex().flex_wrap().gap(px(8.)).children(tabs);
+        let grid = |tabs: Vec<AnyElement>| super::tile_rows::tile_rows(4, 8., tabs);
         let left_footer_label = if other {
             dc_intl::t("msyp90")
         } else {

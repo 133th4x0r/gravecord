@@ -540,6 +540,7 @@ mod thread_embed;
 mod thread_side;
 mod threads;
 mod thumbhash;
+mod tile_rows;
 mod timeout_banner;
 mod tooltip;
 mod transfer_ownership;
