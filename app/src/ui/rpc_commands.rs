@@ -7,6 +7,7 @@
 //! built when [`Hub::wants`] says that somebody listens.
 
 use super::{Root, oauth, soundboard};
+use crate::plugins::passcode_lock::locked;
 use dc_rpc::payload::{self, Target};
 use dc_rpc::{Answer, Ask, Event, Hub, RpcError, Topic, codes};
 use dc_state::{Id, permissions};
@@ -39,6 +40,8 @@ pub(super) struct Rpc {
     authorizing: Option<u64>,
     /// Soundboard requests that wait for the sounds, and until when.
     sounds: Vec<(u64, Ask, Instant)>,
+    /// Such a wait ran out once: a server that never sends its sounds holds up no later request.
+    sounds_waited: bool,
     /// The audio devices were listed, which the first time takes too long for the view's thread.
     devices: bool,
     /// Voice settings requests that wait for that list.
@@ -51,6 +54,20 @@ fn invalid(code: i64, message: &str) -> Answer {
 
 fn volume(factor: f32) -> f64 {
     (f64::from(factor) * 10_000.).round() / 100.
+}
+
+/// What a program may still ask while the app is locked: as with the keybinds, a call goes on with mute and deafen, and
+/// nothing of the account is told, opened or changed. `AUTHORIZE` waits for the unlock by itself.
+fn allowed_while_locked(ask: &Ask) -> bool {
+    match ask {
+        Ask::Authorize { .. } | Ask::VoiceSettings => true,
+        // A subscription may start; its events wait.
+        Ask::KnowsChannel(_) | Ask::KnowsGuild(_) => true,
+        Ask::SetVoiceSettings { args } => args
+            .as_object()
+            .is_some_and(|args| args.keys().all(|key| key == "mute" || key == "deaf")),
+        _ => false,
+    }
 }
 
 /// Whether a `SET_VOICE_SETTINGS` presses deafen, and then mute. A deafened account counts as muted (`isSelfMute()`).
@@ -117,6 +134,10 @@ impl Root {
     }
 
     fn rpc_asked(&mut self, id: u64, ask: Ask, cx: &mut Context<Self>) {
+        if locked() && !allowed_while_locked(&ask) {
+            self.rpc_answer(id, invalid(codes::UNKNOWN_ERROR, "The app is locked"));
+            return;
+        }
         match ask {
             Ask::Authorize { args } => {
                 self.rpc.waiting.push_back((id, args));
@@ -152,7 +173,7 @@ impl Root {
             }
             self.rpc_authorized(id, oauth::cancel_reply());
         }
-        while self.activities.oauth.is_none() && !crate::plugins::passcode_lock::locked() {
+        while self.activities.oauth.is_none() && !locked() {
             let Some((id, args)) = self.rpc.waiting.pop_front() else {
                 return;
             };
@@ -523,14 +544,14 @@ impl Root {
         if self.rpc.sounds.is_empty() {
             return;
         }
-        let loaded = self.soundboard.loaded();
         let now = Instant::now();
-        for (id, ask, until) in std::mem::take(&mut self.rpc.sounds) {
-            if !loaded && now < until {
-                self.rpc.sounds.push((id, ask, until));
-                continue;
-            }
+        self.rpc.sounds_waited |= self.rpc.sounds.iter().any(|(.., until)| now >= *until);
+        if !self.soundboard.loaded() && !self.rpc.sounds_waited {
+            return;
+        }
+        for (id, ask, _) in std::mem::take(&mut self.rpc.sounds) {
             let answer = match ask {
+                _ if locked() => invalid(codes::UNKNOWN_ERROR, "The app is locked"),
                 Ask::PlaySoundboardSound { guild, sound } => {
                     self.rpc_play_sound(&guild, &sound, cx)
                 }
@@ -615,7 +636,9 @@ impl Root {
         let Some(hub) = self.rpc.hub.clone() else {
             return;
         };
-        if hub.wants(Topic::VoiceChannelSelect) {
+        // What the lock hides is told after the unlock, as one change.
+        let locked = locked();
+        if hub.wants(Topic::VoiceChannelSelect) && !locked {
             let now = self.call.as_ref().map(|call| (call.guild, call.channel));
             let channel = now.map(|(_, channel)| channel);
             if self
@@ -632,7 +655,7 @@ impl Root {
                         "guild_id": guild.map(|id| id.to_string())}),
                 );
             }
-        } else {
+        } else if !locked {
             self.rpc.voice = None;
         }
         if self.rpc.devices && hub.wants(Topic::VoiceSettingsUpdate) {
@@ -644,7 +667,7 @@ impl Root {
         if hub.wants(Topic::VoiceConnectionStatus) {
             hub.follow(Topic::VoiceConnectionStatus, &self.rpc_voice_connection());
         }
-        if !hub.follows_state() {
+        if locked || !hub.follows_state() {
             return;
         }
         for id in hub.voice_channels() {
@@ -689,7 +712,7 @@ impl Root {
         } else {
             Topic::SpeakingStop
         };
-        if !hub.wants(topic) {
+        if !hub.wants(topic) || locked() {
             return;
         }
         if let Some(call) = &self.call {
@@ -705,7 +728,7 @@ impl Root {
             return;
         };
         match name {
-            "GUILD_CREATE" if hub.wants(Topic::GuildCreate) => {
+            "GUILD_CREATE" if hub.wants(Topic::GuildCreate) && !locked() => {
                 let id = data["id"].as_str().unwrap_or_default();
                 if let Some(guild) = self.rpc_guild(id) {
                     hub.publish(
@@ -715,7 +738,7 @@ impl Root {
                     );
                 }
             }
-            "CHANNEL_CREATE" if hub.wants(Topic::ChannelCreate) => {
+            "CHANNEL_CREATE" if hub.wants(Topic::ChannelCreate) && !locked() => {
                 let name = data["name"].as_str().unwrap_or_default();
                 let channel = json!({"id": data["id"], "name": name, "type": data["type"]});
                 hub.publish(Topic::ChannelCreate, None, &channel);
@@ -766,6 +789,23 @@ mod tests {
             toggles(json!({"deaf": false, "mute": false}), true, false),
             (true, false)
         );
+    }
+
+    #[test]
+    fn only_mute_and_deafen_go_on_while_locked() {
+        let set = |args: Value| allowed_while_locked(&Ask::SetVoiceSettings { args });
+        assert!(set(json!({"mute": true})) && set(json!({"mute": false, "deaf": false})));
+        assert!(!set(json!({"mute": true, "input": {"volume": 0}})));
+        for ask in [
+            Ask::Guilds,
+            Ask::SelectedVoiceChannel,
+            Ask::SelectTextChannel { channel: None },
+            Ask::SoundboardSounds,
+            Ask::ToggleVideo,
+            Ask::ToggleScreenshare { pid: None },
+        ] {
+            assert!(!allowed_while_locked(&ask), "{ask:?}");
+        }
     }
 
     #[test]
@@ -1095,8 +1135,12 @@ mod root_tests {
             ),
             (&json!(96000), &json!(5), &json!(GUILD.to_string()))
         );
+        // A direct message is shown to `rpc`, and not to a program that may only list servers.
+        let direct = json!({"channel_id": DM.to_string()});
+        assert_eq!(rig.data(deck, "GET_CHANNEL", direct.clone())["type"], 1);
+        let panel = &mut rig.with("guilds");
         assert_eq!(
-            rig.error(deck, "GET_CHANNEL", json!({"channel_id": DM.to_string()})),
+            rig.error(panel, "GET_CHANNEL", direct),
             (4006, "Invalid scope".to_owned())
         );
         let opened = rig.data(
@@ -1305,6 +1349,34 @@ mod root_tests {
         rig.until(|root| root.rpc.authorizing.is_none());
         rig.root
             .read_with(rig.cx, |root, _| assert!(root.activities.oauth.is_none()));
+    }
+
+    /// The lock of the PasscodeLock plugin: what the account holds stays hidden, and the events are caught up on.
+    #[gpui::test]
+    fn a_locked_app_tells_nothing_of_the_account(cx: &mut TestAppContext) {
+        use crate::plugins::passcode_lock::{set_locked, test_lock};
+        let _held = test_lock();
+        let mut rig = Rig::new(cx);
+        let deck = &mut rig.with("rpc rpc.voice.read");
+        let here = json!({"channel_id": VOICE.to_string()});
+        rig.subscribe(deck, Topic::VoiceStateCreate, here.clone());
+        set_locked(true);
+        assert_eq!(
+            rig.error(deck, "GET_GUILDS", json!({})),
+            (1000, "The app is locked".to_owned())
+        );
+        rig.data(deck, "GET_VOICE_SETTINGS", json!({}));
+        rig.update(voice_state(Some(VOICE), false));
+        rig.send(
+            deck,
+            &json!({"cmd": "GET_CHANNEL", "args": here, "nonce": "locked"}),
+        );
+        // The answer comes next: no event was sent before it.
+        assert_eq!(rig.message(deck)["nonce"], "locked");
+        set_locked(false);
+        rig.root.update(rig.cx, |_, cx| cx.notify());
+        rig.settle();
+        assert_eq!(rig.message(deck)["evt"], "VOICE_STATE_CREATE");
     }
 
     #[gpui::test]
