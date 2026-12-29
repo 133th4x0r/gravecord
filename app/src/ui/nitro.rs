@@ -3075,16 +3075,19 @@ mod hero_tests {
     fn a_long_headline_makes_the_hero_higher(cx: &mut gpui::TestAppContext) {
         for (words, stage) in [(152., 400.), (200., 400.), (296., 496.)] {
             let (_, cx) = crate::harness::overflow::sticking_out(cx, move || {
-                hero_stage(
-                    [],
-                    div()
-                        .w(px(650.))
-                        .h(px(words))
-                        .debug_selector(|| "words".into())
-                        .child("Nitro"),
-                )
-                .debug_selector(|| "stage".into())
-                .into_any_element()
+                div()
+                    .child(
+                        hero_stage(
+                            [],
+                            div()
+                                .w(px(650.))
+                                .h(px(words))
+                                .debug_selector(|| "words".into())
+                                .child("1"),
+                        )
+                        .debug_selector(|| "stage".into()),
+                    )
+                    .into_any_element()
             });
             let hero = cx.debug_bounds("stage").expect("the stage");
             let text = cx.debug_bounds("words").expect("the words");
