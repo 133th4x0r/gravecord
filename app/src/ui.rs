@@ -16157,7 +16157,11 @@ impl Root {
             chip.icon = Some(("icons/attachment_link.svg".into(), px(size), px(size + 4.)));
             Some(chip)
         } else if matches!(span.kind, Kind::Timestamp { .. }) {
-            Some(pill(2., 3., "--interactive-background-active"))
+            // `.timestamp_ku1OHH` is plain inline text: a long date breaks between its words like the text around it.
+            Some(BoxStyle {
+                wrap: true,
+                ..pill(2., 3., "--interactive-background-active")
+            })
         } else {
             None
         };

@@ -4737,6 +4737,23 @@ mod tests {
         assert!(!crate::ui::pill(2., 3., "--mention-background").wrap);
     }
 
+    #[test]
+    fn a_long_date_breaks_between_its_words() {
+        use super::{plan_wrapped_boxed_lines, words};
+        let date = "Monday, December 28, 2026 11:28 AM";
+        let parts: Vec<(usize, &str, Option<u8>)> = words(date)
+            .into_iter()
+            .map(|(at, word)| (at, word, None))
+            .collect();
+        // 7px a character in a field 150px wide, 4px of padding.
+        let measure = |text: &str| text.chars().count() as f32 * 7.;
+        let lines: Vec<&str> = plan_wrapped_boxed_lines(date, &parts, 0., 150., 4., measure)
+            .into_iter()
+            .map(|(_, start, end)| &date[start..end])
+            .collect();
+        assert_eq!(lines, vec!["Monday, December ", "28, 2026 11:28 AM"]);
+    }
+
     /// A message laid out on one line the way `lay_out` places it: text at 10px a character, each emoji a 22px
     /// picture standing for its `alt` (`crate::ui::emoji_alt`), with no shaped text of its own.
     fn emoji_line(content: &str) -> (std::rc::Rc<std::cell::RefCell<Laid>>, String) {
