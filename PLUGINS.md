@@ -164,7 +164,7 @@ and `crates/dc-state/src/last_online.rs`, tests in both), after k1ng0p's LastOnl
 | ThemeAttributes | not applicable | plugins/themeAttributes/index.ts | V, BoardTM | Adds data attributes to various elements for theming purposes | adds DOM attributes for CSS themes; there is no DOM or CSS here. |  |
 | TimeBarAllActivities | not applicable | (not in the 2026-11-14 checkout) |  |  | removed from Equicord in bcfef05a: "now a stock feature". |  |
 | Translate+ | ported | equicordplugins/translatePlus/index.tsx | V, Prince527 | Vencord's translate plugin but with support for artistic languages! | plugin_hooks/translate_plus.rs + plugins/translate_plus.rs: Translate after Copy Text in a message's menu (icon before and after the label) and a hover bar button, for a message with text; Toki Pona (isTokiPona's word share), sitelen pona glyphs (read back with the pinned sitelen-pona dictionary when sitelen is on) and Shavian (the pinned shavian dictionary, one punctuation mark off each end) as the original detects them, the Toki Pona translator for the first, Google Translate (gtx) to target for the rest and for a non-English target; the translation is drawn last under the message as icon, markdown text and (translated from <language> - Dismiss) in muted italic; a failed Google call shows the original's notice, a failed Toki Pona call nothing. | `languages_are_found_as_the_original_finds_them`, `dictionaries_apply_as_in_the_original`, `nothing_is_offered_while_off` |
-| TypingIndicator | ported | plugins/typingIndicator/index.tsx | Nuckyz, fawn, Sqaaakoi | Adds an indicator if someone is typing on a channel. | plugin_hooks/typing_indicator.rs: by a channel's name, up to three 16px avatars and the dots of who is typing, the chat's typing line as the tooltip. Not ported: thread rows (the original also patches the thread spine), and TypingTweaks' several-users line (TypingTweaks is not built yet). | `the_indicator_leaves_out_who_its_settings_leave_out`; frames ti-on/ti-off; plugins-off channel-typing |
+| TypingIndicator | ported | plugins/typingIndicator/index.tsx | Nuckyz, fawn, Sqaaakoi | Adds an indicator if someone is typing on a channel. | plugin_hooks/typing_indicator.rs: by a channel's name, up to three 16px avatars and the dots of who is typing, the chat's typing line as the tooltip (TypingTweaks' line for more than three while it is on); thread rows end with it too. | `the_indicator_leaves_out_who_its_settings_leave_out`, `typing_tweaks_names_two_and_counts_the_rest`, `a_thread_row_ends_with_the_indicator`; frames ti-on/ti-off; plugins-off channel-typing |
 | TypingTweaks | ported | plugins/typingTweaks/index.tsx | zt, sadan, MrDiamond | Show avatars and role colours in the typing indicator | plugin_hooks/typing_tweaks.rs: in the typing line every bold name is the person, with a 16px avatar (showAvatars), the role colour (showRoleColors) and a click to the full profile; over three people the alternative line (alternativeFormatting, with the original's count); amITyping keeps you in the list; blocked and ignored people are left out as useTypingUsers does. | `bold_runs_become_people_and_many_use_the_alternative_line`; frames tt-on/tt-off; plugins-off typing |
 | UnlimitedAccounts | ported | equicordplugins/unlimitedAccounts/index.ts | thororen | Increases the amount of accounts you can add. | account_switcher.rs: `maxAccounts` (0 = no limit) for the list and the Add button. | `unlimited_accounts_lifts_the_five_account_limit`; frames ua-off/ua-on; plugins-off accounts |
 | UnlockedAvatarZoom | ported | plugins/unlockedAvatarZoom/index.ts | nakoyasha | Allows you to zoom in further in the image crop tool when changing your avatar | plugin_hooks/unlocked_avatar_zoom.rs: the image crop tool's zoom slider (every picture it edits, as the patched maxValue of module 142630) reaches zoomMultiplier instead of 2; the slider, the arrow keys and the clamp follow it. | `the_slider_reaches_the_multiplier` |
@@ -258,7 +258,7 @@ and `crates/dc-state/src/last_online.rs`, tests in both), after k1ng0p's LastOnl
 | F8Break | not applicable | plugins/f8break/index.ts | lewisakura | Pause the client when you press F8 with DevTools (+ breakpoints) open. | Dev tool: runs a debugger statement when F8 is pressed with DevTools open. gravecord has no Chrome devtools. |  |
 | FakeNitro | ported | plugins/fakeNitro/index.tsx | ArjixWasTaken, D3SOX, V, fawn, Captain, Nuckyz, AutumnVN, sadan | Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality | plugin_hooks/fake_nitro.rs, go_live.rs `Account::can`: the stream quality part only (`enableStreamQualityBypass`). `canStreamQuality` answers yes, so the Go Live table (module 753070) is open whatever the account and the server's boosts, as the original's two patches (`canStreamQuality:()=>true` and the table without `guildPremiumTier`): no Nitro wheels or upsell on the choices, Gaming resolves to 1440p 60 and Screenshare to Source 15, and the share is sent as the pinned client sends it for Nitro (the preset's box or Source, up to 9 Mb/s). Unlike LimitlessScreenshare nothing off the official table is offered. GAP: the emoji and sticker bypasses and their settings (fake emojis and stickers sent as links and drawn back), `canUseHighVideoUploadQuality`, client themes and app icons are not built; whether Discord's servers hold a free account to a lower quality is not known. | `the_stream_bypass_needs_the_plugin_and_its_setting`, go_live `fake_nitro_opens_every_pair_to_a_free_account` (a free account with the bypass gets 720p/1080p/1440p 60 and Source 15/60, no HD upsell, Gaming at 1440p 60, and a 2560x1440 display at 1440p 60 is sent as 2560x1440 at 60 fps and 9 Mb/s with a 2560x1440 `max_resolution`; Source 5 stays Screenshare's). |
 | FakeProfileThemes | ported | plugins/fakeProfileThemes/index.tsx | Alyxia Sother, Remty | Allows profile theming by hiding the colors in your bio thanks to invisible 3y3 encoding | plugins/fake_profile_themes.rs + plugin_hooks/fake_profile_themes.rs + dm_profile.rs + profile_editor/panel.rs: encodes and decodes invisible 3y3 `[#rrggbb,#rrggbb]` profile themes in bios, arbitrates priority with `nitroFirst`, strips raw tag characters from displayed bios, and adds Copy 3y3 controls. | `plugins::fake_profile_themes::tests` (1), `plugin_hooks::fake_profile_themes::tests` (1) |
-| FastDeleteChannels | ported | equicordplugins/fastDeleteChannels/index.tsx | thororen | Adds a trash icon to delete channels | plugins/fast_delete_channels.rs + plugin_hooks/fast_delete_channels.rs + ui.rs: displays quick channel-delete trash icons on manageable rows while holding `keyBind` with `reqCtrl`, `reqShift`, and `reqAlt`. | `plugins::fast_delete_channels::tests` (2), `plugin_hooks::fast_delete_channels::tests` (1) |
+| FastDeleteChannels | ported | equicordplugins/fastDeleteChannels/index.tsx | thororen | Adds a trash icon to delete channels | plugins/fast_delete_channels.rs + plugin_hooks/fast_delete_channels.rs + ui.rs: a trash icon on the rows of the channels and threads you may manage after `keyBind` with `reqCtrl`, `reqShift` and `reqAlt`, until another key moves; it deletes at once. | `plugins::fast_delete_channels::tests` (2), `plugin_hooks::fast_delete_channels::tests` (2) |
 | FavoriteAnything | ported | equicordplugins/favoriteAnything/index.tsx | Davri, nin0dev | Favorite any image, video, or file attachment | plugins/favorite_anything.rs + plugin_hooks/favorite_anything.rs + ui/picker.rs + ui/media_image.rs + ui/files.rs + ui/context_menu.rs: toggles attachment/file favorites via hover stars or link context menus (`localThumbnails` renders media thumbnails locally) and adds a searchable `Files` tab in the expression picker to send or insert them. | `plugins::favorite_anything::tests` (2), `plugin_hooks::favorite_anything::tests` (1) |
 | FileUpload | ported | equicordplugins/fileUpload/index.tsx | creations, Key, ScattrdBlade | Upload files to hosting services like Zipline, Nest, S3, and WebDAV | plugins/file_upload.rs + net/file_upload.rs + net.rs + plugin_hooks/file_upload.rs + ui/uploads.rs + ui/paste.rs + ui/composer_plus.rs + ui/context_menu.rs + ui/menu.rs + ui.rs: multi-provider file uploader (Zipline, Nest, E-Z Host, Catbox, Litterbox, Gofile, PixelVault, PixelDrain, EncryptingHost, WebDAV Nextcloud/OwnCloud/Generic, S3 SigV4, and ShareX `.sxcu` configs) with OS keyring secret storage (`dc-auth::credentials`), automatic size-limit bypass, APNG-to-GIF conversion, fallback chain, `discord.nfp.is` embed proxy, live progress bar with cancellation, and auto-copy/chat insertion. | `plugins::file_upload::tests` (3), `plugin_hooks::file_upload::tests` (1) |
 | FindReply | ported | equicordplugins/findReply/index.tsx | newwares | Jumps to the earliest reply to a message in a channel (lets you follow past conversations more easily). | plugin_hooks/find_reply.rs + hover_bar.rs + menu.rs + ui.rs: adds a Find Reply hover button (`hideButtonIfNoReply`) and menu entry that scans channel messages (`includePings`, `includeAuthor`), jumps to replies, and opens a composer reply navigator bar. | `plugin_hooks::find_reply::tests` (1) |
@@ -561,7 +561,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | FixYoutubeEmbeds | `blockAds` | BOOLEAN | `true` | ported |
 | FixYoutubeEmbeds | `youtubeDescription` | BOOLEAN | `false` | ported |
 | GameActivityToggle | `oldIcon` | BOOLEAN | `false` | ported |
-| GameActivityToggle | `location` | SELECT | `"PANEL"` | nothing to act on yet: the original only reads it while EquicordToolbox is on, which is not ported; the button stays next to Mute/Deafen as with the default |
+| GameActivityToggle | `location` | SELECT | `"PANEL"` | ported |
 | GifMaker | `lastWidth` | NUMBER | `DEFAULT_OPTIONS.width` | ported |
 | GifMaker | `lastHeight` | NUMBER | `DEFAULT_OPTIONS.height` | ported |
 | GifMaker | `lastCaptionMode` | STRING | `DEFAULT_OPTIONS.captionMode` | ported |
@@ -670,7 +670,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | NewGuildSettings | `voiceChannels` | BOOLEAN | `false` | ported |
 | NoPendingCount | `hideFriendRequestsCount` | BOOLEAN | `true` | ported |
 | NoPendingCount | `hideMessageRequestsCount` | BOOLEAN | `true` | ported |
-| NoPendingCount | `hidePremiumOffersCount` | BOOLEAN | `true` | nothing to act on yet: the app's Home badge does not count unseen Nitro offers yet (`getUnacknowledgedOffers`), so there is no count to hide |
+| NoPendingCount | `hidePremiumOffersCount` | BOOLEAN | `true` | ported |
 | OnePingPerDM | `channelToAffect` | SELECT | `"both_dms"` | ported |
 | OnePingPerDM | `allowMentions` | BOOLEAN | `false` | ported |
 | OnePingPerDM | `allowEveryone` | BOOLEAN | `false` | ported |
@@ -720,7 +720,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ServerListIndicators | `mode` | SELECT | `IndicatorType.FRIEND` | ported |
 | ShowConnections | `iconSize` | NUMBER | `32` | ported |
 | ShowConnections | `iconSpacing` | SELECT | `Spacing.COZY` | ported |
-| ShowConnections | `showGithubOrgs` | BOOLEAN | `true` | nothing to act on yet: the original asks api.github.com for the organisations of a GitHub account; plugin code sends nothing, so only the accounts Discord lists show |
+| ShowConnections | `showGithubOrgs` | BOOLEAN | `true` | ported |
 | ShowConnections | `showOnModal` | BOOLEAN | `true` | ported |
 | ShowHiddenThings | `showTimeouts` | BOOLEAN | `true` | ported |
 | ShowHiddenThings | `showInvitesPaused` | BOOLEAN | `true` | ported |
@@ -728,7 +728,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | SilentMessageToggle | `persistState` | SELECT | `"none"` | ported |
 | SilentMessageToggle | `autoDisable` | BOOLEAN | `true` | ported |
 | SpotifyCrack | `noSpotifyAutoPause` | BOOLEAN | `true` | ported |
-| SpotifyCrack | `keepSpotifyActivityOnIdle` | BOOLEAN | `false` | nothing to act on yet: this client does not put your Spotify listening activity into your presence yet (shouldShowActivity's          place), so there is no idle check to lift |
+| SpotifyCrack | `keepSpotifyActivityOnIdle` | BOOLEAN | `false` | ported |
 | SteamStatusSync | `onlineStatus` | SELECT | `SteamStatus.Online` | ported |
 | SteamStatusSync | `idleStatus` | SELECT | `SteamStatus.Away` | ported |
 | SteamStatusSync | `dndStatus` | SELECT | `SteamStatus.None` | ported |
@@ -744,14 +744,14 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | Streaks | `silverColor` | STRING | `"#f57b0b"` | ported |
 | Streaks | `bronzeColor` | STRING | `"#b08d57"` | ported |
 | Streaks | `defaultColor` | STRING | `"#f59e0b"` | ported |
-| StreamingCodecDisabler | `disableAv1Codec` | BOOLEAN | `false` | nothing to act on yet: this client offers H264 only in a voice connection's codec list, so there is no AV1 entry to take out |
-| StreamingCodecDisabler | `disableH265Codec` | BOOLEAN | `false` | nothing to act on yet: this client offers H264 only in a voice connection's codec list, so there is no H265 entry to take out |
+| StreamingCodecDisabler | `disableAv1Codec` | BOOLEAN | `false` | ported |
+| StreamingCodecDisabler | `disableH265Codec` | BOOLEAN | `false` | ported |
 | StreamingCodecDisabler | `disableH264Codec` | BOOLEAN | `false` | ported |
-| StreamingCodecDisabler | `disableVP8Codec` | BOOLEAN | `false` | nothing to act on yet: this client offers H264 only in a voice connection's codec list, so there is no VP8 entry to take out |
-| StreamingCodecDisabler | `disableVP9Codec` | BOOLEAN | `false` | nothing to act on yet: this client offers H264 only in a voice connection's codec list, so there is no VP9 entry to take out |
+| StreamingCodecDisabler | `disableVP8Codec` | BOOLEAN | `false` | nothing to act on yet: this client offers AV1, H265, and H264 in a voice connection's codec list, so there is no VP8 entry to take out |
+| StreamingCodecDisabler | `disableVP9Codec` | BOOLEAN | `false` | nothing to act on yet: this client offers AV1, H265, and H264 in a voice connection's codec list, so there is no VP9 entry to take out |
 | SuperReactionTweaks | `superReactByDefault` | BOOLEAN | `true` | ported |
-| SuperReactionTweaks | `unlimitedSuperReactionPlaying` | BOOLEAN | `false` | nothing to act on yet: it lifts the cap on super reaction effects playing at once, and the app plays no super reaction effects yet |
-| SuperReactionTweaks | `superReactionPlayingLimit` | SLIDER | `20` | nothing to act on yet: it caps the super reaction effects playing at once, and the app plays no super reaction effects yet |
+| SuperReactionTweaks | `unlimitedSuperReactionPlaying` | BOOLEAN | `false` | ported |
+| SuperReactionTweaks | `superReactionPlayingLimit` | SLIDER | `20` | ported |
 | TenorGifSearch | `provider` | COMPONENT | `defineDefault<Provider | Provider[]>(["tenor"])` | ported |
 | Translate+ | `target` | STRING | `"en"` | ported |
 | Translate+ | `toki` | BOOLEAN | `true` | ported |
@@ -1049,18 +1049,18 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ExitSounds | `soundId` | COMPONENT | `` | ported |
 | ExportMessages | `openFileAfterExport` | BOOLEAN | `true` | ported |
 | ExportMessages | `exportContacts` | BOOLEAN | `false` | ported |
-| FakeNitro | `enableEmojiBypass` | BOOLEAN | `true` | nothing to act on yet: only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet |
-| FakeNitro | `emojiSize` | SELECT | `DEFAULT_EMOJI_SIZE` | nothing to act on yet: only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet |
-| FakeNitro | `transformEmojis` | BOOLEAN | `true` | nothing to act on yet: only the stream quality part of FakeNitro is built; emoji links in messages are not drawn as emojis yet |
-| FakeNitro | `enableStickerBypass` | BOOLEAN | `true` | nothing to act on yet: only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet |
-| FakeNitro | `stickerSize` | SELECT | `DEFAULT_STICKER_SIZE` | nothing to act on yet: only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet |
-| FakeNitro | `transformStickers` | BOOLEAN | `true` | nothing to act on yet: only the stream quality part of FakeNitro is built; sticker links in messages are not drawn as stickers yet |
-| FakeNitro | `transformCompoundSentence` | BOOLEAN | `false` | nothing to act on yet: only the stream quality part of FakeNitro is built; emoji and sticker links in messages are not drawn as emojis or stickers yet |
+| FakeNitro | `enableEmojiBypass` | BOOLEAN | `true` | ported |
+| FakeNitro | `emojiSize` | SELECT | `DEFAULT_EMOJI_SIZE` | ported |
+| FakeNitro | `transformEmojis` | BOOLEAN | `true` | ported |
+| FakeNitro | `enableStickerBypass` | BOOLEAN | `true` | ported |
+| FakeNitro | `stickerSize` | SELECT | `DEFAULT_STICKER_SIZE` | ported |
+| FakeNitro | `transformStickers` | BOOLEAN | `true` | ported |
+| FakeNitro | `transformCompoundSentence` | BOOLEAN | `false` | ported |
 | FakeNitro | `enableStreamQualityBypass` | BOOLEAN | `true` | ported |
-| FakeNitro | `useStickerHyperLinks` | BOOLEAN | `true` | nothing to act on yet: only the stream quality part of FakeNitro is built; fake stickers are not rewritten into links yet |
-| FakeNitro | `useEmojiHyperLinks` | BOOLEAN | `true` | nothing to act on yet: only the stream quality part of FakeNitro is built; fake emojis are not rewritten into links yet |
-| FakeNitro | `hyperLinkText` | STRING | `"{{NAME}}"` | nothing to act on yet: only the stream quality part of FakeNitro is built; fake emojis and stickers are not sent as links yet |
-| FakeNitro | `disableEmbedPermissionCheck` | BOOLEAN | `false` | nothing to act on yet: only the stream quality part of FakeNitro is built; nothing sends fake emojis or stickers, so there is no embed permission to check |
+| FakeNitro | `useStickerHyperLinks` | BOOLEAN | `true` | ported |
+| FakeNitro | `useEmojiHyperLinks` | BOOLEAN | `true` | ported |
+| FakeNitro | `hyperLinkText` | STRING | `"{{NAME}}"` | ported |
+| FakeNitro | `disableEmbedPermissionCheck` | BOOLEAN | `false` | ported |
 | FakeProfileThemes | `nitroFirst` | SELECT | `true` | ported |
 | FastDeleteChannels | `keyBind` | STRING | `"KeyZ"` | ported |
 | FastDeleteChannels | `reqCtrl` | BOOLEAN | `true` | ported |
@@ -1593,7 +1593,7 @@ Every setting of each original (`definePluginSettings`), its type and default th
 | ShowMeYourName | `nicknameColor` | STRING | `"Role-25"` | ported |
 | ShowMeYourName | `displayNameColor` | STRING | `"Role-25"` | ported |
 | ShowMeYourName | `usernameColor` | STRING | `"Role-25"` | ported |
-| ShowMeYourName | `triggerNameRerender` | BOOLEAN | `false` | ported |
+| ShowMeYourName | `triggerNameRerender` | BOOLEAN | `false` | nothing to act on yet: the original flips it to have its names built again, and the app builds them again on every change of a setting |
 | ShowRolesInChat | `showBots` | BOOLEAN | `false` | ported |
 | ShowRolesInChat | `useRoleColor` | BOOLEAN | `true` | ported |
 | ShowTimeoutDuration | `displayStyle` | SELECT | `DisplayStyle.Inline` | ported |
