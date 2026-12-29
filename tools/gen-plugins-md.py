@@ -740,7 +740,7 @@ TESTS = {
     'VolumeBooster': '`volume_booster_raises_the_slider_top_by_its_multiplier`; frames vb-off/vb-on; plugins-off user-volume',
     'AtSomeone': '`replaces_standalone_tokens_only`, `empty_candidates_leaves_message_unchanged`, `off_state_disables_at_someone`, `dc-state` `game_and_time_rows_follow_the_query_and_the_setting`',
     'AutoZipper': '`parses_extensions_and_matches_filenames`, `zips_targeted_files_and_folders_using_store_zip`, hooks `off_state_leaves_paths_untouched_and_reads_extensions`',
-    'BetterInvites': '`off_state_disables_better_invites_and_formats_expiry`',
+    'BetterInvites': '`plugin_hooks::better_invites::tests` (2)',
     'BetterMutualServers': '`off_state_and_role_limits_follow_better_mutual_servers`',
     'CleanChannelName': '`cleans_emojis_pipes_and_small_caps_like_original`, `toggles_ignored_channels_csv_cleanly`, hooks `off_state_ignored_and_editing_preserve_original_channel_name`',
     'CleanerChannelGroups': '`batch_e_switch_helpers_are_off_by_default_and_act_when_enabled`',

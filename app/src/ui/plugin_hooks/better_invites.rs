@@ -57,6 +57,20 @@ pub(in crate::ui) fn expiry_label(expires_at: &str, now_secs: i64) -> Option<Str
     Some(format!("This invite will expire {rel}"))
 }
 
+/// Key and address of the inviter's picture; the client's blue one for an account without a picture.
+fn inviter_picture(uid: Id, hash: Option<&str>) -> (String, String) {
+    match hash {
+        Some(hash) => (
+            format!("bi-inviter:{uid}:{hash}"),
+            format!("https://cdn.discordapp.com/avatars/{uid}/{hash}.webp?size=80"),
+        ),
+        None => (
+            "bi-inviter:default".to_owned(),
+            "https://cdn.discordapp.com/embed/avatars/0.png".to_owned(),
+        ),
+    }
+}
+
 /// Formats the inviter header subtitle shown above invite details.
 pub(in crate::ui) fn inviter_headline(
     inviter_name: &str,
@@ -139,27 +153,18 @@ impl Root {
             .as_ref()
             .is_some_and(|me| me.id == uid);
         let headline = inviter_headline(display, is_self, guild_name);
-        let avatar_hash = inviter.get("avatar").and_then(Value::as_str);
-        let picture = avatar_hash.and_then(|hash| {
-            let img_key = format!("bi-inviter:{uid}:{hash}");
-            if let Some(pic) = self.images.get(&img_key).cloned() {
-                return Some(pic);
-            }
-            self.want_image(
-                img_key,
-                format!("https://cdn.discordapp.com/avatars/{uid}/{hash}.webp?size=80"),
-                cx,
-            );
-            None
-        });
+        let (img_key, url) = inviter_picture(uid, inviter.get("avatar").and_then(Value::as_str));
+        let picture = self.images.get(&img_key).cloned();
+        if picture.is_none() {
+            self.want_image(img_key, url, cx);
+        }
         crate::plugins::note(ID);
         Some(
             div()
-                .mt(px(4.))
-                .mb(px(4.))
+                .mb(px(5.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(4.))
                 .child(
                     div()
                         .id(SharedString::from(format!("bi-inviter-{key}-{uid}")))
@@ -179,10 +184,9 @@ impl Root {
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(color("--text-muted"))
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .text_color(color("--text-subtle"))
                         .child(headline),
                 )
                 .into_any_element(),
@@ -224,6 +228,18 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inviter_without_a_picture_gets_the_default_one() {
+        assert_eq!(
+            inviter_picture(20, None).1,
+            "https://cdn.discordapp.com/embed/avatars/0.png"
+        );
+        assert_eq!(
+            inviter_picture(20, Some("abc")).1,
+            "https://cdn.discordapp.com/avatars/20/abc.webp?size=80"
+        );
+    }
 
     #[test]
     fn off_state_disables_better_invites_and_formats_expiry() {
