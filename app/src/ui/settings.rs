@@ -1359,6 +1359,17 @@ impl Root {
         cx.notify();
     }
 
+    /// The open page and the category its sidebar lights, by their labels.
+    #[cfg(all(test, feature = "capture"))]
+    pub(super) fn settings_place(&self) -> Option<(&'static str, &'static str)> {
+        let open = self.settings.as_ref()?;
+        let entry = sections()
+            .flat_map(|(_, entries)| entries.iter())
+            .find(|entry| entry.page == open.page)?;
+        let anchors = anchors_of(entry, self.typing_style_settable());
+        Some((entry.label, anchors.get(open.anchor.get())?.label))
+    }
+
     /// Opens settings on the page whose label, lower case with dashes, is `slug`: "data-privacy", "voice-video",
     /// or one of the moved/nested Gravecord pages ("updates", "report-a-bug", "backup-restore").
     pub(crate) fn open_settings_page(&mut self, slug: &str, cx: &mut Context<Self>) {

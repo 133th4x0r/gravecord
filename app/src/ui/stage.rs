@@ -1568,6 +1568,7 @@ impl Root {
                             .child(
                                 div()
                                     .id("stage-leave")
+                                    .debug_selector(|| "stage-leave".into())
                                     .ml(px(5.))
                                     .size(px(40.))
                                     .rounded(px(8.))
@@ -1581,6 +1582,24 @@ impl Root {
                                         this.leave_stage_or_ask(guild, target, cx);
                                         cx.notify();
                                     }))
+                                    // Module 693409: a right click opens the popup of the button's chevron.
+                                    .when(moderator, |this| {
+                                        self.bar_opener(this, "stage-leave", menu_open, cx)
+                                            .on_mouse_up(
+                                                gpui::MouseButton::Right,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let was_open =
+                                                        this.opener_was_open("stage-leave");
+                                                    this.stage_leave_menu =
+                                                        super::call_menus::opens_on_click(
+                                                            was_open,
+                                                            this.stage_leave_menu,
+                                                        );
+                                                    cx.notify();
+                                                }),
+                                            )
+                                    })
                                     .child(icon("voice_disconnect", 20., "--white")),
                             )
                             .children(moderator.then(|| {

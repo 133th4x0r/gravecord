@@ -80,6 +80,66 @@ pub(in crate::ui) fn no_cameras_label() -> &'static str {
     dc_intl::tr("No Video Devices")
 }
 
+/// The cameras the menus, the select and the preview offer.
+#[cfg(not(feature = "capture"))]
+pub(in crate::ui) fn cameras() -> Vec<CameraDevice> {
+    dc_voice::camera_devices()
+}
+
+/// The same, listed now.
+#[cfg(not(feature = "capture"))]
+fn cameras_now() -> Vec<CameraDevice> {
+    dc_voice::camera_devices_now()
+}
+
+#[cfg(feature = "capture")]
+thread_local! {
+    /// The made-up cameras a script or a test lists instead of this machine's.
+    static LISTED: std::cell::RefCell<Option<Vec<CameraDevice>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Capture builds: a script or a test names the cameras, none of which exists.
+#[cfg(feature = "capture")]
+pub(in crate::ui) fn list_cameras_as(names: &[&str]) {
+    let devices = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| CameraDevice {
+            id: format!("fixture:{index}"),
+            name: (*name).to_owned(),
+        })
+        .collect();
+    LISTED.with(|listed| *listed.borrow_mut() = Some(devices));
+}
+
+/// Whether the cameras are made up: none of them is ever opened.
+#[cfg(feature = "capture")]
+fn made_up_cameras() -> bool {
+    LISTED.with(|listed| listed.borrow().is_some())
+}
+
+#[cfg(not(feature = "capture"))]
+fn made_up_cameras() -> bool {
+    false
+}
+
+/// The cameras the menus, the select and the preview offer.
+#[cfg(feature = "capture")]
+pub(in crate::ui) fn cameras() -> Vec<CameraDevice> {
+    LISTED
+        .with(|listed| listed.borrow().clone())
+        .unwrap_or_else(dc_voice::camera_devices)
+}
+
+/// The same, listed now.
+#[cfg(feature = "capture")]
+fn cameras_now() -> Vec<CameraDevice> {
+    LISTED
+        .with(|listed| listed.borrow().clone())
+        .unwrap_or_else(dc_voice::camera_devices_now)
+}
+
 /// The stored camera id, if it is still one of `devices`; else the first device.
 pub(in crate::ui) fn chosen(devices: &[CameraDevice]) -> Option<String> {
     crate::storage::get("audio.video_device")
@@ -136,8 +196,9 @@ impl Root {
         cx.notify();
     }
 
-    /// Capture harness: `camera-test synthetic` shows the synthetic picture in the preview; `camera-test state` reports
-    /// the listed cameras, the select's text and the preview.
+    /// Capture harness: `camera-test synthetic` shows the synthetic picture in the preview; `camera-test cameras` lists
+    /// made-up cameras; `camera-test preview` opens the preview dialog; `camera-test state` reports the listed cameras,
+    /// the select's text and the preview.
     #[cfg(feature = "capture")]
     pub(crate) fn script_camera_test(&mut self, arg: &str, cx: &mut Context<Self>) -> String {
         match arg {
@@ -145,12 +206,24 @@ impl Root {
                 self.camera_test_synthetic(cx);
                 "synthetic".to_owned()
             }
+            // Three cameras that do not exist, for the menus and the select.
+            "cameras" => {
+                list_cameras_as(&["Desk Camera", "Capture Card", "Virtual Camera"]);
+                cx.notify();
+                "3 cameras".to_owned()
+            }
+            // The preview dialog over the synthetic picture; no device is opened.
+            "preview" => {
+                self.open_camera_preview(cx);
+                self.camera_test_synthetic(cx);
+                "preview".to_owned()
+            }
             "stop" => {
                 self.camera_test_stop(cx);
                 "stopped".to_owned()
             }
             "state" => {
-                let devices = dc_voice::camera_devices();
+                let devices = cameras();
                 let selected = chosen(&devices);
                 let label = devices
                     .iter()
@@ -192,7 +265,7 @@ impl Root {
     }
 
     pub(in crate::ui) fn camera_test_start(&mut self, cx: &mut Context<Self>) {
-        let devices = dc_voice::camera_devices();
+        let devices = cameras();
         self.camera_test_start_with(&devices, cx);
     }
 
@@ -226,6 +299,7 @@ impl Root {
         let sink = latest.clone();
         let watched = latest.clone();
         let closing = self.voice.camera.closing.take();
+        let made_up = made_up_cameras();
         let mirror = !crate::ui::plugin_hooks::equi_tweaks::no_mirrored_camera();
         let task = cx.spawn(async move |this, cx| {
             if let Some(closing) = closing {
@@ -234,7 +308,7 @@ impl Root {
             let opened = cx
                 .background_executor()
                 .spawn(async move {
-                    if crate::inert::skip("camera") {
+                    if made_up || crate::inert::skip("camera") {
                         return Err(dc_media::Error::Unsupported("camera capture"));
                     }
                     Camera::start(device.as_deref(), move |frame| sink.store(frame.preview))
@@ -405,7 +479,7 @@ impl Root {
         bare: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let devices = dc_voice::camera_devices();
+        let devices = cameras();
         let selected = chosen(&devices);
         let open = self.voice.camera.open;
         let name = devices
@@ -427,7 +501,7 @@ impl Root {
             .items_center()
             .gap(px(8.))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.voice.camera.devices = dc_voice::camera_devices_now();
+                this.voice.camera.devices = cameras_now();
                 this.voice.camera.open = !this.voice.camera.open;
                 if this.voice.camera.open {
                     this.voice

@@ -107,6 +107,8 @@ mod deletion;
 #[cfg(all(test, feature = "capture"))]
 mod code_color_tests;
 #[cfg(all(test, feature = "capture"))]
+mod call_right_click_tests;
+#[cfg(all(test, feature = "capture"))]
 mod deletion_tests;
 #[cfg(all(test, feature = "capture"))]
 mod gradient_theme_tests;
@@ -13927,6 +13929,11 @@ impl Root {
                 .cursor_pointer()
                 .child(self.anchor_probe(probe))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_audio_menu(side, cx)))
+                // Module 913417: the chevron's `onContextMenu` is its click's toggle.
+                .on_mouse_up(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| this.toggle_audio_menu(side, cx)),
+                )
                 .w(px(16.))
                 .h(px(32.))
                 .ml(px(1.))
@@ -23506,6 +23513,7 @@ impl Render for Root {
                 }
                 if event.keystroke.key == "escape" && this.vv.menu.take().is_some() {
                     this.vv.quality_open = false;
+                    this.vv.cameras_open = false;
                     cx.notify();
                     cx.stop_propagation();
                     return;

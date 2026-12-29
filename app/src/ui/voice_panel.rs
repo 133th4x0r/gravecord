@@ -470,6 +470,8 @@ pub(crate) enum Popout {
     Noise,
     Soundboard,
     ManageStreams,
+    /// The camera button's menu (a right click).
+    Camera,
 }
 
 #[derive(Default)]
@@ -494,6 +496,7 @@ fn same_kind(a: Popout, b: Popout) -> bool {
             | (Popout::Noise, Popout::Noise)
             | (Popout::Soundboard, Popout::Soundboard)
             | (Popout::ManageStreams, Popout::ManageStreams)
+            | (Popout::Camera, Popout::Camera)
     )
 }
 
@@ -518,6 +521,9 @@ impl Root {
             self.panel.ping_hover_x = None;
             if open == Popout::ManageStreams {
                 self.vv.quality_open = false;
+            }
+            if open == Popout::Camera {
+                self.vv.cameras_open = false;
             }
             cx.notify();
         }
@@ -563,6 +569,11 @@ impl Root {
         {
             self.close_panel_popout(cx);
         }
+        if self.panel.popout == Some(Popout::Camera)
+            && super::settings::voice_camera::cameras().is_empty()
+        {
+            self.close_panel_popout(cx);
+        }
         let Some(popout) = self.panel.popout else {
             return Vec::new();
         };
@@ -573,6 +584,7 @@ impl Root {
                 return self.soundboard_picker(window, cx).into_iter().collect();
             }
             Popout::ManageStreams => return self.manage_streams_panel_menu(cx),
+            Popout::Camera => return self.camera_panel_menu(cx),
         };
         vec![deferred(body).with_priority(3).into_any_element()]
     }
@@ -1540,6 +1552,16 @@ impl Root {
         } else {
             self.open_go_live(cx);
         }
+    }
+
+    /// A right click on the panel's camera button (module 375341 `TO`): its menu, none without a camera.
+    pub(super) fn voice_panel_camera_menu(&mut self, cx: &mut Context<Self>) {
+        if super::settings::voice_camera::cameras().is_empty() {
+            return;
+        }
+        self.clear_tip();
+        self.vv.cameras_open = false;
+        self.toggle_panel_popout(Popout::Camera, cx);
     }
 
     /// Share Your Screen, call bar split button and overlay quick action: the Go Live picker; while our stream runs
