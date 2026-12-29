@@ -1228,64 +1228,54 @@ impl Root {
                 .child(self.nitro_art(name, w, h))
         };
         // Offsets are relative to the centered 809px stage inside sectionsContainer.
-        div()
-            .h(px(400.))
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .relative()
-                    .w(px(809.))
-                    .h(px(400.))
-                    .child(trinket("star", 398. - 375., 117. - 33., 83., 90.))
-                    .child(trinket("hammer", 959. - 375., 103. - 33., 100., 103.))
-                    .child(trinket("car", 562. - 375., 242. - 33., 70., 59.))
-                    .child(trinket("key", 463. - 375., 349. - 33., 78., 72.))
-                    .child(trinket("rocket", 1048. - 375., 214. - 33., 195., 195.))
-                    .child(trinket("bolt", 1181. - 375., 348. - 33., 62., 87.))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(120.))
-                            .left(px(119.5))
-                            .w(px(650.))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .child(
-                                Self::nitro_heading(
-                                    dc_intl::tr("Unlock a World of Perks with Nitro"),
-                                    48.,
-                                    48.,
-                                    true,
-                                )
-                                .w_full()
-                                .text_center(),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(24.))
-                                    .flex()
-                                    .gap(px(16.))
-                                    .child(self.subscribe_button(
-                                        "nitro-hero-subscribe",
-                                        false,
-                                        None,
-                                        true,
-                                        self.subscribe_cta(self.hero_upgrade_sku()),
-                                        cx,
-                                    ))
-                                    .child(self.gift_button("nitro-hero-gift", cx)),
-                            )
-                            .child(
-                                Self::nitro_text(note, 12., 16., 500., "--text-muted")
-                                    .mt(px(24.))
-                                    .text_center(),
-                            ),
-                    ),
-            )
-            .into_any_element()
+        hero_stage(
+            [
+                trinket("star", 398. - 375., 117. - 33., 83., 90.),
+                trinket("hammer", 959. - 375., 103. - 33., 100., 103.),
+                trinket("car", 562. - 375., 242. - 33., 70., 59.),
+                trinket("key", 463. - 375., 349. - 33., 78., 72.),
+                trinket("rocket", 1048. - 375., 214. - 33., 195., 195.),
+                trinket("bolt", 1181. - 375., 348. - 33., 62., 87.),
+            ],
+            div()
+                .w(px(650.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    Self::nitro_heading(
+                        dc_intl::tr("Unlock a World of Perks with Nitro"),
+                        48.,
+                        48.,
+                        true,
+                    )
+                    .w_full()
+                    .text_center(),
+                )
+                .child(
+                    div()
+                        .mt(px(24.))
+                        .flex()
+                        .gap(px(16.))
+                        .child(self.subscribe_button(
+                            "nitro-hero-subscribe",
+                            false,
+                            None,
+                            true,
+                            self.subscribe_cta(self.hero_upgrade_sku()),
+                            cx,
+                        ))
+                        .child(self.gift_button("nitro-hero-gift", cx)),
+                )
+                .child(
+                    // `descriptionContainer_7kecEM`.
+                    Self::nitro_text(note, 12., 16., 500., "--text-muted")
+                        .mt(px(24.))
+                        .max_w(px(400.))
+                        .text_center(),
+                ),
+        )
+        .into_any_element()
     }
 
     fn bento_section(
@@ -3058,6 +3048,50 @@ pub(super) fn custom_lock(
 ) -> bool {
     (!own && (!tier.has(premium::Feature::EmojisEverywhere) || !channel_allows_external))
         || (animated && !tier.has(premium::Feature::AnimatedEmojis))
+}
+
+/// The stage of the hero: the pictures at their places, the words from 120px down and 80px free below them, 400px for
+/// a headline of two lines. As `container_7kecEM` it has no height of its own: more lines make it higher.
+fn hero_stage(pictures: impl IntoIterator<Item = gpui::Div>, words: gpui::Div) -> gpui::Div {
+    div().w_full().flex().justify_center().child(
+        div()
+            .relative()
+            .min_w_0()
+            .w(px(809.))
+            .min_h(px(400.))
+            .pt(px(120.))
+            .pb(px(80.))
+            .pl(px(119.5))
+            .children(pictures)
+            .child(words),
+    )
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod hero_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_long_headline_makes_the_hero_higher(cx: &mut gpui::TestAppContext) {
+        for (words, stage) in [(152., 400.), (200., 400.), (296., 496.)] {
+            let (_, cx) = crate::harness::overflow::sticking_out(cx, move || {
+                hero_stage(
+                    [],
+                    div()
+                        .w(px(650.))
+                        .h(px(words))
+                        .debug_selector(|| "words".into())
+                        .child("Nitro"),
+                )
+                .debug_selector(|| "stage".into())
+                .into_any_element()
+            });
+            let hero = cx.debug_bounds("stage").expect("the stage");
+            let text = cx.debug_bounds("words").expect("the words");
+            assert_eq!(hero.size.height, px(stage), "{words}");
+            assert_eq!(text.top() - hero.top(), px(120.), "{words}");
+        }
+    }
 }
 
 #[cfg(test)]
