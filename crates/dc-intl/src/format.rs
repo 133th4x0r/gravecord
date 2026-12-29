@@ -19,6 +19,13 @@ pub enum Arg<'a> {
     },
 }
 
+impl Arg<'static> {
+    /// A value as it prints.
+    pub fn shown(value: &(impl std::fmt::Display + ?Sized)) -> Self {
+        Arg::Str(Cow::Owned(value.to_string()))
+    }
+}
+
 impl Arg<'_> {
     /// JavaScript's `String(value)`: what an Argument node prints and what Select and Plural compare option keys with.
     fn js_string(&self) -> Cow<'_, str> {

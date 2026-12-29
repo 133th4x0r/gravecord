@@ -375,6 +375,7 @@ fn the_current_locale_switches_and_falls_back() {
     assert!(set_locale("fr"));
     assert_eq!(t("cduTBL"), "Paramètres utilisateur", "kept after a switch");
     judge_lookups();
+    a_text_in_parts_reads_in_the_language_s_own_order();
     assert!(set_locale("en-US"));
     let Some(json) = dump("de") else { return };
     let before = generation();
@@ -408,6 +409,50 @@ fn the_current_locale_switches_and_falls_back() {
     assert!(set_locale("xx-unknown"));
     assert_eq!(locale(), "en-US");
     assert_eq!(tr("User Settings"), "User Settings");
+}
+
+/// Turkish names the second link of `W0/7DD` first: the words come from its message, and each link keeps its place
+/// among the English ones, which is what a view's click handler counts by.
+fn a_text_in_parts_reads_in_the_language_s_own_order() {
+    use crate::parts::{Style, linked};
+    let turkish = r#"{"W0/7DD": ["Yaş grubun henüz doğrulanmadı, bu yüzden yetişkin olduğunu ", [8, "$link", ["doğrulayana"], [[1, "handleOnConfirmAgeHook"]]], " kadar yetişkinlere yönelik ", [8, "$link", ["bazı içerikler ve ayarlar"], [[1, "handleOnAgeGatedContentHook"]]], " kullanılamaz."], "8O0mlf": "Daha fazla bilgi"}"#;
+    install("tr", &[turkish]).unwrap();
+    assert!(set_locale("tr"));
+    let parts = [
+        ("Your age group hasn\u{2019}t been confirmed yet, so ", Style::Plain),
+        ("some content and settings", Style::Link),
+        (" meant for adults aren\u{2019}t available until you ", Style::Plain),
+        ("confirm you\u{2019}re an adult", Style::Link),
+        (".", Style::Plain),
+    ];
+    let drawn = linked(&parts);
+    let links: Vec<(&str, usize)> = drawn
+        .iter()
+        .filter(|(_, style, _)| *style == Style::Link)
+        .map(|(text, _, place)| (text.as_str(), *place))
+        .collect();
+    assert_eq!(links, [("do\u{11f}rulayana", 1), ("baz\u{131} i\u{e7}erikler ve ayarlar", 0)]);
+    assert!(drawn[0].0.starts_with("Ya\u{15f} grubun hen\u{fc}z"), "{drawn:?}");
+    // A text no message holds stays as it is written.
+    let own = [("Written by hand, ", Style::Plain), ("here", Style::Link)];
+    assert_eq!(linked(&own)[1], ("here".to_owned(), Style::Link, 0));
+}
+
+/// `msg!` takes whatever prints; a number is grouped by the message's own number node.
+#[test]
+fn a_message_takes_any_value_that_prints() {
+    let name = String::from("Ann");
+    assert_eq!(msg!("u2qHzE", name = name, count = 2), "Added Ann. 2 recipients selected.");
+    assert_eq!(msg!("MugpMu", numSessions = 1234_u32), "1,234 sessions");
+}
+
+/// Each run of a `$link` tag comes with the value its control part names, whatever the order.
+#[test]
+fn link_runs_carry_their_address() {
+    let runs = link_runs("U6vLcA", &[("openPremiumSettings", "https://a.example".into())]);
+    let links: Vec<_> = runs.iter().filter(|(_, tag, _)| tag.as_deref() == Some("$link")).collect();
+    assert_eq!(links.len(), 1, "{runs:?}");
+    assert_eq!(links[0].2.as_deref(), Some("https://a.example"), "{runs:?}");
 }
 
 /// [`t`] and [`tr`] in the current locale against a lookup in the catalogs each time: known names, cut and lengthened

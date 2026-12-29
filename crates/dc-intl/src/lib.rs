@@ -389,6 +389,11 @@ const EN_US_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/en-US.json"));
 /// Pre-sorted compact entry index emitted by `build.rs` into `.rdata` so `en_us()` loads with zero heap allocation.
 static EN_US_ENTRIES: &[Entry] = include!(concat!(env!("OUT_DIR"), "/en-US-entries.rs"));
 
+/// The en-US catalog's JSON.
+pub fn en_us_json() -> &'static str {
+    EN_US_JSON
+}
+
 fn en_us() -> &'static Catalog {
     static EN_US: OnceLock<Catalog> = OnceLock::new();
     EN_US.get_or_init(|| Catalog {
@@ -656,6 +661,31 @@ pub fn format_runs(key: &str, values: &Args<'_>) -> Vec<(String, Option<Box<str>
     }
 }
 
+/// [`format_runs`] with the address of each run: a `$link` tag names it in its control part (`<$link>text</$link>`
+/// with `privacyPolicyURL`), and the links of a message come in another order in some languages.
+pub fn link_runs(key: &str, values: &Args<'_>) -> Vec<(String, Option<Box<str>>, Option<String>)> {
+    let Some((locale, message)) = message(key) else {
+        return Vec::new();
+    };
+    let formatters = locale_data::formatters(locale);
+    let mut out = Vec::new();
+    for node in &message.nodes {
+        let address = match node {
+            Node::Tag {
+                control: Some(control),
+                ..
+            } => Some(format::plain(control, values, formatters)),
+            _ => None,
+        };
+        out.extend(
+            format::runs(std::slice::from_ref(node), values, formatters)
+                .into_iter()
+                .map(|(text, tag)| (text, tag, address.clone())),
+        );
+    }
+    out
+}
+
 /// `intl.string`: the message reserialized, rich-text tags as markdown and placeholders as `{name}`.
 pub fn string(key: &str) -> Cow<'static, str> {
     match message(key) {
@@ -747,6 +777,30 @@ pub fn template_key(skeleton_text: &str) -> Option<&'static str> {
         map
     });
     templates.get(skeleton_text).copied()
+}
+
+/// Calls `each` with the key and every piece of plain words of the en-US messages that are more than one text: what
+/// stands before, inside and after their tags, values and choices.
+pub fn each_piece(each: &mut dyn FnMut(&'static str, &str)) {
+    fn walk(nodes: &[Node], key: &'static str, each: &mut dyn FnMut(&'static str, &str)) {
+        for node in nodes {
+            match node {
+                Node::Text(text) => each(key, text),
+                Node::Tag { children, .. } => walk(children, key, each),
+                Node::Select(_, options) | Node::Plural { options, .. } => {
+                    for (_, nodes) in options {
+                        walk(nodes, key, each);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    en_us().each_message(|key, message| {
+        if message.nodes.len() > 1 || !matches!(message.nodes.first(), Some(Node::Text(_))) {
+            walk(&message.nodes, Box::leak(key.to_owned().into_boxed_str()), each);
+        }
+    });
 }
 
 /// The keys of the literal en-US messages whose text is `text`, in catalog order.
@@ -904,6 +958,15 @@ macro_rules! t {
     };
     ($key:literal, $($name:ident = $value:expr),+ $(,)?) => {
         $crate::format($key, &[$((stringify!($name), $crate::Arg::from($value))),+])
+    };
+}
+
+/// `msg!("key", name = value, ...)` is [`format`] with anything that prints as a value, taken by reference as
+/// `format!` does: `msg!("LM4ufZ", members = count)`.
+#[macro_export]
+macro_rules! msg {
+    ($key:expr, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::format($key, &[$((stringify!($name), $crate::Arg::shown(&$value))),+])
     };
 }
 
