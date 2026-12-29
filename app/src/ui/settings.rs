@@ -1441,6 +1441,8 @@ impl Root {
     /// Closes settings. The layer's exit (opacity to 0, scale to 1.1) is drawn from a copy of its last frame by
     /// `motion::driver`.
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        // Not in the pinned client: BetterSessions' NEW badges have been seen.
+        self.better_sessions_settings_closed();
         self.dismiss_new_badge_on_leave();
         self.typing_settings_left();
         self.settings = None;

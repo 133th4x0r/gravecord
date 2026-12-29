@@ -53,6 +53,8 @@ pub(in crate::ui) enum Action {
     OpenQuests,
     /// Adds the running program to the games by hand ("Add it!").
     AddGame(u32),
+    /// `openUserSettings("sessions_panel")` (BetterSessions).
+    OpenDevices,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +64,13 @@ pub(in crate::ui) struct Notification {
     /// The icon's URL (`Root::images` key).
     pub icon: Option<String>,
     pub action: Action,
+}
+
+impl Notification {
+    /// `permanent`: it stays until it is clicked or closed, without the bar. Only BetterSessions' are.
+    fn permanent(&self) -> bool {
+        self.action == Action::OpenDevices
+    }
 }
 
 struct Shown {
@@ -88,6 +97,15 @@ struct Queue {
 
 thread_local! {
     static QUEUE: RefCell<Queue> = RefCell::new(Queue::default());
+}
+
+impl Queue {
+    /// A card with a running timeout is up.
+    fn timed(&self) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|shown| !shown.notification.permanent())
+    }
 }
 
 impl Shown {
@@ -150,7 +168,7 @@ impl Root {
     fn plugin_notification_tick(&mut self, cx: &mut Context<Self>) {
         let start = QUEUE.with(|queue| {
             let mut queue = queue.borrow_mut();
-            let start = !queue.ticking && queue.shown.is_some();
+            let start = !queue.ticking && queue.timed();
             if start {
                 queue.ticking = true;
             }
@@ -172,11 +190,13 @@ impl Root {
                             if queue
                                 .shown
                                 .as_ref()
-                                .is_some_and(|shown| shown.elapsed(now) >= TIMEOUT)
+                                .is_some_and(|shown| {
+                                    !shown.notification.permanent() && shown.elapsed(now) >= TIMEOUT
+                                })
                             {
                                 close(&mut queue);
                             }
-                            queue.ticking = queue.shown.is_some();
+                            queue.ticking = queue.timed();
                             queue.ticking
                         });
                         cx.notify();
@@ -212,6 +232,7 @@ impl Root {
                 self.open_quests(cx);
             }
             Action::AddGame(pid) => self.add_game(pid, cx),
+            Action::OpenDevices => self.open_devices_panel(cx),
             Action::None => {}
         }
     }
@@ -264,6 +285,7 @@ impl Root {
             .as_ref()
             .and_then(|url| self.images.get(url).cloned());
         let action = notification.action.clone();
+        let permanent = notification.permanent();
         Some(
             gpui::deferred(
                 div()
@@ -367,14 +389,16 @@ impl Root {
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .mt_auto()
-                            .h(px(4.))
-                            .rounded(px(5.))
-                            .w(relative(progress))
-                            .bg(color("--brand-500")),
-                    ),
+                    .when(!permanent, |this| {
+                        this.child(
+                            div()
+                                .mt_auto()
+                                .h(px(4.))
+                                .rounded(px(5.))
+                                .w(relative(progress))
+                                .bg(color("--brand-500")),
+                        )
+                    }),
             )
             .with_priority(20)
             .into_any_element(),
@@ -553,6 +577,10 @@ mod tests {
         });
         close(&mut queue);
         assert_eq!(queue.shown.as_ref().unwrap().notification.title, "next");
+        assert!(queue.timed());
+        // A permanent one has no timeout.
+        queue.shown.as_mut().unwrap().notification.action = Action::OpenDevices;
+        assert!(!queue.timed());
         close(&mut queue);
         assert!(queue.shown.is_none());
     }
