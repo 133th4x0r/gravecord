@@ -1539,6 +1539,71 @@ pub(crate) mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    /// Pictures whose size says little about the rate, a still one and noise that costs more than the rate at the
+    /// coarsest quantizer, do not make an encoder that follows its rate look like one that does not.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens the machine's hardware encoders"]
+    fn still_and_noisy_pictures_do_not_reopen_the_hardware() {
+        let (w, h) = (1280u32, 720u32);
+        let size = (w * h * 3 / 2) as usize;
+        let noise: Vec<u8> = (0..size + 4096)
+            .map(|i| ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as u8 / 3 + 80)
+            .collect();
+        let mut wrong = Vec::new();
+        for codec in [VideoCodec::H264, VideoCodec::Hevc] {
+            for moves in [false, true] {
+                let config = Config {
+                    codec,
+                    fps: 60,
+                    bitrate: 2_000_000,
+                    ..config(w, h)
+                };
+                let Ok(mut encoder) = Encoder::new(config) else {
+                    println!("{} does not open", codec.label());
+                    continue;
+                };
+                let mut picture = 0u64;
+                for target in [2_000_000u32, 6_000_000, 1_000_000, 8_000_000, 3_000_000] {
+                    encoder.set_bitrate(target).unwrap();
+                    let mut bytes = 0;
+                    for _ in 0..60 * 4 {
+                        let shift = if moves {
+                            (picture * 37 % 4096) as usize
+                        } else {
+                            0
+                        };
+                        let at = std::time::Duration::from_micros(picture * 1_000_000 / 60);
+                        let output = encoder
+                            .encode_at(
+                                &noise[shift..shift + size],
+                                Chroma::Interleaved,
+                                picture == 0,
+                                at,
+                            )
+                            .unwrap();
+                        bytes += output.map_or(0, |output| output.data.len());
+                        while let Some(output) = encoder.take_pending_output().unwrap() {
+                            bytes += output.data.len();
+                        }
+                        picture += 1;
+                    }
+                    println!(
+                        "{} moving {moves}: target {} kb/s, sent {} kb/s, reopens for rate: {}",
+                        codec.label(),
+                        target / 1000,
+                        bytes * 8 / 4 / 1000,
+                        encoder.live_refused
+                    );
+                    if encoder.live_refused {
+                        wrong.push((codec.label(), moves, target));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "opens the machine's hardware encoders"]

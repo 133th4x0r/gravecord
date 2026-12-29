@@ -476,6 +476,9 @@ struct RateWatch {
     wanted: f64,
     /// Windows in a row that came out at the opened rate though another was wanted.
     strikes: u32,
+    /// Whether pictures smaller than wanted count too. A picture often needs less than it may have, so only an encoder
+    /// known to keep its rate is judged by that; one that spends more than it is told is judged always.
+    small_counts: bool,
 }
 
 impl RateWatch {
@@ -486,8 +489,9 @@ impl RateWatch {
     const APART: f64 = 1.4;
     const NEAR: f64 = 0.12;
 
-    fn new(bitrate: u32, fps: u32) -> Self {
+    fn new(bitrate: u32, fps: u32, small_counts: bool) -> Self {
         Self {
+            small_counts,
             opened: f64::from(bitrate) / f64::from(fps.max(1)),
             pictures: 0,
             bits: 0.,
@@ -511,7 +515,8 @@ impl RateWatch {
             self.bits / f64::from(self.pictures),
             self.wanted / f64::from(self.pictures),
         );
-        let apart = wanted > self.opened * Self::APART || wanted * Self::APART < self.opened;
+        let apart = self.small_counts && wanted > self.opened * Self::APART
+            || wanted * Self::APART < self.opened;
         let as_opened = (got / self.opened - 1.).abs() < Self::NEAR;
         *self = Self {
             pictures: 0,
@@ -972,7 +977,7 @@ impl Encoder {
                 intel_live,
                 per_picture: f64::from(config.bitrate) / f64::from(config.fps),
                 fps: config.fps,
-                watch: RateWatch::new(config.bitrate, config.fps),
+                watch: RateWatch::new(config.bitrate, config.fps, intel_live),
                 size: config.width as usize * config.height as usize * 3 / 2,
                 input_pool: if uses_d3d11 {
                     Vec::new()
@@ -1922,7 +1927,15 @@ mod tests {
     /// A minute of 24 pictures a second from an encoder opened at 1.92 Mb/s for 60: `spends` gives the bits of a
     /// picture for the rate it is told.
     fn watched(told: impl Fn(u32) -> f64, spends: impl Fn(f64) -> f64) -> bool {
-        let mut watch = RateWatch::new(1_920_000, 60);
+        watched_as(true, told, spends)
+    }
+
+    fn watched_as(
+        small_counts: bool,
+        told: impl Fn(u32) -> f64,
+        spends: impl Fn(f64) -> f64,
+    ) -> bool {
+        let mut watch = RateWatch::new(1_920_000, 60, small_counts);
         for picture in 0..24 * 60 {
             let told = told(picture) / 60.;
             let bits = spends(told) * if picture % 2 == 0 { 0.8 } else { 1.2 };
@@ -1948,6 +1961,9 @@ mod tests {
         assert!(!watched(|_| 1_920_000., |_| 32_000.));
         assert!(!watched(|_| 2_200_000., |_| 32_000.));
         assert!(!watched(|_| 5_000_000., |_| 12_000.));
+        // Another make's pictures may need just what the opened rate gave them; too many bits are plain.
+        assert!(!watched_as(false, |_| 5_000_000., |_| 32_000.));
+        assert!(watched_as(false, |_| 600_000., |_| 32_000.));
     }
 
     /// Synthetic memory only: no transform, GPU or device is touched.
