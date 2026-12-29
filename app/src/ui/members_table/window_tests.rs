@@ -2,7 +2,8 @@
 use crate::net::{Request, RequestQueue, Update};
 use crate::ui::Root;
 use crate::ui::jump::first_page_tests::{CHAT, GUILD, root, with_window};
-use dc_state::Id;
+use crate::ui::server_members::BULK_ACTIONS;
+use dc_state::{Id, permissions};
 use gpui::{Bounds, Entity, Modifiers, Pixels, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -226,6 +227,27 @@ fn only_members_the_account_may_ban_are_ticked() {
             cx.run_until_parked();
             assert_eq!(ticked(&root, cx), expected);
         }
+        // With every bulk action a higher member can be ticked too, for the others: a ban leaves them out.
+        root.update(cx, |root, cx| {
+            root.stores.guild_experiments.force(BULK_ACTIONS, GUILD, 1);
+            root.stores.dispatch(
+                "GUILD_ROLE_UPDATE",
+                &json!({"guild_id": GUILD.to_string(), "role": {
+                    "id": MINE.to_string(), "name": "Role 2", "color": 0, "position": 2,
+                    "permissions": (36 | permissions::MANAGE_ROLES).to_string()
+                }}),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let mark = at(cx, format!("members-select-{LONG}")).unwrap();
+        cx.simulate_click(mark.center(), Modifiers::none());
+        cx.run_until_parked();
+        let mut both = ticked(&root, cx);
+        both.sort_unstable();
+        assert_eq!(both, [LONG, PLAIN]);
+        let bannable = root.update(cx, |root, _| root.bannable_selection(GUILD));
+        assert_eq!(bannable, [PLAIN]);
         harmless(&mut queue);
     });
 }

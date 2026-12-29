@@ -1378,7 +1378,7 @@ impl Root {
     }
 
     /// The selected members the account may ban; those it may not are selected for the other actions only.
-    fn bannable_selection(&self, guild: Id) -> Vec<Id> {
+    pub(super) fn bannable_selection(&self, guild: Id) -> Vec<Id> {
         let me = self.stores.me().map(|me| me.id);
         let Some(state) = self.members_state() else {
             return Vec::new();

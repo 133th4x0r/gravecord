@@ -567,7 +567,7 @@ impl Root {
             .iter()
             .map(|&(kind, width)| {
                 let content = match kind {
-                    Kind::Select => self.members_select_all(lines, cx),
+                    Kind::Select => self.members_select_all(guild, lines, cx),
                     Kind::Name => text(dc_intl::t("Es7n9c"), "--text-default").into_any_element(),
                     Kind::MemberSince => {
                         self.members_filter_header(guild, FilterMenu::Joined, "xcKP1P", cx)
@@ -626,7 +626,7 @@ impl Root {
     }
 
     /// The header's box: it selects the rows of the page that can be, or lets go of the selection when they all are.
-    fn members_select_all(&self, lines: &[Line], cx: &mut Context<Self>) -> AnyElement {
+    fn members_select_all(&self, guild: Id, lines: &[Line], cx: &mut Context<Self>) -> AnyElement {
         let page: Vec<Id> = lines
             .iter()
             .filter(|line| line.selectable)
@@ -650,6 +650,7 @@ impl Root {
             .cursor_pointer()
             .child(select_box(all, false))
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.know_listed_members(guild, &page);
                 if let Some(state) = this.members_state_mut() {
                     if all {
                         state.selected_user_ids.clear();
@@ -677,7 +678,7 @@ impl Root {
             .filter(|(kind, _)| *kind != Kind::Tail)
             .map(|&(kind, width)| {
                 let content = match kind {
-                    Kind::Select => self.members_select_cell(line, cx),
+                    Kind::Select => self.members_select_cell(guild, line, cx),
                     Kind::Name => self.members_name_cell(guild, line),
                     Kind::MemberSince => match line.member_since {
                         Some(at) => self.members_date_cell(
@@ -768,7 +769,7 @@ impl Root {
             .into_any_element()
     }
 
-    fn members_select_cell(&self, line: &Line, cx: &mut Context<Self>) -> AnyElement {
+    fn members_select_cell(&self, guild: Id, line: &Line, cx: &mut Context<Self>) -> AnyElement {
         let id = line.id;
         let ticked = self
             .members_state()
@@ -790,6 +791,8 @@ impl Root {
         mark.cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
+                // Whether they can be banned is told from the roles the store has.
+                this.know_listed_members(guild, &[id]);
                 if let Some(state) = this.members_state_mut()
                     && !state.selected_user_ids.remove(&id)
                 {
