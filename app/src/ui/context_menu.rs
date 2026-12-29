@@ -678,13 +678,15 @@ pub(super) enum Act {
     SortLauncher { alphabetical: bool },
     /// A role's check box of `guild-moderation-roles` (module 180798): gives the member the role or takes it away.
     MemberRole(Id),
+    /// Not in the pinned client: ImageZoom's rows of the picture menu (`plugin_hooks/image_zoom.rs`).
+    PluginImageZoom(super::plugin_hooks::image_zoom::LensRow),
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 280] = [
+    pub(super) const ALL: [Act; 281] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -852,6 +854,7 @@ impl Act {
         Act::PluginDecorDelete,
         Act::PluginSpotifyActivity(0),
         Act::PluginAutoCorrect,
+        Act::PluginImageZoom(super::plugin_hooks::image_zoom::LensRow::Square),
         Act::PluginViewPermissions,
         Act::PluginClearMessageLog,
         Act::PluginMessageLogger,
@@ -1174,6 +1177,7 @@ impl Act {
             Act::PluginDecorDelete => 201,
             Act::PluginSpotifyActivity(_) => 278,
             Act::PluginAutoCorrect => 279,
+            Act::PluginImageZoom(_) => 280,
             Act::PluginMessageLogger => 202,
             Act::PluginSilentTyping => 203,
             Act::PluginCopyUserMention => 204,
@@ -1343,6 +1347,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginDecorDelete
         | Act::PluginSpotifyActivity(_)
         | Act::PluginAutoCorrect
+        | Act::PluginImageZoom(_)
         | Act::PluginViewPermissions
         | Act::PluginClearMessageLog
         | Act::PluginMessageLogger
@@ -1693,7 +1698,9 @@ impl Row {
     /// Row heights measured in the captures: 34, 36 with an icon, caret or checkbox, 52 with a second line,
     /// 58 for the menu volume slider; Compact removes 8px of vertical padding (`labelContainer_M3qk4j`, min 32px).
     pub fn height(&self) -> f32 {
-        if matches!(self.act, Act::Volume | Act::InputVolume | Act::OutputVolume) {
+        if matches!(self.act, Act::Volume | Act::InputVolume | Act::OutputVolume)
+            || matches!(self.act, Act::PluginImageZoom(row) if row.slider())
+        {
             return 58.;
         }
         let base = if self.sub.is_some() {
@@ -6322,7 +6329,10 @@ impl Root {
                 let Some((url, _)) = self.context.image_target.as_ref() else {
                     return;
                 };
-                image_context_items(url)
+                let mut items = image_context_items(url);
+                // Not in the pinned client: ImageZoom (`plugin_hooks/image_zoom.rs`).
+                items.extend(super::plugin_hooks::image_zoom::menu_rows());
+                items
             }
             Target::Link => {
                 let Some(href) = self.context.link_target.as_deref() else {
@@ -9389,6 +9399,9 @@ impl Root {
             (Act::PluginAutoCorrect, Target::Composer | Target::TextArea) => {
                 super::plugin_hooks::equi_tweaks::toggle_auto_correct();
             }
+            (Act::PluginImageZoom(row), Target::Image) => {
+                super::plugin_hooks::image_zoom::toggle(row);
+            }
             (Act::SpellLanguages, Target::Composer | Target::TextArea) => {
                 cx.open_url(SPELLCHECK_HELP)
             }
@@ -11114,6 +11127,11 @@ impl Root {
     ) -> AnyElement {
         if row.act == Act::Volume {
             return self.volume_row(row, target, cx);
+        }
+        if let Act::PluginImageZoom(lens) = row.act
+            && lens.slider()
+        {
+            return self.image_zoom_slider(lens, cx);
         }
         if let Some(side) = match row.act {
             Act::InputVolume => Some(super::audio_menu::Side::Input),

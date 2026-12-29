@@ -249,7 +249,7 @@ pub(in crate::ui) mod jump_to;
 pub(in crate::ui) use image_filename::image_filename_tip;
 mod image_link;
 pub(in crate::ui) use image_link::image_link_keeps_url;
-mod image_zoom;
+pub(in crate::ui) mod image_zoom;
 mod instant_screenshare;
 pub(in crate::ui) use instant_screenshare::instant_screenshare_keybind_on;
 mod jump_to_top;
