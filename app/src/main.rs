@@ -19,6 +19,7 @@ mod games;
 #[cfg(feature = "capture")]
 mod harness;
 mod heap_trim;
+mod icon_pack;
 mod idle;
 mod inert;
 mod inline;
@@ -96,13 +97,18 @@ use std::rc::Rc;
 #[global_allocator]
 static ALLOCATOR: dc_proto::scratch::Alloc = dc_proto::scratch::Alloc;
 
-/// Icons live in `app/assets/icons`, geometry extracted from the pinned build.
+/// Icons live in `app/assets/icons`, geometry extracted from the pinned build; the program holds them (`icon_pack`).
+/// Other pictures are read from the folder.
 struct Assets {
     root: PathBuf,
 }
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        // An icon is loaded in the middle of the first frame that shows it: a file would hold the window up.
+        if let Some(icon) = icon_pack::get(path) {
+            return Ok(icon.map(Cow::Borrowed));
+        }
         Ok(
             gpui::turns::part("icon files read", || std::fs::read(self.root.join(path)))
                 .ok()
@@ -860,6 +866,7 @@ fn run() -> Result<()> {
         storage::flush();
         latency::flush();
     });
+    icon_pack::warm();
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
