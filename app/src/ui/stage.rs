@@ -206,12 +206,14 @@ fn stage_header(
         .items_start()
         .child(
             div()
+                .min_w_0()
                 .h(px(32.))
                 .flex_1()
                 .flex()
                 .items_center()
                 .child(
                     div()
+                        .flex_none()
                         .size(px(32.))
                         .flex()
                         .items_center()
@@ -220,6 +222,8 @@ fn stage_header(
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
@@ -228,6 +232,7 @@ fn stage_header(
                 )
                 .child(
                     div()
+                        .flex_none()
                         .mx(px(16.))
                         .size(px(4.))
                         .rounded_full()
@@ -235,18 +240,19 @@ fn stage_header(
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .text_color(color("--text-muted"))
                         .child(icon("mic", 16., "--text-muted"))
-                        .child(div().ml(px(4.)).child(dc_intl::format(
+                        .child(div().min_w_0().truncate().ml(px(4.)).child(dc_intl::format(
                             "chmM9N",
                             &[("count", dc_intl::Arg::Num(speaking as f64))],
                         )))
                         .child(div().ml(px(8.)).child(icon("members", 16., "--text-muted")))
-                        .child(div().ml(px(4.)).child(dc_intl::format(
+                        .child(div().min_w_0().truncate().ml(px(4.)).child(dc_intl::format(
                             "+v2pN2",
                             &[("count", dc_intl::Arg::Num(audience as f64))],
                         ))),
@@ -3314,5 +3320,50 @@ mod hand_tests {
         account.age_verification_status = Some(3);
         assert!(!account.stage_speaking_age_gated());
         assert!(!account.is_verified_or_inferred_teen());
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod header_tests {
+    use super::*;
+    use crate::harness::overflow::sticking_out;
+
+    #[gpui::test]
+    fn a_long_topic_leaves_the_counts_and_the_buttons_in_the_bar(cx: &mut gpui::TestAppContext) {
+        for (topic, width) in [
+            ("Q&A", 900.),
+            ("Weekly community questions and answers", 420.),
+            (
+                "Weekly community questions and answers, with everyone who asked for the floor",
+                300.,
+            ),
+        ] {
+            let (out, cx) = sticking_out(cx, move || {
+                div()
+                    .w(px(width))
+                    .debug_selector(|| "bar".into())
+                    .child(
+                        stage_header(
+                            topic.to_owned(),
+                            1200,
+                            3400,
+                            None,
+                            None,
+                            div()
+                                .debug_selector(|| "chat".into())
+                                .size(px(24.))
+                                .into_any_element(),
+                            16.,
+                        )
+                        .visible(),
+                    )
+                    .into_any_element()
+            });
+            assert!(out.is_empty(), "{topic}: {out:?}");
+            let bar = cx.debug_bounds("bar").expect("the bar");
+            let chat = cx.debug_bounds("chat").expect("the button");
+            assert_eq!(chat.right(), bar.right() - px(16.), "{topic}");
+            assert_eq!(chat.size.width, px(24.), "{topic}");
+        }
     }
 }
