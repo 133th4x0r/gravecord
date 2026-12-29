@@ -3667,7 +3667,8 @@ impl Root {
                     )
                     .into_any_element(),
             ),
-            Some(RELATIONSHIP_FRIEND | RELATIONSHIP_INCOMING | RELATIONSHIP_OUTGOING) => Some(
+            // A request that came in is answered in its own box under the names (957383 has no clock button for it).
+            Some(RELATIONSHIP_FRIEND | RELATIONSHIP_OUTGOING) => Some(
                 div()
                     .relative()
                     .child(self.anchor_probe("full-profile-friend"))
@@ -3699,12 +3700,24 @@ impl Root {
             ),
             _ => None,
         };
+        // Message is the first button for a friend and for a request either way.
+        let message_first = !me
+            && matches!(
+                relationship,
+                Some(RELATIONSHIP_FRIEND | RELATIONSHIP_INCOMING | RELATIONSHIP_OUTGOING)
+            );
+        let friend_requests = self.friend_request_notices(
+            &user,
+            super::relationship_write::location::USER_PROFILE_MODAL_V2,
+            &palette,
+            cx,
+        );
         let buttons = div()
             .parity("full-profile-buttons")
             .h(px(32.))
             .flex()
             .gap(px(8.))
-            .when(relationship == Some(RELATIONSHIP_FRIEND) && !me, |d| {
+            .when(message_first, |d| {
                 d.child(
                     div()
                         .id("full-profile-message-primary")
@@ -3796,7 +3809,7 @@ impl Root {
                 ))
             })
             .children(primary)
-            .when(!me && relationship != Some(RELATIONSHIP_FRIEND), |this| {
+            .when(!me && !message_first, |this| {
                 this.child(
                     secondary_button("full-profile-message", "chat_bubble").on_click(cx.listener(
                         move |this, _, _, cx| {
@@ -3921,6 +3934,7 @@ impl Root {
                                     .flex_col()
                                     .gap(px(24.))
                                     .child(bot_names.unwrap_or_else(|| names.into_any_element()))
+                            .children(friend_requests)
                             .when(private_profile, |this| {
                                 this.child(super::profile_board::private_notice(
                                     &private_name,

@@ -823,6 +823,12 @@ impl Root {
             .gap(px(12.))
             .children(self.profile_fetch_warning(id))
             .child(names)
+            .children(self.friend_request_notices(
+                &user,
+                super::relationship_write::location::USER_PROFILE_POPOUT,
+                &palette,
+                cx,
+            ))
             .when(!bot, |this| {
                 this.children(self.profile_mutuals("popout", id, &palette, cx))
             })

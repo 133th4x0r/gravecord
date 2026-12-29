@@ -2870,7 +2870,12 @@ impl Root {
             cx,
         );
         let wishlist = self.wishlist_breadcrumb("dm-profile", user_id, palette, window, cx);
-        let requests = self.friend_request_notices(user, palette, cx);
+        let requests = self.friend_request_notices(
+            user,
+            super::relationship_write::location::USER_PROFILE_SIDEBAR,
+            palette,
+            cx,
+        );
         let game_friends = self.game_friends_section(user_id, palette);
         let commands = self.profile_commands_section(user_id, palette, cx);
         SidebarParts {
