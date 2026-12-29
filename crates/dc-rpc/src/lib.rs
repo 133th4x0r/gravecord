@@ -8,6 +8,7 @@ mod activity;
 mod commands;
 mod directory;
 mod frame;
+pub mod payload;
 #[cfg(windows)]
 mod pipe;
 mod session;
@@ -31,9 +32,21 @@ use tokio::sync::{mpsc, watch};
 
 /// The RPC error codes (`Lw`/`Lw6` in module 818348) the server answers with.
 pub mod codes {
+    pub const UNKNOWN_ERROR: i64 = 1000;
     pub const INVALID_PAYLOAD: i64 = 4000;
     pub const INVALID_COMMAND: i64 = 4002;
+    pub const INVALID_GUILD: i64 = 4003;
+    pub const INVALID_EVENT: i64 = 4004;
+    pub const INVALID_CHANNEL: i64 = 4005;
     pub const INVALID_PERMISSIONS: i64 = 4006;
+    pub const INVALID_CLIENTID: i64 = 4007;
+    pub const INVALID_TOKEN: i64 = 4009;
+    pub const INVALID_USER: i64 = 4010;
+    pub const INVALID_SOUND: i64 = 4018;
+    pub const OAUTH2_ERROR: i64 = 5000;
+    pub const SELECT_CHANNEL_TIMED_OUT: i64 = 5001;
+    pub const GET_GUILD_TIMED_OUT: i64 = 5002;
+    pub const SELECT_VOICE_FORCE_REQUIRED: i64 = 5003;
     pub const INVALID_ACTIVITY_SECRET: i64 = 5005;
 }
 
