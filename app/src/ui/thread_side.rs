@@ -8,6 +8,7 @@
 //! `Root::begin_edit`, `menu_channel`).
 
 use super::chat_view::{RowCache, Writing};
+use super::settings::client_theme;
 use super::{ListAlignment, ListState, Root, Row, color, icon, jump, message_box_style};
 use crate::editor::Editor;
 use dc_state::Id;
@@ -235,6 +236,20 @@ impl SideView {
             jump: jump::JumpUi::default(),
         }
     }
+}
+
+/// What stands beside each channel (`sidebars` of ChannelSectionStore, module 799704): a thread or the form of a new
+/// one belongs to the channel it was opened in.
+#[derive(Default)]
+pub(super) struct Beside {
+    /// The channel the panel on screen was opened in.
+    channel: Option<Id>,
+    /// The thread open beside a channel.
+    threads: std::collections::HashMap<Id, Id>,
+    /// The forms of the channels that are not open, with what was typed in them.
+    forms: std::collections::HashMap<Id, super::threads::NewThread>,
+    /// The width the handle was last dragged to.
+    width: Option<f32>,
 }
 
 /// A view composer's reply (`Replying to`), whether it mentions the author, and the files waiting to go.
@@ -537,23 +552,86 @@ impl Root {
             editor
         });
         Self::wire_composer(Some(kind), &composer, cx);
-        if !self.stores.messages.contains_key(&channel) {
-            let _ = self
-                .requests
-                .send(crate::net::Request::LoadMessages { channel });
-        }
+        self.load_unless_ready(channel);
         SideView::new(kind, channel, composer, width)
     }
 
     /// Opens `thread` beside the channel in view (`openThreadAsSidebar`), loading its messages.
     pub(super) fn open_thread_side(&mut self, thread: Id, cx: &mut Context<Self>) {
+        self.sync_beside(cx);
         self.thread_browser = None;
         self.new_thread = None;
-        let width = self.thread_side.as_ref().map_or(WIDTH, |side| side.width);
+        if let Some(channel) = self.main_channel() {
+            self.beside.threads.insert(channel, thread);
+        }
+        self.show_thread_side(thread, cx);
+        cx.notify();
+    }
+
+    fn show_thread_side(&mut self, thread: Id, cx: &mut Context<Self>) {
+        let width = match &self.thread_side {
+            Some(side) => side.width,
+            None => self.beside.width.unwrap_or(WIDTH),
+        };
         let mut view = self.new_side_view(SideKind::Thread, thread, width, cx);
         self.start_at_unread(&mut view);
         self.place_side_view(view);
-        cx.notify();
+    }
+
+    /// Keeps the panel with its channel: on another page it is gone, and back in the channel it is there again
+    /// ([`Beside`]).
+    pub(super) fn sync_beside(&mut self, cx: &mut Context<Self>) {
+        let here = self.main_channel();
+        if self.beside.channel == here {
+            return;
+        }
+        self.beside.channel = here;
+        if let Some(form) = self.new_thread.take_if(|form| Some(form.parent) != here) {
+            self.beside.forms.insert(form.parent, form);
+        }
+        self.drop_side_view(SideKind::Thread);
+        let Some(here) = here else {
+            return;
+        };
+        if self.new_thread.is_some() {
+            return;
+        }
+        if let Some(form) = self.beside.forms.remove(&here) {
+            self.new_thread = Some(form);
+            return;
+        }
+        let Some(&thread) = self.beside.threads.get(&here) else {
+            return;
+        };
+        if self
+            .stores
+            .guild_of_channel(thread)
+            .is_some_and(|guild| self.can_select_guild_channel(guild, thread))
+        {
+            self.show_thread_side(thread, cx);
+        } else {
+            self.beside.threads.remove(&here);
+        }
+    }
+
+    /// `SIDEBAR_CLOSE`: the thread beside the open channel closes, and does not come back with the channel.
+    pub(super) fn forget_thread_side(&mut self) {
+        if let Some(thread) = self.thread_side.as_ref().map(|side| side.channel) {
+            self.beside.threads.retain(|_, open| *open != thread);
+        }
+        self.drop_side_view(SideKind::Thread);
+    }
+
+    /// What a panel docked beside the chat takes from the page: its width, the handle before it and the border that
+    /// ends the chat.
+    pub(super) fn beside_room(&self) -> f32 {
+        if self.new_thread.is_some() {
+            WIDTH + HANDLE + 1.
+        } else if self.thread_side_docked() {
+            self.thread_side_width() + HANDLE + 1.
+        } else {
+            0.
+        }
     }
 
     /// A view of a channel with unread messages opens at the first of them, with the NEW line over it.
@@ -683,6 +761,7 @@ impl Root {
         if let Some(side) = self.thread_side.as_mut()
             && side.resizing.take().is_some()
         {
+            self.beside.width = Some(side.width);
             cx.notify();
         }
     }
@@ -862,7 +941,7 @@ impl Root {
     }
 
     pub(super) fn close_thread_side(&mut self, cx: &mut Context<Self>) {
-        self.drop_side_view(SideKind::Thread);
+        self.forget_thread_side();
         self.clear_edit_autocomplete();
         cx.notify();
     }
@@ -882,7 +961,7 @@ impl Root {
             return;
         }
         // First, so that what is written there is in the chat's composer when the thread opens.
-        self.drop_side_view(SideKind::Thread);
+        self.forget_thread_side();
         if let Some(guild) = self.guild_of_channel(id).or(self.guild) {
             self.select(guild, Some(id));
         }
@@ -1114,6 +1193,7 @@ impl Root {
                 .child(this.messages_entry(cx))
                 .child(rows)
                 .children(stuck_strip)
+                .children(this.chat_skeleton(this.viewport.1))
                 .children(this.messages_load_error(cx))
                 .children(this.messages_error_bar(cx))
                 .children(this.jump_to_present_bar(cx));
@@ -1372,6 +1452,11 @@ impl Root {
             .flex_none()
             .when(float, |this| this.absolute().top_0().right_0())
             .child(panel)
+            .children(
+                (!float)
+                    .then(|| client_theme::frame_corner(12., client_theme::Side::Left))
+                    .flatten(),
+            )
             .children(handle)
             .into_any_element()
     }

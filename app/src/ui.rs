@@ -2978,6 +2978,8 @@ pub struct Root {
     composer_scroll: gpui::ScrollHandle,
     /// A thread open beside the channel (`thread_side.rs`).
     thread_side: Option<thread_side::SideView>,
+    /// Which channel has which panel beside it.
+    beside: thread_side::Beside,
     /// The call channel's chat in the popped-out call window (`call_popout.rs`): its own view of the channel, kept
     /// while Show Chat is off there so its scroll and draft stay, dropped with the window or the call.
     popout_chat: Option<thread_side::SideView>,
@@ -3737,6 +3739,7 @@ impl Root {
             upload_scroll: gpui::ScrollHandle::new(),
             composer_scroll: gpui::ScrollHandle::new(),
             thread_side: None,
+            beside: thread_side::Beside::default(),
             popout_chat: None,
             sidebar_chat: None,
             sidebar_beside: false,
@@ -3862,6 +3865,17 @@ impl Root {
 
     fn page_width_for(&self, window_width: f32) -> f32 {
         (window_width - self.theme_layout_inset() - self.combined_sidebar_width()).max(0.)
+    }
+
+    /// What stands beside the chat's header and takes from its width.
+    fn header_beside_room(&self) -> f32 {
+        if self.side_panel_open() {
+            self.beside_room()
+        } else if self.mod_view_here() {
+            480. + 1.
+        } else {
+            self.sidebar_chat_room()
+        }
     }
 
     pub(in crate::ui) fn user_panel_width(&self) -> f32 {
@@ -4549,7 +4563,7 @@ impl Root {
                     && let Some(guild) = self.stores.guild_of_channel(side.channel)
                     && !self.can_select_guild_channel(guild, side.channel)
                 {
-                    self.drop_side_view(thread_side::SideKind::Thread);
+                    self.forget_thread_side();
                     cx.notify();
                 }
                 if !self.chat_windows.is_empty()
@@ -6861,6 +6875,15 @@ impl Root {
         self.request_emoji_button();
         self.request_frecency();
         self.request_saved();
+        // The chats beside the main one missed the same messages.
+        let beside: Vec<Id> = self
+            .side_views()
+            .map(|side| side.channel)
+            .filter(|&channel| Some(channel) != self.channel)
+            .collect();
+        for channel in beside {
+            self.reload_after_ready(channel, None);
+        }
     }
 
     /// The composer's emoji button is a sprite cell tinted with the theme's icon color, so it follows the theme.
@@ -12474,17 +12497,7 @@ impl Root {
                                                                         if this.composer_reachable() {
                                                                             this.focus_composer(window, cx);
                                                                         }
-                                                                        if !this
-                                                                            .stores
-                                                                            .messages
-                                                                            .contains_key(&target)
-                                                                        {
-                                                                            let _ = this.requests.send(
-                                                                                Request::LoadMessages {
-                                                                                    channel: target,
-                                                                                },
-                                                                            );
-                                                                        }
+                                                                        this.load_unless_ready(target);
                                                                         cx.notify();
                                                                     }
                                                                 },
@@ -15721,19 +15734,16 @@ impl Root {
                 div()
                     .ml(px(12.))
                     .parity_with_border("search", 1.)
-                    // Narrowed by the New Thread panel or an open thread, the search keeps 72px (`Se…` in the
-                    // captures new-thread and thread-view).
-                    .w(px(if self.side_panel_open() {
-                        72.
-                    } else if self.mod_view_here() {
-                        // The Mod View panel leaves 80px (menus2/mod-view-self: the box at x 711 to 791).
-                        80.
-                    } else {
-                        // `.search_bWCaDq`: `clamp(64px, 100cqi - 320px, 244px)`, the container being the header
-                        // (chat-150 dump: 134.7px of a 478.7px header with its 24px of padding).
-                        (self.viewport.0 - self.combined_sidebar_width() - 24. - 320.)
-                            .clamp(64., 244.)
-                    }))
+                    // `.search_bWCaDq`: `clamp(64px, 100cqi - 320px, 244px)`, the container being the header
+                    // (chat-150 dump: 134.7px of a 478.7px header with its 24px of padding). A panel beside the chat
+                    // narrows the header: 72px next to a thread and 80px next to Mod View in a 905px page (the
+                    // captures thread-view and menus2/mod-view-self).
+                    .w(px((self.viewport.0
+                        - self.combined_sidebar_width()
+                        - self.header_beside_room()
+                        - 24.
+                        - 320.)
+                        .clamp(64., 244.)))
                     .min_w(px(64.))
                     .h(px(self.ui_density().search_bar_height()))
                     .rounded(px(
@@ -22533,6 +22543,7 @@ impl Render for Root {
             self.sync_sticker_viewport();
         }
         self.music_controls_sync();
+        self.sync_beside(cx);
         self.sidebar_chat_sync(cx);
         self.sync_voice_page(cx);
         let feed = (self.data_revision, self.guild, self.ready);
@@ -22560,12 +22571,7 @@ impl Render for Root {
         } else if self.new_thread.is_some() || self.thread_side_docked() {
             // The New Thread panel and an open thread replace the member list: 480 / `thread_side_width` after the
             // 8px resize handle and the chat column's own 1px right border.
-            (if self.new_thread.is_some() {
-                480.
-            } else {
-                self.thread_side_width()
-            }) + 8.
-                + 1.
+            self.beside_room()
         } else if search_open {
             side_panel_width(419.)
         } else if !members_collapsed && self.group_members_shown() {
@@ -24491,7 +24497,11 @@ impl Render for Root {
                                                 ),
                                         )
                                         .when(beside_panel && themed, |chat| {
-                                            chat.child(themed_chat_borders())
+                                            chat.children(settings::client_theme::frame_corner(
+                                                12.,
+                                                settings::client_theme::Side::Right,
+                                            ))
+                                            .child(themed_chat_borders())
                                         }),
                                 )
                                 .when(beside_panel && themed, |row| {

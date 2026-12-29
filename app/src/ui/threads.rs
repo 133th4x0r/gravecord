@@ -919,6 +919,9 @@ impl Root {
         let Some(parent) = self.channel else {
             return;
         };
+        self.sync_beside(cx);
+        // `SIDEBAR_CREATE_THREAD` takes the place of the thread that stood there.
+        self.forget_thread_side();
         self.thread_browser = None;
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);

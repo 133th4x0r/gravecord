@@ -505,6 +505,27 @@ impl Root {
         }
     }
 
+    /// `fetchMessages` for a chat opened beside the main one, or for a call's chat (module 123363 `P`): `channel`'s
+    /// newest page is asked for unless it is there, kept current by the gateway, or on its way. A message the gateway
+    /// brought before any page is no page: a channel that has only those is still to be loaded.
+    pub(super) fn load_unless_ready(&mut self, channel: Id) {
+        let window = self.stores.windows.get(&channel);
+        if window.is_some_and(|window| window.loading_more || window.ready) {
+            return;
+        }
+        let failed = window.is_some_and(|window| window.error);
+        if !failed
+            && self.jump.first_page_asks.contains_key(&channel)
+            && self.first_page_pending(channel)
+        {
+            return;
+        }
+        if let Some(window) = self.stores.windows.get_mut(&channel) {
+            window.error = false;
+        }
+        self.load_newest_page(channel);
+    }
+
     /// `Request::LoadMessages`: `channel`'s newest page, watched while the channel has none yet.
     pub(super) fn load_newest_page(&mut self, channel: Id) {
         let _ = self.requests.send(Request::LoadMessages { channel });

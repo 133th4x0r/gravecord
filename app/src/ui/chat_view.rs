@@ -27,6 +27,8 @@ pub(super) struct RowCache {
     keys: Vec<Option<RowKey>>,
     heights: HashMap<RowKey, Pixels>,
     epoch: Option<RowHeightEpoch>,
+    /// The placeholders of the channel's loading messages, picked at random once for it.
+    skeleton: Option<super::chat_skeleton::Held>,
 }
 
 /// What a chat's composer holds besides its text, its files and its reply.
@@ -412,6 +414,7 @@ impl Root {
         swap(&mut self.row_keys, &mut chat.cache.keys);
         swap(&mut self.row_heights, &mut chat.cache.heights);
         swap(&mut self.row_heights_epoch, &mut chat.cache.epoch);
+        swap(&mut self.chat_extra.skeleton, &mut chat.cache.skeleton);
         swap(&mut self.unread_from, &mut chat.unread_from);
         swap(&mut self.content_width, &mut chat.content_width);
         self.jump.swap_view(&mut chat.jump);

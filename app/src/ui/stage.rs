@@ -366,9 +366,7 @@ impl Root {
                         this.vv.chat_open.remove(&channel);
                     } else {
                         this.vv.chat_open.insert(channel);
-                        if !this.stores.messages.contains_key(&channel) {
-                            let _ = this.requests.send(crate::net::Request::LoadMessages { channel });
-                        }
+                        this.load_unless_ready(channel);
                         this.rebuild_rows();
                     }
                     cx.notify();

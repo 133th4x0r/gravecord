@@ -8673,9 +8673,7 @@ impl Root {
                     }
                     self.vv.chat_open.insert(channel);
                     self.select(guild, Some(channel));
-                    if !self.stores.messages.contains_key(&channel) {
-                        let _ = self.requests.send(Request::LoadMessages { channel });
-                    }
+                    self.load_unless_ready(channel);
                 }
             }
             // Modules 182061 (close / open), 707792 (lock / unlock) and 41402 (pin / unpin), as module 7909 sends them.

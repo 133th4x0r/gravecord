@@ -440,6 +440,115 @@ fn the_view_keeps_its_draft_by_channel() {
     });
 }
 
+/// A thread somebody has just started: the gateway brought its first message, and no page of it was ever asked for.
+#[test]
+fn a_thread_known_from_the_gateway_only_loads_when_it_opens() {
+    const FRESH: Id = 34;
+    beside(|root, mut queue, cx| {
+        root.update(cx, |root, _| {
+            root.stores.dispatch(
+                "THREAD_CREATE",
+                &json!({
+                    "id": FRESH.to_string(), "guild_id": GUILD.to_string(),
+                    "parent_id": CHAT.to_string(), "owner_id": FRIEND.to_string(),
+                    "type": 11, "name": "fresh",
+                    "thread_metadata": {"archived": false, "locked": false},
+                }),
+            );
+            root.stores
+                .dispatch("MESSAGE_CREATE", &message(FRESH, 3_000, FRIEND, "first"));
+        });
+        sent(&mut queue);
+        root.update(cx, |root, cx| root.open_thread_side(FRESH, cx));
+        cx.run_until_parked();
+        let asked = sent(&mut queue)
+            .into_iter()
+            .filter(|request| matches!(request, Request::LoadMessages { channel: FRESH }))
+            .count();
+        assert_eq!(asked, 1, "its page is asked for once");
+        root.update(cx, |root, cx| {
+            root.stores
+                .load_messages(FRESH, &json!([message(FRESH, 3_000, FRIEND, "first")]));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let drawn = side(&root, cx, |side, _| {
+            side.rows
+                .iter()
+                .any(|row| matches!(row, crate::ui::Row::Message { .. }))
+        });
+        assert!(drawn, "and its message is there");
+    });
+}
+
+#[test]
+fn the_panel_stays_with_the_channel_it_was_opened_in() {
+    beside(|root, _queue, cx| {
+        let open = |root: &Entity<Root>, cx: &VisualTestContext| {
+            root.read_with(cx, |root, _| {
+                root.thread_side.as_ref().map(|side| side.channel)
+            })
+        };
+        focus(&root, cx, SIDE);
+        cx.simulate_input("half a thought");
+        root.update(cx, |root, _| root.select_home(None));
+        cx.run_until_parked();
+        assert_eq!(open(&root, cx), None, "nothing of the server stands beside a DM");
+        root.update(cx, |root, _| root.select(GUILD, Some(CHAT)));
+        cx.run_until_parked();
+        assert_eq!(open(&root, cx), Some(THREAD), "the channel has its thread again");
+        assert_eq!(side_text(&root, cx), "half a thought");
+        // Closed, it does not come back.
+        root.update(cx, |root, cx| root.close_thread_side(cx));
+        root.update(cx, |root, _| root.select_home(None));
+        cx.run_until_parked();
+        root.update(cx, |root, _| root.select(GUILD, Some(CHAT)));
+        cx.run_until_parked();
+        assert_eq!(open(&root, cx), None);
+    });
+}
+
+#[test]
+fn the_form_of_a_new_thread_waits_in_its_channel() {
+    beside(|root, _queue, cx| {
+        root.update_in(cx, |root, window, cx| root.open_new_thread(window, cx));
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert!(root.thread_side.is_none(), "the form takes the thread's place");
+        });
+        root.update(cx, |root, cx| {
+            let name = root.new_thread.as_ref().unwrap().name.clone();
+            name.update(cx, |name, _| name.set_text("plans for later"));
+            root.select_home(None);
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| assert!(root.new_thread.is_none()));
+        root.update(cx, |root, _| root.select(GUILD, Some(CHAT)));
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            let form = root.new_thread.as_ref().expect("the form is back");
+            assert_eq!(form.name.read(cx).text(), "plans for later");
+        });
+    });
+}
+
+#[test]
+fn the_search_box_keeps_its_width_beside_a_thread_when_there_is_room() {
+    beside(|root, _queue, cx| {
+        let width = |root: &Entity<Root>, cx: &mut VisualTestContext, window: f32| {
+            cx.simulate_resize(gpui::size(px(window), px(900.)));
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| {
+                let bounds = root.tip_anchors.borrow().get("header-search").copied();
+                f32::from(bounds.expect("the search box is drawn").size.width)
+            })
+        };
+        // The anchor lies inside the 1px borders.
+        assert!((width(&root, cx, 1_900.) - 242.).abs() < 1.5);
+        assert!(width(&root, cx, 1_280.) < 100.);
+    });
+}
+
 #[test]
 fn what_a_message_of_the_view_opens_is_about_its_channel() {
     beside(|root, _queue, cx| {

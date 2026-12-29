@@ -1232,11 +1232,7 @@ impl Root {
             trim_full_chat_cap(&mut self.vv.full_chat);
         }
         self.save_channel_full_view();
-        if !self.stores.messages.contains_key(&channel) {
-            let _ = self
-                .requests
-                .send(crate::net::Request::LoadMessages { channel });
-        }
+        self.load_unless_ready(channel);
         self.rebuild_rows();
         cx.notify();
     }
@@ -4311,11 +4307,7 @@ impl Root {
                     this.select(guild, Some(channel));
                 }
                 this.vv.chat_open.insert(channel);
-                if !this.stores.messages.contains_key(&channel) {
-                    let _ = this
-                        .requests
-                        .send(crate::net::Request::LoadMessages { channel });
-                }
+                this.load_unless_ready(channel);
                 this.rebuild_rows();
                 cx.notify();
             }))
