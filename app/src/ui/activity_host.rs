@@ -19,6 +19,9 @@
 //!   with the controls. The official header opens over the page; here it opens upwards and the page neither moves nor
 //!   changes size.
 //!
+//! A click in a page that takes the pointer gives it the keyboard too, as its iframe gets it. The app's shortcuts come
+//! back from there ([`HostEvent::Shortcut`]) and act in the main window; every other key is the page's.
+//!
 //! Popped out (the call it runs in, or the activity alone, `activity_popout.rs`) the page is a child of that window
 //! ([`Place::Outside`]). A surface cannot change its owner, so on the way there and back the page opens again with a
 //! new ticket, as the official client reloads it ("Reload Activity", modules 47294 and 735168).
@@ -1286,6 +1289,7 @@ impl Root {
                 dir,
                 bounds,
                 super::plugin_hooks::youtube_embed_policy(),
+                super::keyboard::page_leaves,
             ) {
                 Ok(web) => {
                     web.set_visible(visible);
@@ -1420,6 +1424,7 @@ impl Root {
         let events = host.web.poll();
         let mut actions: Vec<Action> = Vec::new();
         let mut failure: Option<String> = None;
+        let mut shortcuts = Vec::new();
         for event in events {
             host.seen.push(
                 match &event {
@@ -1428,11 +1433,13 @@ impl Root {
                     HostEvent::Message { .. } => "#message",
                     HostEvent::Failed(_) => "#failed",
                     HostEvent::Escape => "#escape",
+                    HostEvent::Shortcut(_) => "#shortcut",
                 }
                 .to_owned(),
             );
             match event {
                 HostEvent::Escape => {}
+                HostEvent::Shortcut(press) => shortcuts.push(press),
                 HostEvent::Failed(why) => {
                     tracing::warn!("activity page failed: {why}");
                     failure = Some(why);
@@ -1474,6 +1481,9 @@ impl Root {
                 }
             }
         }
+        for press in shortcuts {
+            self.activity_shortcut(press, cx);
+        }
         if let Some(why) = failure {
             self.activities.host = None;
             self.activities.host_failed(&why);
@@ -1481,6 +1491,32 @@ impl Root {
             return;
         }
         self.activity_actions(actions, cx);
+    }
+
+    /// A shortcut pressed in the activity's page acts as if it was pressed in the main window, which comes to the front
+    /// for one that shows something there.
+    pub(super) fn activity_shortcut(&self, press: dc_webhost::KeyPress, cx: &mut Context<Self>) {
+        let root = cx.weak_entity();
+        cx.defer(move |cx| {
+            let id = super::memory_release::main_window_id();
+            let main = cx
+                .windows()
+                .into_iter()
+                .find(|window| window.window_id().as_u64() == id);
+            let Some(main) = main else {
+                return;
+            };
+            let _ = main.update(cx, |_, window, cx| {
+                if !super::keyboard::page_stays_in_front(&press) {
+                    let _ = root.update(cx, |root, _| {
+                        if let Some(host) = &root.activities.host {
+                            host.web.bring_to_front(window);
+                        }
+                    });
+                }
+                window.dispatch_keystroke(super::keyboard::page_keystroke(&press), cx);
+            });
+        });
     }
 
     /// Carries out what the bridge decided.

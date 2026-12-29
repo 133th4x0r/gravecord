@@ -226,6 +226,36 @@ fn the_bottom_shows_who_is_in_the_activity() {
     });
 }
 
+/// A page that has the keyboard reports the app's shortcuts: they act in the main window as if pressed there.
+#[test]
+fn a_shortcut_pressed_in_the_page_acts_in_the_app() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = floating_interactive(&mut app);
+        cx.update(|window, cx| crate::ui::memory_release::watch_window(&root, window, cx));
+        let press = |cx: &mut VisualTestContext, key: &str, alt: bool| {
+            let press = dc_webhost::KeyPress {
+                ctrl: !alt,
+                alt,
+                shift: false,
+                key: key.to_owned(),
+            };
+            root.update(cx, |root, cx| root.activity_shortcut(press, cx));
+            settle(cx, &root);
+        };
+        press(cx, "k", false);
+        root.read_with(cx, |root, _| assert!(root.quick_switcher.is_some()));
+        press(cx, "k", false);
+        root.read_with(cx, |root, _| assert!(root.quick_switcher.is_none()));
+        // The next conversation.
+        root.update(cx, |root, _| root.select_home(Some(600)));
+        settle(cx, &root);
+        root.read_with(cx, |root, _| assert_eq!(root.channel, Some(600)));
+        press(cx, "down", true);
+        root.read_with(cx, |root, _| assert_ne!(root.channel, Some(600)));
+    });
+}
+
 #[test]
 fn the_page_moves_with_the_window_and_docks_with_it() {
     with_stack(|| {

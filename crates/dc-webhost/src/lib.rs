@@ -25,9 +25,9 @@ pub use browser::BrowserCaptcha;
 pub use surface::{Area, Layout, Placement, Px, layout};
 pub use youtube::YoutubeEmbedPolicy;
 
-use raw_window_handle::HasWindowHandle;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(windows)]
-use raw_window_handle::{HandleError, RawWindowHandle, WindowHandle};
+use raw_window_handle::{HandleError, WindowHandle};
 use serde_json::{Value, json};
 #[cfg(windows)]
 use std::num::NonZeroIsize;
@@ -314,6 +314,8 @@ enum Page {
     ActivityRelay {
         html: String,
         youtube: YoutubeEmbedPolicy,
+        /// The keys the page never gets: the app does ([`HostEvent::Shortcut`]).
+        shortcut: fn(&KeyPress) -> bool,
     },
     /// The captcha page, served at [`CAPTCHA_URL`] so its origin is discord.com, with the user agent of the client
     /// that sends the token back.
@@ -867,6 +869,16 @@ fn install_youtube_cdp(
     Ok(())
 }
 
+/// A key pressed in a page and the modifiers held with it. `key` has the names gpui gives keys: `up`, `pagedown`, `k`,
+/// `]` (what the key types without Shift).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyPress {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: String,
+}
+
 /// What the surface reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostEvent {
@@ -878,6 +890,8 @@ pub enum HostEvent {
     Message { origin: String, data: Value },
     /// Escape was pressed in a provider's player, which has the keyboard after a click in it.
     Escape,
+    /// A shortcut of the app was pressed in an activity's page. The page did not get it.
+    Shortcut(KeyPress),
     /// The surface could not be made.
     Failed(String),
 }
@@ -906,6 +920,8 @@ enum Command {
     Reload,
     /// Run a script in the page ([`WebHost::evaluate`]).
     Evaluate(String),
+    /// Bring the window with this handle to the front ([`WebHost::bring_to_front`]).
+    Front(isize),
     Shutdown,
 }
 
@@ -1226,6 +1242,121 @@ fn report_escape(view: &WebView, sender: Sender<HostEvent>) -> windows::core::Re
     }
 }
 
+/// The press of `vkey` while `held` says which modifiers are down. `None` for a key without a name, with the Windows key
+/// down, and with AltGr, which types.
+#[cfg(windows)]
+fn key_press(
+    vkey: u32,
+    held: impl Fn(windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool,
+) -> Option<KeyPress> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MAPVK_VK_TO_CHAR, MapVirtualKeyW, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
+        VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
+        VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    };
+    let (ctrl, alt) = (held(VK_CONTROL), held(VK_MENU));
+    if held(VK_LWIN) || held(VK_RWIN) || ctrl && held(VK_RMENU) {
+        return None;
+    }
+    let key = match VIRTUAL_KEY(u16::try_from(vkey).ok()?) {
+        VK_SPACE => "space".to_owned(),
+        VK_BACK => "backspace".to_owned(),
+        VK_RETURN => "enter".to_owned(),
+        VK_TAB => "tab".to_owned(),
+        VK_UP => "up".to_owned(),
+        VK_DOWN => "down".to_owned(),
+        VK_LEFT => "left".to_owned(),
+        VK_RIGHT => "right".to_owned(),
+        VK_HOME => "home".to_owned(),
+        VK_END => "end".to_owned(),
+        VK_PRIOR => "pageup".to_owned(),
+        VK_NEXT => "pagedown".to_owned(),
+        VK_ESCAPE => "escape".to_owned(),
+        VK_INSERT => "insert".to_owned(),
+        VK_DELETE => "delete".to_owned(),
+        key if (VK_F1.0..=VK_F24.0).contains(&key.0) => format!("f{}", key.0 - VK_F1.0 + 1),
+        _ => {
+            // SAFETY: reads the keyboard layout. The low word is the character; the rest marks a dead key.
+            let typed = unsafe { MapVirtualKeyW(vkey, MAPVK_VK_TO_CHAR) } & 0xFFFF;
+            let typed = char::from_u32(typed).filter(|typed| !typed.is_control())?;
+            typed.to_ascii_lowercase().to_string()
+        }
+    };
+    Some(KeyPress {
+        ctrl,
+        alt,
+        shift: held(VK_SHIFT),
+        key,
+    })
+}
+
+/// Takes the keys `shortcut` picks from the page and reports them ([`HostEvent::Shortcut`]); a key held down is
+/// reported once. The page gets every other key.
+#[cfg(windows)]
+fn take_shortcuts(
+    view: &WebView,
+    shortcut: fn(&KeyPress) -> bool,
+    sender: Sender<HostEvent>,
+) -> windows::core::Result<()> {
+    use webview2_com::AcceleratorKeyPressedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    use wry::WebViewExtWindows;
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+        let mut vkey = 0;
+        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+        // SAFETY: reads of the event's own arguments, into values that outlive the calls.
+        unsafe {
+            args.KeyEventKind(&mut kind)?;
+            args.VirtualKey(&mut vkey)?;
+            args.PhysicalKeyStatus(&mut status)?;
+        }
+        if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+            && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+        {
+            return Ok(());
+        }
+        // SAFETY: reads this thread's keyboard state, which WebView2 keeps in step with the page's.
+        let press = key_press(vkey, |key| unsafe { GetKeyState(i32::from(key.0)) } < 0);
+        if let Some(press) = press.filter(shortcut) {
+            // SAFETY: sets the answer of the event being handled.
+            unsafe { args.SetHandled(true)? };
+            if !status.WasKeyDown.as_bool() {
+                let _ = sender.send(HostEvent::Shortcut(press));
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: a COM call on the thread that made the view.
+    unsafe {
+        view.controller()
+            .add_AcceleratorKeyPressed(&handler, &mut token)
+    }
+}
+
+/// Brings `window` to the front, out of the taskbar if it is there. Windows lets only the process in front do that.
+#[cfg(windows)]
+fn bring_to_front(window: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+    };
+    // SAFETY: calls on a window handle; a stale one only makes them fail.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindowAsync(window, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(window);
+    }
+}
+
 /// Asks the view for a PNG of what it shows; the picture replaces the one in `slot` when WebView2 has made it (on this
 /// thread, from its message pump). Nothing changes when it cannot.
 #[cfg(windows)]
@@ -1382,6 +1513,8 @@ struct Popup {
     owner: windows::Win32::Foundation::HWND,
     /// Whether the popup is on screen, and where (screen pixels).
     on_screen: Option<Px>,
+    /// The pointer goes through ([`Popup::click_through`]).
+    through: bool,
 }
 
 #[cfg(windows)]
@@ -1484,6 +1617,7 @@ impl Popup {
             hwnd,
             owner,
             on_screen: None,
+            through: false,
         })
     }
 
@@ -1527,12 +1661,13 @@ impl Popup {
 
     /// Whether the pointer goes through the popup and the page's windows in it to the window under them: Windows
     /// leaves a layered transparent window and everything inside it out when it looks for the one under the pointer.
-    fn click_through(&self, through: bool) {
+    fn click_through(&mut self, through: bool) {
         use windows::Win32::Foundation::COLORREF;
         use windows::Win32::UI::WindowsAndMessaging::{
             GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes,
             SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT,
         };
+        self.through = through;
         let through_style = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
         // SAFETY: the popup is this thread's own window.
         unsafe {
@@ -1553,6 +1688,16 @@ impl Popup {
         }
     }
 
+    /// A page nobody can use has no business with the keyboard: while the popup is in front, its owner comes to the front
+    /// in its place, unless it is minimized.
+    fn give_back_keyboard(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic};
+        // SAFETY: reads which window is in front, and the state of the owner.
+        if unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.owner).as_bool() } {
+            bring_to_front(self.owner);
+        }
+    }
+
     /// Puts the popup where `target` says, touching the window only where something changed. Returns whether it is
     /// on screen and where.
     fn apply(&mut self, target: Option<Layout>) -> Option<Px> {
@@ -1564,6 +1709,7 @@ impl Popup {
         };
         let Some(layout) = target else {
             if self.on_screen.take().is_some() {
+                self.give_back_keyboard();
                 // SAFETY: the popup is this thread's own window.
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -1744,8 +1890,9 @@ fn run(
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         // An inline embed can arrive while the user is typing. Wry otherwise
         // calls MoveFocus on the controller even for a WS_EX_NOACTIVATE host.
-        // Leave explicitly opened players and interactive pages alone.
-        .with_focused(!matches!(&page, Page::Url { .. }))
+        // Leave explicitly opened players and interactive pages alone. An
+        // activity has the keyboard after a click in it, as its iframe does.
+        .with_focused(!matches!(&page, Page::Url { .. } | Page::ActivityRelay { .. }))
         .with_bounds(physical(Px {
             left: 0,
             top: 0,
@@ -1784,6 +1931,10 @@ fn run(
     let attach_frames = matches!(page, Page::ActivityRelay { .. } | Page::Framed { .. });
     let silent = matches!(page, Page::Framed { silent: true, .. });
     let escape = matches!(page, Page::Framed { .. }).then(|| sender.clone());
+    let shortcuts = match &page {
+        Page::ActivityRelay { shortcut, .. } => Some((*shortcut, sender.clone())),
+        _ => None,
+    };
     let navigate_now = deferred_url.is_none();
     let builder = match page {
         Page::ActivityRelay { .. } => builder,
@@ -1887,6 +2038,11 @@ fn run(
             {
                 tracing::warn!("webhost: the page's keys are not heard: {error}");
             }
+            if let Some((shortcut, sender)) = shortcuts
+                && let Err(error) = take_shortcuts(&view, shortcut, sender)
+            {
+                tracing::warn!("webhost: the page keeps the app's shortcuts: {error}");
+            }
             if let Some((target_url, html, label)) = discord_html
                 && let Err(error) = serve_discord_html(&view, target_url, html, label, navigate_now)
             {
@@ -1945,6 +2101,9 @@ fn run(
                     surface.wanted = wanted;
                 }
                 Ok(Command::ClickThrough(through)) => popup.click_through(through),
+                Ok(Command::Front(window)) => {
+                    bring_to_front(windows::Win32::Foundation::HWND(window as *mut _));
+                }
                 Ok(Command::Close) => {
                     let _ = view.evaluate_script("relay.close()");
                 }
@@ -1969,6 +2128,9 @@ fn run(
         #[cfg(windows)]
         {
             dirty |= hooks.take_changed();
+        }
+        if popup.through {
+            popup.give_back_keyboard();
         }
         if !dirty && checked.elapsed() >= RECHECK {
             dirty = true;
@@ -2010,14 +2172,17 @@ impl WebHost {
         data_dir: PathBuf,
         placement: Placement,
     ) -> Result<Self, Error> {
-        Self::new_with_youtube(window, data_dir, placement, YoutubeEmbedPolicy::default())
+        let youtube = YoutubeEmbedPolicy::default();
+        Self::new_with_youtube(window, data_dir, placement, youtube, |_| false)
     }
 
+    /// `shortcut` picks the keys that go to the app instead of the page ([`HostEvent::Shortcut`]).
     pub fn new_with_youtube(
         window: &impl HasWindowHandle,
         data_dir: PathBuf,
         placement: Placement,
         youtube: YoutubeEmbedPolicy,
+        shortcut: fn(&KeyPress) -> bool,
     ) -> Result<Self, Error> {
         Self::with_page_kind(
             window,
@@ -2026,6 +2191,7 @@ impl WebHost {
             Page::ActivityRelay {
                 html: RELAY_PAGE.to_owned(),
                 youtube,
+                shortcut,
             },
         )
     }
@@ -2248,6 +2414,16 @@ impl WebHost {
         self.send(Command::ClickThrough(through));
     }
 
+    /// Brings `window` of the app to the front, with the keyboard, after a click in the page took both. Done on the
+    /// surface's thread: Windows tells `window` with a message, which must not arrive while the caller is in its update.
+    pub fn bring_to_front(&self, window: &impl HasWindowHandle) {
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(handle) = handle.as_raw()
+        {
+            self.send(Command::Front(handle.hwnd.get()));
+        }
+    }
+
     /// Runs `script` in the page.
     pub fn evaluate(&self, script: &str) {
         self.send(Command::Evaluate(script.to_owned()));
@@ -2427,6 +2603,30 @@ mod tests {
                 let _ = unsafe { DestroyWindow(app) };
             }
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_key_in_a_page_has_the_name_and_the_modifiers_the_app_knows_it_by() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_F11, VK_K, VK_LWIN, VK_MENU, VK_NEXT, VK_RMENU,
+            VK_SHIFT, VK_TAB, VK_VOLUME_UP,
+        };
+        let press = |key: VIRTUAL_KEY, down: &[VIRTUAL_KEY]| {
+            key_press(u32::from(key.0), |held| down.contains(&held))
+        };
+        let named = |ctrl, alt, shift, key: &str| {
+            Some(KeyPress { ctrl, alt, shift, key: key.to_owned() })
+        };
+        assert_eq!(press(VK_K, &[VK_CONTROL]), named(true, false, false, "k"));
+        assert_eq!(press(VK_DOWN, &[VK_MENU]), named(false, true, false, "down"));
+        assert_eq!(press(VK_TAB, &[VK_CONTROL, VK_SHIFT]), named(true, false, true, "tab"));
+        assert_eq!(press(VK_NEXT, &[]), named(false, false, false, "pagedown"));
+        assert_eq!(press(VK_F11, &[]), named(false, false, false, "f11"));
+        // AltGr is Ctrl and the right Alt key to Windows.
+        assert_eq!(press(VK_K, &[VK_CONTROL, VK_MENU, VK_RMENU]), None);
+        assert_eq!(press(VK_K, &[VK_CONTROL, VK_LWIN]), None);
+        assert_eq!(press(VK_VOLUME_UP, &[]), None);
     }
 
     #[test]
