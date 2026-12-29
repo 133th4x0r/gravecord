@@ -549,6 +549,8 @@ pub(super) struct State {
     pub row_focus: bool,
     /// The Stream Quality submenu of the Share menu is open.
     pub quality_open: bool,
+    /// The submenu of cameras of the camera button's menu is open.
+    pub cameras_open: bool,
     /// The pointer is on the soundboard button or its Suggested Sounds popup.
     pub suggest: bool,
     /// Bumped by every enter and leave of the button or the popup: a pending show or hide that finds another
@@ -653,6 +655,7 @@ impl Default for State {
             invite_suggestions: Default::default(),
             row_focus: false,
             quality_open: false,
+            cameras_open: false,
             suggest: false,
             suggest_timer: 0,
             activity_mini: false,
@@ -4757,6 +4760,13 @@ impl Root {
                 color(if muted { "--red-400" } else { "--white" }),
             ));
         let mic_open = self.audio_menu.as_ref().is_some_and(|menu| menu.call);
+        // The microphone's right click is its chevron's click (module 693409), as `call_menus::bar_button_menu`.
+        let mic_main = self
+            .bar_opener(mic_main, "call-mic", mic_open, cx)
+            .on_mouse_up(
+                gpui::MouseButton::Right,
+                cx.listener(|this, _, _, cx| this.call_mic_menu_clicked("call-mic", cx)),
+            );
         let mic_nub = nub(
             "call-mic-chevron",
             if muted { "--red-400" } else { "--white" },
@@ -4766,25 +4776,20 @@ impl Root {
         .child(self.anchor_probe("call-mic-chevron"))
         .when(muted, |this| this.bg(mid("--opacity-red-12")))
         .on_click(cx.listener(|this, _, _, cx| {
-            this.clear_tip();
-            if this.opener_was_open("call-mic-chevron") {
-                this.audio_menu = None;
-                cx.notify();
-            } else if !this.audio_menu.as_ref().is_some_and(|menu| menu.call) {
-                this.toggle_call_audio_menu(cx);
-            }
+            this.call_mic_menu_clicked("call-mic-chevron", cx);
         }));
         let mic_nub = self.bar_opener(mic_nub, "call-mic-chevron", mic_open, cx);
         let mic = div()
             .flex()
             .gap(px(1.))
-            .child(self.with_tip(
+            .child(self.bar_tip(
                 "call-mic-tip",
                 Tip::text(
                     dc_intl::tr(if muted { "Unmute" } else { "Mute" }),
                     Side::Top,
                 ),
                 mic_main,
+                mic_open,
                 cx,
             ))
             .child(self.bar_tip(
@@ -4827,12 +4832,20 @@ impl Root {
         } else {
             camera_button
         };
+        // Module 970636: `onPopoutClick` is null without a camera, so neither the chevron nor the right click is there.
+        let camera_there = !super::settings::voice_camera::cameras().is_empty();
+        let camera_open = self.vv.menu == Some(Menu::Camera);
+        let camera_button = if camera_there {
+            self.bar_button_menu(camera_button, "call-camera", Menu::Camera, cx)
+        } else {
+            camera_button
+        };
         let camera = div()
             .relative()
             .flex()
             .gap(px(1.))
             .child(self.anchor_probe("call-camera-group"))
-            .child(self.with_tip(
+            .child(self.bar_tip(
                 "call-camera-tip",
                 Tip::text(
                     dc_intl::tr(if camera_on {
@@ -4843,10 +4856,11 @@ impl Root {
                     Side::Top,
                 ),
                 camera_button.on_click(cx.listener(|this, _, _, cx| this.voice_camera_clicked(cx))),
+                camera_open,
                 cx,
             ))
-            .child({
-                let open = self.vv.menu == Some(Menu::Camera);
+            .children(camera_there.then(|| {
+                let open = camera_open;
                 self.bar_tip(
                     "call-camera-chevron-tip",
                     Tip::text(dc_intl::tr("More Camera Options"), Side::Top),
@@ -4867,7 +4881,7 @@ impl Root {
                     open,
                     cx,
                 )
-            });
+            }));
         let streaming = self.own_stream().is_some();
         let section = |children: Vec<AnyElement>| {
             div()
@@ -4913,6 +4927,12 @@ impl Root {
         .when(soundboard_reason.is_none(), |this| {
             let id = soundboard_id.clone();
             self.bar_opener(this, "call-soundboard", soundboard_open, cx)
+                .on_mouse_up(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                        this.open_soundboard_button_menu(event.position, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.clear_tip();
                     let open = this.panel.popout == Some(super::voice_panel::Popout::Soundboard);
@@ -4949,16 +4969,21 @@ impl Root {
                             .gap(px(1.))
                             .child(self.anchor_probe("call-screen-group"))
                             .child(
-                                self.with_tip(
+                                self.bar_tip(
                                     "call-screen-tip",
                                     Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
                                     // Module 958449: `useScreenshareLottie(streamActive ? "disable" : "enable")`.
-                                    animated(
+                                    self.bar_button_menu(
+                                        animated(
+                                            "call-screen",
+                                            &screen_id,
+                                            Anim::ScreenShare,
+                                            Some("disable"),
+                                            "--green-300",
+                                        ),
                                         "call-screen",
-                                        &screen_id,
-                                        Anim::ScreenShare,
-                                        Some("disable"),
-                                        "--green-300",
+                                        Menu::Share,
+                                        cx,
                                     )
                                     .on_hover(lottie_hover(screen_id.clone(), cx))
                                     .rounded_l(px(crate::ui::theme_radius(8.)))
@@ -4966,6 +4991,7 @@ impl Root {
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx)),
                                     ),
+                                    self.vv.menu == Some(Menu::Share),
                                     cx,
                                 ),
                             )
@@ -4983,7 +5009,6 @@ impl Root {
                                     .bg(active_fill)
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.vv.quality_open = false;
                                             this.toggle_bar_menu(
                                                 "call-screen-chevron",
                                                 Menu::Share,
@@ -5136,6 +5161,12 @@ impl Root {
                     .then(|| self.call_manageable_event())
                     .flatten();
                 let nub_shown = others > usize::from(stream) || exit_event.is_some();
+                let menu = if exit_event.is_some() {
+                    Menu::ExitOptions
+                } else {
+                    Menu::Watched
+                };
+                let menu_open = nub_shown && self.vv.menu == Some(menu);
                 let button = div()
                     .id("call-disconnect")
                     .w(px(66. * scale))
@@ -5205,6 +5236,11 @@ impl Root {
                             )
                         }
                     });
+                let button = if nub_shown {
+                    self.bar_button_menu(button, "call-disconnect", menu, cx)
+                } else {
+                    button
+                };
                 // `onPopoutClick`: the chevron exists while other streams are watched, more than one beside Stop
                 // Watching (module 105225: `N.length > 0`, `N.length > 1`).
                 div()
@@ -5219,17 +5255,11 @@ impl Root {
                     .flex_row_reverse()
                     .child(self.anchor_probe("call-end-group"))
                     .when(nub_shown, |this| {
-                        let menu = if exit_event.is_some() {
-                            Menu::ExitOptions
-                        } else {
-                            Menu::Watched
-                        };
-                        let open = self.vv.menu == Some(menu);
                         this.child(
                             self.bar_opener(
                                 div().id("call-end-chevron"),
                                 "call-end-chevron",
-                                open,
+                                menu_open,
                                 cx,
                             )
                             .w(px(20.))
@@ -5253,7 +5283,7 @@ impl Root {
                             )),
                         )
                     })
-                    .child(self.with_tip(
+                    .child(self.bar_tip(
                         "call-disconnect-tip",
                         Tip::text(
                             match end {
@@ -5264,6 +5294,7 @@ impl Root {
                             Side::Top,
                         ),
                         button,
+                        menu_open,
                         cx,
                     ))
             });
@@ -5303,6 +5334,10 @@ impl Root {
                                     this.set_control_hover("call-bar-left", *inside, cx);
                                 }))
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                // A right click stays on the bar: the tile behind it has a menu of its own.
+                                .on_mouse_up(gpui::MouseButton::Right, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
                                 .on_click(|_, _, cx| cx.stop_propagation())
@@ -5349,6 +5384,10 @@ impl Root {
                                     this.set_control_hover("call-bar-left", *inside, cx);
                                 }))
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                // A right click stays on the bar: the tile behind it has a menu of its own.
+                                .on_mouse_up(gpui::MouseButton::Right, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
                                 .on_click(|_, _, cx| cx.stop_propagation())
@@ -5435,6 +5474,10 @@ impl Root {
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
+                    // A right click stays on the bar: the tile behind it has a menu of its own.
+                    .on_mouse_up(gpui::MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(centre),
             )
@@ -5454,6 +5497,10 @@ impl Root {
                             this.set_control_hover("call-bar-right", *inside, cx);
                         }))
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        // A right click stays on the bar: the tile behind it has a menu of its own.
+                        .on_mouse_up(gpui::MouseButton::Right, |_, _, cx| {
                             cx.stop_propagation();
                         })
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -5919,6 +5966,18 @@ impl Root {
             .with_priority(2)
             .into_any_element(),
         ]
+    }
+
+    /// The microphone's chevron, or a right click on the microphone (`key`): opens its menu, or closes it when the
+    /// press found it open.
+    fn call_mic_menu_clicked(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        self.clear_tip();
+        if self.opener_was_open(key) {
+            self.audio_menu = None;
+            cx.notify();
+        } else if !self.audio_menu.as_ref().is_some_and(|menu| menu.call) {
+            self.toggle_call_audio_menu(cx);
+        }
     }
 
     /// The call-bar flavour of the microphone chevron's menu.

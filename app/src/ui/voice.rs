@@ -1505,26 +1505,37 @@ impl Root {
                 .on_click(cx.listener(|this, _, _, cx| this.disconnect_from_call(cx))),
             cx,
         );
-        let camera = self.with_tip(
-            "voice-camera-tip",
-            Tip::text(
-                dc_intl::tr(if camera_on {
-                    "Turn Off Camera"
-                } else {
-                    "Turn On Camera"
-                }),
-                Side::Top,
-            ),
-            if camera_on {
-                wide_active("voice-camera", &camera_id, Anim::Camera, Some("disable"))
-            } else {
-                wide("voice-camera", &camera_id, Anim::Camera, Some("enable"))
-            }
-            .on_hover(lottie_hover(camera_id.clone(), cx))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.voice_camera_clicked(cx))),
-            cx,
-        );
+        let camera_button = if camera_on {
+            wide_active("voice-camera", &camera_id, Anim::Camera, Some("disable"))
+        } else {
+            wide("voice-camera", &camera_id, Anim::Camera, Some("enable"))
+        }
+        .child(self.anchor_probe("voice-camera"))
+        .on_hover(lottie_hover(camera_id.clone(), cx))
+        .cursor_pointer()
+        .on_mouse_up(
+            gpui::MouseButton::Right,
+            cx.listener(|this, _, _, cx| this.voice_panel_camera_menu(cx)),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.voice_camera_clicked(cx)));
+        let camera: AnyElement = if self.panel.popout == Some(Popout::Camera) {
+            camera_button.into_any_element()
+        } else {
+            self.with_tip(
+                "voice-camera-tip",
+                Tip::text(
+                    dc_intl::tr(if camera_on {
+                        "Turn Off Camera"
+                    } else {
+                        "Turn On Camera"
+                    }),
+                    Side::Top,
+                ),
+                camera_button,
+                cx,
+            )
+            .into_any_element()
+        };
         let screen_menu_open = self.panel.popout == Some(Popout::ManageStreams);
         let screen_button = if own_stream.is_some() {
             wide_active(
@@ -1590,6 +1601,12 @@ impl Root {
             .when(soundboard_reason.is_none(), |this| {
                 let id = soundboard_id.clone();
                 this.cursor_pointer()
+                    .on_mouse_up(
+                        gpui::MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                            this.open_soundboard_button_menu(event.position, cx);
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         lottie_icon::click(&id);
                         this.toggle_soundboard(window, cx);

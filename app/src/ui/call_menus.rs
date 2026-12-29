@@ -1150,8 +1150,26 @@ impl Root {
         self.clear_tip();
         let was_open = self.opener_was_open(key);
         self.vv.menu = opens_on_click(was_open, self.vv.menu == Some(menu)).then_some(menu);
+        self.vv.quality_open = false;
+        self.vv.cameras_open = false;
         self.vv.tile_menu = None;
         cx.notify();
+    }
+
+    /// A right click on a call-bar button that has a chevron: module 693409 gives its `onContextMenu` the chevron's
+    /// `onPopoutClick`, so it opens and closes the same popup. `key` is the button's own.
+    pub(super) fn bar_button_menu<E: InteractiveElement>(
+        &self,
+        button: E,
+        key: &'static str,
+        menu: Menu,
+        cx: &mut Context<Self>,
+    ) -> E {
+        self.bar_opener(button, key, self.vv.menu == Some(menu), cx)
+            .on_mouse_up(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, _, _, cx| this.toggle_bar_menu(key, menu, cx)),
+            )
     }
 
     /// A call-bar control's tooltip: none while its popup is open (`shouldShowTooltip: !popoutOpen`, module 105225).
@@ -1322,7 +1340,7 @@ impl Root {
             volume: fraction,
             focus: (has_video && wide).then(|| self.vv.focus.tile == Some((user, TileKind::User))),
             video_background: (me
-                && !dc_voice::camera_devices().is_empty()
+                && !super::settings::voice_camera::cameras().is_empty()
                 && (!camera_on || self.video_background_shown()))
             .then_some(camera_on),
             show_non_video: super::voice_view::call_setting(super::voice_view::SHOW_NON_VIDEO),

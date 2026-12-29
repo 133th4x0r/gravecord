@@ -1129,6 +1129,23 @@ impl Root {
         }
     }
 
+    /// A right click on the soundboard button of the voice panel or the call bar (modules 375341 `gF` and 533978).
+    pub(super) fn open_soundboard_button_menu(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let guild = Some(call.guild).filter(|guild| *guild != 0);
+        self.open_context_menu(
+            super::context_menu::Target::SoundboardButton(guild),
+            at,
+            cx,
+        );
+    }
+
     /// The call picker's top left corner in the window: over the call bar's button (module 533978: the picker
     /// `Popout` of module 265872, `position: "top"`, `spacing: 16`, inverted and nudged into the window as module
     /// 623646 places it) when it came from there, or beside the panel otherwise.
@@ -2797,10 +2814,6 @@ impl Root {
     /// 48px taller.
     fn soundboard_menu(&self, gift: Option<f32>, cx: &mut Context<Self>) -> AnyElement {
         let is_gift = gift.is_some();
-        let value = super::menu_slider::amplitude_to_perceptual(
-            super::settings::soundboard_volume() / 100.,
-            100,
-        );
         div()
             .id("soundboard-menu")
             .absolute()
@@ -2824,31 +2837,47 @@ impl Root {
             }])
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().p(px(8.)).child(self.menu_slider_row(
-                super::menu_slider::MenuSliderConfig {
-                    id: if is_gift {
-                        "gift-soundboard-slider".into()
-                    } else {
-                        "soundboard-slider".into()
-                    },
-                    label: dc_intl::t!("kbFsAD").to_owned(),
-                    min: 0,
-                    max: 100,
-                    value,
-                    palette: super::menu_slider::ThemePalette::Default,
-                    format: super::menu_slider::percent_format(),
-                    on_change: std::rc::Rc::new(|this, pct, cx| {
-                        // 507773: `iy(w(position))`, the volume unrounded.
-                        let volume = (super::menu_slider::perceptual_to_amplitude(pct, 100) * 100.)
-                            .clamp(0., 100.);
-                        super::settings::set_soundboard_volume(volume);
-                        this.soundboard_volume_moved();
-                        cx.notify();
-                    }),
+            .child(div().p(px(8.)).child(self.soundboard_volume_slider(
+                if is_gift {
+                    "gift-soundboard-slider"
+                } else {
+                    "soundboard-slider"
                 },
+                dc_intl::t!("kbFsAD").to_owned(),
                 cx,
             )))
             .into_any_element()
+    }
+
+    /// The volume of the sounds others play, as a menu's slider (`iy(w(position))` of module 507773, unrounded).
+    pub(super) fn soundboard_volume_slider(
+        &self,
+        id: &'static str,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.menu_slider_row(
+            super::menu_slider::MenuSliderConfig {
+                id: id.into(),
+                label,
+                min: 0,
+                max: 100,
+                value: super::menu_slider::amplitude_to_perceptual(
+                    super::settings::soundboard_volume() / 100.,
+                    100,
+                ),
+                palette: super::menu_slider::ThemePalette::Default,
+                format: super::menu_slider::percent_format(),
+                on_change: std::rc::Rc::new(|this, pct, cx| {
+                    let volume = (super::menu_slider::perceptual_to_amplitude(pct, 100) * 100.)
+                        .clamp(0., 100.);
+                    super::settings::set_soundboard_volume(volume);
+                    this.soundboard_volume_moved();
+                    cx.notify();
+                }),
+            },
+            cx,
+        )
     }
 
     /// The Nitro notice over the list (module 916885): a gradient border, the close, the title, the text and the button.

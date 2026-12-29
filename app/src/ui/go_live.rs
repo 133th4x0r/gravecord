@@ -4504,9 +4504,23 @@ pub(super) fn caret_row(
     cx: &mut Context<Root>,
     run: impl Fn(&mut Root, bool, &mut Context<Root>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    caret_row_with(id, label, None, open, tint, cx, run)
+}
+
+/// [`caret_row`] with a subtext under its label: 52px, more when the subtext wraps (`white-space: normal`).
+pub(super) fn caret_row_with(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    subtext: Option<String>,
+    open: bool,
+    tint: Tint,
+    cx: &mut Context<Root>,
+    run: impl Fn(&mut Root, bool, &mut Context<Root>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
     let run = std::rc::Rc::new(run);
     let hovered = run.clone();
     item(id, 36., tint)
+        .when(subtext.is_some(), |this| this.h_auto().min_h(px(52.)))
         .when(open, |this| {
             this.bg(tint("--interactive-background-hover"))
                 .rounded(px(4.))
@@ -4525,7 +4539,7 @@ pub(super) fn caret_row(
                 .whitespace_nowrap()
                 .child(SharedString::from(label.to_owned()))
                 .into_any_element(),
-            None,
+            subtext,
             tint,
         ))
         .child(

@@ -58,9 +58,6 @@ const STREAM_INFO_OVERLAY_STORED: &str = "audio.stream_info_overlay";
 /// "Always preview video": the camera button opens the preview modal first (`voice_and_video.always_preview_video`, 5.5).
 pub(in crate::ui) const PREVIEW_PREFERENCE: &str = "camera_preview_preference";
 const ALWAYS_PREVIEW: &str = "audio.always_preview_video";
-/// The preview modal's body scrolls past this height so the dialog stays inside a 720px window (the official modal
-/// scrolls its content too; its exact height was not captured).
-const PREVIEW_BODY_MAX_HEIGHT: f32 = 476.; // 460px form plus the modal's 16px top inset.
 
 /// `MediaEngineStore`'s part of these settings, in storage.json next to the other `audio.*` keys.
 const SILENCE_STORED: &str = "audio.silence_warning";
@@ -1218,7 +1215,7 @@ impl Root {
                 close: handler(|this, _, cx| this.close_voice_dialog(cx)),
             },
             input,
-            PREVIEW_BODY_MAX_HEIGHT,
+            self.viewport.1,
             cx,
         )
     }

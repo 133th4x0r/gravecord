@@ -142,6 +142,11 @@ pub(super) enum Target {
         guild: Id,
         channel: Id,
     },
+    /// The soundboard button of the voice panel or the call bar, with the call's server (`SoundboardContextMenu`, module
+    /// 507773).
+    SoundboardButton(Option<Id>),
+    /// The User Settings button of the account panel (`settings-menu`, module 230016).
+    SettingsGear,
     /// A channel of an Audit Log entry (`channel-context` of module 194195, from module 989433's
     /// `onChannelContextMenu` and `onTargetContextMenu`).
     AuditChannel(Id),
@@ -680,13 +685,15 @@ pub(super) enum Act {
     MemberRole(Id),
     /// Not in the pinned client: ImageZoom's rows of the picture menu (`plugin_hooks/image_zoom.rs`).
     PluginImageZoom(super::plugin_hooks::image_zoom::LensRow),
+    /// A page of User Settings in the settings button's menu (module 230016).
+    SettingsPage(super::settings::Page),
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 281] = [
+    pub(super) const ALL: [Act; 282] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -962,6 +969,7 @@ impl Act {
         Act::CloseOtherChannelTabs,
         Act::CloseChannelTabsRight,
         Act::MemberRole(0),
+        Act::SettingsPage(super::settings::Page::Account),
         Act::PluginHideUserPresence,
         Act::PluginTabCompact,
         Act::PluginTabsCloseLeft,
@@ -1253,6 +1261,7 @@ impl Act {
             Act::PluginBookmarkBar => 273,
             Act::PluginBookmarkDelete => 274,
             Act::SortLauncher { .. } => 275,
+            Act::SettingsPage(_) => 281,
             Act::PluginHideUserPresence => 189,
         }
     }
@@ -1287,7 +1296,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::ShowAllChannels => Wired,
         Act::EditMainProfile | Act::EditGuildProfile => Wired,
         Act::CleanUpGdms | Act::GdmSortNewest | Act::GdmSortOldest => Wired,
-        Act::SortEmoji(_) | Act::SortLauncher { .. } => Wired,
+        Act::SortEmoji(_) | Act::SortLauncher { .. } | Act::SettingsPage(_) => Wired,
         Act::FooterChangelog | Act::FooterAcknowledgements | Act::FooterSupport => Wired,
         Act::EditTags | Act::CopyGifLink => Wired,
         Act::MarkAlertCompleted
@@ -2657,6 +2666,7 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         Target::PermissionRow { role: true, .. } => Some(dc_intl::t("ltedOh")),
         Target::ProgressBar(_) => Some(dc_intl::t("m85s/h")),
         Target::RaidAlert(_) => Some(dc_intl::t("liqwPJ")),
+        Target::SoundboardButton(_) => Some(dc_intl::t("liqwPJ")),
         Target::BrowseChannels(_) => Some(dc_intl::t("ogxXGq")),
         Target::EditProfileMenu(_) => Some(dc_intl::t("AXIHpV")),
         Target::DmListMore => Some(dc_intl::t("/QQnjy")),
@@ -2664,6 +2674,7 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         Target::PickerSort => Some(dc_intl::t("LxVjvJ")),
         Target::LauncherSort(_) => Some(dc_intl::t("Ugo9ud")),
         Target::SettingsFooterMore => Some(dc_intl::t("6Ic4Ev")),
+        Target::SettingsGear => Some(dc_intl::t("opYYHn")),
         Target::OverlayModReportChannel(_) | Target::ModReportChannel(_) => {
             Some(dc_intl::t("zp+z/E"))
         }
@@ -2680,6 +2691,19 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         Target::ChannelChatPanelOverflow(_) => Some(dc_intl::t("ogxXGq")),
         _ => None,
     }
+}
+
+/// `SoundboardContextMenu` (module 507773): the volume slider, then Server Settings for one who may create and manage
+/// the server's expressions.
+pub(super) fn soundboard_button_items(manages: bool) -> Vec<Entry> {
+    let mut items = vec![Entry::Row(Row::new(Act::Volume, dc_intl::t("wQKOBb")))];
+    if manages {
+        items.push(Entry::Row(Row::new(
+            Act::ServerSettings,
+            dc_intl::t("154/bL"),
+        )));
+    }
+    items
 }
 
 /// `app-channel-chat-panel-overflow` (module 108926): single item `IxVmZi` ("Open in Full View").
@@ -3661,7 +3685,7 @@ pub(super) struct ServerVoice {
 }
 
 /// The width of a 14px medium label.
-fn label_width(window: &Window, text: &str) -> f32 {
+pub(super) fn label_width(window: &Window, text: &str) -> f32 {
     let style = window.text_style();
     let mut font = style.font();
     font.weight = FontWeight(500.);
@@ -5785,6 +5809,16 @@ impl Root {
                 profile_widget_items(self.profile_widget_game(user, widget).is_some())
             }
             Target::RtcChannel { guild, channel } => self.rtc_channel_items(guild, channel),
+            Target::SoundboardButton(guild) => {
+                soundboard_button_items(guild.is_some_and(|guild| {
+                    [
+                        permissions::CREATE_GUILD_EXPRESSIONS,
+                        permissions::MANAGE_GUILD_EXPRESSIONS,
+                    ]
+                    .into_iter()
+                    .all(|bit| self.my_permission(guild, None, bit))
+                }))
+            }
             Target::Favorites => favorites_items(),
             Target::ChannelMention(_) => channel_mention_items(developer),
             Target::GameMention(_) => game_mention_items(developer),
@@ -5892,6 +5926,7 @@ impl Root {
                 vec![Entry::Row(Row::new(Act::CleanUpGdms, dc_intl::t("RQbtb8")))]
             }
             Target::SettingsFooterMore => super::settings::footer::more_menu_items(),
+            Target::SettingsGear => self.settings_gear_items(),
             Target::PluginTab(tab) => self.channel_tab_menu(tab),
             Target::PluginTabBar => self.channel_tab_bar_menu(),
             Target::PluginTabBookmark(channel) => self.channel_tab_bookmark_menu(channel),
@@ -7051,7 +7086,14 @@ impl Root {
         let at = if target == Target::SettingsFooterMore {
             at
         } else {
-            flip_above(at, menu_height(&items), self.viewport.1)
+            // This menu's group labels are the taller official ones.
+            let labels = if target == Target::SettingsGear {
+                let labels = items.iter().filter(|item| matches!(item, Entry::Heading(_)));
+                labels.count() as f32 * (super::settings::gear_menu::LABEL_HEIGHT - HEADING_HEIGHT)
+            } else {
+                0.
+            };
+            flip_above(at, menu_height(&items) + labels, self.viewport.1)
         };
         self.context.open = Some(Open {
             target,
@@ -7841,6 +7883,7 @@ impl Root {
             (Act::SortEmoji(order), Target::PickerSort) => {
                 self.set_picker_sort(order, window, cx);
             }
+            (Act::SettingsPage(page), _) => self.settings_gear_picked(page, cx),
             (Act::SortLauncher { alphabetical }, Target::LauncherSort(view)) => {
                 self.in_view(view, |this| this.sort_launcher(alphabetical));
             }
@@ -8350,6 +8393,12 @@ impl Root {
                 self.patch_guild_setting(guild, "hide_muted_channels", json!(hide));
             }
             (Act::ServerSettings, Target::Guild(guild)) => self.open_server_settings(guild, cx),
+            (Act::ServerSettings, Target::SoundboardButton(Some(guild))) => {
+                if self.panel.popout == Some(super::voice_panel::Popout::Soundboard) {
+                    self.close_panel_popout(cx);
+                }
+                self.open_server_settings_at(guild, super::server_settings::Page::Soundboard, cx);
+            }
             (Act::PrivacySettings, Target::Guild(_)) => {
                 self.open_settings_section(dc_intl::tr("Data & Privacy"), cx)
             }
@@ -8585,11 +8634,13 @@ impl Root {
                     | Target::PickerEmoji
                     | Target::PickerGif
                     | Target::PickerSound
+                    | Target::SoundboardButton(_)
                     | Target::DmListMore
                     | Target::GdmCleanupSort
                     | Target::PickerSort
                     | Target::LauncherSort(_)
                     | Target::SettingsFooterMore
+                    | Target::SettingsGear
                     | Target::BadgeCustomization { .. }
                     | Target::GameShopSku
                     | Target::Image
@@ -10575,6 +10626,9 @@ impl Root {
                         .into_any_element(),
                 ),
                 Entry::Row(row) => rows.push(self.context_row(index, row, target, cx)),
+                Entry::Heading(text) if target == Target::SettingsGear => {
+                    rows.push(super::go_live::group_label(text, color));
+                }
                 Entry::Heading(text) => rows.push(
                     div()
                         .h(px(HEADING_HEIGHT))
@@ -10683,6 +10737,9 @@ impl Root {
                 && let Target::User { user, guild } = target
             {
                 return Some(self.apps_user_submenu(user, guild, row, window, cx));
+            }
+            if let Act::SettingsPage(page) = act {
+                return Some(self.settings_gear_submenu(page, row, window, cx));
             }
             let labels = self.context_sub_rows(act, target);
             if labels.is_empty() {
@@ -10972,6 +11029,9 @@ impl Root {
             Some(self.submenu_frame_wide(rows, row, window, width.clamp(188., 320.)))
         });
         let nested = open.nested.and_then(|(_, row)| {
+            if target == Target::SettingsGear {
+                return Some(self.settings_gear_role_colors(row, menu_priority + 1, window, cx));
+            }
             let act = open.sub.map(|(act, _)| act)?;
             let labels = match act {
                 Act::MoveTo => self.category_rows(target),
@@ -11013,46 +11073,8 @@ impl Root {
                     item.into_any_element()
                 })
                 .collect();
-            let viewport = window.viewport_size();
-            let height = (2. + 16. + 34. * rows.len() as f32)
-                .min((f32::from(viewport.height) - 16.).max(120.));
-            let left = if f32::from(row.right()) + 4. + width <= f32::from(viewport.width) - 8. {
-                f32::from(row.right()) + 4.
-            } else {
-                f32::from(row.left()) - 4. - width
-            };
-            let top = (f32::from(row.top()) - 9.)
-                .min(f32::from(viewport.height) - 8. - height)
-                .max(8.);
-            Some(
-                deferred(
-                    div()
-                        .id("submenu2")
-                        .child(self.anchor_probe("submenu2"))
-                        .occlude()
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .w(px(width))
-                        .max_h(px(height))
-                        .overflow_y_scroll()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(color(super::settings::client_theme::menu_border()))
-                        .bg(color("--background-surface-higher"))
-                        .when_some(
-                            super::theme_interactions::Popup::Menu.surface(),
-                            |menu, surface| surface.paint(menu),
-                        )
-                        .shadow(vec![super::shadow_high()])
-                        .p(px(8.))
-                        .flex()
-                        .flex_col()
-                        .children(rows),
-                )
-                .with_priority(menu_priority + 1)
-                .into_any_element(),
-            )
+            let height = 2. + 16. + 34. * rows.len() as f32;
+            Some(self.nested_menu_frame(rows, row, (width, height), menu_priority + 1, window))
         });
         Some(
             div()
@@ -11065,6 +11087,56 @@ impl Root {
                 .children(nested)
                 .into_any_element(),
         )
+    }
+
+    /// The menu of a submenu's row, beside that row: 4px to its right, or to its left with no room there.
+    pub(super) fn nested_menu_frame(
+        &self,
+        rows: Vec<AnyElement>,
+        row: gpui::Bounds<Pixels>,
+        (width, height): (f32, f32),
+        priority: usize,
+        window: &Window,
+    ) -> AnyElement {
+        let viewport = window.viewport_size();
+        // More rows than the window holds scroll.
+        let most = (f32::from(viewport.height) - 16.).max(120.);
+        let height = height.min(most);
+        let left = if f32::from(row.right()) + 4. + width <= f32::from(viewport.width) - 8. {
+            f32::from(row.right()) + 4.
+        } else {
+            f32::from(row.left()) - 4. - width
+        };
+        let top = (f32::from(row.top()) - 9.)
+            .min(f32::from(viewport.height) - 8. - height)
+            .max(8.);
+        deferred(
+            div()
+                .id("submenu2")
+                .child(self.anchor_probe("submenu2"))
+                .occlude()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .max_h(px(most))
+                .overflow_y_scroll()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(color(super::settings::client_theme::menu_border()))
+                .bg(color("--background-surface-higher"))
+                .when_some(
+                    super::theme_interactions::Popup::Menu.surface(),
+                    |menu, surface| surface.paint(menu),
+                )
+                .shadow(vec![super::shadow_high()])
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .children(rows),
+        )
+        .with_priority(priority)
+        .into_any_element()
     }
 
     /// User Volume: shared `58px` menu slider (`0..=200%` perceptual curve) with live `%` thumb bubble.
@@ -11085,6 +11157,9 @@ impl Root {
                 },
                 cx,
             );
+        }
+        if let Target::SoundboardButton(_) = target {
+            return self.soundboard_volume_slider("soundboard-button-volume", row.label.clone(), cx);
         }
         let user = match target {
             Target::User { user, .. } | Target::OverlayUser { user, .. } => user,
@@ -11237,7 +11312,10 @@ impl Root {
             if has_sub {
                 // Phoenix `871638`: "Server Settings" has both a submenu (`children`) and a direct click `action`
                 // that opens Server Settings immediately.
-                if matches!(act, Act::ServerSettings) && matches!(target, Target::Guild(_)) {
+                // A page of the settings button's menu opens too (`action` beside `children`, module 230016).
+                if matches!(act, Act::ServerSettings) && matches!(target, Target::Guild(_))
+                    || matches!(act, Act::SettingsPage(_))
+                {
                     this.close_context_menu(cx);
                     this.run_context(act, target, window, cx);
                     cx.notify();
@@ -11314,6 +11392,10 @@ impl Root {
         }))
         .children(row.icon.map(|name| {
             let group = row_group.clone();
+            let path = match act {
+                Act::SettingsPage(page) => super::settings::gear_menu::page_icon(page),
+                _ => None,
+            };
             div().mr(px(8.)).child(
                 icon(
                     name,
@@ -11327,6 +11409,7 @@ impl Root {
                         "--interactive-text-default"
                     },
                 )
+                .when_some(path, |svg, path| svg.path(path))
                 .when(!disabled, |svg| {
                     svg.group_hover(group, move |style| style.text_color(icon_hover_color))
                 }),
@@ -11736,6 +11819,18 @@ mod tests {
                 Entry::Heading(text) => format!("# {text}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn the_soundboard_buttons_menu_follows_module_507773() {
+        assert_eq!(
+            labels(&soundboard_button_items(true)),
+            ["Incoming Soundboard Volume", "Server Settings"]
+        );
+        assert_eq!(
+            labels(&soundboard_button_items(false)),
+            ["Incoming Soundboard Volume"]
+        );
     }
 
     #[test]

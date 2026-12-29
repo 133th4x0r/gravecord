@@ -24,7 +24,9 @@ mod content_filters;
 mod controls;
 mod custom_theme;
 pub(in crate::ui) mod footer;
+pub(in crate::ui) mod gear_menu;
 pub(in crate::ui) mod gift_inventory_page;
+
 pub(in crate::ui) mod gift_redeem;
 mod keybinds;
 mod languages;
@@ -507,10 +509,10 @@ const ACCOUNT_KEYS: [&str; 4] = [
 
 /// Where the scroll-spy puts a clicked category's marker below the top of the view. The bundle scrolls the target
 /// to `padding: 16 + r` below the top (module 397274 `scrollIntoView({..., padding: 16 + r})`, `r` the bottom of
-/// the sticky decoration, 0 on this page); the reference frame (`account-status-darker-cozy`) has the heading
-/// 24px under the top, so the category's box starts 8px above its heading. Our marker is the spacer under the
-/// heading (32px line + 20px padding = 52px below the heading's top).
-const ACCOUNT_SCROLL_MARGIN: f32 = 16. + 8. + 52.;
+/// the sticky decoration, which only the Accessibility page has); the reference frame (`account-status-darker-cozy`)
+/// has the heading 24px under the top, so the category's box starts 8px above its heading. Our marker is the spacer
+/// under the heading (32px line + 20px padding = 52px below the heading's top).
+const CATEGORY_SCROLL_MARGIN: f32 = 16. + 8. + 52.;
 
 /// `TINY_BRONCO_SETTINGS` of module 554146: the content behind the NEW badges of Account Status, on its subnav entry and
 /// on the Age Group row (`getDismissibleBadges`, module 565133).
@@ -1298,6 +1300,14 @@ impl Root {
         cx.notify();
     }
 
+    /// Opens settings on this page (`openUserSettings` with the sidebar item's key).
+    fn open_page_from_menu(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+        self.settings = Some(Open::new(page));
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
+        cx.notify();
+    }
+
     /// Opens settings on the page with this sidebar label ("Data & Privacy", "Server Boost"), or a nested Gravecord
     /// section ("Updates", "Report a Bug", "Backup & Restore").
     pub(super) fn open_settings_section(&mut self, label: &str, cx: &mut Context<Self>) {
@@ -1358,6 +1368,17 @@ impl Root {
         }
         self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
+    }
+
+    /// The open page and the category its sidebar lights, by their labels.
+    #[cfg(all(test, feature = "capture"))]
+    pub(super) fn settings_place(&self) -> Option<(&'static str, &'static str)> {
+        let open = self.settings.as_ref()?;
+        let entry = sections()
+            .flat_map(|(_, entries)| entries.iter())
+            .find(|entry| entry.page == open.page)?;
+        let anchors = anchors_of(entry, self.typing_style_settable());
+        Some((entry.label, anchors.get(open.anchor.get())?.label))
     }
 
     /// Opens settings on the page whose label, lower case with dashes, is `slug`: "data-privacy", "voice-video",
@@ -3208,12 +3229,10 @@ impl Root {
                             })
                             .collect()
                     },
-                    if page == Page::Account {
-                        ACCOUNT_SCROLL_MARGIN
-                    } else if page == Page::Accessibility {
+                    if page == Page::Accessibility {
                         self.accessibility_scroll_margin(window)
                     } else {
-                        0.
+                        CATEGORY_SCROLL_MARGIN
                     },
                     sidebar_view,
                 ))
