@@ -8,6 +8,9 @@
 //! Closing the window brings the activity back to the main window, as Return to Discord does. The official client
 //! leaves the activity there (`handlePopoutWindowUpdate`), which here only Leave Activity does.
 //!
+//! On Windows the header is the title bar as well, with the main window's buttons at its end; without the header (the
+//! page is loading, the activity ended) an empty bar of its height is.
+//!
 //! Not from the official client: the side of the buttons' tooltips, which the page would cover below the header.
 
 use super::Root;
@@ -17,12 +20,17 @@ use super::voice_alerts::VoiceAlert;
 use dc_state::Id;
 use gpui::{
     AnyElement, AnyWindowHandle, Bounds, Context, IntoElement, Render, TitlebarOptions, WeakEntity,
-    Window, WindowBounds, WindowHandle, WindowId, WindowOptions, div, prelude::*, px, size,
+    Window, WindowBounds, WindowControlArea, WindowHandle, WindowId, WindowOptions, deferred, div,
+    prelude::*, px, size,
 };
 use std::time::Duration;
 
 /// `--custom-activity-popout-header-height`.
 const HEADER: f32 = 48.;
+/// Whether the window draws its title bar itself. Elsewhere the desktop's is there.
+const OWN_BAR: bool = cfg!(windows);
+/// What the window's buttons take of the header: three as wide as it is high, 4px apart.
+const BAR_BUTTONS: f32 = 3. * HEADER + 2. * 4.;
 /// How long the window stays after its activity ended (`setTimeout(..., 5e3)` of module 555444).
 const ENDED: Duration = Duration::from_secs(5);
 
@@ -53,14 +61,38 @@ impl ActivityWindow {
     }
 }
 
+/// The window's buttons, over every layer in it. `alone`: with nothing under them that moves the window, they lie on a bar
+/// that does.
+fn window_bar(alone: bool) -> AnyElement {
+    let bar = div()
+        .id("activity-window-bar")
+        .debug_selector(|| "activity-window-bar".to_owned())
+        .absolute()
+        .top_0()
+        .right_0()
+        .h(px(HEADER))
+        .flex()
+        .justify_end()
+        .when(alone, |bar| {
+            bar.left_0()
+                .occlude()
+                .window_control_area(WindowControlArea::Drag)
+        })
+        .child(super::window_controls_tinted(HEADER, dark));
+    // The place of the main window's bar among its layers (`Root::system_bar`).
+    deferred(bar).with_priority(125).into_any_element()
+}
+
 impl Render for ActivityWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = window.window_handle().window_id();
         let page_sweep = super::call_popout::page_sweep(&self.root, id, cx);
+        let bar = OWN_BAR && !window.is_fullscreen();
         if super::plugin_hooks::passcode_lock::locked() {
             return div()
                 .size_full()
                 .child(super::plugin_hooks::passcode_lock::cover())
+                .children(bar.then(|| window_bar(true)))
                 .children(page_sweep)
                 .into_any_element();
         }
@@ -72,6 +104,7 @@ impl Render for ActivityWindow {
                 root.activity_outside_frame(window, cx);
                 super::motion::begin_view(view);
                 let title = root.activity_window_title();
+                let header = root.activity_window_has_header();
                 let body = root.activity_window_body(window, cx);
                 let modal = root.popout_voice_alert_modal(true, cx);
                 let menu = root.context.in_activity_window.then(|| {
@@ -84,10 +117,11 @@ impl Render for ActivityWindow {
                 root.flush_image_demands(cx);
                 let tips = root.tip_layer_in(id, false);
                 super::motion::leave_view();
-                (title, body, modal, menu.flatten(), tips)
+                let bar = bar.then(|| window_bar(!header || modal.is_some()));
+                (title, body, modal, menu.flatten(), tips, bar)
             })
         });
-        let Some((title, body, modal, menu, tips)) = drawn else {
+        let Some((title, body, modal, menu, tips, bar)) = drawn else {
             return div().into_any_element();
         };
         if title != self.title {
@@ -115,6 +149,7 @@ impl Render for ActivityWindow {
             })
             .child(body)
             .children(modal)
+            .children(bar)
             .children(menu)
             .children(tips)
             .child(super::motion::region_driver())
@@ -154,6 +189,7 @@ impl Root {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
                         title: Some("gravecord".into()),
+                        appears_transparent: OWN_BAR,
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -277,14 +313,17 @@ impl Root {
             .unwrap_or_else(|| dc_intl::t("IC5Ann").to_owned())
     }
 
-    /// The header over the page, or the spinner while there is no page (module 555444 `es`).
-    fn activity_window_body(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ready = self
-            .activities
+    /// Whether the window shows the header and the page.
+    fn activity_window_has_header(&self) -> bool {
+        self.activities
             .running
             .as_ref()
-            .is_some_and(|running| running.page().is_some());
-        if !ready {
+            .is_some_and(|running| running.page().is_some())
+    }
+
+    /// The header over the page, or the spinner while there is no page (module 555444 `es`).
+    fn activity_window_body(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.activity_window_has_header() {
             return div()
                 .size_full()
                 .flex()
@@ -467,7 +506,15 @@ impl Root {
                 .debug_selector(|| "activity-window-header".to_owned())
                 .h(px(HEADER))
                 .flex_none()
-                .px(px(32.))
+                .pl(px(32.))
+                .pr(px(if OWN_BAR && !full {
+                    BAR_BUTTONS + 16.
+                } else {
+                    32.
+                }))
+                .when(OWN_BAR, |header| {
+                    header.window_control_area(WindowControlArea::Drag)
+                })
                 .bg(dark("--black"))
                 .flex()
                 .items_center()
@@ -475,6 +522,7 @@ impl Root {
                 .child(left)
                 .child(
                     div()
+                        .occlude()
                         .flex_none()
                         .ml(px(16.))
                         .flex()

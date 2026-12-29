@@ -21995,6 +21995,11 @@ fn window_controls() -> AnyElement {
 
 /// [`window_controls`] with standard buttons `size` wide and tall.
 fn window_controls_sized(size: f32) -> AnyElement {
+    window_controls_tinted(size, color)
+}
+
+/// [`window_controls_sized`] in the colors `tint` gives the tokens.
+fn window_controls_tinted(size: f32, tint: fn(&str) -> gpui::Rgba) -> AnyElement {
     // Under the desktop's own title bar its buttons are the window's; gravecord's would only repeat them.
     if !crate::window_frame::own_window_controls() {
         return div().into_any_element();
@@ -22028,20 +22033,20 @@ fn window_controls_sized(size: f32) -> AnyElement {
             // gpui answers with the first control area under the pointer: the drag area behind must not count.
             .occlude()
             .window_control_area(area)
-            .hover(|style| style.bg(color(hover_background)))
+            .hover(|style| style.bg(tint(hover_background)))
             .when(!close, |button| {
-                button.active(|style| style.bg(color("--interactive-background-active")))
+                button.active(|style| style.bg(tint("--interactive-background-active")))
             })
             .child(
                 svg()
                     .path(format!("icons/{name}.svg"))
                     .id(SharedString::from(format!("{id}-icon")))
                     .size(px(12.))
-                    .text_color(color("--interactive-text-default"))
-                    .group_hover(id, |style| style.text_color(color(hover_icon)))
+                    .text_color(tint("--interactive-text-default"))
+                    .group_hover(id, |style| style.text_color(tint(hover_icon)))
                     .when(!close, |image| {
                         image.group_active(id, |style| {
-                            style.text_color(color("--interactive-text-active"))
+                            style.text_color(tint("--interactive-text-active"))
                         })
                     }),
             )
