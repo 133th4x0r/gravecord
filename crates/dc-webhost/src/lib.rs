@@ -42,10 +42,17 @@ use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 /// The relay page: frames the activity with the attributes the official client gives its iframe (358415 `em`) and
 /// passes messages both ways. Nothing else runs here; every decision is made in Rust.
+///
+/// `--bars` goes to 1 in 200ms while the frame has the class `bars` ([`WebHost::fade_edges`]): the upper and the lower
+/// edge of a `masked` frame turn see-through by that much, and its middle stays as it is.
 pub const RELAY_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <link rel="icon" href="data:,">
-<style>html,body,iframe{margin:0;border:0;width:100%;height:100%;background:transparent;overflow:hidden}iframe{color-scheme:dark}</style>
+<style>html,body,iframe{margin:0;border:0;width:100%;height:100%;background:transparent;overflow:hidden}iframe{color-scheme:dark}
+@property --bars{syntax:'<number>';inherits:false;initial-value:0}
+iframe{transition:--bars .2s ease-in-out}
+iframe.bars{--bars:1}
+iframe.masked{mask-composite:intersect;mask-image:linear-gradient(to bottom,rgb(0 0 0/calc(1 - .95*var(--bars))),rgb(0 0 0/calc(1 - .92*var(--bars))) min(16px,14%),rgb(0 0 0/calc(1 - .82*var(--bars))) min(32px,28%),rgb(0 0 0/calc(1 - .5*var(--bars))) min(48px,35%),rgb(0 0 0/calc(1 - .2*var(--bars))) min(60px,42%),#000 min(72px,48%)),linear-gradient(to top,rgb(0 0 0/calc(1 - .95*var(--bars))),rgb(0 0 0/calc(1 - .92*var(--bars))) min(16px,14%),rgb(0 0 0/calc(1 - .82*var(--bars))) min(32px,28%),rgb(0 0 0/calc(1 - .5*var(--bars))) min(48px,35%),rgb(0 0 0/calc(1 - .2*var(--bars))) min(60px,42%),#000 min(72px,48%))}</style>
 <iframe id="frame" sandbox="allow-pointer-lock allow-scripts allow-same-origin allow-forms" allow="autoplay; encrypted-media" referrerpolicy="origin"></iframe>"#;
 
 /// The relay's script, installed as the page's initialization script (it runs in the top relay frame only, before
@@ -70,6 +77,17 @@ fn corners_script(upper: f32, lower: f32) -> String {
     format!(
         "document.getElementById('frame').style.borderRadius='{upper}px {upper}px {lower}px {lower}px'"
     )
+}
+
+/// The mask is on the frame only while the edges are see-through or on the way there: a page that shows whole is drawn
+/// without one.
+fn edges_script(faded: bool) -> String {
+    if faded {
+        "(f=>{f.ontransitionend=null;f.classList.add('masked','bars')})(document.getElementById('frame'))"
+    } else {
+        "(f=>{f.ontransitionend=()=>f.classList.remove('masked');f.classList.remove('bars')})(document.getElementById('frame'))"
+    }
+    .to_owned()
 }
 
 /// The frame attributes the official client gives a provider's player (`Z` of module 265705, `PE` of module 693942),
@@ -2245,6 +2263,12 @@ impl WebHost {
         self.evaluate(&corners_script(upper, lower));
     }
 
+    /// Lets the app show through the upper and the lower edge of the framed page, in a soft gradient, or no more. The
+    /// page keeps its size, its place and its corners.
+    pub fn fade_edges(&self, faded: bool) {
+        self.evaluate(&edges_script(faded));
+    }
+
     /// Asks for one picture of the page (PNG), read with [`WebHost::take_still`] once WebView2 has made it.
     pub fn capture(&self) {
         self.send(Command::Still);
@@ -2541,6 +2565,11 @@ mod tests {
             corners_script(0., 8.),
             "document.getElementById('frame').style.borderRadius='0px 0px 8px 8px'"
         );
+        // The classes the edges' script sets are the ones the page has rules for.
+        assert!(edges_script(true).contains("classList.add('masked','bars')"));
+        assert!(edges_script(false).contains("classList.remove('bars')"));
+        assert!(RELAY_PAGE.contains("iframe.bars{--bars:1}"));
+        assert!(RELAY_PAGE.contains("iframe.masked{"));
     }
 
     #[test]

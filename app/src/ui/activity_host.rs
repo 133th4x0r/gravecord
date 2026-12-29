@@ -11,8 +11,9 @@
 //!   (`pipNonInteractive_t1zeBE`) under a shield as large as the window (`activitySensor_t1zeBE`): a press anywhere
 //!   drags the window and a double click goes to the activity's channel. The surface is a window of its own whose
 //!   presses never come to gpui, so it lets the pointer through ([`WebHost::set_click_through`]) and the window's card
-//!   takes it. The controls lie over the page in the official client; nothing gpui draws can be over the surface, so
-//!   the page gives up a strip at the top and one at the bottom while they show.
+//!   takes it. The controls lie over the page, as in the official client. Nothing gpui draws can be over the surface,
+//!   so the page itself turns see-through at its upper and lower edge while they show ([`WebHost::fade_edges`]): the
+//!   window's black card and the controls on it come through there, and the page neither moves nor changes size.
 //! - One that sent `SET_CONFIG {use_interactive_pip: true}` keeps its presses. It fills the window under a 12px black
 //!   strip (`pipHeader_W1lBQu`, module 56129), and the strip is what drags. The pointer on it opens the 40px header
 //!   with the controls. The official header opens over the page; here it opens upwards and the page neither moves nor
@@ -44,7 +45,7 @@ pub(super) const PIP_ANCHOR: &str = "activity-pip-web";
 const HEADER: f32 = 12.;
 const HEADER_OPEN: f32 = 40.;
 pub(super) const HEADER_LIFT: f32 = HEADER_OPEN - HEADER;
-/// The strips the page gives up for the controls: a 24px row in the 8px padding of `videoControls_qOjco6`.
+/// The rows of the controls over the page: 24px in the 8px padding of `videoControls_qOjco6`.
 const CONTROLS: f32 = 40.;
 const POLL: Duration = Duration::from_millis(40);
 
@@ -75,6 +76,8 @@ pub(crate) struct ActivityHost {
     corners: (f32, f32),
     /// The pointer goes through the page.
     click_through: bool,
+    /// The page's edges let the controls through.
+    faded: bool,
     /// Commands waiting for an answer: nonce to (command, the token the page handed over).
     pending: HashMap<String, (String, Option<String>)>,
     /// The commands the page sent, for the harness.
@@ -504,6 +507,22 @@ impl Root {
             .is_some_and(|running| running.interactive_pip)
     }
 
+    /// Whether the floating window's controls stay whatever the pointer does.
+    fn activity_pip_wanted(&self) -> bool {
+        #[cfg(feature = "capture")]
+        let pinned = self.activities.pip_controls_pinned;
+        #[cfg(not(feature = "capture"))]
+        let pinned = false;
+        pinned || self.pip_held() || self.video_pip.switcher
+    }
+
+    /// Whether the controls lie over a page that leaves the pointer to the floating window.
+    pub(super) fn activity_pip_covered(&self) -> bool {
+        self.activities.pip
+            && !self.activity_pip_interactive()
+            && (self.activity_pip_wanted() || !self.pip_idle(PipWindowKind::Activity))
+    }
+
     /// The activity's floating window (module 449571), or the spinner in it until the page has an address: the page
     /// with its controls over it ([`Root::activity_pip_shielded`]), or under the header of module 56129 (`tM`) for a
     /// page that takes the pointer.
@@ -522,16 +541,10 @@ impl Root {
         let max = (f32::from(size.width), f32::from(size.height));
         let rect = self.pip_drawn(PipWindowKind::Activity, max);
         let (x, y, width, height) = rect;
-        #[cfg(feature = "capture")]
-        let pinned = self.activities.pip_controls_pinned;
-        #[cfg(not(feature = "capture"))]
-        let pinned = false;
-        let wanted = pinned || self.pip_held() || self.video_pip.switcher;
         if !running.interactive_pip {
-            let open = wanted || !self.pip_idle(PipWindowKind::Activity);
-            return Some(self.activity_pip_shielded(running, rect, max, open, cx));
+            return Some(self.activity_pip_shielded(running, rect, max, cx));
         }
-        let open = wanted || self.pip_pointed(window);
+        let open = self.activity_pip_wanted() || self.pip_pointed(window);
         let lift = if open { HEADER_LIFT } else { 0. };
 
         let mut over: Vec<AnyElement> = Vec::new();
@@ -588,11 +601,7 @@ impl Root {
             let (_, target) = self.pip_rect(PipWindowKind::Activity, max).0;
             over.insert(
                 0,
-                self.activity_pip_page(
-                    (x, y + HEADER, width, height - HEADER),
-                    0.,
-                    target - HEADER,
-                ),
+                self.activity_pip_page((x, y + HEADER, width, height - HEADER), target - HEADER),
             );
             None
         } else {
@@ -622,12 +631,10 @@ impl Root {
         ))
     }
 
-    /// The page's box where it shows, `(left, top, width, height)` in the app's window: the page is `whole` high and
-    /// `above` of it is cut off over the box.
+    /// The page's box where it shows, `(left, top, width, height)` in the app's window: the page is `whole` high.
     fn activity_pip_page(
         &self,
         (left, top, width, height): (f32, f32, f32, f32),
-        above: f32,
         whole: f32,
     ) -> AnyElement {
         div()
@@ -640,7 +647,6 @@ impl Root {
             .child(
                 div()
                     .relative()
-                    .top(px(-above))
                     .w_full()
                     .h(px(whole))
                     .child(self.web_frames.probe_stage(PIP_ANCHOR.to_owned())),
@@ -649,33 +655,28 @@ impl Root {
     }
 
     /// The floating window of an activity that leaves the pointer to it (`gE` and `Mp` of module 56129): the page over
-    /// all of it, and while `open` the title at the top, and at the bottom who is in it, the camera and Pop Out of
-    /// the call it runs in, and Leave Activity.
+    /// all of it, and while the controls show ([`Root::activity_pip_covered`]) the title at the top, and at the bottom
+    /// who is in it, the camera and Pop Out of the call it runs in, and Leave Activity.
     fn activity_pip_shielded(
         &self,
         running: &super::activity_launch::Running,
         rect: (f32, f32, f32, f32),
         max: (f32, f32),
-        open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (x, y, width, height) = rect;
-        // `videoControls_qOjco6`: the controls come and go in 200ms.
+        let (x, y, width, _) = rect;
+        let open = self.activity_pip_covered();
+        // `videoControls_qOjco6`: the controls come and go in 200ms, as the page's edges do.
         let shown = super::motion::value(
             super::motion::key("activity-pip:controls"),
             if open { 1. } else { 0. },
             super::motion::css(200., super::motion::Ease::EaseInOut).full_motion(),
         );
-        let strip = CONTROLS * shown;
         let mut over: Vec<AnyElement> = Vec::new();
         let mut inside: Vec<AnyElement> = Vec::new();
         if running.page().is_some() {
             let (_, target) = self.pip_rect(PipWindowKind::Activity, max).0;
-            over.push(self.activity_pip_page(
-                (x, y + strip, width, (height - 2. * strip).max(0.)),
-                strip,
-                target,
-            ));
+            over.push(self.activity_pip_page(rect, target));
         } else {
             inside.push(
                 div()
@@ -1312,6 +1313,7 @@ impl Root {
                         place: Place::Stage,
                         corners: (0., 0.),
                         click_through: false,
+                        faded: false,
                         pending: HashMap::new(),
                         seen: Vec::new(),
                         _poll: task,
@@ -1353,10 +1355,11 @@ impl Root {
     /// Puts the page over the `stage`, or has it follow its box in the floating window or in a popped-out one: the box's
     /// paint moves the page in the frame it is drawn in, and takes it off the screen in a frame without the box
     /// (`web_frames.rs`). In the floating window the page has that window's corners, and the pointer goes through it
-    /// unless it wants it.
+    /// unless it wants it; the controls then show through its edges.
     fn activity_page_place(&mut self, place: Place, stage: Option<Placement>) {
         let pip = place == Place::Floating;
         let click_through = pip && !self.activity_pip_interactive();
+        let faded = pip && self.activity_pip_covered();
         let Some(host) = self.activities.host.as_mut() else {
             return;
         };
@@ -1388,6 +1391,10 @@ impl Root {
         if host.ready && corners != host.corners {
             host.web.round_corners(corners.0, corners.1);
             host.corners = corners;
+        }
+        if host.ready && faded != host.faded {
+            host.web.fade_edges(faded);
+            host.faded = faded;
         }
         if click_through != host.click_through {
             host.web.set_click_through(click_through);

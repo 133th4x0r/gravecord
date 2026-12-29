@@ -126,25 +126,40 @@ fn a_press_on_the_page_drags_the_window_and_a_double_click_goes_to_the_channel()
     });
 }
 
-/// The controls show while the pointer moves over the window, in strips the page gives up without changing its size.
+/// The controls show while the pointer moves over the window. The page's box is the whole window all the while: its edges
+/// turn see-through for them.
 #[test]
 fn the_controls_come_with_the_pointer_and_go_with_it() {
     with_stack(|| {
         let mut app = TestAppContext::single();
         let (root, cx) = floating(&mut app);
         let whole = [1000., 888., 320., 180.];
-        let cut = [1000., 928., 320., 100.];
+        let covered = |cx: &mut VisualTestContext| {
+            root.read_with(cx, |root, _| root.activity_pip_covered())
+        };
         assert!(cx.debug_bounds("activity-pip-leave").is_none());
+        assert!(!covered(cx));
         cx.simulate_mouse_move(point(px(1160.), px(978.)), None, Modifiers::none());
-        settle(cx, &root);
-        assert_eq!(page(cx, &root), Some((whole, cut)));
-        for id in ["activity-pip-title", "activity-pip-leave"] {
-            let at = center(cx, id);
-            assert!(!(928. ..1028.).contains(&f32::from(at.y)), "{id} is not on the page");
+        for ms in [0., 50., 100., 1000.] {
+            frame(cx, &root, ms);
+            assert_eq!(page(cx, &root), Some((whole, whole)));
+            assert!(covered(cx));
         }
+        for (id, y) in [("activity-pip-title", 908.), ("activity-pip-leave", 1048.)] {
+            assert_eq!(f32::from(center(cx, id).y), y, "{id}");
+        }
+        // The controls are under the page's window: nothing of theirs counts as a layer over it.
+        cx.update(|window, cx| {
+            let root = root.read(cx);
+            root.web_frames.painted.borrow_mut().test_layers(window);
+            assert!(root.web_surface_shown(PIP_ANCHOR));
+        });
         cx.simulate_mouse_move(point(px(500.), px(300.)), None, Modifiers::none());
-        settle(cx, &root);
-        assert_eq!(page(cx, &root), Some((whole, whole)));
+        for ms in [0., 50., 100., 1000.] {
+            frame(cx, &root, ms);
+            assert_eq!(page(cx, &root), Some((whole, whole)));
+        }
+        assert!(!covered(cx));
 
         cx.simulate_mouse_move(point(px(1160.), px(978.)), None, Modifiers::none());
         settle(cx, &root);
