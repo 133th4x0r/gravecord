@@ -870,7 +870,7 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .child(icon("circle_info", 18., "--white"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(self.on_row(cx, move |this, _, _, cx| {
                         this.tip = None;
                         let cid = this.channel.unwrap_or(1);
                         this.open_sensitive_media_modal(

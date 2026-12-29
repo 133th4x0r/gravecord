@@ -751,7 +751,7 @@ impl Root {
         target: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let key: SharedString = key.into();
+        let key = self.view_name(key.into());
         let anchors = self.tip_anchors.clone();
         let (stored, hovered) = (key.clone(), key.clone());
         // A reachable tooltip outlives a press on its target: a reaction pill's popout stays while the reaction is

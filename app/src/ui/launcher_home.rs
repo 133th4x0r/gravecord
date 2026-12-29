@@ -241,7 +241,7 @@ impl Root {
                     )))
                     .cursor_pointer()
                     // `n$`: only the voice shelf's Recents start at once.
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(self.on_view(cx, move |this, _, _, cx| {
                         this.open_launcher_app(app_id.clone(), cx);
                     }))
                     .child(self.shelf_icon(picture, 48.))
@@ -301,7 +301,7 @@ impl Root {
                     .text_color(color("--text-brand"))
                     .hover(|style| style.underline())
                     .child("View More")
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(self.on_view(cx, move |this, _, _, cx| {
                         if let Some(launcher) = this.slash.launcher.as_mut() {
                             launcher
                                 .pages
@@ -465,7 +465,7 @@ impl Root {
                                 18.,
                                 "--interactive-text-active",
                             ))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(self.on_view(cx, |this, _, _, cx| {
                                 if let Some(launcher) = this.slash.launcher.as_mut() {
                                     launcher.pages.pop();
                                 }
@@ -524,7 +524,7 @@ impl Root {
             .when(last, |this| this.rounded_b(px(12.)))
             .cursor_pointer()
             .hover(|style| style.bg(color("--interactive-background-hover")))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(self.on_view(cx, move |this, _, _, cx| {
                 this.open_launcher_app(app_id.clone(), cx);
             }))
             .child(self.shelf_icon(picture, 40.))
@@ -629,6 +629,7 @@ impl Root {
     /// A round header button of the app page (`headerButton_6GE03-`): the highest surface at half opacity around an
     /// 18px glyph.
     fn launcher_page_button(
+        &self,
         id: &'static str,
         glyph: &'static str,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -645,7 +646,7 @@ impl Root {
             .justify_center()
             .cursor_pointer()
             .child(super::icon(glyph, 18., "--interactive-text-active"))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(self.on_view(cx, move |this, _, _, cx| {
                 on_click(this, cx);
                 cx.notify();
             }))
@@ -762,7 +763,7 @@ impl Root {
             .right(px(16.))
             .flex()
             .justify_between()
-            .child(Self::launcher_page_button(
+            .child(self.launcher_page_button(
                 "launcher-app-back",
                 "arrow_large_left",
                 |this, _| this.close_launcher_page(),
@@ -772,7 +773,7 @@ impl Root {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(Self::launcher_page_button(
+                    .child(self.launcher_page_button(
                         "launcher-app-link",
                         "share_link",
                         move |this, cx| {
@@ -797,16 +798,19 @@ impl Root {
                                 18.,
                                 "--interactive-text-active",
                             ))
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                if let Ok(app) = more_app.parse::<u64>() {
-                                    // `app-details-more-menu`: opens under the button, aligned to its right.
-                                    this.open_context_menu(
-                                        super::context_menu::Target::LauncherApp(app),
-                                        event.position(),
-                                        cx,
-                                    );
-                                }
-                            }))
+                            .on_click(self.on_view(
+                                cx,
+                                move |this, event: &gpui::ClickEvent, _, cx| {
+                                    if let Ok(app) = more_app.parse::<u64>() {
+                                        // `app-details-more-menu`: opens under the button, aligned to its right.
+                                        this.open_context_menu(
+                                            super::context_menu::Target::LauncherApp(app),
+                                            event.position(),
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
                     }),
             );
         let overview = div()
@@ -904,7 +908,7 @@ impl Root {
                                             ))
                                         },
                                     ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(self.on_view(cx, move |this, _, _, cx| {
                                         if let Some(LauncherPage::App { id, expanded }) =
                                             this.top_launcher_page()
                                             && *id == toggle
@@ -964,7 +968,7 @@ impl Root {
                                 ),
                         )
                         .child(super::icon("shop_arrow_right", 14., "--icon-subtle"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(self.on_view(cx, move |this, _, _, cx| {
                             this.open_app_install(&app_for_url, integration_type, cx);
                         }))
                 };
@@ -1018,7 +1022,7 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(color("--control-primary-text-default"))
                             .child(play)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(self.on_view(cx, move |this, _, _, cx| {
                                 this.slash.launcher = None;
                                 this.launch_activity(&launch, cx);
                             })),
@@ -1041,7 +1045,7 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(color("--control-secondary-text-default"))
                             .child("Launch in DM")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(self.on_view(cx, move |this, _, _, cx| {
                                 this.slash.launcher = None;
                                 this.close_activity_shelf(cx);
                                 this.open_dm_with(bot, cx);
@@ -1133,7 +1137,7 @@ impl Root {
                                             20.,
                                             "--control-secondary-text-default",
                                         ))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(self.on_view(cx, move |this, _, _, cx| {
                                             this.slash.launcher = None;
                                             this.begin_command(send.clone(), "", cx);
                                         })),

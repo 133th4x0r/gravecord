@@ -15,6 +15,7 @@
 use super::Keystroke;
 use crate::ui::Root;
 use crate::ui::menu::{Action, Anchor, Item, OpenMenu, SavedState, message_items_saved};
+use crate::ui::thread_side::SideKind;
 use dc_state::Id;
 use gpui::{Context, FocusHandle, Window, div, prelude::*, px, rgba};
 
@@ -90,9 +91,23 @@ impl Root {
         if !self.keys.keyboard_modality {
             return false;
         }
-        let Some(message) = self.keys.stops.focused_message(focused) else {
+        let Some((view, message)) = self.keys.stops.focused_message(focused) else {
             return false;
         };
+        self.in_view(view, |this| {
+            this.focused_message_key(keystroke, message, window, cx)
+        })
+        .unwrap_or(false)
+    }
+
+    /// [`Self::message_key`] in the chat `message` has the focus in.
+    fn focused_message_key(
+        &mut self,
+        keystroke: &Keystroke,
+        message: Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if keystroke.key == "escape" {
             // `TEXTAREA_FOCUS`; the Escape chain still runs after it.
             self.focus_composer(window, cx);
@@ -160,7 +175,7 @@ impl Root {
         let key = format!("message-{message}");
         let handle = self.stop(&key, cx);
         self.join_member(
-            "messages",
+            self.rows_key("messages"),
             super::Nav::List,
             &handle,
             Some(row),
@@ -181,7 +196,7 @@ impl Root {
     /// The invisible tab stop in front of the message list: the official list is one tab stop (`tabIndex 0` on the
     /// `ol`), and focusing it moves focus to the first message in view (116903).
     pub(in crate::ui) fn messages_entry(&self, cx: &mut gpui::App) -> impl IntoElement {
-        let handle = self.stop("messages-entry", cx);
+        let handle = self.stop(self.rows_key("messages-entry"), cx);
         super::stops::tab_stop(
             div().id("messages-entry").absolute().size(px(0.)),
             &handle,
@@ -197,15 +212,26 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if *focused != self.stop("messages-entry", cx) {
+        if self.view().is_none() {
+            for kind in [SideKind::Thread, SideKind::Popout] {
+                if self.in_view(Some(kind), |this| this.enter_messages(focused, window, cx))
+                    == Some(true)
+                {
+                    return true;
+                }
+            }
+        }
+        if *focused != self.stop(self.rows_key("messages-entry"), cx) {
             return false;
         }
-        let first = self.keys.stops.first_row.get();
-        let landing = self.keys.stops.entry_message(if first >= self.rows.len() {
-            None
-        } else {
-            Some(first)
-        });
+        let first = match self.view() {
+            None => self.keys.stops.first_row.get(),
+            Some(_) => self.list.logical_scroll_top().item_ix,
+        };
+        let landing = self.keys.stops.entry_message(
+            self.rows_key("messages"),
+            (first < self.rows.len()).then_some(first),
+        );
         match landing {
             Some((handle, row)) => {
                 window.focus(&handle, cx);

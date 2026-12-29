@@ -88,6 +88,26 @@ impl Root {
         let Some(settings) = crate::plugins::with(settings_of) else {
             return false;
         };
+        // The chat the key was typed in: that of the message box with the focus, or of the message being edited.
+        let view = self.focused_view(window, cx).or_else(|| {
+            let (message, editor) = self.editing.as_ref()?;
+            let typing = gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window);
+            typing.then(|| self.view_of_message(*message, cx)).flatten()
+        });
+        self.in_view(view, |this| {
+            this.quick_reply_step(settings, up, edit, window, cx)
+        })
+        .unwrap_or(false)
+    }
+
+    fn quick_reply_step(
+        &mut self,
+        settings: Settings,
+        up: bool,
+        edit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(channel) = self.channel else {
             return false;
         };

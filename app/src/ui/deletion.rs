@@ -53,7 +53,7 @@ impl Root {
         }
         // ChannelSectionStore: the thread beside closes. ChannelSettingsStore: the channel's settings close.
         if self.thread_side.as_ref().is_some_and(|side| gone(side.channel)) {
-            self.thread_side = None;
+            self.drop_side_view(super::thread_side::SideKind::Thread);
         }
         if self
             .channel_settings

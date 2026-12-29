@@ -131,7 +131,7 @@ impl Root {
         trigger
             .on_mouse_up(
                 gpui::MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                self.on_row(cx, move |this, event: &gpui::MouseUpEvent, _, cx| {
                     let guild = this.guild;
                     this.open_context_menu(
                         super::context_menu::Target::User { user, guild },

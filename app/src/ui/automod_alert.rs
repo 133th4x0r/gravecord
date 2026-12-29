@@ -659,7 +659,7 @@ impl Root {
             original = original
                 .cursor_pointer()
                 .hover(|s| s.bg(color("--background-mod-subtle")))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(self.on_row(cx, move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.jump_to_message_in(guild, channel, original_id, true, None);
                     cx.notify();
@@ -724,7 +724,8 @@ impl Root {
             if let Some(channel) = channel {
                 footer = footer
                     .child(dot())
-                    .child(button("automod-jump", "jtkj06").on_click(cx.listener(
+                    .child(button("automod-jump", "jtkj06").on_click(self.on_row(
+                        cx,
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             // A blocked message has no id in the original channel. Its alert's

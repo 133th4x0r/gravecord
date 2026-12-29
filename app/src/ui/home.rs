@@ -219,6 +219,9 @@ fn far_dm_row(height: gpui::Pixels) -> AnyElement {
 
 impl Root {
     pub(super) fn select_home(&mut self, channel: Option<Id>) {
+        if self.rows_view().is_some() {
+            return self.in_main(|this| this.select_home(channel));
+        }
         let same_channel = channel == self.channel;
         let timed = crate::latency::enabled()
             && channel.is_some_and(|channel| channel != 0)

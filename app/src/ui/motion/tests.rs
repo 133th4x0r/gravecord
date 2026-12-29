@@ -1081,9 +1081,9 @@ fn the_emoji_button_of_the_main_view_grows_without_the_regions() {
     set_main_view(root);
     begin_frame(false);
     begin_view(root);
-    composer::emoji_button(false);
-    set_hover(composer::hover_key(), true);
-    composer::emoji_button(false);
+    composer::emoji_button_at("composer-emoji", false);
+    set_hover(composer::hover_key_at("composer-emoji"), true);
+    composer::emoji_button_at("composer-emoji", false);
     with(|motion| {
         assert!(motion.local_views.contains(&root), "it moves");
         assert!(!motion.active_views.contains(&root) && !motion.active);

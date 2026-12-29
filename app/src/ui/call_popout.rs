@@ -9,6 +9,7 @@
 //! Not from the official client: the window's first size (960 by 540) and its title.
 
 use super::Root;
+use super::thread_side::SideKind;
 use gpui::{
     AnyElement, Bounds, Context, IntoElement, Pixels, Render, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowHandle, WindowOptions, canvas, div, prelude::*, px, rgb, size,
@@ -147,7 +148,7 @@ impl Render for Popout {
         // when this window drew it last time, however often the main window was drawn in between. Counted against
         // the main window's draws instead, an open menu here was taken for a new one and faded in again (it blinked).
         let view = cx.entity_id();
-        let (body, modal, menus, tips, read_only, edit_focus) = self
+        let (body, modal, menus, tips, read_only, edit_focus, takes_focus) = self
             .root
             .upgrade()
             .map(|root| {
@@ -156,8 +157,9 @@ impl Render for Popout {
                     root.note_popout_layers(cx);
                     root.composer_voids_frame(cx);
                     root.activity_outside_frame(window, cx);
+                    root.upload_area_frame(cx);
                     super::motion::begin_view(view);
-                    let body = root.call_popout_body(width, height, active, cx);
+                    let body = root.call_popout_body((width, height), active, window, cx);
                     // A read-only composer takes no focus (`canFocus: false`): one that had it when the permission
                     // went keeps no caret, the window's document takes the keys.
                     let read_only = root
@@ -171,15 +173,21 @@ impl Render for Popout {
                         .editing
                         .as_ref()
                         .map(|(_, editor)| gpui::Focusable::focus_handle(editor.read(cx), cx));
+                    let takes_focus = root
+                        .view_takes_focus(SideKind::Popout, cx)
+                        .filter(|_| edit_focus.is_none());
                     let modal = root.popout_voice_alert_modal(false, cx);
                     let menus = root.popout_menus(window, width, height, cx);
                     root.flush_image_demands(cx);
                     let tips = root.tip_layer_in(id, false);
                     super::motion::leave_view();
-                    (body, modal, menus, tips, read_only, edit_focus)
+                    (body, modal, menus, tips, read_only, edit_focus, takes_focus)
                 })
             })
             .unwrap_or_default();
+        if let Some(composer) = takes_focus {
+            window.focus(&composer, cx);
+        }
         if read_only.is_some_and(|composer| composer.is_focused(window)) {
             window.focus(&self.focus, cx);
         }
@@ -242,7 +250,11 @@ impl Render for Popout {
                 }
                 let handled = root_esc
                     .update(cx, |root, cx| {
-                        root.autocomplete_key(&event.keystroke, window, cx)
+                        root.popout_warning_key(event, window, cx)
+                            || root.composer_key(&event.keystroke, event.is_held, window, cx)
+                            || (event.keystroke.key == "enter"
+                                && !event.keystroke.modifiers.modified()
+                                && root.voice_record_enter(true, window, cx))
                     })
                     .unwrap_or(false);
                 if handled {
@@ -309,6 +321,89 @@ impl Root {
         self.popout_layers.profile.note(profile, active, popped_out);
     }
 
+    /// Enter and Escape while the content warning of the window's composer is open, as in the main window.
+    fn popout_warning_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.content_warning_shown(true) || event.is_held {
+            return false;
+        }
+        match event.keystroke.key.as_str() {
+            "enter" if !event.keystroke.modifiers.modified() => self.confirm_content_warning(cx),
+            "escape" => self.cancel_content_warning(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The layer of the window's composer that is on top, closed; false when none is open.
+    fn close_popout_composer_layer(&mut self, cx: &mut Context<Self>) -> bool {
+        const HERE: Option<SideKind> = Some(SideKind::Popout);
+        let views = self.layer_views;
+        if self.too_long.is_some() && views.too_long == HERE {
+            self.too_long = None;
+        } else if self.modify_attachment.is_some() && views.attachment == HERE {
+            self.modify_attachment = None;
+        } else if self.schedule.modal.is_some() && views.schedule == HERE {
+            self.schedule_escape(cx);
+        } else if self.poll.is_some() && views.poll == HERE {
+            if !self.close_poll_duration_select() {
+                self.poll = None;
+            }
+        } else if self.plus_menu && views.plus == HERE {
+            self.plus_menu = false;
+        } else {
+            return self
+                .popout_chat
+                .as_mut()
+                .is_some_and(|view| view.writing.slash.launcher.take().is_some());
+        }
+        true
+    }
+
+    /// The layers the window's composer opened, drawn in it, bottom to top.
+    fn popout_composer_layers(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let views = self.layer_views;
+        let mut layers = Vec::new();
+        layers.extend(
+            self.layer_of(views.plus, true, |this| this.plus_menu_layer(window, cx))
+                .flatten(),
+        );
+        layers.extend(
+            self.layer_of(views.warning, true, |this| this.content_warning_layer(cx))
+                .flatten(),
+        );
+        layers.extend(
+            self.layer_of(views.poll, true, |this| this.poll_modal(cx))
+                .flatten(),
+        );
+        layers.extend(
+            self.layer_of(views.schedule, true, |this| {
+                this.schedule_modal_layer(window, cx)
+            })
+            .into_iter()
+            .flatten(),
+        );
+        layers.extend(
+            self.layer_of(views.attachment, true, |this| {
+                this.modify_attachment_modal(cx)
+            })
+            .flatten(),
+        );
+        layers.extend(
+            self.layer_of(views.too_long, true, |this| this.too_long_modal(cx))
+                .flatten(),
+        );
+        layers
+    }
+
     /// Escape in the popped-out window below its call menus and alert, as the main window's chain (module 92960): what
     /// was opened there closes, the top one first (a confirmation, the emoji picker, a profile, the message or
     /// right-click menu); then an edit of one of its chat's messages ends, then its composer's reply goes. True when
@@ -323,6 +418,7 @@ impl Root {
             if !std::mem::take(&mut self.skin_menu) {
                 self.picker = None;
             }
+        } else if self.close_popout_composer_layer(cx) {
         } else if layers.profile.in_popout() {
             self.close_popout_chain(super::keyboard::Layer::Profile, cx);
         } else if self.message_menu_in_popout() {
@@ -385,7 +481,7 @@ impl Root {
     /// at its size: they are placed and kept on screen against this window, not the main one.
     fn popout_menus(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         width: f32,
         height: f32,
         cx: &mut Context<Self>,
@@ -394,13 +490,16 @@ impl Root {
         let message_menu = menu_drawn_here(self.message_menu_in_popout(), true);
         let context_menu = menu_drawn_here(self.context.in_popout, true);
         let layers = self.popout_layers;
+        let main = std::mem::replace(&mut self.viewport, (width, height));
+        let composer = self.popout_composer_layers(window, cx);
+        self.viewport = main;
         if !message_menu
             && !context_menu
             && !layers.picker.in_popout()
             && !layers.delete.in_popout()
             && !layers.profile.in_popout()
         {
-            return menus;
+            return composer;
         }
         let main = std::mem::replace(&mut self.viewport, (width, height));
         // What these read of "the open server" is the call's here (a profile's roles and nickname), not the main
@@ -429,8 +528,13 @@ impl Root {
         if layers.delete.in_popout() {
             menus.extend(self.delete_modal(cx));
         }
+        menus.extend(composer);
         if layers.picker.in_popout() {
-            menus.extend(self.picker_layer(window, cx));
+            let view = self.layer_views.picker;
+            menus.extend(
+                self.in_view(view, |this| this.picker_layer(window, cx))
+                    .flatten(),
+            );
         }
         self.guild = server;
         self.viewport = main;
@@ -611,9 +715,9 @@ impl Root {
     /// window is the active one.
     fn call_popout_body(
         &mut self,
-        width: f32,
-        height: f32,
+        (width, height): (f32, f32),
         active: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (guild, channel) = self.call.as_ref().map(|call| (call.guild, call.channel))?;
@@ -623,15 +727,19 @@ impl Root {
         let call = self.call_view(guild, channel, (width - chat_room).max(1.), height, cx);
         self.vv.popout_render = false;
         let panel = if chat {
-            self.popout_chat_body(guild, channel, chat_width, cx)
+            self.popout_chat_body(channel, chat_width, window, cx)
                 .map(|(rows, composer)| {
                     self.voice_chat_shell(guild, channel, chat_width, rows, composer, false, cx)
                 })
         } else {
             None
         };
+        let drop_area = panel
+            .is_some()
+            .then(|| self.side_drop_area(SideKind::Popout, window, cx))
+            .flatten();
         if panel.is_some() && active {
-            self.read_side_view(super::thread_side::SideKind::Popout, cx);
+            self.read_side_view(SideKind::Popout, cx);
         }
         let body = div()
             .absolute()
@@ -645,12 +753,33 @@ impl Root {
                     .right(px(chat_room))
                     .child(call),
             )
-            .children(panel);
+            .children(panel)
+            .children(chat.then(|| {
+                // The chat's own place takes the files dropped on it; the cards of a command's file options are under
+                // it only while no area is shown (module 738876 has none while a command is open).
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(chat_width))
+                    .children(drop_area)
+            }));
         Some(
             div()
                 .id("call-popout-body")
                 .absolute()
                 .inset_0()
+                .on_drag_move(super::upload_area::wake_pointer_for_files)
+                .on_drop(
+                    cx.listener(move |this, paths: &gpui::ExternalPaths, window, cx| {
+                        let left = window.viewport_size().width - px(chat_width);
+                        if chat && window.mouse_position().x >= left {
+                            let shift = window.modifiers().shift;
+                            this.drop_files_on_view(SideKind::Popout, paths, shift, cx);
+                        }
+                    }),
+                )
                 // Module 156652: a press wakes the controls as a move does; the pointer leaving the area makes it idle at once.
                 .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
                     this.voice_view_moved(cx);
@@ -941,9 +1070,9 @@ mod root_tests {
             })
             .unwrap()
         });
-        root.update(cx, |root, cx| {
+        root.update_in(cx, |root, window, cx| {
             root.vv.popout = Some(popout);
-            root.popout_chat_body(CALL_GUILD, VOICE, 450., cx);
+            root.popout_chat_body(VOICE, 450., window, cx);
         });
         popout
             .update(cx, |_, window, _| window.activate_window())
@@ -1045,7 +1174,7 @@ mod root_tests {
             jump: Some(Jump::to_message(115, true, None)),
             ..FetchSpec::default()
         };
-        root.update(cx, |root, cx| {
+        root.update_in(cx, |root, window, cx| {
             assert!(root.stores.fetch_messages(&spec));
             let page = (100..130).rev().map(payload).collect();
             root.stores
@@ -1054,7 +1183,7 @@ mod root_tests {
             assert!(root.stores.window(VOICE).has_more_after);
             assert_eq!(root.stores.messages[&VOICE].last().unwrap().id, 129);
             assert_eq!(root.ack_target_id(VOICE), incoming);
-            root.popout_chat_body(CALL_GUILD, VOICE, 450., cx);
+            root.popout_chat_body(VOICE, 450., window, cx);
             root.read_side_view(SideKind::Popout, cx);
         });
         cx.run_until_parked();
@@ -1076,10 +1205,10 @@ mod root_tests {
 
         // Loading the newest page alone is not a read. The popout has
         // to show it, and the reader has to reach the end of that list.
-        root.update(cx, |root, cx| {
+        root.update_in(cx, |root, window, cx| {
             root.read_side_view(SideKind::Popout, cx);
             assert!(root.has_unread_or_mentions(VOICE));
-            root.popout_chat_body(CALL_GUILD, VOICE, 450., cx);
+            root.popout_chat_body(VOICE, 450., window, cx);
             let list = root.side_view(SideKind::Popout).unwrap().list.clone();
             assert!(list.item_count() > 0);
             list.scroll_to(gpui::ListOffset {

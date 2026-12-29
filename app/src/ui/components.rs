@@ -1435,7 +1435,9 @@ impl Root {
             )
             .when(hidden, |this| this.invisible())
             .when(!hidden && !self.components.inert.get(), |this| {
-                this.on_click(cx.listener(move |this, _, _, cx| this.follow_link(&url, &label, cx)))
+                this.on_click(
+                    self.on_row(cx, move |this, _, _, cx| this.follow_link(&url, &label, cx)),
+                )
             })
             .into_any_element()
     }
@@ -1622,7 +1624,7 @@ impl Root {
                 .cursor_pointer()
                 .hover(move |style| style.bg(color(hover)))
                 .active(move |style| style.bg(color(active)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(self.on_row(cx, move |this, _, _, cx| {
                     if let Some(premium) = &premium {
                         this.open_premium_button(premium.clone(), cx);
                     } else if link {

@@ -1236,6 +1236,18 @@ pub(super) struct State {
     opened: u64,
 }
 
+impl State {
+    /// Exchanges what belongs to one composer (`Root::in_view`). The commands used, their counts and the numbering of
+    /// the opened ones are the client's.
+    pub(super) fn swap_view(&mut self, other: &mut Self) {
+        std::mem::swap(self, other);
+        std::mem::swap(&mut self.recents, &mut other.recents);
+        std::mem::swap(&mut self.uses, &mut other.uses);
+        std::mem::swap(&mut self.uses_for, &mut other.uses_for);
+        std::mem::swap(&mut self.opened, &mut other.opened);
+    }
+}
+
 /// Whether leaving an empty composer should skip `opt` (true only for non-required options).
 pub(super) fn should_skip_optional(opt: &Opt, text: &str) -> bool {
     text.trim().is_empty() && !opt.required
@@ -2282,7 +2294,11 @@ impl Root {
             "enter" if !keys.modifiers.shift => {
                 self.submit_pending(cx);
                 if std::mem::take(&mut self.slash.open_gif) {
-                    let anchor = self.tip_anchors.borrow().get("composer-box").copied();
+                    let anchor = self
+                        .tip_anchors
+                        .borrow()
+                        .get(self.view_key("composer-box"))
+                        .copied();
                     if let Some(bounds) = anchor {
                         self.open_picker_tab(
                             super::picker::Tab::Gifs,
@@ -2465,24 +2481,27 @@ impl Root {
             editor
         });
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&search, |this, _, event, cx| match event {
-            EditorEvent::Submit(_) => {
-                let query = this
-                    .slash
-                    .launcher
-                    .as_ref()
-                    .map(|launcher| launcher.search.read(cx).text().to_owned())
-                    .unwrap_or_default();
-                if let Some(first) = matching(&this.all_commands(), &query).into_iter().next() {
-                    this.slash.launcher = None;
-                    this.begin_command(first, "", cx);
+        let view = self.view();
+        cx.subscribe(&search, move |this, _, event, cx| {
+            this.in_view(view, |this| match event {
+                EditorEvent::Submit(_) => {
+                    let query = this
+                        .slash
+                        .launcher
+                        .as_ref()
+                        .map(|launcher| launcher.search.read(cx).text().to_owned())
+                        .unwrap_or_default();
+                    if let Some(first) = matching(&this.all_commands(), &query).into_iter().next() {
+                        this.slash.launcher = None;
+                        this.begin_command(first, "", cx);
+                    }
                 }
-            }
-            EditorEvent::Cancel => {
-                this.slash.launcher = None;
-                cx.notify();
-            }
-            EditorEvent::Edited => {}
+                EditorEvent::Cancel => {
+                    this.slash.launcher = None;
+                    cx.notify();
+                }
+                EditorEvent::Edited => {}
+            });
         })
         .detach();
         window.focus(&search.read(cx).focus_handle(cx), cx);
@@ -2499,13 +2518,15 @@ impl Root {
     pub(super) fn command_index_fetched(&mut self, cx: &mut Context<Self>) {
         self.command_mentions.get_mut().clear();
         cx.notify();
-        self.refresh_autocomplete(true, cx);
-        if self.slash.launcher.is_some() {
-            for command in &self.all_commands() {
-                self.request_command_icon(command);
+        self.each_chat(|this| {
+            this.refresh_autocomplete(true, cx);
+            if this.slash.launcher.is_some() {
+                for command in &this.all_commands() {
+                    this.request_command_icon(command);
+                }
+                cx.notify();
             }
-            cx.notify();
-        }
+        });
     }
 }
 
@@ -2745,7 +2766,7 @@ impl Root {
                         })
                         .child(self.rail_icon(section, command, marked, group)),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(self.on_view(cx, move |this, _, _, cx| {
                     this.press_rail_section(&app, cx);
                 }));
             // The section's name, to the right (`X.m` with `text: i.name, position: "right"`).
@@ -2849,7 +2870,7 @@ impl Root {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
+                        self.on_view(cx, move |this, _, window, cx| {
                             this.accept_command(index, window, cx);
                             cx.stop_propagation();
                         }),
@@ -3005,7 +3026,7 @@ impl Root {
                             })
                             .child(content),
                     )
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    .on_mouse_move(self.on_view(cx, move |this, _, _, cx| {
                         if let Some(list) = this.slash.list.as_mut()
                             && list.selected != index
                         {
@@ -3015,7 +3036,7 @@ impl Root {
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
+                        self.on_view(cx, move |this, _, window, cx| {
                             this.accept_command(index, window, cx);
                             cx.stop_propagation();
                         }),
@@ -3179,7 +3200,7 @@ impl Root {
                     .child(choice.label)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        self.on_view(cx, move |this, _, _, cx| {
                             this.fill_option(value.clone(), shown.clone(), false, cx);
                             cx.stop_propagation();
                         }),
@@ -3339,7 +3360,7 @@ impl Root {
                                         )),
                                 ),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(self.on_view(cx, move |this, _, window, cx| {
                             this.slash.launcher = None;
                             this.composer
                                 .update(cx, |composer, _| composer.set_text("/"));
@@ -3389,7 +3410,7 @@ impl Root {
                                 .text_color(color("--text-muted"))
                                 .child(format!("{} - {}", command.app_name, command.description)),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(self.on_view(cx, move |this, _, window, cx| {
                             this.slash.launcher = None;
                             this.begin_command(target.clone(), "", cx);
                             window.focus(&this.composer.read(cx).focus_handle(cx), cx);
@@ -3466,7 +3487,7 @@ impl Root {
                 .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 // `contentWrapper_Z0Mo0M`: a 1px ring outside the box (a shadow, no border), over `--shadow-high`.
                 .shadow(vec![super::shadow_border(), super::shadow_high()])
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                .on_mouse_down_out(self.on_view(cx, |this, _, _, cx| {
                     this.slash.launcher = None;
                     cx.notify();
                 }))

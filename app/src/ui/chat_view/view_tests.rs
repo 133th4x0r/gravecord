@@ -1,0 +1,455 @@
+//! The chat beside the main one, driven through a real [`Root`] and its window.
+use crate::net::{Request, RequestQueue, request_channel};
+use crate::ui::Root;
+use crate::ui::thread_side::{SideKind, SideView};
+use dc_state::{Id, permissions};
+use gpui::{
+    Entity, ExternalPaths, FileDropEvent, Focusable as _, Modifiers, TestAppContext,
+    VisualTestContext, point, px,
+};
+use serde_json::{Value, json};
+
+const ME: Id = 1;
+const FRIEND: Id = 2;
+const GUILD: Id = 100;
+const CHAT: Id = 32;
+const THREAD: Id = 33;
+const SIDE: Option<SideKind> = Some(SideKind::Thread);
+
+fn message(channel: Id, id: Id, author: Id, content: &str) -> Value {
+    json!({
+        "id": id.to_string(), "channel_id": channel.to_string(), "type": 0, "content": content,
+        "timestamp": "2026-01-01T00:00:00Z",
+        "author": {"id": author.to_string(), "username": if author == ME { "me" } else { "friend" }},
+        "attachments": [], "embeds": [], "mentions": [], "mention_roles": [],
+    })
+}
+
+/// A page of 50 messages as the server gives it, the newest first: the first ids are `from`, the last is the
+/// account's own.
+fn page(channel: Id, from: Id) -> Value {
+    (from..from + 50)
+        .rev()
+        .map(|id| {
+            let author = if id == from + 49 { ME } else { FRIEND };
+            message(channel, id, author, &format!("message {id}"))
+        })
+        .collect()
+}
+
+/// Runs `test` on a window that shows a channel with a thread of it open beside it, both with a page of messages.
+fn beside(test: impl FnOnce(Entity<Root>, RequestQueue, &mut VisualTestContext) + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let mut app = TestAppContext::single();
+            let (requests, queue) = request_channel();
+            let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+            let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+            root.update(cx, |root, cx| {
+                let allowed = permissions::VIEW_CHANNEL
+                    | permissions::READ_MESSAGE_HISTORY
+                    | permissions::SEND_MESSAGES
+                    | permissions::SEND_MESSAGES_IN_THREADS
+                    | permissions::ATTACH_FILES;
+                root.stores.dispatch(
+                    "READY",
+                    &json!({
+                        "user": {"id": ME.to_string(), "username": "me"},
+                        "users": [{"id": FRIEND.to_string(), "username": "friend"}],
+                        "guilds": [{
+                            "id": GUILD.to_string(),
+                            "properties": {"name": "fixture", "owner_id": "9"},
+                            "roles": [{
+                                "id": GUILD.to_string(), "name": "@everyone",
+                                "permissions": allowed.to_string(),
+                            }],
+                            "members": [
+                                {"user": {"id": ME.to_string(), "username": "me"}, "roles": []},
+                                {"user": {"id": FRIEND.to_string(), "username": "friend"}, "roles": []},
+                            ],
+                            "channels": [
+                                {"id": CHAT.to_string(), "type": 0, "name": "chat", "position": 0},
+                            ],
+                            "threads": [{
+                                "id": THREAD.to_string(), "guild_id": GUILD.to_string(),
+                                "parent_id": CHAT.to_string(), "owner_id": FRIEND.to_string(),
+                                "type": 11, "name": "plans", "rate_limit_per_user": 60,
+                                "thread_metadata": {"archived": false, "locked": false},
+                            }],
+                        }],
+                        "private_channels": [],
+                    }),
+                );
+                root.stores.load_messages(CHAT, &page(CHAT, 1_000));
+                root.stores.load_messages(THREAD, &page(THREAD, 2_000));
+                root.select(GUILD, Some(CHAT));
+                root.open_thread_side(THREAD, cx);
+            });
+            cx.run_until_parked();
+            test(root, queue, cx);
+            app.run_until_parked();
+            app.update(|cx| cx.quit());
+            app.run_until_parked();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// What `f` reads from the open thread view.
+fn side<R>(
+    root: &Entity<Root>,
+    cx: &VisualTestContext,
+    f: impl FnOnce(&SideView, &gpui::App) -> R,
+) -> R {
+    root.read_with(cx, |root, cx| {
+        f(root.thread_side.as_ref().expect("the side view"), cx)
+    })
+}
+
+fn focus(root: &Entity<Root>, cx: &mut VisualTestContext, view: Option<SideKind>) {
+    let composer = root.update(cx, |root, _| {
+        root.in_view(view, |root| root.composer.clone())
+            .expect("an open view")
+    });
+    cx.update(|window, cx| window.focus(&composer.focus_handle(cx), cx));
+    cx.run_until_parked();
+}
+
+fn side_text(root: &Entity<Root>, cx: &VisualTestContext) -> String {
+    side(root, cx, |side, cx| {
+        side.composer.read(cx).text().to_owned()
+    })
+}
+
+fn main_text(root: &Entity<Root>, cx: &VisualTestContext) -> String {
+    root.read_with(cx, |root, cx| root.composer.read(cx).text().to_owned())
+}
+
+fn sent(queue: &mut RequestQueue) -> Vec<Request> {
+    std::iter::from_fn(|| queue.try_recv()).collect()
+}
+
+fn typing_channels(queue: &mut RequestQueue) -> Vec<Id> {
+    sent(queue)
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::Typing { channel } => Some(channel),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn typing_in_the_view_tells_its_channel_and_shows_who_types_there() {
+    beside(|root, mut queue, cx| {
+        sent(&mut queue);
+        focus(&root, cx, SIDE);
+        cx.simulate_input("he");
+        assert_eq!(typing_channels(&mut queue), [THREAD]);
+        assert_eq!(main_text(&root, cx), "");
+        // The chat counts its own time to the next notice.
+        focus(&root, cx, None);
+        cx.simulate_input("x");
+        assert_eq!(typing_channels(&mut queue), [CHAT]);
+
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "TYPING_START",
+                &json!({"channel_id": THREAD.to_string(), "user_id": FRIEND.to_string()}),
+            );
+            let there = root.in_view(SIDE, |root| root.typing_bar(cx).is_some());
+            assert_eq!(there, Some(true));
+            assert!(root.typing_bar(cx).is_none(), "nobody types in the channel");
+        });
+    });
+}
+
+#[test]
+fn the_suggestions_and_the_emoticons_work_in_the_view() {
+    beside(|root, _queue, cx| {
+        focus(&root, cx, SIDE);
+        cx.simulate_input("@fri");
+        cx.run_until_parked();
+        assert!(side(&root, cx, |side, _| side
+            .writing
+            .autocomplete
+            .open
+            .is_some()));
+        root.read_with(cx, |root, _| assert!(root.autocomplete.open.is_none()));
+        assert!(
+            cx.debug_bounds("autocomplete-popup").is_some(),
+            "the list is drawn"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(side(&root, cx, |side, _| side
+            .writing
+            .autocomplete
+            .open
+            .is_none()));
+        let text = side_text(&root, cx);
+        assert!(
+            text.contains(&format!("<@{FRIEND}>")) || text.contains("@friend"),
+            "{text}"
+        );
+        assert_eq!(main_text(&root, cx), "");
+
+        side(&root, cx, |side, _| side.composer.clone())
+            .update(cx, |editor, _| editor.set_text(""));
+        cx.simulate_input(":) ");
+        cx.run_until_parked();
+        assert!(
+            !side_text(&root, cx).contains(":)"),
+            "{}",
+            side_text(&root, cx)
+        );
+    });
+}
+
+#[test]
+fn a_text_that_is_too_long_or_too_early_stays_in_the_view() {
+    beside(|root, _queue, cx| {
+        let composer = side(&root, cx, |side, _| side.composer.clone());
+        let count = |root: &Root| root.stores.messages[&THREAD].len();
+        let before = root.read_with(cx, |root, _| count(root));
+        let long = "a".repeat(2_001);
+        composer.update(cx, |editor, cx| {
+            editor.set_text(&long);
+            editor.submit(cx);
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.too_long.as_deref(), Some(long.as_str()));
+            assert_eq!(root.layer_views.too_long, SIDE);
+            assert_eq!(count(root), before);
+        });
+        assert_eq!(side_text(&root, cx), long);
+        assert_eq!(main_text(&root, cx), "");
+
+        root.update(cx, |root, cx| {
+            root.too_long = None;
+            root.set_slowmode(
+                THREAD,
+                dc_state::slowmode::Kind::SendMessage,
+                Some(60_000),
+                cx,
+            );
+        });
+        composer.update(cx, |editor, cx| {
+            editor.set_text("too early");
+            editor.submit(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(side_text(&root, cx), "too early");
+        root.read_with(cx, |root, _| assert_eq!(count(root), before));
+    });
+}
+
+#[test]
+fn up_edits_the_last_own_message_of_the_view_and_escape_ends_its_reply() {
+    beside(|root, _queue, cx| {
+        focus(&root, cx, SIDE);
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            let editing = root.editing.take().map(|(id, _)| id);
+            assert_eq!(editing, Some(2_049), "the thread's, not the channel's");
+            let reply = root.stores.messages[&THREAD][0].clone();
+            root.in_view(SIDE, |root| root.replying = Some(reply));
+            cx.notify();
+        });
+        focus(&root, cx, SIDE);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(side(&root, cx, |side, _| side.draft.replying.is_none()));
+        root.read_with(cx, |root, _| {
+            assert!(root.thread_side.is_some(), "the view stays")
+        });
+    });
+}
+
+#[test]
+fn the_view_loads_older_messages_and_jumps_inside_itself() {
+    beside(|root, mut queue, cx| {
+        sent(&mut queue);
+        side(&root, cx, |side, _| side.list.clone()).scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        for _ in 0..4 {
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        let asked: Vec<_> = sent(&mut queue)
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::FetchMessages { spec } => Some((spec.channel, spec.before)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, [(THREAD, Some(2_000))]);
+
+        root.update(cx, |root, _| {
+            let before = root.list.logical_scroll_top();
+            root.in_view(SIDE, |root| {
+                root.jump_to_message_id(THREAD, 2_010, true, None)
+            });
+            assert_eq!(root.channel, Some(CHAT), "the chat does not follow");
+            assert_eq!(root.list.logical_scroll_top(), before);
+            let flashes = |root: &mut Root| !root.flash_layers(2_010).is_empty();
+            assert_eq!(root.in_view(SIDE, flashes), Some(true));
+            assert!(!flashes(root));
+        });
+    });
+}
+
+#[test]
+fn the_view_opens_the_picker_and_the_plus_menu_for_its_own_composer() {
+    beside(|root, _queue, cx| {
+        let emoji = cx
+            .debug_bounds("thread-side-composer-emoji")
+            .expect("the emoji button");
+        cx.simulate_click(emoji.center(), Modifiers::default());
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert!(root.picker.is_some());
+            assert_eq!(root.layer_views.picker, SIDE);
+            root.picker = None;
+        });
+        root.update(cx, |root, cx| {
+            root.in_view(SIDE, |root| root.toggle_plus_menu(cx));
+            assert!(root.plus_menu);
+            assert_eq!(root.layer_views.plus, SIDE);
+        });
+        cx.run_until_parked();
+        // What the menu was opened from closes with its view.
+        root.update(cx, |root, cx| root.close_thread_side(cx));
+        root.read_with(cx, |root, _| assert!(!root.plus_menu));
+    });
+}
+
+#[test]
+fn files_go_to_the_chat_they_are_dropped_on() {
+    let dir = std::env::temp_dir().join(format!("side-view-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "text").unwrap();
+    beside(move |root, _queue, cx| {
+        let paths = || ExternalPaths([file.clone()].into_iter().collect());
+        let position = root.read_with(cx, |root, _| {
+            let area = root.tip_anchors.borrow()[crate::ui::upload_area::THREAD_SIDE];
+            area.center()
+        });
+        for event in [
+            FileDropEvent::Entered {
+                position,
+                paths: paths(),
+            },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+        ] {
+            cx.simulate_event(event);
+            cx.run_until_parked();
+        }
+        let names = side(&root, cx, |side, _| {
+            side.draft
+                .pending_files
+                .iter()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["note.txt"]);
+        root.read_with(cx, |root, _| assert!(root.pending_files.is_empty()));
+
+        let position = root.read_with(cx, |root, _| {
+            root.tip_anchors.borrow()["composer-box"].center() + point(px(0.), px(-80.))
+        });
+        for event in [
+            FileDropEvent::Entered {
+                position,
+                paths: paths(),
+            },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+        ] {
+            cx.simulate_event(event);
+            cx.run_until_parked();
+        }
+        root.read_with(cx, |root, _| assert_eq!(root.pending_files.len(), 1));
+        assert_eq!(side(&root, cx, |side, _| side.draft.pending_files.len()), 1);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_view_keeps_its_draft_by_channel() {
+    beside(|root, _queue, cx| {
+        focus(&root, cx, SIDE);
+        cx.simulate_input("half a thought");
+        root.update(cx, |root, cx| root.close_thread_side(cx));
+        cx.run_until_parked();
+        assert_eq!(main_text(&root, cx), "");
+        root.update(cx, |root, cx| root.open_thread_side(THREAD, cx));
+        cx.run_until_parked();
+        assert_eq!(side_text(&root, cx), "half a thought");
+        // The same channel in the chat has it as well.
+        root.update(cx, |root, cx| {
+            root.close_thread_side(cx);
+            root.select(GUILD, Some(THREAD));
+        });
+        cx.run_until_parked();
+        assert_eq!(main_text(&root, cx), "half a thought");
+    });
+}
+
+#[test]
+fn what_a_message_of_the_view_opens_is_about_its_channel() {
+    beside(|root, _queue, cx| {
+        let list = side(&root, cx, |side, _| side.list.clone());
+        let last = side(&root, cx, |side, _| {
+            side.rows
+                .iter()
+                .rposition(|row| matches!(row, crate::ui::Row::Message { .. }))
+                .unwrap()
+        });
+        let row = list
+            .bounds_for_item(last)
+            .expect("the newest message is in view");
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        let react = root.read_with(cx, |root, _| {
+            root.tip_anchors.borrow().get("toolbar-msg_react").copied()
+        });
+        cx.simulate_click(
+            react.expect("the button of the hover bar").center(),
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            let target = root.picker.as_ref().map(|picker| picker.target);
+            assert!(
+                matches!(
+                    target,
+                    Some(crate::ui::picker::Target::Reaction {
+                        channel: THREAD,
+                        message: 2_049
+                    })
+                ),
+                "the reaction goes to the thread's message"
+            );
+        });
+
+        // A link to a message of the thread is followed inside the view.
+        root.update(cx, |root, cx| {
+            root.picker = None;
+            let link = format!("https://discord.com/channels/{GUILD}/{THREAD}/2010");
+            root.in_view(SIDE, |root| root.follow_link(&link, &link, cx));
+            assert_eq!(root.channel, Some(CHAT));
+            assert!(root.thread_side.is_some());
+            let flashes = root.in_view(SIDE, |root| !root.flash_layers(2_010).is_empty());
+            assert_eq!(flashes, Some(true));
+        });
+    });
+}

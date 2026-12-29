@@ -290,7 +290,7 @@ impl Root {
                             .text_color(color("--text-link"))
                             .hover(|s| s.underline())
                             .child(format!("Jump to {ch_label}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(self.on_row(cx, move |this, _, _, cx| {
                                 this.jump_to_message_in(jump_guild, jump_ch, jump_msg, true, None);
                                 cx.notify();
                             })),

@@ -6984,6 +6984,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.layer_views.text = self.view();
         let click = self
             .composer
             .update(cx, |composer, cx| composer.context_click(at, window, cx));
@@ -7277,6 +7278,11 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target == Target::Composer && self.view() != self.layer_views.text {
+            let view = self.layer_views.text;
+            self.in_view(view, |this| this.run_context(act, target, window, cx));
+            return;
+        }
         match (act, target) {
             // Not in the pinned client: ChannelTabs (`plugin_hooks/channel_tabs.rs`).
             (
@@ -8070,7 +8076,7 @@ impl Root {
                 }
             }
             (Act::ReportApp, Target::LauncherApp(app)) => {
-                self.slash.launcher = None;
+                self.close_launcher();
                 self.open_report_app(app, "app_launcher", cx);
             }
             (Act::ReportApp, Target::AppDirectory(app)) => {
@@ -9531,7 +9537,7 @@ impl Root {
 
     /// The store changed: the composer draws its underlines again (a learned word is gone from them at once).
     fn refresh_spelling(&mut self, cx: &mut Context<Self>) {
-        self.composer.update(cx, |_, cx| cx.notify());
+        self.each_chat(|this| this.composer.update(cx, |_, cx| cx.notify()));
         if let Some(field) = self
             .context
             .text_area
@@ -9599,7 +9605,9 @@ impl Root {
         else {
             return;
         };
-        if field == self.composer {
+        if field == self.composer
+            || self.is_view_composer(&gpui::Focusable::focus_handle(field.read(cx), cx), cx)
+        {
             return;
         }
         let click = field.update(cx, |field, cx| field.context_click(at, window, cx));
@@ -10146,6 +10154,11 @@ impl Root {
         index: usize,
         cx: &mut Context<Self>,
     ) {
+        if target == Target::Composer && self.view() != self.layer_views.text {
+            let view = self.layer_views.text;
+            self.in_view(view, |this| this.run_context_sub(act, target, index, cx));
+            return;
+        }
         let row = self.context_sub_rows(act, target).into_iter().nth(index);
         match act {
             // Not in the pinned client: PinDMs' submenu (`plugin_hooks/pin_dms.rs`).

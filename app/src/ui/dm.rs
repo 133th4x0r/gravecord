@@ -519,7 +519,7 @@ impl Root {
                     format!("pin-notice-message-{}", message.id),
                     super::message_part("yIDvPL", &[("username", "".into())], 1),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(self.on_row(cx, move |this, _, _, cx| {
                     let Some(target) = target else {
                         return;
                     };

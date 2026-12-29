@@ -87,6 +87,7 @@ mod channel_settings_pages;
 mod channel_status;
 mod chat_notices;
 mod chat_skeleton;
+mod chat_view;
 pub(crate) mod checkpoint;
 mod checkpoint_data;
 mod clips;
@@ -2182,7 +2183,7 @@ pub struct Root {
     hovered_welcome: bool,
     /// The pointer is over the group name in the channel header (its pencil is laid out only then).
     group_header_hover: bool,
-    slowmode_emphasis: Option<Instant>,
+    slowmode_emphasis: Option<(Id, Instant)>,
     slowmode_rejected: HashMap<Id, std::collections::VecDeque<crate::net::RejectedDraft>>,
     /// The messages this account is sending and the failed ones (`send_state`).
     send_ui: send_state::State,
@@ -2972,6 +2973,10 @@ pub struct Root {
     /// The call channel's chat in the popped-out call window (`call_popout.rs`): its own view of the channel, kept
     /// while Show Chat is off there so its scroll and draft stay, dropped with the window or the call.
     popout_chat: Option<thread_side::SideView>,
+    /// The chat whose place a view beside it has taken for now (`chat_view.rs`).
+    parked: Option<Box<chat_view::Parked>>,
+    /// Which chat's composer opened the picker, the "+" menu and the dialogs of a composer (`chat_view.rs`).
+    layer_views: chat_view::LayerViews,
     /// Which of the overlays a message opens (emoji picker, delete confirmation, profile) the popped-out window opened.
     popout_layers: call_popout::PopoutLayers,
     /// Session override for an open forum post: `Some(true)` = Full View, `Some(false)` = Split View.
@@ -3102,7 +3107,7 @@ impl Root {
             this.end_game_time();
             this.clips_end_session();
             this.save_categories();
-            this.flush_draft(cx);
+            this.each_chat(|this| this.flush_draft(cx));
             this.flush_audio_sync();
             crate::storage::flush();
             let requests = this.requests.clone();
@@ -3117,7 +3122,7 @@ impl Root {
         .detach();
         cx.on_release(|this, cx| {
             this.clips_end_session();
-            this.flush_draft(cx);
+            this.each_chat(|this| this.flush_draft(cx));
             this.flush_audio_sync();
             this.release_nameplates(cx);
             this.release_member_avatars(cx);
@@ -3142,42 +3147,7 @@ impl Root {
             editor.set_undoable_send(true);
             editor
         });
-        cx.subscribe(&composer, |this, composer, event, cx| match event {
-            EditorEvent::Submit(_) if this.screening_pending() => {}
-            EditorEvent::Submit(_) if this.slash.pending.is_some() => {
-                this.submit_pending(cx);
-            }
-            EditorEvent::Submit(content) => {
-                if this.split_large_messages_submit(content, cx)
-                    || this.scheduled_messages_submit(content, cx)
-                    || this.hold_too_long(content, cx)
-                    || this.hold_slowmode(content, cx)
-                {
-                    return;
-                }
-                this.last_typing_sent = None;
-                this.send_typed(content.clone(), cx);
-            }
-            EditorEvent::Edited => {
-                this.party_mode_on_type();
-                if this.pref_on("chat_emoji_convert_emoticons", true)
-                    && let Some(converted) = emoticons::convert(composer.read(cx).text())
-                {
-                    composer.update(cx, |editor, _| editor.set_text(&converted));
-                }
-                if !composer.read(cx).text().is_empty() {
-                    this.notify_typing()
-                }
-            }
-            EditorEvent::Cancel => {}
-        })
-        .detach();
-        // The editor notifies on every edit and caret move; the suggestion list follows the word at the caret.
-        cx.observe(&composer, |this, _, cx| {
-            this.draft_edited(cx);
-            this.refresh_autocomplete(false, cx)
-        })
-        .detach();
+        Self::wire_composer(None, &composer, cx);
         let persisted_full_view = voice_view::PersistedFullView::load();
         let (self_mute, self_deaf) = local_audio::load_self_voice();
         Self {
@@ -3750,6 +3720,8 @@ impl Root {
             composer_scroll: gpui::ScrollHandle::new(),
             thread_side: None,
             popout_chat: None,
+            parked: None,
+            layer_views: Default::default(),
             popout_layers: call_popout::PopoutLayers::default(),
             forum_post_full_view: persisted_full_view.forum_post_full_view,
             forum_link_copied: None,
@@ -4564,7 +4536,7 @@ impl Root {
                     && let Some(guild) = self.stores.guild_of_channel(side.channel)
                     && !self.can_select_guild_channel(guild, side.channel)
                 {
-                    self.thread_side = None;
+                    self.drop_side_view(thread_side::SideKind::Thread);
                     cx.notify();
                 }
                 if name == "SPOTIFY_ACCOUNT_ACCESS_TOKEN" {
@@ -4830,7 +4802,7 @@ impl Root {
                         .channel_updated(channel, rate, bypass, Instant::now());
                 }
                 if name == "GUILD_MEMBERS_CHUNK" {
-                    self.refresh_autocomplete(true, cx);
+                    self.each_chat(|this| this.refresh_autocomplete(true, cx));
                     self.refresh_quick_switcher();
                     self.refresh_search_suggestions();
                     self.request_role_popout_images();
@@ -5243,6 +5215,7 @@ impl Root {
                     regions::wake_kinds(cx, &[regions::Kind::Messages]);
                     self.schedule_messages_retry(channel, cx);
                 }
+                self.each_side_view_of(channel, |this| this.page_failed_here(channel));
                 cx.notify();
             }
             Update::MessagesRateLimited { channel, wait } => {
@@ -6486,9 +6459,11 @@ impl Root {
                 }
                 if frecency {
                     self.request_quick_reaction_images();
-                    if self.slash.list.is_some() {
-                        self.refresh_autocomplete(true, cx);
-                    }
+                    self.each_chat(|this| {
+                        if this.slash.list.is_some() {
+                            this.refresh_autocomplete(true, cx);
+                        }
+                    });
                 }
                 cx.notify();
             }
@@ -6660,7 +6635,7 @@ impl Root {
             Update::EmojiSheetReady => {
                 self.emoji_cells.mark_ready();
                 self.request_visible_picker_cells();
-                self.request_open_autocomplete_emoji_cells();
+                self.each_chat(Self::request_open_autocomplete_emoji_cells);
             }
             Update::EmojiSheetStale => {
                 if !self.emoji_cells.ready && self.requested.contains("emoji-sheet") {
@@ -6962,6 +6937,10 @@ impl Root {
     }
 
     fn select(&mut self, guild: Id, channel: Option<Id>) {
+        // A view beside the chat never navigates: the chat does.
+        if self.rows_view().is_some() {
+            return self.in_main(|this| this.select(guild, channel));
+        }
         self.recent_dm_cycle = None;
         // Going to a server without naming a channel lands on the one last open there, else its default
         // (778858 `transitionToGuildSync` never routes to a server without a channel).
@@ -6984,7 +6963,7 @@ impl Root {
             self.clear_autocomplete_state();
             // The `/` list and its filter belong to the channel they were opened in.
             self.drop_slash_list();
-            self.thread_side = None;
+            self.drop_side_view(thread_side::SideKind::Thread);
             motion::arrival::clear();
             motion::reactions::clear();
         }
@@ -8910,7 +8889,7 @@ impl Root {
                         .font_weight(FontWeight(500.))
                         .text_color(color("--control-secondary-text-default"))
                         .child(dc_intl::t("hxmQ/e"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(self.on_view(cx, move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.retry_load_messages(channel, cx);
                         })),
@@ -8920,6 +8899,23 @@ impl Root {
     }
 
     fn rebuild_rows(&mut self) {
+        self.keep_row_heights();
+        self.rebuild_rows_only();
+        self.refresh_row_keys();
+        self.lay_out_rows();
+        if self.open_post_forum().is_some() {
+            self.forum_strip_recheck.set(true);
+        }
+        self.on_rows_rebuilt();
+        if self.view().is_some() {
+            self.note_view_rows();
+        } else {
+            self.side_rows_stale();
+        }
+    }
+
+    /// Notes the measured heights of the rows about to be built again, while they still hold.
+    fn keep_row_heights(&mut self) {
         let epoch = self.row_height_epoch();
         if self.row_heights_epoch != Some(epoch) {
             self.row_heights.clear();
@@ -8927,8 +8923,10 @@ impl Root {
         } else {
             self.snapshot_row_heights();
         }
-        self.rebuild_rows_only();
-        self.refresh_row_keys();
+    }
+
+    /// Starts the list again on the rows as built, each at its last height or an estimate.
+    fn lay_out_rows(&mut self) {
         let items: Vec<ListItemInit> = self
             .rows
             .iter()
@@ -8942,10 +8940,6 @@ impl Root {
             })
             .collect();
         self.list.reset_with_items(items);
-        if self.open_post_forum().is_some() {
-            self.forum_strip_recheck.set(true);
-        }
-        self.on_rows_rebuilt();
     }
 
     /// Builds `rows` for `channel` without touching the chat's list (the thread panel builds its own rows with it).
@@ -9562,6 +9556,16 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // The composer of a view beside the chat answers its keys itself, with the view in the chat's place.
+        if let Some(kind) = self.focused_view(window, cx)
+            && self.view() != Some(kind)
+        {
+            return self
+                .in_view(Some(kind), |this| {
+                    this.composer_key(keys, is_held, window, cx)
+                })
+                .unwrap_or(false);
+        }
         if self.autocomplete_key(keys, window, cx) {
             return true;
         }
@@ -9584,7 +9588,7 @@ impl Root {
         let clears_files =
             keys.key == "escape" && plain && !is_held && !self.any_layer_open();
         if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
-            return clears_files && self.side_composer_escape(window, cx);
+            return false;
         }
         if self.slash_key(keys, window, cx) {
             return true;
@@ -9592,6 +9596,11 @@ impl Root {
         // Module 5206 `handleKeyDown`: Escape with files waiting takes them all away (`clearAll`) and does nothing else.
         if clears_files && !self.pending_files.is_empty() {
             self.pending_files.clear();
+            cx.notify();
+            return true;
+        }
+        // The chat's own reply goes with the Escape chain (module 92960); a view's goes here.
+        if clears_files && self.view().is_some() && self.replying.take().is_some() {
             cx.notify();
             return true;
         }
@@ -9629,6 +9638,10 @@ impl Root {
     fn begin_edit(&mut self, message: Id, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Starting an edit closes any stale autocomplete from an earlier edit or the composer.
         self.clear_autocomplete_state();
+        // The edit box and its suggestions are the client's one (`EditMessageStore`), whichever chat it is in.
+        if self.view().is_some() {
+            return self.in_main(|this| this.begin_edit(message, text, window, cx));
+        }
         // The channel is fixed when the edit starts: a message of the thread panel saves to the thread.
         let target = self.message_channel(message);
         let editor = cx.new(|cx| {
@@ -9788,7 +9801,7 @@ impl Root {
     ) -> Option<AnyElement> {
         let typing = self.typing_line(cx);
         if typing.is_none() {
-            slowmode::typing_overflow_reset();
+            slowmode::typing_overflow_reset(self.view_key("typing-row"));
         }
         if typing.is_none() && slowmode.is_none() {
             return None;
@@ -9841,7 +9854,7 @@ impl Root {
         // One person's custom indicator has its own sentence, which is cut where it does not fit.
         let runs = if let Some(style) = &style {
             custom_typing::sentence(style.text, &names[0])
-        } else if tweaks.is_none() && slowmode::typing_overflow() {
+        } else if tweaks.is_none() && slowmode::typing_overflow(self.view_key("typing-row")) {
             slowmode::typing_runs(&names, true)?
         } else {
             full.clone()
@@ -9916,7 +9929,7 @@ impl Root {
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-subtle"))
                 .when(!has_tweaks && style.is_none(), |row| {
-                    row.child(slowmode::typing_measure(full))
+                    row.child(slowmode::typing_measure(self.view_key("typing-row"), full))
                 })
                 .children(parts)
                 .into_any_element(),
@@ -10101,6 +10114,17 @@ impl Root {
         if self.begin_thread_reply(&message, ping, window, cx) {
             return;
         }
+        self.in_main(|this| this.write_reply(message, ping, window, cx));
+    }
+
+    /// Puts a reply to `message` in the composer standing in, and the caret with it.
+    fn write_reply(
+        &mut self,
+        message: Message,
+        ping: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_channel_reply();
         self.replying = Some(message);
         self.reply_ping = ping;
@@ -16694,6 +16718,7 @@ impl Root {
             let links = links.clone();
             let spoilers = spoilers.to_vec();
             let root = self.weak.clone();
+            let view = self.rows_view();
             let marks = links
                 .iter()
                 .zip(&tabs)
@@ -16714,11 +16739,13 @@ impl Root {
                     });
                 } else if let Some(Some((url, label))) = links.get(piece).cloned() {
                     let _ = root.update(cx, |this, cx| {
-                        if event {
-                            this.follow_untrusted_link(&url, cx);
-                        } else {
-                            this.follow_link(&url, &label, cx);
-                        }
+                        this.in_view(view, |this| {
+                            if event {
+                                this.follow_untrusted_link(&url, cx);
+                            } else {
+                                this.follow_link(&url, &label, cx);
+                            }
+                        });
                     });
                 }
             });
@@ -16750,6 +16777,7 @@ impl Root {
                 .collect();
             let spoilers = spoilers.to_vec();
             let root = self.weak.clone();
+            let view = self.rows_view();
             element = element.on_piece_click(move |piece, window, cx| {
                 let acts = covered.get(piece).copied().unwrap_or(false)
                     || links.get(piece).is_some_and(Option::is_some)
@@ -16761,50 +16789,56 @@ impl Root {
                 }
                 let modifiers = window.modifiers();
                 let _ = root.update(cx, |this, cx| {
-                    // A hidden spoiler takes the first click; a link inside it follows on the next.
-                    if let Some(Some(start)) = spoilers.get(piece).copied()
-                        && this.revealed.insert((key.0, key.1, start))
-                    {
-                        // Not in the pinned client: RevealAllSpoilers opens the others too (`plugin_hooks.rs`).
-                        let loaded: Vec<Id> = this
-                            .channel
-                            .and_then(|channel| this.stores.messages.get(&channel))
-                            .map(|messages| messages.iter().map(|known| known.id).collect())
-                            .unwrap_or_default();
-                        plugin_hooks::reveal_all_spoilers(
-                            &mut this.revealed,
-                            key.0,
-                            &loaded,
-                            modifiers,
-                        );
-                        cx.notify();
-                        return;
-                    }
-                    if let Some(Some((url, label))) = links.get(piece).cloned() {
-                        if event {
-                            this.follow_untrusted_link(&url, cx);
-                        } else {
-                            this.follow_link(&url, &label, cx);
-                        }
-                    }
-                    if let Some(Some(channel)) = channels.get(piece).copied() {
-                        if (modifiers.control || modifiers.platform)
-                            && let channel_mention::Look::Pill {
-                                open: Some((guild, channel)),
-                                ..
-                            } = this.channel_mention_look(channel)
-                            && this.background_tab((guild != 0).then_some(guild), Some(channel), cx)
+                    this.in_view(view, |this| {
+                        // A hidden spoiler takes the first click; a link inside it follows on the next.
+                        if let Some(Some(start)) = spoilers.get(piece).copied()
+                            && this.revealed.insert((key.0, key.1, start))
                         {
+                            // Not in the pinned client: RevealAllSpoilers opens the others too (`plugin_hooks.rs`).
+                            let loaded: Vec<Id> = this
+                                .channel
+                                .and_then(|channel| this.stores.messages.get(&channel))
+                                .map(|messages| messages.iter().map(|known| known.id).collect())
+                                .unwrap_or_default();
+                            plugin_hooks::reveal_all_spoilers(
+                                &mut this.revealed,
+                                key.0,
+                                &loaded,
+                                modifiers,
+                            );
+                            cx.notify();
                             return;
                         }
-                        this.open_channel_mention(channel, cx);
-                    }
-                    if let Some(Some((name, id))) = commands.get(piece).cloned() {
-                        this.press_command_mention(name, id, window, cx);
-                    }
-                    if let Some(Some(id)) = static_routes.get(piece).cloned() {
-                        this.open_static_route(&id, cx);
-                    }
+                        if let Some(Some((url, label))) = links.get(piece).cloned() {
+                            if event {
+                                this.follow_untrusted_link(&url, cx);
+                            } else {
+                                this.follow_link(&url, &label, cx);
+                            }
+                        }
+                        if let Some(Some(channel)) = channels.get(piece).copied() {
+                            if (modifiers.control || modifiers.platform)
+                                && let channel_mention::Look::Pill {
+                                    open: Some((guild, channel)),
+                                    ..
+                                } = this.channel_mention_look(channel)
+                                && this.background_tab(
+                                    (guild != 0).then_some(guild),
+                                    Some(channel),
+                                    cx,
+                                )
+                            {
+                                return;
+                            }
+                            this.open_channel_mention(channel, cx);
+                        }
+                        if let Some(Some((name, id))) = commands.get(piece).cloned() {
+                            this.press_command_mention(name, id, window, cx);
+                        }
+                        if let Some(Some(id)) = static_routes.get(piece).cloned() {
+                            this.open_static_route(&id, cx);
+                        }
+                    });
                 });
             });
         }
@@ -16860,6 +16894,9 @@ impl Root {
     /// A click on a channel mention opens what it names: a channel, a thread or a forum post of a server, or a direct
     /// message. The unknown and inaccessible ones open nothing.
     fn open_channel_mention(&mut self, channel: Id, cx: &mut Context<Self>) {
+        if self.rows_view().is_some() {
+            return self.in_main(|this| this.open_channel_mention(channel, cx));
+        }
         // Not in the pinned client: VoiceChatDoubleClick's `shouldRunOnClick` for a voice or stage channel
         // (`plugin_hooks/voice_chat_double_click.rs`).
         let voice = self.stores.guilds.iter().any(|guild| {
@@ -17750,7 +17787,7 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-muted"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(self.on_row(cx, move |this, _, _, cx| {
                                     match (guild, channel) {
                                         // The footer goes to the original message (`jumpToMessage`).
                                         (_, Some(channel)) if message_id.is_some() => {
@@ -18787,7 +18824,7 @@ impl Root {
                             .cursor_pointer()
                             // The preview jumps to the message replied to, through the check of module 81437
                             // (module 21299 `z`).
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(self.on_row(cx, move |this, _, _, cx| {
                                 this.jump_to_reply_checked(&target, reply_id, cx);
                             }))
                             .child(preview);
@@ -18811,7 +18848,7 @@ impl Root {
                                 .mb(px(4.))
                                 .cursor_pointer()
                                 // `onClickReply` without a loaded message: `jumpToMessage` with no check.
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(self.on_row(cx, move |this, _, _, cx| {
                                     this.jump_to_message_id(channel, id, true, Some(reply_id));
                                     cx.notify();
                                 }))
@@ -19471,7 +19508,7 @@ impl Root {
                         )
                     }),
                 Button::AddReaction => {
-                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
+                    bar.child(tipped(cx).on_click(self.on_row(cx, move |this, _, window, cx| {
                         if let Some(channel) = this.channel
                             && let Some(guild) = this.lurked_guild_of(channel)
                         {
@@ -19583,7 +19620,7 @@ impl Root {
                 // Not in the pinned client: QuickMention puts `<@author> ` in the composer (`plugin_hooks.rs`).
                 Button::QuickMention => {
                     let author = message.author.id;
-                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
+                    bar.child(tipped(cx).on_click(self.on_row(cx, move |this, _, _, cx| {
                         this.tip = None;
                         let text = plugin_hooks::mention_text(author);
                         this.composer
@@ -19680,7 +19717,7 @@ impl Root {
                     let target_msg = message.clone();
                     bar.child(
                         tipped(cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(self.on_row(cx, move |this, _, _, cx| {
                                 this.tip = None;
                                 if plugin_hooks::view_raw::right_click_primary() {
                                     this.copy_raw_message(&target_msg, this.guild, cx);
@@ -19690,7 +19727,7 @@ impl Root {
                             }))
                             .on_mouse_down(
                                 MouseButton::Right,
-                                cx.listener({
+                                self.on_row(cx, {
                                     let target_msg = message.clone();
                                     move |this, _, _, cx| {
                                         cx.stop_propagation();
@@ -19707,7 +19744,7 @@ impl Root {
                 }
                 Button::FindReply => {
                     let target_msg = message.clone();
-                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
+                    bar.child(tipped(cx).on_click(self.on_row(cx, move |this, _, _, cx| {
                         this.tip = None;
                         this.find_reply_jump(&target_msg, cx);
                     })))
@@ -20111,11 +20148,54 @@ impl Root {
     fn detached_input(&self, layout: Option<dc_themes::ThemeLayout>) -> Option<dc_themes::ThemeLayout> {
         layout.filter(|layout| {
             layout.shell.separate_input
+                && self.view().is_none()
                 && self.composer_reachable()
                 && self.chat_blocker().is_none()
                 && self.verification_gate().is_none()
                 && self.timeout_banner_until().is_none()
         })
+    }
+
+    /// What stands in the place of the composer where the account may not write, or `None` where the composer does.
+    fn chat_form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(blocker) = self.chat_blocker() {
+            // `wrapper_ST_Y69` sits where the composer's form does: 8px in and over the list's last 16px.
+            return Some(
+                div()
+                    .flex_none()
+                    .mt(px(-16.))
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .child(match blocker {
+                        blocked::ChatBlocker::System { changelog } => {
+                            self.system_dm_composer(changelog, cx)
+                        }
+                        blocked::ChatBlocker::Blocked(user) => self.blocked_composer(user, cx),
+                    })
+                    .into_any_element(),
+            );
+        }
+        // Module 699344 `renderMessageBanner`: a timeout replaces the whole form, ahead of the gates inside it.
+        if let Some(until) = self.timeout_banner_until() {
+            return Some(self.timeout_composer(until, cx));
+        }
+        // Module 678655's order: the Follow bar, an account that is not claimed, rules screening, then the server's
+        // other verification reasons.
+        if self.follow_blocker_applies() {
+            return Some(self.follow_composer(cx));
+        }
+        let gate = self.verification_gate();
+        if gate == Some(verification_gate::Gate::NotClaimed) {
+            return Some(self.verification_composer(verification_gate::Gate::NotClaimed, cx));
+        }
+        if self.screening_pending() {
+            return Some(self.screening_composer(cx));
+        }
+        if let Some(gate) = gate {
+            return Some(self.verification_composer(gate, cx));
+        }
+        let guild = self.guild.filter(|guild| self.is_lurking_guild(*guild))?;
+        Some(self.lurker_composer(guild, cx))
     }
 
     fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -20149,7 +20229,7 @@ impl Root {
                 )
                 .child(
                     div()
-                        .id(id)
+                        .id(self.view_key(id))
                         .size(px(32.))
                         .flex_none()
                         .flex()
@@ -20174,7 +20254,7 @@ impl Root {
                                             "--brand-430"
                                         }))
                                 })
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(self.on_view(cx, move |this, _, _, cx| {
                                     submit(this, cx);
                                     cx.notify();
                                 }))
@@ -20196,8 +20276,9 @@ impl Root {
         let anchor = if overlay {
             "overlay-composer-box"
         } else {
-            "composer-box"
+            self.view_key("composer-box")
         };
+        let beside = self.view().is_some();
         // A thread's composer quotes its name: Message "name".
         // Module 480870: "Message {channel}" (`8lzR/R`, a DM's `4c+CAx`) with the channel's name as module 47167
         // writes it (`#name`, `@name`, `"thread"`).
@@ -20280,7 +20361,7 @@ impl Root {
                         .min_w(px(0.))
                         .truncate()
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(self.on_view(cx, move |this, _, _, cx| {
                             this.jump_to_message(&jump_target, cx);
                         }))
                         .child(thread_side::reply_label(
@@ -20328,7 +20409,7 @@ impl Root {
                                     } else {
                                         dc_intl::t("U7f3bK")
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(self.on_view(cx, |this, _, _, cx| {
                                         this.reply_ping = !this.reply_ping;
                                         cx.notify();
                                     })),
@@ -20349,7 +20430,7 @@ impl Root {
                         // `.closeButton_Jldl6o:hover` (841136): the icon takes the hovered text colour.
                         .text_color(color("--interactive-text-default"))
                         .hover(|style| style.text_color(color("--interactive-text-hover")))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(self.on_view(cx, |this, _, _, cx| {
                             this.replying = None;
                             cx.notify();
                         }))
@@ -20362,13 +20443,16 @@ impl Root {
                 )
         });
         let emoji = self.images.get("emoji_button").cloned();
-        let (colored_sprite, sprite_scale, sprite_cell) = motion::composer::emoji_button(false);
+        let emoji_key = self.view_key("composer-emoji");
+        let (colored_sprite, sprite_scale, sprite_cell) =
+            motion::composer::emoji_button_at(emoji_key, false);
         let colored = self
             .images
             .get(&format!("button-sprite:{sprite_cell}"))
             .cloned();
         let emoji_button = self
             .header_stop(div().id("composer-emoji"), "emoji", cx)
+            .debug_selector(move || emoji_key.to_owned())
             .size(px(32.))
             .flex()
             .items_center()
@@ -20378,8 +20462,12 @@ impl Root {
             .rounded(px(theme_radii().sm_or(8.)))
             .hover(|style| style.bg(color("--interactive-background-selected")))
             .rule(motion::Rule::ComposerButton)
-            .on_click(cx.listener(|this, _, window, cx| {
-                let composer = this.tip_anchors.borrow().get("composer-box").copied();
+            .on_click(self.on_view(cx, |this, _, window, cx| {
+                let composer = this
+                    .tip_anchors
+                    .borrow()
+                    .get(this.view_key("composer-box"))
+                    .copied();
                 if let Some(bounds) = composer {
                     this.open_picker(
                         picker::Target::Composer,
@@ -20401,7 +20489,9 @@ impl Root {
                         emoji.map(|image| img(image).size(px(18.)))
                     }),
             )
-            .child(motion::hover_probe(motion::composer::hover_key()));
+            .child(motion::hover_probe(motion::composer::hover_key_at(
+                emoji_key,
+            )));
         let tool_sized = |name: &'static str, size: f32, cx: &mut Context<Self>| {
             self.header_stop(div().id(name), name, cx)
                 .size(px(32.))
@@ -20475,9 +20565,13 @@ impl Root {
             20.,
             cx,
         )
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(self.on_view(cx, move |this, _, window, cx| {
             lottie_icon::click("composer-gif-lottie");
-            let composer = this.tip_anchors.borrow().get("composer-box").copied();
+            let composer = this
+                .tip_anchors
+                .borrow()
+                .get(this.view_key("composer-box"))
+                .copied();
             if let Some(bounds) = composer {
                 this.open_picker_tab(
                     picker::Tab::Gifs,
@@ -20487,7 +20581,9 @@ impl Root {
                 );
             }
         }));
-        let docked = self.voice_chat_docked();
+        // A chat beside the main one is the `SIDEBAR` input of module 355622, which has no gift, GIF and sticker buttons
+        // of its own, as the docked voice chat's: the emoji picker's tabs reach those.
+        let docked = beside || self.voice_chat_docked();
         // Module 989161 observes the text area's border box and drops the GIF and sticker buttons at 450 or narrower,
         // and always in a DM with a bot (module 177640).
         let bot_dm = self
@@ -20536,7 +20632,7 @@ impl Root {
                 cx,
             )
             .aria_label(gift_aria)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(self.on_view(cx, move |this, _, _, cx| {
                 lottie_icon::click("composer-gift-lottie");
                 cx.stop_propagation();
                 this.gift_coachmark = None;
@@ -20590,7 +20686,8 @@ impl Root {
                             .flex_col()
                             .gap(px(2.))
                             .on_click(|_, _, cx| cx.stop_propagation())
-                            .on_mouse_down_out(cx.listener(
+                            .on_mouse_down_out(self.on_view(
+                                cx,
                                 |this, event: &gpui::MouseDownEvent, _, cx| {
                                     let on_trigger = this
                                         .tip_anchors
@@ -20609,7 +20706,8 @@ impl Root {
                                     "nitro_wheel",
                                     dc_intl::tr("Gift Nitro").to_owned(),
                                 )
-                                .on_click(cx.listener(
+                                .on_click(self.on_view(
+                                    cx,
                                     |this, _, _, cx| {
                                         this.gift_menu_open = false;
                                         this.open_purchase(true, cx);
@@ -20622,7 +20720,8 @@ impl Root {
                                     "shop",
                                     dc_intl::tr("Gift a Shop Item").to_owned(),
                                 )
-                                .on_click(cx.listener(
+                                .on_click(self.on_view(
+                                    cx,
                                     |this, _, _, cx| {
                                         this.gift_menu_open = false;
                                         this.open_shop(cx);
@@ -20636,7 +20735,8 @@ impl Root {
                                         "golive_heart",
                                         dc_intl::t!("YcL/Vr", username = name.as_str()),
                                     )
-                                    .on_click(cx.listener(
+                                    .on_click(self.on_view(
+                                        cx,
                                         move |this, _, window, cx| {
                                             this.gift_menu_open = false;
                                             this.open_full_profile_tab(
@@ -20655,12 +20755,14 @@ impl Root {
             })
             .into_any_element();
         // Not in the pinned client: PreviewMessage's eye, first in the bar (`plugin_hooks/preview_message.rs`).
-        let preview_button = self.preview_message_shown(cx).then(|| {
-            tool("clips_eye", cx).on_click(cx.listener(|this, _, _, cx| this.preview_message(cx)))
+        let preview_button = (!beside && self.preview_message_shown(cx)).then(|| {
+            tool("clips_eye", cx)
+                .on_click(self.on_view(cx, |this, _, _, cx| this.preview_message(cx)))
         });
         // Not in the pinned client: SilentMessageToggle's bell after it, drawn 1.2 times larger (`scale: 1.2`), crossed
         // out in the danger colour while off (`plugin_hooks/silent_message_toggle.rs`).
-        let silent_button = self.silent_message_state().map(|silent| {
+        let silent = (!beside).then(|| self.silent_message_state()).flatten();
+        let silent_button = silent.map(|silent| {
             let button = tool_sized(
                 if silent {
                     "plugin_silent"
@@ -20682,7 +20784,7 @@ impl Root {
                         .text_color(color("--status-danger")),
                 )
             })
-            .on_click(cx.listener(|this, _, _, cx| this.silent_message_toggle(cx)));
+            .on_click(self.on_view(cx, |this, _, _, cx| this.silent_message_toggle(cx)));
             self.with_tip(
                 "silent-message-toggle",
                 tooltip::Tip::text(
@@ -20722,17 +20824,17 @@ impl Root {
                         .text_color(color("--status-danger")),
                 )
             })
-            .on_click(cx.listener(|this, _, _, cx| this.silent_typing_click(0, cx)))
+            .on_click(self.on_view(cx, |this, _, _, cx| this.silent_typing_click(0, cx)))
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(|this, _, _, cx| {
+                self.on_view(cx, |this, _, _, cx| {
                     cx.stop_propagation();
                     this.silent_typing_click(1, cx);
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
+                self.on_view(cx, |this, _, _, cx| {
                     cx.stop_propagation();
                     this.silent_typing_click(2, cx);
                 }),
@@ -20769,7 +20871,7 @@ impl Root {
                         .text_color(color("--status-danger")),
                 )
             })
-            .on_click(cx.listener(|_, _, _, cx| {
+            .on_click(self.on_view(cx, |_, _, _, cx| {
                 plugin_hooks::signature::toggle_signature();
                 cx.notify();
             }));
@@ -20793,7 +20895,7 @@ impl Root {
                     this.bg(color("--background-mod-subtle"))
                         .text_color(color("--status-positive"))
                 })
-                .on_click(cx.listener(|_, _, _, cx| {
+                .on_click(self.on_view(cx, |_, _, _, cx| {
                     plugin_hooks::talk_in_reverse::toggle();
                     cx.notify();
                 }));
@@ -20812,8 +20914,9 @@ impl Root {
             )
         });
         let hide_chat_state = plugin_hooks::hide_chat_buttons::bar_state();
-        let show_chat_buttons = hide_chat_state.is_none_or(|state| state.open)
-            && !plugin_hooks::collapsible_ui::chat_buttons_collapsed();
+        let show_chat_buttons = beside
+            || (hide_chat_state.is_none_or(|state| state.open)
+                && !plugin_hooks::collapsible_ui::chat_buttons_collapsed());
         let hide_chat_button = hide_chat_state.map(|state| {
             let icon_name = if state.open {
                 "plugin_chevron_right"
@@ -20824,7 +20927,7 @@ impl Root {
                 .when(state.tint_red, |this| {
                     this.text_color(color("--status-danger"))
                 })
-                .on_click(cx.listener(|_, _, _, cx| {
+                .on_click(self.on_view(cx, |_, _, _, cx| {
                     plugin_hooks::hide_chat_buttons::toggle();
                     cx.notify();
                 }));
@@ -20849,9 +20952,13 @@ impl Root {
             20.,
             cx,
         )
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(self.on_view(cx, move |this, _, window, cx| {
             lottie_icon::click("composer-sticker-lottie");
-            let composer = this.tip_anchors.borrow().get("composer-box").copied();
+            let composer = this
+                .tip_anchors
+                .borrow()
+                .get(this.view_key("composer-box"))
+                .copied();
             if let Some(bounds) = composer {
                 this.open_picker_tab(
                     picker::Tab::Stickers,
@@ -20861,17 +20968,12 @@ impl Root {
                 );
             }
         }));
-        let apps_button = tool_lottie(
-            "apps",
-            "composer-apps-lottie",
-            lottie_icon::Anim::Activity,
-            20.,
-            cx,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            lottie_icon::click("composer-apps-lottie");
-            this.open_launcher(window, cx);
-        }));
+        let apps_key = self.view_key("composer-apps-lottie");
+        let apps_button = tool_lottie("apps", apps_key, lottie_icon::Anim::Activity, 20., cx)
+            .on_click(self.on_view(cx, |this, _, window, cx| {
+                lottie_icon::click(apps_key);
+                this.open_launcher(window, cx);
+            }));
         // `disabled: C || G` of module 4025: a read-only composer's button stays, disabled.
         let send_button = self.composer_send_button(
             "composer-send",
@@ -20895,6 +20997,7 @@ impl Root {
         // The normal form overlaps the list by 16px. A detached input sits
         // below the chat panel, with typing and slowmode still above the gap.
         div()
+            .id(self.view_key("composer-form"))
             .relative()
             .flex_none()
             .mt(px(detached.map_or(-16., |l| l.gap)))
@@ -20907,9 +21010,13 @@ impl Root {
                     typing
                 }
             }))
-            .children(self.find_reply_navigator_bar(cx))
-            .children(self.guide_channel_action_bar(false, cx))
-            .when(!overlay, |this| this.child(self.regions.composer_probe()))
+            .when(!beside, |this| {
+                this.children(self.find_reply_navigator_bar(cx))
+                    .children(self.guide_channel_action_bar(false, cx))
+            })
+            .when(!overlay && !beside, |this| {
+                this.child(self.regions.composer_probe())
+            })
             .child({
                 let composer_border = if detached.is_some() { 0. } else { 1. };
                 let (composer_fill, text_area_fill) = theme_composer_fills();
@@ -21012,7 +21119,7 @@ impl Root {
                             .cursor(text_cursor)
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                self.on_view(cx, |this, event: &MouseDownEvent, window, cx| {
                                     if window.default_prevented() {
                                         return;
                                     }
@@ -21050,12 +21157,16 @@ impl Root {
                                     .when(plugin_hooks::better_upload_button(), |this| {
                                         this.on_mouse_up(
                                             MouseButton::Right,
-                                            cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
-                                                this.toggle_plus_menu(cx)
-                                            }),
+                                            self.on_view(
+                                                cx,
+                                                |this, _: &gpui::MouseUpEvent, _, cx| {
+                                                    this.toggle_plus_menu(cx)
+                                                },
+                                            ),
                                         )
                                     })
-                                    .child(tool("attach", cx).on_click(cx.listener(
+                                    .child(tool("attach", cx).on_click(self.on_view(
+                                        cx,
                                         |this, _, _, cx| {
                                             if plugin_hooks::better_upload_button()
                                                 && this.can_pick_files()
@@ -21098,11 +21209,14 @@ impl Root {
                                     .cursor(text_cursor)
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                                            this.composer.update(cx, |editor, cx| {
-                                                editor.on_mouse_down(event, window, cx);
-                                            });
-                                        }),
+                                        self.on_view(
+                                            cx,
+                                            |this, event: &MouseDownEvent, window, cx| {
+                                                this.composer.update(cx, |editor, cx| {
+                                                    editor.on_mouse_down(event, window, cx);
+                                                });
+                                            },
+                                        ),
                                     )
                                     .flex()
                                     .flex_wrap()
@@ -21125,7 +21239,8 @@ impl Root {
                                             .when(!disabled, |text| {
                                                 text.on_mouse_up(
                                                     MouseButton::Right,
-                                                    cx.listener(
+                                                    self.on_view(
+                                                        cx,
                                                         |this,
                                                          event: &gpui::MouseUpEvent,
                                                          window,
@@ -21200,22 +21315,27 @@ impl Root {
                                     // Module 4025: gift, GIF, sticker, emoji and the app launcher are gone while
                                     // the text area is disabled.
                                     .when(show_chat_buttons && !disabled, |this| {
-                                        this.children(preview_button)
-                                            // Not in the pinned client: SendTimestamps' button
-                                            // (`plugin_hooks/send_timestamps.rs`).
-                                            .children(self.send_timestamps_button(cx))
-                                            .children(self.better_backreading_chatbar_button(cx))
-                                            .children(self.draft_navigator_button(cx))
-                                            .children(self.scheduled_messages_button(cx))
-                                            .children(self.translate_composer_button(cx))
-                                            .children(self.invisible_chat_composer_button(cx))
-                                            .children(silent_button)
-                                            .children(silent_typing_button)
-                                            .children(signature_button)
-                                            .children(talk_in_reverse_button)
-                                            .children(self.ingtoninator_button(cx))
-                                            .children(self.uwu_composer_button(cx))
-                                            .children(self.sekai_stickers_button(cx))
+                                        // Not in the pinned client: the buttons of plugins, in the main chat only
+                                        // (Vencord's `isMainChat`).
+                                        this.when(!beside, |this| {
+                                            this.children(preview_button)
+                                                // SendTimestamps' button (`plugin_hooks/send_timestamps.rs`).
+                                                .children(self.send_timestamps_button(cx))
+                                                .children(
+                                                    self.better_backreading_chatbar_button(cx),
+                                                )
+                                                .children(self.draft_navigator_button(cx))
+                                                .children(self.scheduled_messages_button(cx))
+                                                .children(self.translate_composer_button(cx))
+                                                .children(self.invisible_chat_composer_button(cx))
+                                                .children(silent_button)
+                                                .children(silent_typing_button)
+                                                .children(signature_button)
+                                                .children(talk_in_reverse_button)
+                                                .children(self.ingtoninator_button(cx))
+                                                .children(self.uwu_composer_button(cx))
+                                                .children(self.sekai_stickers_button(cx))
+                                        })
                                             .when(
                                                 !docked
                                                     && !button_style.composer_gift_hidden
@@ -21242,8 +21362,10 @@ impl Root {
                                                 |this| this.child(apps_button),
                                             )
                                     })
-                                    .children(self.message_fetch_timer_badge(cx))
-                                    .children(hide_chat_button)
+                                    .when(!beside, |this| {
+                                        this.children(self.message_fetch_timer_badge(cx))
+                                            .children(hide_chat_button)
+                                    })
                                     .children(send_button),
                             )
                             .into_any_element(),
@@ -21251,8 +21373,8 @@ impl Root {
                     .children(detached.and_then(|layout| {
                         theme_panel_border("panel-frame-input-frame", layout)
                     }));
-                plugin_hooks::dragify::attach_drop_handlers(composer_box, cx)
-                    .id("panel-frame-input")
+                plugin_hooks::dragify::attach_drop_handlers(self, composer_box, cx)
+                    .id(self.view_key("panel-frame-input"))
             })
     }
 }
@@ -22032,7 +22154,6 @@ impl Render for Root {
             self.hovered = None;
         }
         self.sync_timeout_banner(cx);
-        let timeout_until = self.timeout_banner_until();
         let timeout_notice = self.timeout_notice(cx);
         self.ensure_billing_address_editors(cx);
         self.location_frame();
@@ -22582,7 +22703,7 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if this.content_warning.is_some() && !event.is_held {
+                if this.content_warning_shown(false) && !event.is_held {
                     let plain = !keys.modifiers.shift
                         && !keys.modifiers.control
                         && !keys.modifiers.alt
@@ -22753,11 +22874,8 @@ impl Render for Root {
                 // Enter in the recorder bar stops the recording or sends the draft; the bar has no text field.
                 if keys.key == "enter"
                     && !keys.modifiers.modified()
-                    && this
-                        .channel
-                        .is_some_and(|channel| this.voice_rec.borrow().active_in(channel))
+                    && this.voice_record_enter(false, window, cx)
                 {
-                    this.voice_record_send(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -23424,10 +23542,10 @@ impl Render for Root {
                     this.menu = None;
                     cx.notify();
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.slash.launcher.is_some() {
+                } else if event.keystroke.key == "escape" && this.launcher_open() {
                     // The Apps launcher is a popout (`POPOUT_CLOSE` of module 92960, before the chat's own Escape);
                     // its field's Cancel never comes, the key stops here.
-                    this.slash.launcher = None;
+                    this.close_launcher();
                     cx.notify();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.picker.is_some() {
@@ -24007,7 +24125,7 @@ impl Render for Root {
                                         .min_w(px(0.))
                                         .h_full()
                                         .when(plugin_hooks::dragify::allow_chat_body_drop(), |chat| {
-                                            plugin_hooks::dragify::attach_drop_handlers(chat, cx)
+                                            plugin_hooks::dragify::attach_drop_handlers(self, chat, cx)
                                         })
                                         // `.chat_z_gUBg[data-has-border=true]`: a 1px `--app-frame-border` top
                                         // border; only a voice channel showing its call goes without, and that is
@@ -24130,64 +24248,12 @@ impl Render for Root {
                                                             regions::style_of(regions::Kind::Messages),
                                                         ))
                                                         .children(timeout_notice);
-                                                    let composer = match self.chat_blocker() {
-                                                        // `wrapper_ST_Y69` sits where the composer's form does: 8px in
-                                                        // and over the list's last 16px.
-                                                        Some(blocker) => div()
-                                                            .flex_none()
-                                                            .mt(px(-16.))
-                                                            .px(px(8.))
-                                                            .pb(px(8.))
-                                                            .child(match blocker {
-                                                                blocked::ChatBlocker::System {
-                                                                    changelog,
-                                                                } => self
-                                                                    .system_dm_composer(changelog, cx),
-                                                                blocked::ChatBlocker::Blocked(user) => {
-                                                                    self.blocked_composer(user, cx)
-                                                                }
-                                                            })
-                                                            .into_any_element(),
-                                                        // Module 699344 `renderMessageBanner`: a timeout replaces
-                                                        // the whole form, ahead of the gates inside it.
-                                                        None if let Some(until) = timeout_until => {
-                                                            self.timeout_composer(until, cx)
-                                                        }
-                                                        // Module 678655's order: the Follow bar, an account
-                                                        // that is not claimed, rules screening, then the
-                                                        // server's other verification reasons.
-                                                        None if self.follow_blocker_applies() => {
-                                                            self.follow_composer(cx)
-                                                        }
-                                                        None if self.verification_gate()
-                                                            == Some(verification_gate::Gate::NotClaimed) =>
-                                                        {
-                                                            self.verification_composer(
-                                                                verification_gate::Gate::NotClaimed,
-                                                                cx,
-                                                            )
-                                                        }
-                                                        None if self.screening_pending() => {
-                                                            self.screening_composer(cx)
-                                                        }
-                                                        None if let Some(gate) =
-                                                            self.verification_gate() =>
-                                                        {
-                                                            self.verification_composer(gate, cx)
-                                                        }
-                                                        None if let Some(guild) = self
-                                                            .guild
-                                                            .filter(|g| self.is_lurking_guild(*g)) =>
-                                                        {
-                                                            self.lurker_composer(guild, cx)
-                                                        }
-                                                        None => self
-                                                            .regions
-                                                            .place_composer()
-                                                            .unwrap_or_else(|| {
-                                                                self.composer_bar(cx).into_any_element()
-                                                            }),
-                                                    };
+                                                    let composer = self
+                                                        .chat_form(cx)
+                                                        .or_else(|| self.regions.place_composer())
+                                                        .unwrap_or_else(|| {
+                                                            self.composer_bar(cx).into_any_element()
+                                                        });
                                                     let messages = if self.detached_input(layout).is_some() {
                                                         div()
                                                             .flex()
@@ -24429,7 +24495,7 @@ impl Render for Root {
                                                     w,
                                                 );
                                                 frame.and_then(|frame| {
-                                                    self.thread_side_panel(cx)
+                                                    self.thread_side_panel(window, cx)
                                                         .map(|panel| (Some(frame), panel))
                                                 })
                                             } else {
@@ -24438,7 +24504,7 @@ impl Render for Root {
                                                     true,
                                                     w,
                                                 );
-                                                self.thread_side_panel(cx)
+                                                self.thread_side_panel(window, cx)
                                                     .map(|panel| (None, panel))
                                             }
                                         } else {
@@ -24547,7 +24613,10 @@ impl Render for Root {
             // Not in the pinned client: SendTimestamps' Timestamp Picker (`plugin_hooks/send_timestamps.rs`).
             .children(self.send_timestamps_modal(cx))
             .children(self.voice_discard_modal(cx))
-            .children(self.too_long_modal(cx))
+            .children(
+                self.layer_of(self.layer_views.too_long, false, |this| this.too_long_modal(cx))
+                    .flatten(),
+            )
             .children(self.search_popout(window, cx))
             .children(
                 (!self.context.in_overlay
@@ -24753,7 +24822,10 @@ impl Render for Root {
             .children(self.monetization_onboarding_layer(cx))
             .children(self.sticker_nitro_upsell_layer(cx))
             .children(self.guild_theme_editor_layer(cx))
-            .children(self.content_warning_layer(cx))
+            .children(
+                self.layer_of(self.layer_views.warning, false, |this| this.content_warning_layer(cx))
+                    .flatten(),
+            )
             .children(self.guild_sub_selection_layer(cx))
             .children(self.orb_multiplier_layer(cx))
             .children(self.forum_default_reaction_layer(cx))
@@ -24810,7 +24882,10 @@ impl Render for Root {
             .children(self.interaction_iframe_modal(window, cx))
             .children(self.status_popout_layer(window, cx))
             .children(self.custom_status_modal(cx))
-            .children(self.plus_menu_layer(window, cx))
+            .children(
+                self.layer_of(self.layer_views.plus, false, |this| this.plus_menu_layer(window, cx))
+                    .flatten(),
+            )
             .children(self.leave_modal(cx))
             .children(self.destructive_modal(cx))
             .children(self.mfa_step_modal(window, cx))
@@ -24847,7 +24922,10 @@ impl Render for Root {
             .children(self.wishlist_nux_overlay(cx))
             .children(self.nitro_upsell_overlay(cx))
             .children(self.gift_ready_overlay(cx))
-            .children(self.modify_attachment_modal(cx))
+            .children(
+                self.layer_of(self.layer_views.attachment, false, |this| this.modify_attachment_modal(cx))
+                    .flatten(),
+            )
             .children(self.report_issue_modal(cx))
             .children(self.game_profile_layer(cx))
             .children(self.clip_participants_popout_layer(cx))
@@ -24859,8 +24937,15 @@ impl Render for Root {
             .children(self.gdm_cleanup_modal(cx))
             .children(self.sent_edit_modal(cx))
             .children(self.snooze_layer(cx))
-            .children(self.poll_modal(cx))
-            .children(self.schedule_modal_layer(window, cx))
+            .children(
+                self.layer_of(self.layer_views.poll, false, |this| this.poll_modal(cx))
+                    .flatten(),
+            )
+            .children(
+                self.layer_of(self.layer_views.schedule, false, |this| this.schedule_modal_layer(window, cx))
+                    .into_iter()
+                    .flatten(),
+            )
             .children(self.badge_modal_layer(cx))
             .children(self.friendship_rank_modal_layer(cx))
             .children(app_storefront)
@@ -24925,7 +25010,10 @@ impl Render for Root {
             .children(self.plugin_notification_layer(window, cx))
             .children(
                 (!self.popout_layers.picker.in_popout())
-                    .then(|| self.picker_layer(window, cx))
+                    .then(|| {
+                        self.in_view(self.layer_views.picker, |this| this.picker_layer(window, cx))
+                            .flatten()
+                    })
                     .flatten(),
             )
             .children(self.soundboard_gift_picker(window, cx))
