@@ -3047,6 +3047,9 @@ pub struct Session {
     pub session_id: String,
     pub active: bool,
     pub activities: Vec<Value>,
+    pub status: String,
+    /// `client_info.client`: "desktop", "web", "mobile", …, and "unknown" for the entry that sums up the rest.
+    pub client: String,
 }
 
 impl Session {
@@ -3058,6 +3061,8 @@ impl Session {
             .map(|session| Self {
                 session_id: text(&session["session_id"]).unwrap_or_default(),
                 active: session["active"].as_bool().unwrap_or(false),
+                status: text(&session["status"]).unwrap_or_default(),
+                client: text(&session["client_info"]["client"]).unwrap_or_default(),
                 activities: session["activities"]
                     .as_array()
                     .cloned()
