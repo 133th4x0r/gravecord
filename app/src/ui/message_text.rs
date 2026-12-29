@@ -67,8 +67,11 @@ pub(super) fn split_message(
     parts
 }
 
+/// Where a run is in the message's text, and its tag.
+type TaggedRange = (Range<usize>, Box<str>);
+
 /// The message's text and where its tagged runs are, with the tag of each.
-fn tagged_ranges(key: &str, values: &dc_intl::Args<'_>) -> (String, Vec<(Range<usize>, Box<str>)>) {
+fn tagged_ranges(key: &str, values: &dc_intl::Args<'_>) -> (String, Vec<TaggedRange>) {
     let mut text = String::new();
     let mut ranges = Vec::new();
     for (part, tag) in dc_intl::format_runs(key, values) {

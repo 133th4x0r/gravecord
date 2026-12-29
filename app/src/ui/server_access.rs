@@ -1211,7 +1211,7 @@ impl Root {
             .children(rows);
         if !full {
             let mut pills = div().flex().flex_wrap().gap(px(8.));
-            for (index, label) in EXAMPLE_QUESTIONS.map(|label| dc_intl::tr(label)).into_iter().enumerate() {
+            for (index, label) in EXAMPLE_QUESTIONS.map(dc_intl::tr).into_iter().enumerate() {
                 pills = pills.child(
                     Self::access_pill(
                         SharedString::from(format!("access-question-pill-{index}")),

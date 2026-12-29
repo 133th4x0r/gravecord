@@ -163,12 +163,7 @@ pub(super) fn transfer_warning(count: usize) -> String {
     dc_intl::msg!("KPnDlu", slotCount = count, days = TRANSFER_DAYS)
 }
 
-/// `IeFTQu`: the line of "Boost Activated".
-pub(super) fn success_line(guild: &str, count: usize) -> String {
-    dc_intl::msg!("IeFTQu", guildName = guild, guildSubscriptionQuantity = count)
-}
-
-/// `IeFTQu` with its `$b` run: the text and the byte range drawn bold ("N time(s)").
+/// `IeFTQu`, the line of "Boost Activated", with its `$b` run: the text and the byte range drawn bold ("N time(s)").
 pub(super) fn success_runs(guild: &str, count: usize) -> (String, std::ops::Range<usize>) {
     let (before, times, after) = super::message_text::split_message(
         "IeFTQu",
@@ -1288,8 +1283,8 @@ mod tests {
             transfer_warning(2),
             "Boosting this server will prevent transferring these Boosts to another server for 7 days."
         );
-        assert_eq!(success_line("Home", 1), "You just Boosted Home 1 time.");
-        assert_eq!(success_line("Home", 2), "You just Boosted Home 2 times.");
+        assert_eq!(success_runs("Home", 1).0, "You just Boosted Home 1 time.");
+        assert_eq!(success_runs("Home", 2).0, "You just Boosted Home 2 times.");
     }
 
     #[test]

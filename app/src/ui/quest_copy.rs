@@ -7,7 +7,7 @@
 //! `resolve_cta` and `platform_menu_options` implement the Quest CTA matrix of module 452411 across every
 //! `QuestCtaState` (`UA` of module 79545) and `CtaSurface` (`V3`).
 
-use chrono::{DateTime, Datelike, Local};
+use chrono::{DateTime, Local};
 use dc_intl::Arg;
 use dc_state::quests::{
     ActivePlatformScreen, ConsolePlatform, ORBS_INTRO_QUEST_ID, Quest, QuestCtaState,

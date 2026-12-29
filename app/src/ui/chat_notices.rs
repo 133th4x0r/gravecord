@@ -399,14 +399,12 @@ pub(super) fn channel_topic_alert(channel: Id) -> Alert {
 /// Formats module 181094's linked-lobby notice (`Ud5ryv`) before the clickable "Learn more" link.
 fn linked_lobby_notice_text(application_name: &str) -> String {
     let raw = dc_intl::t!("Ud5ryv", applicationName = application_name);
-    let stripped = raw
-        .split('•')
+    raw.split('•')
         .next()
         .unwrap_or(&raw)
         .replace("**", "")
         .trim()
-        .to_owned();
-    stripped
+        .to_owned()
 }
 
 impl Content {
