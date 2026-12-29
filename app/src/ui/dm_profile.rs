@@ -123,10 +123,10 @@ const MARKER_SPACE: f32 = 3.09375;
 /// The most blank lines a bio keeps in a row.
 const BIO_BLANK_LINES: usize = 2;
 
-/// Whether a line shows nothing: spaces, and the characters people use as blank text (Hangul fillers, the empty
-/// Braille cell, zero-width and other format characters, tags).
-fn blank_line(line: &str) -> bool {
-    line.chars().all(|ch| {
+/// Whether text shows nothing: spaces, and the characters people use as blank text (Hangul fillers, the empty
+/// Braille cell, zero-width and other format characters, the empty note head, tags).
+fn blank_text(text: &str) -> bool {
+    text.chars().all(|ch| {
         ch.is_whitespace()
             || matches!(
                 ch as u32,
@@ -145,8 +145,37 @@ fn blank_line(line: &str) -> bool {
                     | 0xfe00..=0xfe0f
                     | 0xfeff
                     | 0xffa0
+                    | 0xfff9..=0xfffb
+                    | 0x16fe4
+                    | 0x1bca0..=0x1bca3
+                    | 0x1d159
+                    | 0x1d173..=0x1d17a
                     | 0xe0000..=0xe0fff
             )
+    })
+}
+
+/// [`blank_text`] once the markdown is read: `_ _`, `** **` and a heading of a filler draw nothing either. Bullets,
+/// quote bars, spoilers, underlines and strikes do.
+fn draws_nothing(source: &str) -> bool {
+    use dc_markdown::{Block, Kind};
+    if blank_text(source) {
+        return true;
+    }
+    let marks = |ch: char| matches!(ch, '*' | '_' | '#' | '-');
+    if !source.split(marks).all(blank_text) {
+        return false;
+    }
+    dc_markdown::parse(source).iter().all(|block| match block {
+        Block::Paragraph(spans) | Block::Heading { spans, .. } | Block::Subtext(spans) => {
+            spans.iter().all(|span| {
+                let style = span.style;
+                span.kind == Kind::Text
+                    && !(style.underline || style.strike || style.code || style.spoiler)
+                    && blank_text(&span.text)
+            })
+        }
+        _ => false,
     })
 }
 
@@ -157,7 +186,7 @@ fn tidy_bio(bio: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut blank = 0;
     for line in bio.split('\n') {
-        if blank_line(line) {
+        if draws_nothing(line) {
             blank += 1;
             continue;
         }
@@ -177,7 +206,8 @@ pub(super) fn shown_bio(user: Id, bio: Option<String>) -> Option<String> {
     if user != super::blocked::CHANGELOG_USER {
         return bio
             .map(|s| tidy_bio(&super::plugin_hooks::fake_profile_themes::visible_bio(&s)))
-            .filter(|bio| !bio.is_empty());
+            // Bold or italics around nothing may span the lines.
+            .filter(|bio| !draws_nothing(bio));
     }
     let mut catch_up = String::new();
     for (text, tag) in dc_intl::format_runs("RCYeBL", &[]) {
@@ -4040,7 +4070,24 @@ mod tests {
         assert_eq!(shown_bio(7, None), None);
         // Nothing but blank lines, plain or made of invisible characters, is no bio.
         assert_eq!(shown_bio(7, Some("\n".repeat(190))), None);
-        assert_eq!(shown_bio(7, Some("\u{3164}\n\u{2800} \n\u{200b}".to_owned())), None);
+        for nothing in [
+            "\u{3164}\n\u{2800} \n\u{200b}",
+            "\u{1d159}\n\n\n\u{1d159}",
+            "_ _\n\n\n_ _",
+            "** **\n\n\n** **",
+            "# \u{3164}\n-# \u{2800}",
+            "** \n\n\n **",
+        ] {
+            assert_eq!(shown_bio(7, Some(nothing.to_owned())), None, "{nothing:?}");
+        }
+        // What a person can see stays: separators, a bullet, a quote bar, a spoiler, an underline.
+        for seen in ["____", "---", "***", "- \u{3164}", "> \u{3164}", "||\u{3164}||", "__ __"] {
+            assert_eq!(shown_bio(7, Some(seen.to_owned())).as_deref(), Some(seen));
+        }
+        assert_eq!(
+            shown_bio(7, Some("one\n_ _\n_ _\n_ _\n_ _\ntwo".to_owned())).as_deref(),
+            Some("one\n\n\ntwo"),
+        );
         assert_eq!(
             shown_bio(7, Some(format!("\n\n one\n\ntwo{}three  \n\n", "\n".repeat(100)))).as_deref(),
             Some(" one\n\ntwo\n\n\nthree  "),
