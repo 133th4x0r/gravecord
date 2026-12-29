@@ -257,11 +257,11 @@ impl LensRow {
         !matches!(self, LensRow::Square | LensRow::Nearest)
     }
 
-    /// The slider's ends and its steps to the setting's 1: the original shows zoom and speed to the thousandth.
+    /// The slider's ends and its steps to the setting's 1: zoom and speed are kept in tenths.
     fn range(self) -> (u32, u32, u32) {
         match self {
-            LensRow::Zoom => (1000, 50_000, 1000),
-            LensRow::Speed => (100, 5000, 1000),
+            LensRow::Zoom => (10, 500, 10),
+            LensRow::Speed => (1, 50, 10),
             _ => (50, 1000, 1),
         }
     }
@@ -339,7 +339,7 @@ impl Root {
                 format: if row == LensRow::Size {
                     percent_format()
                 } else {
-                    std::rc::Rc::new(|step| format!("{:.3}x", f64::from(step) / 1000.))
+                    std::rc::Rc::new(|step| format!("{:.3}x", f64::from(step) / 10.))
                 },
                 on_change: std::rc::Rc::new(move |_, step, cx| {
                     slide(row, step);
@@ -630,12 +630,12 @@ mod tests {
         );
         toggle(LensRow::Square);
         toggle(LensRow::Nearest);
-        slide(LensRow::Zoom, 7250);
+        slide(LensRow::Zoom, 73);
         slide(LensRow::Size, 300);
-        slide(LensRow::Speed, 1500);
+        slide(LensRow::Speed, 15);
         let lens = current().unwrap();
         assert!(lens.square && lens.nearest);
-        assert_eq!((lens.zoom, lens.size, lens.speed), (7.25, 300., 1.5));
+        assert_eq!((lens.zoom, lens.size, lens.speed), (7.3, 300., 1.5));
     }
 
     fn cut(side: u32) -> Cut {
