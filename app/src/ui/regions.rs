@@ -52,7 +52,6 @@ const ALL: [Kind; KINDS] = [
     Kind::UserPanel,
     Kind::ShopHeader,
 ];
-#[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub(crate) const NAMES: [&str; KINDS] = [
     "titlebar",
     "rail",
@@ -246,6 +245,18 @@ pub(crate) fn in_window(view: EntityId) -> bool {
 #[cfg(test)]
 pub(crate) fn place_for_tests(views: &[EntityId]) {
     MOUNTED.with(|mounted| *mounted.borrow_mut() = views.iter().copied().collect());
+}
+
+/// What `view` is called in a log: a region by its name in `NAMES`, the main view, or some other view.
+pub(crate) fn name_of(view: EntityId) -> &'static str {
+    IDS.with(|ids| {
+        let ids = ids.borrow();
+        if ids.0 == Some(view) {
+            return "main";
+        }
+        let index = ids.1.iter().position(|region| *region == view);
+        index.map_or("other", |index| NAMES[index])
+    })
 }
 
 /// Whether the window with this id shows the main view's regions.
@@ -490,6 +501,7 @@ impl Render for Region {
             kind: self.kind,
             started: std::time::Instant::now(),
         };
+        let _step = gpui::turns::step("render", gpui::turns::Detail::None);
         let cached = enabled(self.kind);
         let entity_id = cx.entity_id();
         crate::latency::region_rendered();

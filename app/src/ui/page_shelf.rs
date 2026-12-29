@@ -325,6 +325,7 @@ pub(crate) fn save(account: Option<u64>, channel: u64, page: &Value) {
 /// The kept page of `channel`, when this run uses the cache and one was kept for `account`.
 pub(crate) fn load(account: Option<u64>, channel: u64) -> Option<Value> {
     let account = account?;
+    let _step = gpui::turns::step("kept page read", gpui::turns::Detail::None);
     with_shelf(|shelf| shelf.get(account, channel)).flatten()
 }
 
@@ -333,6 +334,7 @@ pub(crate) fn kept_channels(account: Option<u64>) -> Vec<u64> {
     let Some(account) = account else {
         return Vec::new();
     };
+    let _step = gpui::turns::step("kept pages listed", gpui::turns::Detail::None);
     with_shelf(|shelf| shelf.kept(account)).unwrap_or_default()
 }
 

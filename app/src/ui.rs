@@ -4104,6 +4104,13 @@ impl Root {
 
     /// Applies one update now.
     fn update_now(&mut self, update: Update, cx: &mut Context<Self>) {
+        let _step = match &update {
+            Update::Dispatch { name, .. } => gpui::turns::step(
+                "event",
+                gpui::turns::Detail::Word(gpui::turns::Word::new(name)),
+            ),
+            other => gpui::turns::step(other.kind(), gpui::turns::Detail::None),
+        };
         let stage = match &update {
             Update::Dispatch { name, .. } if name == "READY" => Some("ready_applied"),
             Update::Dispatch { name, .. } if name == "READY_SUPPLEMENTAL" => Some("supp_applied"),
@@ -4458,7 +4465,10 @@ impl Root {
                         .get(&channel)
                         .map(|state| state.acked)
                 });
-                self.stores.dispatch(&name, &data);
+                {
+                    let _step = gpui::turns::step("stores", gpui::turns::Detail::None);
+                    self.stores.dispatch(&name, &data);
+                }
                 if let Some(spent) = self.stores.take_spent() {
                     cx.background_executor()
                         .spawn(async move { drop(spent) })
@@ -8992,6 +9002,7 @@ impl Root {
     }
 
     fn rebuild_rows(&mut self) {
+        let _step = gpui::turns::step("rows built", gpui::turns::Detail::None);
         self.keep_row_heights();
         self.rebuild_rows_only();
         self.refresh_row_keys();
@@ -22410,6 +22421,7 @@ fn avatar_source_at(user: &User, side: u32) -> (String, String) {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _step = gpui::turns::step("render", gpui::turns::Detail::None);
         self.sync_presence_plugin();
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

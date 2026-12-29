@@ -51,6 +51,7 @@ mod rive;
 mod rpc;
 mod send_policy;
 mod shell;
+mod slow_turns;
 mod sound_file;
 mod sounds;
 mod speech;
@@ -102,7 +103,11 @@ struct Assets {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(std::fs::read(self.root.join(path)).ok().map(Cow::Owned))
+        Ok(
+            gpui::turns::part("icon files read", || std::fs::read(self.root.join(path)))
+                .ok()
+                .map(Cow::Owned),
+        )
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
@@ -1074,6 +1079,7 @@ fn run() -> Result<()> {
                     .detach();
                 }
                 let shell = window.entity(cx).expect("the shell exists");
+                slow_turns::start();
                 // A health line every minute and a stall watchdog, into the log (`ui/render_health.rs`).
                 #[cfg(windows)]
                 ui::render_health::start(window.into(), cx);

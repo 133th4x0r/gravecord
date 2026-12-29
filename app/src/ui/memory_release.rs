@@ -928,6 +928,7 @@ impl Root {
             return;
         }
         tracing::debug!(?reason, "memory release");
+        let _step = gpui::turns::step("memory release", gpui::turns::Detail::None);
         // Snapshot on-screen source image ids before `release_all` / sprite-composite drops clear active tables, so
         // `trim_memory_under_pressure` keeps currently visible encoded assets pinned while still freeing decoded pixels.
         let pre_release_protected = if trims_stores(reason) {

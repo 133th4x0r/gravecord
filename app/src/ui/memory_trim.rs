@@ -509,6 +509,7 @@ impl Root {
 
     /// Releases what the surfaces hold that no view is using.
     fn trim_memory(&mut self, cx: &mut gpui::App) {
+        let _step = gpui::turns::step("memory trim", gpui::turns::Detail::None);
         let empty = std::collections::HashSet::new();
         self.trim_memory_with(false, &empty, cx);
         #[cfg(windows)]
@@ -598,6 +599,7 @@ impl Root {
         extra_protected: &std::collections::HashSet<u64>,
         cx: &mut gpui::App,
     ) {
+        let _step = gpui::turns::step("trim pictures and stores", gpui::turns::Detail::None);
         let now = Instant::now();
         super::image_cache::sync_painted();
         self.sticker_ui.player.borrow_mut().trim_idle(now);
@@ -1249,6 +1251,7 @@ struct IdleTrimState {
 /// Releases high-water GPUI arenas, spare and oversized rendered frame/layout buffers, glyph raster bounds,
 /// and idle platform GPU driver staging memory.
 pub(super) fn trim_gpui_buffers(cx: &mut gpui::App) {
+    let _step = gpui::turns::step("trim frame buffers", gpui::turns::Detail::None);
     cx.trim_frame_buffers();
 }
 
