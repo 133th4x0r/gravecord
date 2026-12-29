@@ -545,6 +545,8 @@ fn measure_label(window: &mut Window, text: &str, size: f32, weight: f32) -> f32
         return 0.;
     }
     let mut font = gpui::font(super::ui_font());
+    // The families the root's text style falls back to: letters gg sans has not are as wide as they are drawn.
+    font.fallbacks = Some(crate::intl::font_fallbacks());
     font.weight = FontWeight(weight);
     font.features = super::kerning();
     font.letter_spacing = super::ui_letter_spacing();
