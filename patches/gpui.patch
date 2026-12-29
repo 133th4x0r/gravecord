@@ -9205,10 +9205,10 @@ index fea2c79..b7e33f6 100644
          let mut wrapper = build_wrapper();
 diff --git a/crates/gpui/src/turns.rs b/crates/gpui/src/turns.rs
 new file mode 100644
-index 0000000..db9f325
+index 0000000..be05248
 --- /dev/null
 +++ b/crates/gpui/src/turns.rs
-@@ -0,0 +1,523 @@
+@@ -0,0 +1,542 @@
 +//! What the main thread did during a long turn: the time between taking a message (or a frame, or a task) and being
 +//! able to take the next one. An application installs [`set_slow_turn_hook`] and learns what the long ones spent
 +//! their time on. Until then, and on every other thread, a step costs one thread-local read.
@@ -9218,7 +9218,10 @@ index 0000000..db9f325
 +    cell::{Cell, RefCell},
 +    marker::PhantomData,
 +    panic::Location,
-+    sync::OnceLock,
++    sync::{
++        OnceLock,
++        atomic::{AtomicU64, Ordering},
++    },
 +    time::{Duration, Instant},
 +};
 +
@@ -9333,9 +9336,20 @@ index 0000000..db9f325
 +    limit: Duration,
 +    clock: ThreadClock,
 +    report: fn(SlowTurn),
++    installed: Instant,
 +}
 +
 +static HOOK: OnceLock<Hook> = OnceLock::new();
++
++/// When the current turn began, in nanoseconds since the hook was installed and one more; 0 between turns.
++static OPEN_SINCE: AtomicU64 = AtomicU64::new(0);
++
++/// How long the current turn of the main thread has lasted, for another thread to see one that is slow while it still
++/// lasts. `None` between turns and without a hook.
++pub fn open_for() -> Option<Duration> {
++    let since = Duration::from_nanos(OPEN_SINCE.load(Ordering::Relaxed).checked_sub(1)?);
++    Some(HOOK.get()?.installed.elapsed().saturating_sub(since))
++}
 +
 +/// Calls `report` on the main thread after each of its turns that took `limit` or longer. `clock` is read as a turn
 +/// begins and once a slow one ends. Only the first call installs; whether this one did.
@@ -9344,6 +9358,7 @@ index 0000000..db9f325
 +        limit,
 +        clock,
 +        report,
++        installed: Instant::now(),
 +    })
 +    .is_ok()
 +}
@@ -9386,6 +9401,8 @@ index 0000000..db9f325
 +        self.tallies.clear();
 +        self.clock = (hook.clock)();
 +        self.started = Instant::now();
++        let since = self.started.saturating_duration_since(hook.installed);
++        OPEN_SINCE.store(since.as_nanos() as u64 + 1, Ordering::Relaxed);
 +    }
 +
 +    fn keep(&mut self, step: &OpenStep, depth: usize, now: Instant) {
@@ -9471,6 +9488,7 @@ index 0000000..db9f325
 +/// Closes the current turn and reports it when it was slow.
 +fn report_so_far() {
 +    OPEN.set(false);
++    OPEN_SINCE.store(0, Ordering::Relaxed);
 +    let Some(hook) = HOOK.get() else {
 +        return;
 +    };
@@ -9701,6 +9719,7 @@ index 0000000..db9f325
 +            limit: Duration::ZERO,
 +            clock: || None,
 +            report: |_| {},
++            installed: Instant::now(),
 +        };
 +        TURN.with_borrow_mut(|turn| {
 +            turn.begin("frame", Detail::None, &hook);
