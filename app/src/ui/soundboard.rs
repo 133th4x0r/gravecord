@@ -1666,8 +1666,7 @@ impl Root {
                             .line_height(px(16.))
                             .font_weight(FontWeight(500.))
                             .text_color(onyx("--text-strong"))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
+                            .truncate()
                             .child(sound.name.clone()),
                     ),
             )
@@ -1849,6 +1848,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -2810,7 +2810,7 @@ impl Root {
             } else {
                 MENU_TOP
             }))
-            .w(px(MENU_WIDTH))
+            .min_w(px(MENU_WIDTH))
             .h(px(MENU_HEIGHT))
             .p(px(1.))
             .rounded(px(8.))
@@ -2924,6 +2924,8 @@ impl Root {
                                             .child(icon("sb_nitro_wheel", 18., "--text-strong"))
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_size(px(14.))
                                                     .line_height(px(18.))
                                                     .font_weight(FontWeight(600.))
@@ -3076,7 +3078,7 @@ impl Root {
                 cx.notify();
             }))
             .children(icon_view)
-            .child(div().mx(px(4.)).child(section.title.clone()))
+            .child(div().min_w_0().mx(px(4.)).child(section.title.clone()))
             .when(!searching, |this| {
                 this.child(
                     svg()

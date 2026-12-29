@@ -494,6 +494,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_wrap()
                                     .px(px(32.))
                                     .py(px(20.))
                                     .flex()
@@ -884,6 +885,7 @@ impl Root {
                                     .justify_between()
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(20.))
                                             .line_height(px(24.))
                                             .font_weight(FontWeight(700.))
@@ -892,6 +894,7 @@ impl Root {
                                     )
                                     .child(
                                         div()
+                                            .flex_none()
                                             .id("fav-settings-close")
                                             .size(px(28.))
                                             .rounded(px(6.))

@@ -1419,7 +1419,7 @@ impl Root {
                                 .mr(px(2.))
                                 .child(icon("sticker_small", 16., "--text-default")),
                         )
-                        .child(name.clone()),
+                        .child(div().min_w_0().child(name.clone())),
                 )
                 .into_any_element(),
             Body::StreamViewers {

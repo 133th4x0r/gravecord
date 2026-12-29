@@ -310,6 +310,7 @@ fn label_block_with(
         .gap(px(8.))
         .child(
             div()
+                .min_w_0()
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .font_weight(FontWeight(500.))
@@ -1958,6 +1959,7 @@ impl Root {
         let (uploading, spent) = self.upload_state();
         let busy = uploading || spent;
         div()
+            .flex_wrap()
             .flex()
             .gap(px(8.))
             .child(

@@ -874,6 +874,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
@@ -1439,7 +1440,7 @@ impl Root {
                             .text_color(sec_fg),
                     )
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         let creator_row = div()
             .id("bot-conjure-creator")

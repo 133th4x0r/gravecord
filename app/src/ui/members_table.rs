@@ -29,13 +29,15 @@ use std::rc::Rc;
 
 /// The top (8px) and the bottom (16px) padding of `tableHeaderCellContainer_JHplLf`.
 const HEADER_PADDING: f32 = 24.;
+/// What the space at the end of a header's line may stand out.
+const SPACE: f32 = 4.;
 /// `max-width` of the text of `memberName_DC2Jmc` and `memberGlobalName_DC2Jmc`.
 const NAME_MAX: f32 = 400.;
 /// `max-width` of a role's name in the pill (module 417454).
 const ROLE_MAX: f32 = 200.;
 
 /// A column of the table: the share of the width its cells ask for, in percent, and the narrowest its contents get.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Column {
     kind: Kind,
     share: f32,
@@ -43,6 +45,8 @@ struct Column {
     /// The header's text on one line, and the room its icon takes beside it.
     label: f32,
     beside: f32,
+    /// The widths of the pieces the text breaks into, each with the space after it.
+    words: Vec<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +128,23 @@ fn column_widths(table: f32, columns: &[Column]) -> Vec<f32> {
         .collect()
 }
 
-/// The header row: 8px over and 16px under the tallest cell, whose label takes a second line where it does not fit.
+/// The lines a header's text takes: a second where it does not fit, more where its words ask for them.
+fn label_lines(column: &Column, room: f32) -> f32 {
+    if column.label <= room + 0.01 {
+        return 1.;
+    }
+    let (mut lines, mut used) = (1., 0.);
+    for &word in &column.words {
+        if used > 0. && used + word > room + SPACE {
+            lines += 1.;
+            used = 0.;
+        }
+        used += word;
+    }
+    f32::max(lines, 2.)
+}
+
+/// The header row: 8px over and 16px under the tallest cell, whose label breaks where it does not fit.
 fn header_height(columns: &[Column], widths: &[f32]) -> f32 {
     let tallest = columns
         .iter()
@@ -132,8 +152,7 @@ fn header_height(columns: &[Column], widths: &[f32]) -> f32 {
         .map(|(column, width)| match column.kind {
             Kind::Select => 20.,
             Kind::Tail | Kind::Actions => 0.,
-            _ if column.label > width - 16. - column.beside + 0.01 => 36.,
-            _ => 18.,
+            _ => 18. * label_lines(column, width - 16. - column.beside),
         })
         .fold(0., f32::max);
     HEADER_PADDING + tallest
@@ -306,6 +325,10 @@ impl MembersTable {
                 least,
                 label: f32::from(measure_text(window, label, 14., 500.)),
                 beside,
+                words: label
+                    .split_inclusive([' ', '-'])
+                    .map(|word| f32::from(measure_text(window, word, 14., 500.)))
+                    .collect(),
             });
         }
         columns
@@ -1261,6 +1284,7 @@ mod tests {
                 least,
                 label: 0.,
                 beside: 0.,
+                words: Vec::new(),
             })
             .collect()
     }
@@ -1341,6 +1365,19 @@ mod tests {
         assert_eq!(header_height(&one, &widths(124.)), 44.);
         // Without the select boxes the labels alone are the row.
         assert_eq!(header_height(&one[1..], &widths(124.)[1..]), 42.);
+    }
+
+    #[test]
+    fn a_header_of_long_words_takes_a_line_for_each() {
+        let mut all = columns(FULL, &[36., 100., 90., 90., 90., 90., 90., 80., 16.]);
+        // "Присъедини се към Discord".
+        all[3].label = 197.;
+        all[3].beside = 20.;
+        all[3].words = vec![88., 20., 30., 59.];
+        let widths = |joined: f32| [36., 200., 100., joined, 100., 200., 100., 90., 16.];
+        assert_eq!(header_height(&all, &widths(121.)), HEADER_PADDING + 54.);
+        assert_eq!(header_height(&all, &widths(146.)), HEADER_PADDING + 36.);
+        assert_eq!(header_height(&all, &widths(233.)), 44.);
     }
 
     #[test]

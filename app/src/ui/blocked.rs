@@ -801,6 +801,7 @@ impl Root {
                                     )
                                     .child(
                                         div()
+                                            .flex_wrap()
                                             .mt(px(10.))
                                             .flex()
                                             .items_center()

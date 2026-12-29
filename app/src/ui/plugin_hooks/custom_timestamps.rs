@@ -179,6 +179,7 @@ impl Root {
                     .text_size(px(12.))
                     .child(
                         div()
+                            .min_w_0()
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
                             .child(format!("{label}: {cozy}")),

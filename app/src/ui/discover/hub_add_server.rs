@@ -305,6 +305,7 @@ impl Root {
                     let active = tab == which;
                     div()
                         .id(id)
+                        .min_w_0()
                         .pb(px(10.))
                         .border_b_2()
                         .border_color(if active {
@@ -459,6 +460,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -551,6 +553,7 @@ impl Root {
                         .justify_between()
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(15.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
@@ -580,6 +583,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -790,6 +794,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -798,7 +803,9 @@ impl Root {
                                             .child(dc_intl::t("5bQcoa")),
                                     )
                                     .child(
+                                        // The line runs under the close button, up to the dialog's padding.
                                         text(14., 18., 400., "--text-default")
+                                            .mr(px(-44.))
                                             .child(dc_intl::t("Ie60Wc")),
                                     ),
                             )
@@ -882,6 +889,8 @@ impl Root {
                                             .justify_between()
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_size(px(14.))
                                                     .text_color(if modal.category_id.is_some() {
                                                         color("--text-strong")
@@ -1101,6 +1110,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .px(px(24.))
                             .py(px(16.))
                             .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))

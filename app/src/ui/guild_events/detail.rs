@@ -152,6 +152,8 @@ impl Root {
             .child(leading)
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .when(centered, |this| this.mt(px(1.)))
                     .text_size(px(14.))
                     .line_height(px(18.))
@@ -515,6 +517,8 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))

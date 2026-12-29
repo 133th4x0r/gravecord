@@ -642,6 +642,7 @@ impl Root {
                                             .gap(px(6.))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(15.))
                                                     .line_height(px(20.))
                                                     .font_weight(FontWeight(500.))
@@ -734,6 +735,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(dc_intl::t("f7yOAX")),
@@ -759,6 +761,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(dc_intl::t("FYKGsL")),
@@ -785,6 +788,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(dc_intl::t!(
@@ -813,6 +817,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(dc_intl::t("+KCMSi")),
@@ -853,6 +858,7 @@ impl Root {
                             .gap(px(20.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex_1()
                                     .flex()
                                     .flex_col()
@@ -899,6 +905,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex_1()
                                     .flex()
                                     .flex_col()
@@ -951,6 +958,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-default"))
@@ -970,7 +978,7 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(div().size(px(16.)).rounded_full().bg(gpui::rgb(
+                            .child(div().flex_none().size(px(16.)).rounded_full().bg(gpui::rgb(
                                 if modal.role_color == 0 {
                                     0x5865f2
                                 } else {
@@ -979,6 +987,7 @@ impl Root {
                             )))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(16.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
@@ -1038,6 +1047,7 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(20.))
                                         .line_height(px(24.))
                                         .font_weight(FontWeight(600.))
@@ -1101,7 +1111,8 @@ impl Root {
                                     .absolute()
                                     .top(px(52.))
                                     .right(px(52.))
-                                    .w(px(196.))
+                                    .min_w(px(196.))
+                                    .max_w(px(320.))
                                     .p(px(6.))
                                     .rounded(px(6.))
                                     .border_1()
@@ -1123,7 +1134,12 @@ impl Root {
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(500.))
                                             .text_color(color("--text-feedback-critical"))
-                                            .child(dc_intl::t("vytvJF"))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(dc_intl::t("vytvJF")),
+                                            )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let _ = this.requests.send(
                                                     unassign_guild_role_connection_request(

@@ -1729,6 +1729,7 @@ impl Root {
         let (visible, overflow) = self.shop_nav_split(window);
         let mut nav = div()
             .parity("shop-nav")
+            .min_w_0()
             .h(px(48.))
             .ml(px(44.))
             .flex()
@@ -1842,7 +1843,7 @@ impl Root {
             .id(SharedString::from(format!("shop-nav-{id}")))
             .group(SharedString::from(format!("shop-nav-{id}")))
             .relative()
-            .flex_none()
+            .min_w_0()
             .h_full()
             .flex()
             .items_center()
@@ -1853,14 +1854,15 @@ impl Root {
             })
             .child(
                 text(16., 20., 500., "--text-default")
-                    .flex()
-                    .items_center()
+                    .min_w_0()
+                    .truncate()
                     .child(label),
             )
             .when(beta, |item| item.child(div().w(px(8.))).child(beta_badge()))
             .when(menu.is_some(), |item| {
                 item.child(
                     div()
+                        .flex_none()
                         .w(px(20.))
                         .flex()
                         .justify_end()
@@ -2476,6 +2478,10 @@ impl Root {
                 promotion: Some(promotion.clone()),
             });
         }
+        // The widths above are of the English names; another language's names are as much wider as they measure.
+        for option in &mut options {
+            option.width += extra_width(window, option.label, dc_intl::tr(option.label));
+        }
         options
     }
 
@@ -2495,7 +2501,8 @@ impl Root {
             - self.theme_layout_inset()
             - self.docked_title_width();
         let widths: Vec<f32> = options.iter().map(|option| option.width).collect();
-        let last = data::last_visible(&widths, NAV_MORE_WIDTH, 32., row);
+        let more = NAV_MORE_WIDTH + extra_width(window, "More", dc_intl::tr("More"));
+        let last = data::last_visible(&widths, more, 32., row);
         if last + 1 >= options.len() {
             return (options, Vec::new());
         }
@@ -2792,6 +2799,7 @@ impl Root {
                             div()
                                 .id("shop-balance-quests")
                                 .h(px(32.))
+                                .px(px(12.))
                                 .rounded(px(crate::ui::theme_radius(8.)))
                                 .bg(color("--background-brand"))
                                 .flex()
@@ -2804,6 +2812,8 @@ impl Root {
                                 }))
                                 .child(
                                     text(14., 18., 500., "--white")
+                                        .min_w_0()
+                                        .truncate()
                                         .child(dc_intl::tr("Open Quest Home")),
                                 ),
                         ),
@@ -2936,6 +2946,15 @@ impl Root {
 
 /// The width of the More button in the header row (measured in the official header).
 const NAV_MORE_WIDTH: f32 = 58.09;
+
+/// How much wider the `shown` name of a tab is than its English name (nothing in English).
+fn extra_width(window: &Window, english: &str, shown: &str) -> f32 {
+    if shown == english {
+        return 0.;
+    }
+    let measure = |text: &str| super::threads::measure_text(window, text, 16., 500.);
+    measure(shown) - measure(english)
+}
 
 /// One option of the header row: where it goes, its menu if it has one and its measured width.
 #[derive(Clone, Debug)]
@@ -3114,5 +3133,26 @@ mod nagbar_tests {
         // Second click toggles closed immediately.
         state.toggle_menu(Menu::GameShops);
         assert_eq!(state.menu_open, None);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    /// A longer name takes more of the header row, so that More takes the last tabs before the search field does.
+    #[test]
+    fn a_longer_tab_name_moves_the_last_tabs_into_more() {
+        let mut cx = TestAppContext::single();
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            assert_eq!(extra_width(window, "Browse", "Browse"), 0.);
+            let extra = extra_width(window, "Orbs Shop", "Магазин товаров за Orbs");
+            assert!(extra > 0.);
+            let last = |orbs: f32| data::last_visible(&[62., 73., orbs, 149.], 58., 32., 460.);
+            assert_eq!(last(72.), 3);
+            assert!(last(72. + extra) < 3);
+        });
     }
 }

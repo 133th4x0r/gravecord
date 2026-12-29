@@ -431,6 +431,7 @@ impl Root {
                 .inset_0()
                 .bg(rgba(0x000000b3))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
                 .on_click(cx.listener(|this, _, _, cx| this.close_monetization_eligibility(cx)))
@@ -616,6 +617,7 @@ impl Root {
                     .inset_0()
                     .bg(rgba(0x000000b3))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .p(px(24.))
@@ -631,7 +633,7 @@ impl Root {
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .bg(solid("--background-surface-high"))
-                            .overflow_hidden()
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .on_click(|_, _, cx| cx.stop_propagation())
@@ -769,6 +771,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_wrap()
                                     .px(px(24.))
                                     .py(px(14.))
                                     .bg(solid("--background-base-lower"))
@@ -1140,6 +1143,8 @@ impl Root {
                                                         .justify_between()
                                                         .child(
                                                             div()
+                                                                .min_w_0()
+                                                                .truncate()
                                                                 .text_size(px(14.))
                                                                 .text_color(
                                                                     if modal.selected_team_id.is_some()
@@ -1745,6 +1750,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(22.))
                                     .line_height(px(28.))
                                     .font_weight(FontWeight(700.))
@@ -1753,6 +1759,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .id("monetization-earn-close")
                                     .size(px(28.))
                                     .rounded(px(6.))

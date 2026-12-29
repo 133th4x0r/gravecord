@@ -1717,6 +1717,7 @@ impl Root {
                             .into_any_element()
                     } else {
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .items_center()
@@ -1964,6 +1965,8 @@ impl Root {
                             .flex()
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .flex_1()
                                     .text_size(px(20.))
                                     .line_height(px(24.))
@@ -1990,6 +1993,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .id("forward-close")
                                     .mt(px(-16.))
                                     .mr(px(-16.))
@@ -2405,7 +2409,9 @@ impl Root {
                     .child(
                         div()
                             .id("forward-send")
-                            .w(px(100.))
+                            .flex_none()
+                            .min_w(px(100.))
+                            .px(px(12.))
                             .h(px(40.))
                             .rounded(px(8.))
                             .border_1()
@@ -2658,6 +2664,7 @@ impl Root {
             ))
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(4.))

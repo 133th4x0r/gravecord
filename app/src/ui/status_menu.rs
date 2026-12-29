@@ -1809,7 +1809,8 @@ impl Root {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .w(px(188.))
+            .min_w(px(188.))
+            .max_w(px(super::menu::FLEXIBLE_MAX_WIDTH))
             .p(px(MENU_PADDING))
             .rounded(px(8.))
             .bg(menu_bg)
@@ -1838,7 +1839,7 @@ impl Root {
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
                             .hover(|style| style.bg(color("--interactive-background-hover")))
-                            .child(choice.label)
+                            .child(div().min_w_0().truncate().child(choice.label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.choose_status(key, duration, cx);
                                 cx.stop_propagation();
@@ -1868,7 +1869,7 @@ impl Root {
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-strong"))
                                 .hover(|style| style.bg(color("--interactive-background-hover")))
-                                .child(duration_label(position))
+                                .child(div().min_w_0().truncate().child(duration_label(position)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if key == QUIET_MODE {
                                         this.choose_focus_mode(
@@ -2188,7 +2189,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--text-strong"))
-            .child(trigger_label)
+            .child(div().min_w_0().truncate().child(trigger_label))
             .child(icon("chevron_down", 16., "--interactive-icon-default"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(open) = this.custom_status.as_mut() {
@@ -2254,7 +2255,12 @@ impl Root {
                                                         .bg(color("--interactive-background-hover"))
                                                         .text_color(color("--text-strong"))
                                                 })
-                                                .child(choice.label)
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(choice.label),
+                                                )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if let Some(open) = this.custom_status.as_mut()
                                                     {

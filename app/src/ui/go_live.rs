@@ -2538,7 +2538,7 @@ impl Root {
                         color("--interactive-text-default")
                     })
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         // `tI`: shown while HD is out of reach. It always reads SD; HD opens the upsell, and closing that closes the
         // picker.
@@ -2739,15 +2739,14 @@ impl Root {
                         Step::Chosen(_) => self.go_live_chosen(state, (fit_width, fit_height), cx),
                     }
                 }
-                Content::Cards => div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .content_start()
-                    .gap_x(px(16.))
-                    .gap_y(px(24.))
-                    .children(cards)
-                    .into_any_element(),
+                Content::Cards => {
+                    // Less the border, `content_oszuaw`'s padding and the gutter.
+                    let columns = super::tile_rows::columns_in(fit_width - 66., 439., 16.);
+                    super::tile_rows::tile_rows(columns, 16., cards)
+                        .w_full()
+                        .gap(px(24.))
+                        .into_any_element()
+                }
             }
         };
 
@@ -3012,7 +3011,7 @@ impl Root {
                                         20.,
                                         "--interactive-icon-default",
                                     ))
-                                    .child(source.name.clone()),
+                                    .child(div().min_w_0().child(source.name.clone())),
                             )
                             .child(
                                 div()
@@ -4376,7 +4375,7 @@ pub(super) fn premium_label(text: String) -> AnyElement {
         .items_center()
         .gap(px(4.))
         .mr(px(32.))
-        .child(text)
+        .child(div().min_w_0().child(text))
         .child(
             svg()
                 .path("icons/nitro_wheel.svg")

@@ -1800,7 +1800,7 @@ index 12f3f08..90e35f9 100644
      SwitchAnchor,
  }
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
-index 9b34aa2..3bf3556 100644
+index 9b34aa2..c6d575f 100644
 --- a/crates/gpui/src/elements/div.rs
 +++ b/crates/gpui/src/elements/div.rs
 @@ -23,8 +23,9 @@ use crate::{
@@ -2040,7 +2040,26 @@ index 9b34aa2..3bf3556 100644
                                              }
  
                                              self.paint_mouse_listeners(
-@@ -2686,6 +2822,9 @@ impl Interactivity {
+@@ -2666,7 +2802,18 @@ impl Interactivity {
+                                             }
+                                         }
+ 
++                                        #[cfg(any(test, feature = "test-support"))]
++                                        let recorded = crate::layout_log::open(
++                                            bounds,
++                                            &style,
++                                            self.source_location(),
++                                            window,
++                                        );
+                                         f(&style, window, cx);
++                                        #[cfg(any(test, feature = "test-support"))]
++                                        if recorded {
++                                            crate::layout_log::close();
++                                        }
+ 
+                                         if let Some(_hitbox) = hitbox {
+                                             #[cfg(any(feature = "inspector", debug_assertions))]
+@@ -2686,6 +2833,9 @@ impl Interactivity {
                          });
                      });
                  });
@@ -2050,7 +2069,7 @@ index 9b34aa2..3bf3556 100644
  
                  ((), element_state)
              },
-@@ -2908,26 +3047,53 @@ impl Interactivity {
+@@ -2908,26 +3058,53 @@ impl Interactivity {
              || cx.active_drag.is_some() && !self.drag_over_styles.is_empty()
          {
              let hitbox = hitbox.clone();
@@ -2113,7 +2132,7 @@ index 9b34aa2..3bf3556 100644
          }
  
          if let Some(group_hover) = self.group_hover_style.as_ref() {
-@@ -2936,20 +3102,43 @@ impl Interactivity {
+@@ -2936,20 +3113,43 @@ impl Interactivity {
                      .as_ref()
                      .and_then(|element| element.hover_state.as_ref())
                      .cloned();
@@ -2165,7 +2184,7 @@ index 9b34aa2..3bf3556 100644
              }
          }
  
-@@ -3395,6 +3584,16 @@ impl Interactivity {
+@@ -3395,6 +3595,16 @@ impl Interactivity {
              let allow_concurrent_scroll = style.allow_concurrent_scroll;
              let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
              let line_height = window.line_height();
@@ -2182,7 +2201,7 @@ index 9b34aa2..3bf3556 100644
              let hitbox = hitbox.clone();
              let current_view = window.current_view();
              window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-@@ -3412,22 +3611,16 @@ impl Interactivity {
+@@ -3412,22 +3622,16 @@ impl Interactivity {
                              .filter(&mut delta, event.touch_phase);
                      }
  
@@ -2210,7 +2229,7 @@ index 9b34aa2..3bf3556 100644
                      };
                      if !allow_concurrent_scroll && !delta_x.is_zero() && !delta_y.is_zero() {
 diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
-index a9878f4..9632868 100644
+index a9878f4..373fa68 100644
 --- a/crates/gpui/src/elements/img.rs
 +++ b/crates/gpui/src/elements/img.rs
 @@ -1,9 +1,9 @@
@@ -2717,7 +2736,7 @@ index a9878f4..9632868 100644
          self.interactivity.paint(
              global_id,
              inspector_id,
-@@ -473,16 +817,31 @@ impl Element for Img {
+@@ -473,16 +817,33 @@ impl Element for Img {
              window,
              cx,
              |style, window, cx| {
@@ -2728,6 +2747,8 @@ index a9878f4..9632868 100644
 -                    window,
 -                    cx,
 -                ) {
++                #[cfg(any(test, feature = "test-support"))]
++                crate::layout_log::picture();
 +                let cache = self
 +                    .image_cache
 +                    .clone()
@@ -2756,7 +2777,7 @@ index a9878f4..9632868 100644
                      let new_bounds = self
                          .style
                          .object_fit
-@@ -498,8 +857,37 @@ impl Element for Img {
+@@ -498,8 +859,37 @@ impl Element for Img {
                              self.style.grayscale,
                          )
                          .log_err();
@@ -2796,7 +2817,7 @@ index a9878f4..9632868 100644
                  }
              },
          )
-@@ -529,11 +917,91 @@ impl IntoElement for Img {
+@@ -529,11 +919,91 @@ impl IntoElement for Img {
  impl StatefulInteractiveElement for Img {}
  
  impl ImageSource {
@@ -2888,7 +2909,7 @@ index a9878f4..9632868 100644
      ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
          match self {
              ImageSource::Resource(resource) => {
-@@ -545,7 +1013,28 @@ impl ImageSource {
+@@ -545,7 +1015,28 @@ impl ImageSource {
              }
              ImageSource::Custom(loading_fn) => loading_fn(window, cx),
              ImageSource::Render(data) => Some(Ok(data.to_owned())),
@@ -2918,7 +2939,7 @@ index a9878f4..9632868 100644
          }
      }
  
-@@ -576,7 +1065,19 @@ impl ImageSource {
+@@ -576,7 +1067,19 @@ impl ImageSource {
                  cx.remove_asset::<ImgResourceLoader>(resource);
              }
              ImageSource::Custom(_) | ImageSource::Render(_) => {}
@@ -2939,7 +2960,7 @@ index a9878f4..9632868 100644
          }
      }
  
-@@ -587,11 +1088,64 @@ impl ImageSource {
+@@ -587,11 +1090,64 @@ impl ImageSource {
          match self {
              ImageSource::Resource(resource) => cx.has_asset::<ImgResourceLoader>(resource),
              ImageSource::Custom(_) | ImageSource::Render(_) => false,
@@ -3005,7 +3026,7 @@ index a9878f4..9632868 100644
  #[derive(Clone)]
  enum ImageDecoder {}
  
-@@ -604,7 +1158,11 @@ impl Asset for ImageDecoder {
+@@ -604,7 +1160,11 @@ impl Asset for ImageDecoder {
          cx: &mut App,
      ) -> impl Future<Output = Self::Output> + Send + 'static {
          let renderer = cx.svg_renderer();
@@ -3018,7 +3039,7 @@ index a9878f4..9632868 100644
      }
  }
  
-@@ -738,7 +1296,6 @@ mod tests {
+@@ -738,7 +1298,6 @@ mod tests {
      use super::*;
      use crate::{ParentElement as _, TestAppContext, canvas, div, point, px, size};
      use image::{Frame, ImageBuffer, Rgba};
@@ -3026,7 +3047,7 @@ index a9878f4..9632868 100644
  
      const TEST_IMG_ID: &str = "test-img";
  
-@@ -915,4 +1472,307 @@ mod tests {
+@@ -915,4 +1474,307 @@ mod tests {
                  .into_any_element()
          });
      }
@@ -3335,7 +3356,7 @@ index a9878f4..9632868 100644
 +    }
  }
 diff --git a/crates/gpui/src/elements/list.rs b/crates/gpui/src/elements/list.rs
-index 4268774..4ebb5ec 100644
+index 4268774..c6e1af9 100644
 --- a/crates/gpui/src/elements/list.rs
 +++ b/crates/gpui/src/elements/list.rs
 @@ -10,8 +10,8 @@
@@ -3555,7 +3576,25 @@ index 4268774..4ebb5ec 100644
                      &scroll_top,
                      height,
                      pixel_delta,
-@@ -1762,9 +1844,9 @@ mod test {
+@@ -1643,11 +1725,17 @@ impl Element for List {
+             }
+         });
+ 
++        #[cfg(any(test, feature = "test-support"))]
++        let recorded = crate::layout_log::open_list(bounds, window);
+         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+             for item in &mut prepaint.layout.item_layouts {
+                 item.element.paint(window, cx);
+             }
+         });
++        #[cfg(any(test, feature = "test-support"))]
++        if recorded {
++            crate::layout_log::close();
++        }
+     }
+ }
+ 
+@@ -1762,9 +1850,9 @@ mod test {
  
      use crate::{
          self as gpui, AnyElement, AppContext, Bounds, Context, Element, FollowMode,
@@ -3568,7 +3607,7 @@ index 4268774..4ebb5ec 100644
      };
  
      #[gpui::test]
-@@ -1863,6 +1945,44 @@ mod test {
+@@ -1863,6 +1951,44 @@ mod test {
          assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
      }
  
@@ -3613,7 +3652,7 @@ index 4268774..4ebb5ec 100644
      #[gpui::test]
      fn test_scroll_by_positive_and_negative_distance(cx: &mut TestAppContext) {
          let cx = cx.add_empty_window();
-@@ -3889,4 +4009,52 @@ mod test {
+@@ -3889,4 +4015,52 @@ mod test {
              .h_full()
          }
      }
@@ -3667,7 +3706,7 @@ index 4268774..4ebb5ec 100644
 +    }
  }
 diff --git a/crates/gpui/src/elements/svg.rs b/crates/gpui/src/elements/svg.rs
-index 176072f..a976679 100644
+index 176072f..56b0d97 100644
 --- a/crates/gpui/src/elements/svg.rs
 +++ b/crates/gpui/src/elements/svg.rs
 @@ -14,7 +14,7 @@ use gpui_util::ResultExt;
@@ -3688,17 +3727,19 @@ index 176072f..a976679 100644
          transformation: None,
          path: None,
          external_path: None,
-@@ -138,6 +138,9 @@ impl Element for Svg {
+@@ -138,6 +138,11 @@ impl Element for Svg {
              window,
              cx,
              |style, window, cx| {
++                #[cfg(any(test, feature = "test-support"))]
++                crate::layout_log::picture();
 +                // An SVG without a colour of its own takes the text colour it sits in, as `currentColor` does, so a
 +                // parent's colour (and a transition on it) reaches the icon.
 +                let inherited = style.text.color.or_else(|| Some(window.text_style().color));
                  let transformation = self
                      .transformation
                      .as_ref()
-@@ -147,7 +150,7 @@ impl Element for Svg {
+@@ -147,7 +152,7 @@ impl Element for Svg {
                      .unwrap_or_default();
  
                  if let Some((data, path)) = self.data.as_ref().zip(self.data_path.as_ref()) {
@@ -3707,7 +3748,7 @@ index 176072f..a976679 100644
                          window
                              .paint_svg(
                                  bounds,
-@@ -159,9 +162,7 @@ impl Element for Svg {
+@@ -159,9 +164,7 @@ impl Element for Svg {
                              )
                              .log_err();
                      }
@@ -3718,7 +3759,7 @@ index 176072f..a976679 100644
                      let Some(bytes) = window
                          .use_asset::<SvgAsset>(path, cx)
                          .and_then(|asset| asset.log_err())
-@@ -179,7 +180,7 @@ impl Element for Svg {
+@@ -179,7 +182,7 @@ impl Element for Svg {
                              cx,
                          )
                          .log_err();
@@ -3727,20 +3768,40 @@ index 176072f..a976679 100644
                      window
                          .paint_svg(bounds, path.clone(), None, transformation, color, cx)
                          .log_err();
+diff --git a/crates/gpui/src/elements/text.rs b/crates/gpui/src/elements/text.rs
+index ed64384..7f05dae 100644
+--- a/crates/gpui/src/elements/text.rs
++++ b/crates/gpui/src/elements/text.rs
+@@ -797,9 +797,13 @@ impl TextLayout {
+     }
+ 
+     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
++        #[cfg(any(test, feature = "test-support"))]
++        let recorded = crate::layout_log::texts();
+         self.paint_lines(TextPaintPass::All, window, cx)
+             .with_context(|| format!("failed to paint {text}"))
+             .unwrap();
++        #[cfg(any(test, feature = "test-support"))]
++        crate::layout_log::whole_text(recorded, text);
+     }
+ 
+     /// Paints the backgrounds of the text runs without the glyphs, so that callers can paint
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index 5b31a35..456198c 100644
+index 5b31a35..43e12bb 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
-@@ -43,6 +43,8 @@ mod inspector;
+@@ -43,6 +43,10 @@ mod inspector;
  mod interactive;
  mod key_dispatch;
  mod keymap;
++#[cfg(any(test, feature = "test-support"))]
++pub mod layout_log;
 +mod layout_tree;
 +mod nv12;
  mod path_builder;
  mod platform;
  mod platform_scheduler;
-@@ -117,6 +119,7 @@ pub use anyhow::Result;
+@@ -117,6 +121,7 @@ pub use anyhow::Result;
  pub use app::*;
  pub use asset_cache::*;
  pub use assets::*;
@@ -3811,6 +3872,308 @@ index e4bce61..9c87d6d 100644
 +        assert_eq!(tree.nodes[child.0].parent, Some(root));
 +    }
  }
+diff --git a/crates/gpui/src/layout_log.rs b/crates/gpui/src/layout_log.rs
+new file mode 100644
+index 0000000..32d92bb
+--- /dev/null
++++ b/crates/gpui/src/layout_log.rs
+@@ -0,0 +1,296 @@
++//! A record of the boxes and the texts a frame paints, for tools that look for text drawn outside its box.
++//! Off unless [`begin`] was called; test support only.
++
++use crate::{
++    Bounds, Edges, Hsla, Length, Overflow, Pixels, Point, Position, SharedString, Style, TextAlign,
++    Window, WrappedLineLayout, point, px, size,
++};
++use std::cell::RefCell;
++use std::panic::Location;
++
++/// One painted element with a style of its own.
++#[derive(Clone, Debug)]
++pub struct LoggedBox {
++    /// The element it was painted in, an index into [`LayoutLog::boxes`].
++    pub parent: Option<usize>,
++    /// Its border box.
++    pub bounds: Bounds<Pixels>,
++    /// Padding and border on each side.
++    pub inset: Edges<Pixels>,
++    /// It has a visible background, border or shadow.
++    pub painted: bool,
++    /// It clips what passes its bounds, per axis.
++    pub clip: Point<bool>,
++    /// It scrolls, per axis.
++    pub scroll: Point<bool>,
++    /// Its width or height is a fixed length, per axis.
++    pub fixed: Point<bool>,
++    /// It is placed by hand.
++    pub absolute: bool,
++    /// It draws a picture or an icon.
++    pub picture: bool,
++    /// Where the element was made.
++    pub source: Option<&'static Location<'static>>,
++}
++
++/// One painted text.
++#[derive(Clone, Debug)]
++pub struct LoggedText {
++    /// The element it was painted in, an index into [`LayoutLog::boxes`].
++    pub parent: Option<usize>,
++    /// Where the glyphs of each row are, from the top of the tallest letters to the bottom of the lowest.
++    pub rows: Vec<Bounds<Pixels>>,
++    /// The text as painted.
++    pub text: SharedString,
++    /// The whole text, when the painted one was shortened to fit.
++    pub whole: Option<SharedString>,
++}
++
++/// What a frame painted, in paint order.
++#[derive(Clone, Debug, Default)]
++pub struct LayoutLog {
++    /// The elements.
++    pub boxes: Vec<LoggedBox>,
++    /// The texts.
++    pub texts: Vec<LoggedText>,
++}
++
++#[derive(Default)]
++struct Recorder {
++    log: Option<LayoutLog>,
++    open: Vec<usize>,
++}
++
++thread_local! {
++    static RECORDER: RefCell<Recorder> = RefCell::default();
++}
++
++/// Starts an empty record of what is painted from now on.
++pub fn begin() {
++    RECORDER.with_borrow_mut(|recorder| {
++        *recorder = Recorder {
++            log: Some(LayoutLog::default()),
++            ..Recorder::default()
++        }
++    });
++}
++
++/// Stops the record and returns it.
++pub fn end() -> LayoutLog {
++    RECORDER.with_borrow_mut(|recorder| std::mem::take(recorder).log.unwrap_or_default())
++}
++
++/// An element starts painting; true when [`close`] has to follow.
++pub(crate) fn open(
++    bounds: Bounds<Pixels>,
++    style: &Style,
++    source: Option<&'static Location<'static>>,
++    window: &Window,
++) -> bool {
++    RECORDER.with_borrow_mut(|recorder| {
++        let parent = recorder.open.last().copied();
++        let Some(log) = &mut recorder.log else {
++            return false;
++        };
++        let rem = window.rem_size();
++        let seen = |color: Option<Hsla>| color.is_some_and(|color| color.a > 0.);
++        let border = style.border_widths.to_pixels(rem);
++        let padding = style.padding.to_pixels(bounds.size.into(), rem);
++        let bordered = seen(style.border_color)
++            && [border.top, border.right, border.bottom, border.left]
++                .iter()
++                .any(|width| *width > px(0.));
++        let filled = style
++            .background
++            .as_ref()
++            .and_then(|fill| fill.color())
++            .is_some_and(|fill| !fill.is_transparent());
++        let axis =
++            |overflow: Overflow| (overflow != Overflow::Visible, overflow == Overflow::Scroll);
++        let (clip_x, scroll_x) = axis(style.overflow.x);
++        let (clip_y, scroll_y) = axis(style.overflow.y);
++        let fixed =
++            |length: Length| matches!(length, Length::Definite(crate::DefiniteLength::Absolute(_)));
++        log.boxes.push(LoggedBox {
++            parent,
++            bounds,
++            inset: Edges {
++                top: border.top + padding.top,
++                right: border.right + padding.right,
++                bottom: border.bottom + padding.bottom,
++                left: border.left + padding.left,
++            },
++            painted: bordered || filled || !style.box_shadow.is_empty(),
++            clip: point(clip_x, clip_y),
++            scroll: point(scroll_x, scroll_y),
++            fixed: point(fixed(style.size.width), fixed(style.size.height)),
++            absolute: style.position == Position::Absolute,
++            picture: false,
++            source,
++        });
++        recorder.open.push(log.boxes.len() - 1);
++        true
++    })
++}
++
++/// The list elements clip and scroll without a style that says so.
++pub(crate) fn open_list(bounds: Bounds<Pixels>, window: &Window) -> bool {
++    let opened = open(bounds, &Style::default(), None, window);
++    if opened {
++        RECORDER.with_borrow_mut(|recorder| {
++            if let (Some(log), Some(at)) = (&mut recorder.log, recorder.open.last()) {
++                log.boxes[*at].clip = point(true, true);
++                log.boxes[*at].scroll = point(false, true);
++            }
++        });
++    }
++    opened
++}
++
++/// The element opened last is done.
++pub(crate) fn close() {
++    RECORDER.with_borrow_mut(|recorder| {
++        recorder.open.pop();
++    });
++}
++
++/// The element being painted draws a picture or an icon.
++pub(crate) fn picture() {
++    RECORDER.with_borrow_mut(|recorder| {
++        if let (Some(log), Some(at)) = (&mut recorder.log, recorder.open.last()) {
++            log.boxes[*at].picture = true;
++        }
++    });
++}
++
++/// How many texts are recorded so far.
++pub(crate) fn texts() -> usize {
++    RECORDER.with_borrow(|recorder| recorder.log.as_ref().map_or(0, |log| log.texts.len()))
++}
++
++/// The texts recorded since `first` are the painted form of `whole`.
++pub(crate) fn whole_text(first: usize, whole: &str) {
++    RECORDER.with_borrow_mut(|recorder| {
++        let Some(texts) = recorder
++            .log
++            .as_mut()
++            .and_then(|log| log.texts.get_mut(first..))
++        else {
++            return;
++        };
++        // The lines of one text, which were split at its line breaks.
++        let painted: usize = texts.iter().map(|text| text.text.len() + 1).sum();
++        let same = painted == whole.len() + 1
++            && texts.iter().all(|text| whole.contains(text.text.as_ref()));
++        if !same {
++            for text in texts {
++                text.whole = Some(SharedString::from(whole.to_owned()));
++            }
++        }
++    });
++}
++
++fn text(rows: impl FnOnce() -> Vec<Bounds<Pixels>>, text: &SharedString, window: &Window) {
++    RECORDER.with_borrow_mut(|recorder| {
++        let parent = recorder.open.last().copied();
++        if window.element_opacity() < 0.02 || text.trim().is_empty() {
++            return;
++        }
++        if let Some(log) = &mut recorder.log {
++            log.texts.push(LoggedText {
++                parent,
++                rows: rows(),
++                text: text.clone(),
++                whole: None,
++            });
++        }
++    });
++}
++
++fn aligned(origin: Pixels, room: Option<Pixels>, width: Pixels, align: TextAlign) -> Pixels {
++    let spare = room.unwrap_or(width) - width;
++    match align {
++        TextAlign::Left => origin,
++        TextAlign::Center => origin + spare / 2.,
++        TextAlign::Right => origin + spare,
++    }
++}
++
++/// A line that does not wrap was painted.
++pub(crate) fn line(
++    origin: Point<Pixels>,
++    line_height: Pixels,
++    align: TextAlign,
++    align_width: Option<Pixels>,
++    layout: &crate::LineLayout,
++    painted: &SharedString,
++    window: &Window,
++) {
++    text(
++        || {
++            let ink = layout.ascent + layout.descent;
++            vec![Bounds::new(
++                point(
++                    aligned(origin.x, align_width, layout.width, align),
++                    origin.y + (line_height - ink) / 2.,
++                ),
++                size(layout.width, ink),
++            )]
++        },
++        painted,
++        window,
++    );
++}
++
++/// A line that may wrap was painted.
++pub(crate) fn wrapped_line(
++    origin: Point<Pixels>,
++    line_height: Pixels,
++    align: TextAlign,
++    align_width: Option<Pixels>,
++    layout: &WrappedLineLayout,
++    painted: &SharedString,
++    window: &Window,
++) {
++    text(
++        || {
++            let line = &layout.unwrapped_layout;
++            let ink = line.ascent + line.descent;
++            let mut starts = vec![px(0.)];
++            let mut ends = Vec::new();
++            for boundary in &layout.wrap_boundaries {
++                let glyphs = &line.runs[boundary.run_ix].glyphs;
++                let start = &glyphs[boundary.glyph_ix];
++                // A row ends before the space it was broken at.
++                let mut end = start.position.x;
++                if painted
++                    .get(..start.index)
++                    .is_some_and(|before| before.ends_with(' '))
++                    && let Some(space) = boundary.glyph_ix.checked_sub(1)
++                {
++                    end = glyphs[space].position.x;
++                }
++                starts.push(start.position.x);
++                ends.push(end);
++            }
++            ends.push(line.width);
++            starts
++                .iter()
++                .zip(ends)
++                .enumerate()
++                .map(|(row, (start, end))| {
++                    let width = (end - *start).max(px(0.));
++                    Bounds::new(
++                        point(
++                            aligned(origin.x, align_width, width, align),
++                            origin.y + line_height * row + (line_height - ink) / 2.,
++                        ),
++                        size(width, ink),
++                    )
++                })
++                .collect()
++        },
++        painted,
++        window,
++    );
++}
 diff --git a/crates/gpui/src/layout_tree.rs b/crates/gpui/src/layout_tree.rs
 new file mode 100644
 index 0000000..c070b32
@@ -7818,18 +8181,28 @@ index 1eea420..4335a66 100644
  }
  
 diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
-index 5691782..1ba268f 100644
+index 5691782..157d6c1 100644
 --- a/crates/gpui/src/text_system/line.rs
 +++ b/crates/gpui/src/text_system/line.rs
-@@ -142,6 +142,7 @@ impl ShapedLine {
+@@ -142,6 +142,17 @@ impl ShapedLine {
              &mut Window,
          ),
      ) -> Result<()> {
 +        crate::inert_text(origin, self.layout.width, line_height, &self.text);
++        #[cfg(any(test, feature = "test-support"))]
++        crate::layout_log::line(
++            origin,
++            line_height,
++            align,
++            align_width,
++            &self.layout,
++            &self.text,
++            window,
++        );
          paint_line(
              origin,
              &self.layout,
-@@ -324,6 +325,7 @@ impl<'a> ShapedLineCursor<'a> {
+@@ -324,6 +335,7 @@ impl<'a> ShapedLineCursor<'a> {
                              is_emoji: glyph.is_emoji,
                          })
                          .collect(),
@@ -7837,7 +8210,7 @@ index 5691782..1ba268f 100644
                  });
              }
              if let Some(glyph) = run.glyphs.get(self.glyph_index) {
-@@ -470,6 +472,12 @@ impl WrappedLine {
+@@ -470,6 +482,22 @@ impl WrappedLine {
              Some(bounds) => Some(bounds.size.width),
              None => self.layout.wrap_width,
          };
@@ -7847,10 +8220,20 @@ index 5691782..1ba268f 100644
 +            line_height,
 +            &self.text,
 +        );
++        #[cfg(any(test, feature = "test-support"))]
++        crate::layout_log::wrapped_line(
++            origin,
++            line_height,
++            align,
++            align_width,
++            &self.layout,
++            &self.text,
++            window,
++        );
  
          paint_line(
              origin,
-@@ -545,8 +553,12 @@ fn paint_line(
+@@ -545,8 +573,12 @@ fn paint_line(
          wrap_boundaries,
      );
      window.paint_layer(line_bounds, |window| {
@@ -7865,7 +8248,7 @@ index 5691782..1ba268f 100644
          let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
          let mut decoration_runs = decoration_runs.iter();
          let mut wraps = wrap_boundaries.iter().peekable();
-@@ -728,8 +740,12 @@ fn paint_line(
+@@ -728,8 +760,12 @@ fn paint_line(
                      size: max_glyph_size,
                  };
  
@@ -7879,7 +8262,7 @@ index 5691782..1ba268f 100644
                      let vertical_offset = point(px(0.0), glyph.position.y);
                      if glyph.is_emoji {
                          window.paint_emoji(
-@@ -1042,6 +1058,7 @@ mod tests {
+@@ -1042,6 +1078,7 @@ mod tests {
                  runs: vec![ShapedRun {
                      font_id: FontId(0),
                      glyphs: shaped_glyphs,
@@ -7887,7 +8270,7 @@ index 5691782..1ba268f 100644
                  }],
                  len: text.len(),
              }),
-@@ -1508,6 +1525,7 @@ mod tests {
+@@ -1508,6 +1545,7 @@ mod tests {
                                  is_emoji: false,
                              },
                          ],
@@ -7895,7 +8278,7 @@ index 5691782..1ba268f 100644
                      },
                      ShapedRun {
                          font_id: FontId(1),
-@@ -1531,6 +1549,7 @@ mod tests {
+@@ -1531,6 +1569,7 @@ mod tests {
                                  is_emoji: false,
                              },
                          ],
@@ -7903,7 +8286,7 @@ index 5691782..1ba268f 100644
                      },
                  ],
                  len: 6,
-@@ -1754,6 +1773,7 @@ mod tests {
+@@ -1754,6 +1793,7 @@ mod tests {
                                  is_emoji: false,
                              },
                          ],
@@ -7911,7 +8294,7 @@ index 5691782..1ba268f 100644
                      },
                      ShapedRun {
                          font_id: FontId(8),
-@@ -1771,6 +1791,7 @@ mod tests {
+@@ -1771,6 +1811,7 @@ mod tests {
                                  is_emoji: false,
                              },
                          ],

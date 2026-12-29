@@ -99,7 +99,7 @@ pub(super) fn small_button(
         .text_color(color(text))
         .when(enabled, |this| this.cursor_pointer())
         .when(!enabled, |this| this.opacity(0.5))
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
 }
 
 /// A run of a message drawn between flex children: its edge spaces kept as no-break spaces, as the line wraps.
@@ -262,8 +262,10 @@ impl Root {
                             this.child(
                                 div()
                                     .mt(px(8.))
-                                    .h(px(32.))
+                                    .min_h(px(32.))
                                     .flex()
+                                    .flex_wrap()
+                                    .gap_y(px(8.))
                                     .items_center()
                                     .when(mutual > 0, |this| {
                                         this.child(
@@ -302,7 +304,7 @@ impl Root {
                                                 ),
                                         )
                                     })
-                                    .child(div().ml(px(4.)).flex().gap(px(8.)).children(buttons)),
+                                    .child(div().ml(px(4.)).min_w_0().flex().flex_wrap().gap(px(8.)).children(buttons)),
                             )
                         }),
                 )

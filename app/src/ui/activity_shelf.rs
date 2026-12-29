@@ -170,7 +170,7 @@ pub(crate) fn activity_notification_label(label_type: u64, collapsed: bool) -> O
             .text_size(px(12.))
             .line_height(px(16.))
             .font_weight(FontWeight(600.))
-            .child(text)
+            .child(div().min_w_0().truncate().child(text))
             .into_any_element(),
     )
 }
@@ -975,6 +975,7 @@ impl Root {
                                 .group_hover(group, |ov| ov.visible())
                                 .child(
                                     div()
+                                        .max_w_full()
                                         .h(px(28.))
                                         .px(px(12.))
                                         .rounded(px(6.))
@@ -989,11 +990,11 @@ impl Root {
                                         .text_size(px(12.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(rgba(0xffffffff))
-                                        .child(if is_running {
+                                        .child(div().min_w_0().truncate().child(if is_running {
                                             dc_intl::tr("Leave")
                                         } else {
                                             dc_intl::tr("Join")
-                                        }),
+                                        })),
                                 ),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1087,6 +1088,7 @@ impl Root {
                                     .justify_between()
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(14.))
                                             .line_height(px(18.))
                                             .font_weight(FontWeight(700.))

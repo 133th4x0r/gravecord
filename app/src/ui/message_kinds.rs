@@ -155,7 +155,7 @@ impl Root {
                     .justify_center()
                     .child(icon("system_thread", 18., "--channels-default")),
             )
-            .child(text)
+            .child(div().min_w_0().child(text))
             .into_any_element()
     }
 
@@ -363,7 +363,7 @@ impl Root {
             .font_weight(FontWeight(500.))
             .text_color(color("--white"))
             .child(icon(button_icon, 16., "--white"))
-            .child(button_label)
+            .child(div().min_w_0().truncate().child(button_label))
             .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)));
         let card = div()
             .flex_grow(1.)

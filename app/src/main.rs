@@ -1223,8 +1223,10 @@ fn run() -> Result<()> {
 fn write_capture(cx: &mut App, window: gpui::AnyWindowHandle, path: &Path) {
     let result = window.update(cx, |_, window, cx| {
         parity::clear();
-        ui::regions::prepare_hand_draw(window, cx);
-        window.draw(cx).clear(cx);
+        harness::overflow::beside_shot(path, window, cx, |window, cx| {
+            ui::regions::prepare_hand_draw(window, cx);
+            window.draw(cx).clear(cx);
+        });
         parity::write(&path.with_extension("layout.json"));
         parity::write_scene(&path.with_extension("scene.json"), window);
         window.render_to_image()

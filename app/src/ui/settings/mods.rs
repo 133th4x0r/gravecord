@@ -1124,6 +1124,8 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(15.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-strong"))
@@ -1182,6 +1184,8 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(px(15.))
                                         .line_height(px(20.))
                                         .text_color(color("--text-strong"))
@@ -1613,6 +1617,7 @@ impl Root {
                             .child(render::radio_dot(selected))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
@@ -1768,6 +1773,7 @@ impl Root {
                         .gap(px(8.))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(600.))
@@ -1937,6 +1943,7 @@ impl Root {
                                             .child(render::radio_dot(selected))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(14.))
                                                     .line_height(px(18.))
                                                     .text_color(color("--text-default"))

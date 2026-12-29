@@ -1557,16 +1557,20 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap(px(12.))
                                     .child(
                                         text(16., 20., 500., "--text-default")
+                                            .min_w_0()
+                                            .truncate()
                                             .child(dc_intl::tr("Sort by")),
                                     )
                                     .child(select),
@@ -1654,7 +1658,12 @@ impl Root {
                             cx.stop_propagation();
                             choose(this, sort, cx);
                         }))
-                        .child(text(14., 18., 500., "--text-strong").child(dc_intl::tr(name)))
+                        .child(
+                            text(14., 18., 500., "--text-strong")
+                                .min_w_0()
+                                .truncate()
+                                .child(dc_intl::tr(name)),
+                        )
                         .into_any_element()
                 })
                 .collect();

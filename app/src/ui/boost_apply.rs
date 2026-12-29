@@ -763,6 +763,7 @@ impl Root {
                                 .gap(px(12.))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(20.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-strong"))
@@ -770,6 +771,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .id("boost-select-guild-close")
                                         .size(px(30.))
                                         .rounded(px(6.))

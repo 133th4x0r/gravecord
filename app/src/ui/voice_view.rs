@@ -793,7 +793,7 @@ pub(super) fn live_indicator(quality: Option<String>) -> AnyElement {
             .line_height(px(line))
             .font_weight(FontWeight(600.))
             .text_color(rgba(0xffffffff))
-            .child(text)
+            .child(div().min_w_0().truncate().child(text))
     };
     let live = pill(
         dc_intl::t("dI3q4h").to_uppercase(),
@@ -3168,7 +3168,7 @@ impl Root {
                     .line_height(px(16.))
                     .font_weight(FontWeight(600.))
                     .text_color(rgba(0xffffffff))
-                    .child(text)
+                    .child(div().min_w_0().truncate().child(text))
             };
             let quality = stream.label.clone();
             let live = pill(
@@ -3186,11 +3186,11 @@ impl Root {
                 .when_some(quality, |this, text| {
                     this.child(quality_pill(text).rounded_l(px(crate::ui::theme_radius(16.))))
                 })
-                .child(if stream.label.is_none() {
+                .child(div().min_w_0().child(if stream.label.is_none() {
                     live.rounded_l(px(crate::ui::theme_radius(16.)))
                 } else {
                     live
-                })
+                }))
         });
         let stage_mod_badge = {
             let (guild, channel) = self.vv.shown_call;
@@ -4051,6 +4051,7 @@ impl Root {
             .child(
                 div()
                     .id(SharedString::from(format!("vstream-watch-{owner}")))
+                    .min_w_0()
                     .h(px(height))
                     .px(px(if small { 12. } else { 16. }))
                     .rounded(px(crate::ui::theme_radius(8.)))
@@ -4069,11 +4070,11 @@ impl Root {
                         cx.stop_propagation();
                         this.watch_stream_joining(guild, channel, owner, cx);
                     }))
-                    .child(dc_intl::tr(if width < 175. {
+                    .child(div().min_w_0().truncate().child(dc_intl::tr(if width < 175. {
                         "Watch"
                     } else {
                         "Watch Stream"
-                    })),
+                    }))),
             )
             // While another stream is watched: the eye that adds this one beside it (`forceMultiple`).
             .when(self.in_a_stream(), |this| {
@@ -4086,6 +4087,7 @@ impl Root {
                                 "vstream-watch-multiple-{owner}"
                             )))
                             .size(px(height))
+                            .flex_none()
                             .rounded(px(crate::ui::theme_radius(8.)))
                             .border_1()
                             .border_color(mid("--control-secondary-border-default"))
@@ -4132,7 +4134,7 @@ impl Root {
                 .font_weight(FontWeight(500.))
                 .text_color(mid("--control-secondary-text-default"))
                 .child(icon(glyph, 20., "--control-secondary-text-default"))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         div()
             .flex_none()
@@ -4171,6 +4173,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .flex()
                             .gap(px(8.))
                             .child(
@@ -6189,10 +6192,11 @@ impl Root {
             .font_weight(FontWeight(500.))
             .text_color(color("--text-strong"))
             .child(icon("voice_view_chat", 20., "--channels-default"))
-            .child(div().flex_1().child(name))
+            .child(div().min_w_0().flex_1().child(name))
             .when(overflow, |header| {
                 header.child(
                     div()
+                        .flex_none()
                         .id("voice-chat-overflow")
                         .size(px(32.))
                         .rounded(px(crate::ui::theme_radius(4.)))
@@ -6219,6 +6223,7 @@ impl Root {
             })
             .child(
                 div()
+                    .flex_none()
                     .id("voice-chat-close")
                     .size(px(32.))
                     .flex()

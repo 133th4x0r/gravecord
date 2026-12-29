@@ -1439,6 +1439,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(500.))
@@ -2201,6 +2202,8 @@ impl Root {
                     .child(icon(icon_name, 20., tint))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .whitespace_nowrap()
                             .text_size(px(14.))
                             .line_height(px(18.))
@@ -2455,7 +2458,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--text-strong"))
-            .child(text)
+            .child(div().min_w_0().child(text))
             .when(required, |this| {
                 this.child(
                     div()
@@ -2612,6 +2615,7 @@ impl Root {
                                 .whitespace_nowrap()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(16.))
                                         .line_height(px(22.))
                                         .font_weight(FontWeight(500.))
@@ -2706,6 +2710,7 @@ impl Root {
                 .gap(px(14.))
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         // GAP: `button-outline-primary-text` is white in the dark capture; no light-theme measure.
@@ -2752,6 +2757,8 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(500.))
@@ -3093,6 +3100,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .flex_1()
                         .text_size(px(14.))
                         .line_height(px(18.))
@@ -3227,6 +3235,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(20.))
                             .line_height(px(24.))
                             .font_weight(FontWeight(500.))
@@ -3498,6 +3507,8 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .ml(px(8.))
                                 .text_size(px(14.))
                                 .line_height(px(18.))
@@ -3506,6 +3517,8 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .ml(px(8.))
                                 .text_size(px(14.))
                                 .line_height(px(18.))
@@ -3861,6 +3874,8 @@ impl Root {
                     ))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .ml(px(8.))
                             .text_size(px(14.))
                             .line_height(px(18.))
@@ -3870,6 +3885,8 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .ml(px(4.))
                             .flex_1()
                             .text_size(px(14.))

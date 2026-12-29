@@ -486,6 +486,7 @@ impl Root {
                     .child(div().text_color(color("--text-subtle")).child("/"))
                     .child(
                         div()
+                            .min_w_0()
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-default"))
                             .child(title),
@@ -789,6 +790,7 @@ impl Root {
                     .flex_col()
                     .child(
                         div()
+                            .flex_none()
                             .size(px(36.))
                             .mb(px(10.))
                             .rounded_full()
@@ -802,17 +804,18 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--text-strong"))
                             .child(dc_intl::tr(card.title)),
                     )
-                    .child(
-                        div()
-                            .mt(px(6.))
-                            .child(muted(dc_intl::tr(card.text), 14., 18.)),
-                    )
+                    .child(div().min_w_0().mt(px(6.)).child(muted(
+                        dc_intl::tr(card.text),
+                        14.,
+                        18.,
+                    )))
             }));
         let sections = div()
             .flex()
@@ -971,6 +974,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .child(

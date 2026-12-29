@@ -841,6 +841,7 @@ impl Root {
                     .child(separator())
                     .child(
                         div()
+                            .flex_wrap()
                             .flex()
                             .gap(px(8.))
                             .when(developer, |this| {
@@ -1456,7 +1457,8 @@ impl Root {
         let shift = (progress / 100.) * METER;
         let notches = self.small_notches(METER as u32, 20);
         let button = secondary_button("voice-noise-test")
-            .w(px(60.))
+            .min_w(px(60.))
+            .px(px(8.))
             .flex_none()
             .cursor_pointer()
             .hover(|style| style.bg(color("--control-secondary-background-hover")))
@@ -1765,6 +1767,7 @@ impl Root {
                             .gap(px(6.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(600.))

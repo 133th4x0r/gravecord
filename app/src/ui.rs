@@ -111,6 +111,8 @@ mod deletion_tests;
 #[cfg(all(test, feature = "capture"))]
 mod gradient_theme_tests;
 #[cfg(all(test, feature = "capture"))]
+mod low_window_tests;
+#[cfg(all(test, feature = "capture"))]
 mod menu_and_tab_tests;
 #[cfg(all(test, feature = "capture"))]
 mod popout_member_tests;
@@ -544,6 +546,7 @@ mod thread_embed;
 mod thread_side;
 mod threads;
 mod thumbhash;
+mod tile_rows;
 mod timeout_banner;
 mod tooltip;
 mod transfer_ownership;
@@ -20746,6 +20749,8 @@ impl Root {
                         .child(icon(glyph, 16., "--interactive-text-default"))
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-strong"))
@@ -20760,7 +20765,8 @@ impl Root {
                             .absolute()
                             .right(px(0.))
                             .bottom(px(38.))
-                            .w(px(210.))
+                            .min_w(px(210.))
+                            .max_w(px(320.))
                             .p(px(6.))
                             .rounded(px(8.))
                             .border_1()
@@ -24833,7 +24839,7 @@ impl Render for Root {
             .children(self.birthday_layers(window, cx))
             .children(self.library_remove_modal(cx))
             .children(self.library_hide_modal(cx))
-            .children(self.library_game_menu_layer(cx))
+            .children(self.library_game_menu_layer(window, cx))
             .children(self.library_launch_menu_layer(cx))
             .children(self.boost_cancel_modal_layer(cx))
             .children(self.channel_link_modal_layer(cx))
@@ -25725,14 +25731,15 @@ impl Root {
                     .flex()
                     .items_start()
                     .justify_between()
-                    .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(8.))
                             .child(
                                 div()
+                                    .flex_none()
                                     .size(px(32.))
                                     .rounded(px(8.))
                                     .bg(rgba(0xeb459e33))
@@ -25759,7 +25766,14 @@ impl Root {
                     .child(
                         div()
                             .id("gift-coachmark-close")
+                            .flex_none()
                             .size(px(24.))
+                            // The title of an earned badge is as wide as the card has room for beside the cross
+                            // alone, so the button reaches into the padding.
+                            .when(
+                                matches!(mode, GiftCoachmark::NewGiftingBadgeEarned { .. }),
+                                |close| close.mr(px(-10.)),
+                            )
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgba(0xffffff1a)))

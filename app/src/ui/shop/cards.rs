@@ -2505,6 +2505,7 @@ impl Root {
                                             div()
                                                 .id("shop-embed-view-details")
                                                 .flex_1()
+                                                .min_w_0()
                                                 .h(px(36.))
                                                 .rounded(px(crate::ui::theme_radius(8.)))
                                                 .bg(color("--control-secondary-background-default"))
@@ -2515,19 +2516,21 @@ impl Root {
                                                 .text_size(px(13.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(color("--text-strong"))
-                                                .child(dc_intl::t("KLBTgF"))
+                                                .child(div().min_w_0().truncate().child(dc_intl::t("KLBTgF")))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.shop_product_embed_preview = None;
                                                     cx.notify();
                                                 })),
                                             cx,
-                                        ),
+                                        )
+                                        .min_w_0(),
                                     )
                                     .when(card.available, |row| {
                                         row.child(
                                             div()
                                                 .id("shop-embed-buy")
                                                 .flex_1()
+                                                .min_w_0()
                                                 .h(px(36.))
                                                 .rounded(px(crate::ui::theme_radius(8.)))
                                                 .bg(color("--control-primary-background-default"))

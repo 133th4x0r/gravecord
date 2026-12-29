@@ -602,7 +602,7 @@ impl Root {
                     .line_height(px(16.))
                     .text_color(color("--text-feedback-critical"))
                     .child(icon("login_error", 16., "--icon-feedback-critical"))
-                    .child(error)
+                    .child(div().min_w_0().child(error))
             }));
         let action = if list.found.is_some() {
             modal::button(

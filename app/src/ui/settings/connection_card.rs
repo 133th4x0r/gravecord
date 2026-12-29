@@ -805,6 +805,7 @@ impl Root {
                                 .child(div().flex().mr(px(8.)).child(new_badge()))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(16.))
                                         .line_height(px(20.))
                                         .font_weight(FontWeight(600.))
@@ -925,6 +926,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .flex()
                                 .flex_col()

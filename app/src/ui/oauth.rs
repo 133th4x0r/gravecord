@@ -2426,6 +2426,7 @@ impl Root {
             .gap(px(8.))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(24.))
                     .line_height(px(32.))
                     .font_weight(FontWeight(600.))
@@ -2580,6 +2581,7 @@ impl Root {
                             })
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex_1()
                                     .flex()
                                     .flex_col()

@@ -305,7 +305,7 @@ impl Root {
                     ])))
                     .text_color(color(foreground))
                     .child(icon("slowmode", 12., foreground))
-                    .child(label),
+                    .child(div().min_w_0().child(label)),
             );
         Some(
             // `.cooldownWrapper_bbCgC2`: a flex sibling of the typing text in the footer row, `margin-inline-start:

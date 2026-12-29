@@ -302,6 +302,7 @@ impl Root {
             div()
                 .id(SharedString::from(format!("icon-set-{}", set.name())))
                 .flex_1()
+                .min_w_0()
                 .h(px(64.))
                 .px(px(16.))
                 .rounded(px(8.))
@@ -328,6 +329,7 @@ impl Root {
                 .child(picture)
                 .child(
                     div()
+                        .min_w_0()
                         .flex_1()
                         .child(label)
                         .when(kept, |column| {

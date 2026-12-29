@@ -747,6 +747,8 @@ impl Root {
                 .gap(px(8.))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .flex_1()
                         .text_size(px(14.))
                         .line_height(px(18.))
@@ -756,6 +758,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .flex_none()
                         .size(px(20.))
                         .rounded(px(4.))
                         .border_1()
@@ -994,6 +997,7 @@ impl Root {
                             .child(icon(lead_icon, 12., "--channels-default"))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-default"))
@@ -1272,6 +1276,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
@@ -1388,6 +1393,7 @@ impl Root {
                     .items_end()
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(14.))
                             .line_height(px(18.67))
                             .font_weight(FontWeight(500.))
@@ -1396,6 +1402,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .ml(px(3.5))
                             .text_size(px(12.))
                             .line_height(px(16.))
@@ -1437,6 +1444,8 @@ impl Root {
                     ))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
@@ -2809,7 +2818,7 @@ impl Root {
         let item = |id: SharedString, text: &'static str| {
             div()
                 .id(id)
-                .h(px(34.))
+                .min_h(px(34.))
                 .p(px(8.))
                 .rounded(px(2.))
                 .cursor_pointer()

@@ -557,6 +557,7 @@ impl Root {
                             .children(emoji)
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-subtle"))
                                     .child(text),

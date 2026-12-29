@@ -721,6 +721,7 @@ impl Root {
                         .child(emblem)
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .flex()
                                 .flex_col()
@@ -738,7 +739,7 @@ impl Root {
                                             16.,
                                             "--interactive-text-default",
                                         ))
-                                        .child(channel.name.clone()),
+                                        .child(div().min_w_0().child(channel.name.clone())),
                                 )
                                 .child(
                                     div()

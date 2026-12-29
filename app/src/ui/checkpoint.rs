@@ -3308,6 +3308,7 @@ fn lab_stat_block(cp: &CheckpointState) -> AnyElement {
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(4.))
@@ -3405,6 +3406,7 @@ fn stat_label(icon_name: &str, text: &str, primary: u32) -> gpui::Div {
         .child(icon(icon_name, 24., rgba(primary)))
         .child(
             div()
+                .min_w_0()
                 .text_size(px(20.))
                 .line_height(px(20.))
                 .font_weight(FontWeight::EXTRA_BOLD)
@@ -4041,11 +4043,12 @@ fn emoji_cube_canvas(
                 .justify_center()
                 .size(px(72.))
                 .when_some(emoji_img, |d, im| {
-                    d.child(img(im).size(px(64.)).object_fit(ObjectFit::Contain))
+                    d.child(img(im).flex_none().size(px(64.)).object_fit(ObjectFit::Contain))
                 })
                 .when(!emoji_label.is_empty(), |d| {
                     d.child(
                         div()
+                            .min_w_0()
                             .text_size(px(46.))
                             .line_height(px(52.))
                             .text_color(rgba(0xffffffff))
@@ -8898,7 +8901,12 @@ impl Root {
                                     .hover(|s| s.bg(rgba(0x34e2f133)))
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::BOLD)
-                                    .child(tab.label().to_uppercase())
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(tab.label().to_uppercase()),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(cp) = this.checkpoint_2026.as_mut() {
                                             cp.active_finalize_tab = tab;
@@ -9014,6 +9022,7 @@ impl Root {
                 .when(self.images.get(&thumb_key(kind, opt.id)).is_none(), |d| {
                     d.child(
                         div()
+                            .min_w_0()
                             .text_center()
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -9093,6 +9102,7 @@ impl Root {
                         .gap(px(10.))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -9243,7 +9253,11 @@ impl Root {
                                         })),
                                 )
                             })
-                            .child(div().flex().flex_wrap().gap(px(16.)).children(tiles)),
+                            .child(super::tile_rows::tile_rows(
+                                super::tile_rows::columns_in(picker_w, 72., 16.),
+                                16.,
+                                tiles,
+                            )),
                     )
                     .child(details_box),
             );

@@ -86,7 +86,8 @@ pub(super) fn measure_text(window: &Window, text: &str, size: f32, weight: f32) 
 }
 
 /// `-webkit-line-clamp: 1` of a thread row's message: the text itself when it fits `free` px, else its first line
-/// of whole words followed by an ellipsis, and `true` for "the box takes the whole free width".
+/// of whole words followed by an ellipsis (which takes the place of the last letters it needs), and `true` for "the box
+/// takes the whole free width".
 fn clamp_words(window: &mut Window, text: &str, size: f32, free: f32) -> (String, bool) {
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if measure_text(window, &one_line, size, 400.) <= free {
@@ -104,7 +105,12 @@ fn clamp_words(window: &mut Window, text: &str, size: f32, free: f32) -> (String
         }
         fitted = next;
     }
-    (format!("{fitted} \u{2026}"), true)
+    let mut shown = format!("{fitted} \u{2026}");
+    while !fitted.is_empty() && measure_text(window, &shown, size, 400.) > free {
+        fitted.pop();
+        shown = format!("{}\u{2026}", fitted.trim_end());
+    }
+    (shown, true)
 }
 /// `aK` (module 469881) with its default strings: "1m ago" under a minute, then minutes, hours and days ("m ago",
 /// "h ago", "d ago"; string ids N9M4N1, p0KedC, gjK5av), ">30d ago" under a "year" of 12 thirty-day months and the
@@ -1443,7 +1449,7 @@ impl Root {
                 .line_height(px(18.67))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-default"))
-                .child(text)
+                .child(div().min_w_0().truncate().child(text))
                 .into_any_element()
         };
         if !joined.is_empty() {
@@ -1609,6 +1615,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .mr(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(600.))
@@ -1617,6 +1624,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .mr(px(16.))
                             .w(px(1.))
                             .h(px(24.))
@@ -1627,6 +1635,7 @@ impl Root {
                         // colour, so a focused box shows a 2px ring (`--input-border-active`); unfocused it is
                         // `--input-border-default`.
                         div()
+                            .flex_none()
                             .w(px(220.5))
                             .h(px(32.))
                             .when(search_focused, |this| this.pl(px(3.)).border_2())
@@ -1752,7 +1761,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child(dc_intl::tr("All Active Threads"))
+                    .child(div().min_w_0().child(dc_intl::tr("All Active Threads")))
                     // The X is a 14 px glyph centred at (850.5, 84.5) of the golden: a 40 px button 8 px from the
                     // right edge and 7.5 px from the top of the modal.
                     .child(
@@ -1874,6 +1883,7 @@ impl Root {
                         .items_center()
                         .child(
                             div()
+                                .min_w_0()
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-strong"))
                                 .child(message.author.display_name().to_owned()),
@@ -1996,6 +2006,7 @@ impl Root {
                         }))
                         .child(
                             div()
+                                .flex_none()
                                 .size(px(20.))
                                 .rounded(px(4.))
                                 .border_1()
@@ -2018,6 +2029,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .line_height(px(20.))
                                 .text_color(color("--text-default"))
                                 .child(dc_intl::tr(
@@ -2279,5 +2291,29 @@ mod search_and_permission_tests {
             me,
             mask
         ));
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    /// The ellipsis of a message that does not fit stays inside the row, whatever is left of it.
+    #[test]
+    fn a_clamped_message_ends_inside_its_width() {
+        let mut cx = TestAppContext::single();
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let words = "gravecord app thread message";
+            let whole = measure_text(window, words, 16., 400.);
+            assert!(whole > 100.);
+            assert_eq!(clamp_words(window, words, 16., whole), (words.to_owned(), false));
+            for free in (40..whole as i32).map(|free| free as f32) {
+                let (shown, boxed) = clamp_words(window, words, 16., free);
+                assert!(boxed && shown.ends_with('\u{2026}'));
+                assert!(measure_text(window, &shown, 16., 400.) <= free, "{shown} in {free}");
+            }
+        });
     }
 }

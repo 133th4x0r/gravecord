@@ -358,6 +358,7 @@ impl Root {
             .child(title_icon)
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(3.))
@@ -609,12 +610,10 @@ impl Root {
                     .into_any_element(),
             ),
         ];
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_y(px(16.))
-            .children(fields.into_iter().map(|(name, value)| {
+        crate::ui::tile_rows::tile_rows(
+            3,
+            0.,
+            fields.into_iter().map(|(name, value)| {
                 div()
                     .w(gpui::relative(1. / 3.))
                     .pr(px(16.))
@@ -632,8 +631,10 @@ impl Root {
                             .child(name),
                     )
                     .child(value)
-            }))
-            .into_any_element()
+            }),
+        )
+        .gap(px(16.))
+        .into_any_element()
     }
 
     /// A person's row (`UserRow`): the avatar with its status, the name with the username beside it under the pointer,

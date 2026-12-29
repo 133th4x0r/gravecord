@@ -393,7 +393,7 @@ impl Root {
                             .font_weight(FontWeight(600.))
                             .text_color(color("--brand-400"))
                             .child(icon("cp_schedule", 14., "--brand-400"))
-                            .child(format!("Scheduled for {when_label}")),
+                            .child(div().min_w_0().child(format!("Scheduled for {when_label}"))),
                     )
                     .child(
                         div()
@@ -595,6 +595,7 @@ impl Root {
                                     .gap(px(8.))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-strong"))

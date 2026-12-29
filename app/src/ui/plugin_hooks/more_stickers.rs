@@ -192,7 +192,7 @@ impl Root {
                             .px(px(8.))
                             .flex()
                             .items_center()
-                            .child(title_editor.clone()),
+                            .child(div().min_w_0().truncate().child(title_editor.clone())),
                     )
                     .child(
                         div()

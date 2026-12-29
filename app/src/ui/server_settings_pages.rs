@@ -549,6 +549,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .ml(px(8.))
                             .flex_1()
                             .flex()
@@ -781,13 +782,14 @@ impl Root {
                         cx.notify();
                     })),
             )
-            .child(div().w(px(18.)).flex().justify_center().child(icon(
+            .child(div().flex_none().w(px(18.)).flex().justify_center().child(icon(
                 "settings_chevron",
                 12.,
                 "--text-muted",
             )))
             .child(
                 div()
+                    .min_w_0()
                     .text_color(color("--text-strong"))
                     .child(dc_intl::t("OrV60r")),
             );
@@ -885,6 +887,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .child(
@@ -1154,7 +1157,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--control-primary-text-default"))
-            .child(label)
+            .child(div().min_w_0().truncate().child(label))
     }
 
     /// `Wr` and `Fi` of module 347951: invites are paused (`INVITES_DISABLED`, or `invites_disabled_until` still to
@@ -1544,6 +1547,7 @@ impl Root {
                             ))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .child(
@@ -1642,6 +1646,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .mt(px(11.))
                             .text_size(px(14.))
                             .line_height(px(18.))
@@ -1655,6 +1660,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .flex()
                             .gap(px(8.))
                             .child({
@@ -1778,6 +1784,7 @@ impl Root {
                         ))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .pl(px(8.))
                                 .flex()

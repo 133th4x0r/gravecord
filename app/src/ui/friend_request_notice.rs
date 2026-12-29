@@ -554,6 +554,8 @@ impl Root {
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .whitespace_nowrap()
                         .font_weight(FontWeight(600.))
                         .child(format!("{name}{}", comma.unwrap_or_default())),

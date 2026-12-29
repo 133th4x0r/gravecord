@@ -144,7 +144,7 @@ impl Root {
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-default"))
                 .hover(|s| s.bg(color("--interactive-background-hover")))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
 
         let panel = div()

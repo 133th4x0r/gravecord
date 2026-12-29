@@ -786,7 +786,7 @@ impl Root {
                             }
                             cx.notify();
                         }))
-                        .child(text)
+                        .child(div().min_w_0().truncate().child(text))
                 }))
         };
         let ban_cfg = (dialog.kind == Kind::Ban)
@@ -970,6 +970,7 @@ impl Root {
                                     .child(label(dc_intl::tr("Reason for Ban")))
                                     .child(
                                         div()
+                                            .flex_none()
                                             .text_size(px(16.))
                                             .line_height(px(20.))
                                             .text_color(color("--text-feedback-critical"))

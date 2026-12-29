@@ -432,6 +432,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(rgba(0xffffffff))
@@ -894,6 +895,7 @@ impl Root {
             };
             div()
                 .id("profile-editor-pronouns-preview")
+                .min_w_0()
                 .track_focus(&pronouns_focus)
                 .cursor_text()
                 .on_mouse_down(
@@ -994,7 +996,7 @@ impl Root {
         let upsell_card = upsell.then(|| {
             div()
                 .w(px(width - 2. * pad))
-                .h(px(86.))
+                .min_h(px(86.))
                 .rounded(px(crate::ui::theme_radius(8.)))
                 .border_2()
                 .border_color(rgba(0x8a6ff0ff))
@@ -1006,7 +1008,7 @@ impl Root {
                 .child(
                     div()
                         .flex()
-                        .child(div().flex_1().child(tinted_text(
+                        .child(div().min_w_0().flex_1().child(tinted_text(
                             dc_intl::tr("Amp up your profile"),
                             14.,
                             18.,
@@ -1030,6 +1032,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .flex_wrap()
                         .flex()
                         .gap(px(8.))
                         .child(
@@ -1859,6 +1862,7 @@ impl Root {
         };
         let buttons = if nitro {
             div()
+                .flex_wrap()
                 .flex()
                 .gap(px(8.))
                 .child(
@@ -1904,6 +1908,7 @@ impl Root {
                 )
         } else {
             div()
+                .flex_wrap()
                 .flex()
                 .gap(px(8.))
                 .child(
@@ -1969,6 +1974,8 @@ impl Root {
                 .items_center()
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .flex_1()
                         .child(text(message, 14., 18., 400., message_token)),
                 )

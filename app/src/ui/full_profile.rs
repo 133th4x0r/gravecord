@@ -2480,13 +2480,15 @@ impl Root {
                         } else {
                             games.len().min(limit)
                         };
-                        let (_, gap) = super::profile_board::game_grid(content_width);
+                        let (columns, gap) = super::profile_board::game_grid(content_width);
                         let (cover, _) = super::profile_board::cover_size(content_width);
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(div().flex().flex_wrap().gap(px(gap)).children(
+                            .child(super::tile_rows::tile_rows(
+                                columns,
+                                gap,
                                 games.iter().take(shown).map(|entry| {
                                     self.board_game_cover_link(
                                         &key,
@@ -2713,6 +2715,8 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .font_weight(FontWeight(500.))
@@ -3096,6 +3100,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(subtle)
@@ -4000,6 +4005,7 @@ impl Root {
                 .id(SharedString::from(format!("full-profile-tab-{label}")))
                 .debug_selector(move || format!("full-profile-tab-{which:?}"))
                 .relative()
+                .min_w_0()
                 .h(px(30.))
                 .mb(px(-1.))
                 .cursor_pointer()
@@ -4007,7 +4013,7 @@ impl Root {
                 .line_height(px(14.))
                 .font_weight(FontWeight(600.))
                 .text_color(if selected { strong } else { subtle })
-                .child(label)
+                .child(div().h(px(28.)).truncate().child(label))
                 .when(selected, |this| {
                     this.child(
                         div()

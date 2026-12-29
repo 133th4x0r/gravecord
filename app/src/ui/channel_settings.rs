@@ -625,7 +625,7 @@ impl Root {
             .when(!selected, |this| {
                 this.hover(|style| style.bg(color("--background-mod-subtle")))
             })
-            .child(div().flex_1().child(label))
+            .child(div().min_w_0().flex_1().child(label))
             .when(danger, |this| {
                 this.child(icon(
                     "channel_settings_trash",
@@ -702,6 +702,8 @@ impl Root {
             .items_center()
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .flex_1()
                     .pl(px(12.))
                     .text_size(px(16.))
@@ -709,7 +711,7 @@ impl Root {
                     .child(label),
             )
             .child(
-                div().w(px(36.)).pr(px(4.)).flex().justify_center().child(
+                div().flex_none().w(px(36.)).pr(px(4.)).flex().justify_center().child(
                     gpui::svg()
                         .path("icons/combo_chevron.svg")
                         .size(px(20.))
@@ -1446,6 +1448,8 @@ impl Root {
                 .items_center()
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .flex_1()
                         .pl(px(8.))
                         .text_size(px(16.))
@@ -1563,6 +1567,8 @@ impl Root {
             ))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(FontWeight(500.))

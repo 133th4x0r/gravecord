@@ -1039,6 +1039,7 @@ impl Root {
                                     .items_center()
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .line_height(px(20.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-strong"))
@@ -1133,7 +1134,7 @@ impl Root {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.set_friends_tab(which, window, cx)),
                 )
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .children(if which == FriendsTab::Pending {
                     super::unread_badges::animated_number(
                         super::motion::key("friends-pending-badge"),
@@ -1383,7 +1384,8 @@ impl Root {
             .id("send-friend-request")
             .ml(px(16.))
             .flex_none()
-            .w(px(149.02))
+            .min_w(px(149.02))
+            .px(px(8.))
             .h(px(32.))
             .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
@@ -1508,7 +1510,7 @@ impl Root {
                         .parity_with_border("explore-servers", 1.)
                         .id("explore-servers")
                         .w(px(236.5))
-                        .h(px(64.))
+                        .min_h(px(64.))
                         .py(px(1.))
                         .pl(px(6.))
                         .rounded(px(super::theme_radii().sm_or(8.)))
@@ -1835,7 +1837,7 @@ impl Root {
                         })
                         .rounded(px(super::theme_radii().xs_or(4.)))
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         Some(
             deferred(
@@ -1848,7 +1850,8 @@ impl Root {
                             .id("friend-menu")
                             .occlude()
                             // `menu_M3qk4j`, 144 wide at the pointer, 8px inside; items 34 tall.
-                            .w(px(144.))
+                            .min_w(px(144.))
+                            .max_w(px(super::menu::FLEXIBLE_MAX_WIDTH))
                             .p(px(8.))
                             .rounded(px(super::theme_radii().sm_or(8.)))
                             .border_1()

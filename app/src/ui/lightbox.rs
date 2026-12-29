@@ -963,6 +963,7 @@ impl Root {
             )
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(
@@ -1523,7 +1524,7 @@ impl Root {
                 .font_weight(FontWeight(500.))
                 .text_color(midnight("--text-strong"))
                 .child(icon(glyph, 20., "--interactive-text-default"))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     if *hovered && let Some(open) = this.lightbox.as_mut() {
                         open.details_open = false;

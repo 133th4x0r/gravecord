@@ -454,6 +454,7 @@ impl Root {
                 .justify_between()
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(8.))
@@ -470,10 +471,12 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .child(
                                     div()
+                                        .truncate()
                                         .text_size(px(16.))
                                         .line_height(px(18.))
                                         .font_weight(FontWeight(500.))
@@ -482,6 +485,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .truncate()
                                         .text_size(px(12.))
                                         .line_height(px(13.))
                                         .font_weight(FontWeight(500.))
@@ -492,6 +496,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .flex_none()
                         .flex()
                         .items_center()
                         .gap(px(4.))
@@ -2375,6 +2380,8 @@ impl Root {
                                         .child(icon("home_quests", 14., "--icon-subtle"))
                                         .child(
                                             div()
+                                                .min_w_0()
+                                                .truncate()
                                                 .text_size(px(12.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(color("--text-strong"))

@@ -652,7 +652,10 @@ impl Root {
                 .items_center()
                 .justify_center()
                 .child(
-                    dc_intl::tr("Well, it looks like Discord is not detecting any input from your mic. Let's fix that!"),
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(dc_intl::tr("Well, it looks like Discord is not detecting any input from your mic. Let's fix that!")),
                 )
                 .child(
                     div()
@@ -1466,6 +1469,7 @@ impl Root {
             .child(crate::ui::server_games::checkbox(checked))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-default"))
@@ -1515,6 +1519,8 @@ impl Root {
                     .child(crate::ui::settings::render::radio_dot(choice == value))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .text_color(color("--text-default"))

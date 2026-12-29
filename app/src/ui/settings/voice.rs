@@ -2857,12 +2857,16 @@ impl Root {
                     .child(mask_icon(icon, 20., "--text-default"))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .ml(px(8.))
                             .text_color(color("--text-default"))
                             .child(name),
                     )
                     .children(sub.map(|sub| {
                         div()
+                            .min_w_0()
+                            .truncate()
                             .ml(px(4.))
                             .text_color(color("--text-muted"))
                             .child(format!("({sub})"))

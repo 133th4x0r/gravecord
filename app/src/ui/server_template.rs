@@ -241,7 +241,7 @@ impl Root {
                             .text_color(color(if tick { "--green-360" } else { "--red-400" })),
                     ),
             )
-            .child(text)
+            .child(div().min_w_0().child(text))
     }
 
     fn template_button(
@@ -276,7 +276,7 @@ impl Root {
             } else {
                 color("--control-secondary-text-default")
             })
-            .child(label)
+            .child(div().min_w_0().truncate().child(label))
     }
 
     pub(super) fn server_template_page(&self, guild: Id, cx: &mut Context<Self>) -> AnyElement {
@@ -297,7 +297,7 @@ impl Root {
                 .line_height(px(20.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-strong"))
-                .child(text)
+                .child(div().min_w_0().child(text))
                 .when(required, |this| {
                     this.child(
                         div()

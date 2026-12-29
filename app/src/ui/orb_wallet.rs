@@ -497,6 +497,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .flex_wrap()
                                 .mt(px(16.))
                                 .w_full()
                                 .flex()
@@ -1038,6 +1039,7 @@ impl Root {
                     .inset_0()
                     .bg(rgba(0x00000080))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1047,6 +1049,8 @@ impl Root {
                     .child(
                         div()
                             .id("orb-wallet-popout")
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .aria_label(balance_aria)
                             .w(px(340.))
                             .rounded(px(12.))
@@ -1205,6 +1209,7 @@ impl Root {
                                             .gap(px(8.))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(12.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-muted"))
@@ -1212,6 +1217,7 @@ impl Root {
                                             )
                                             .child(
                                                 div()
+                                                    .flex_none()
                                                     .id("orb-wallet-multiplier-pill")
                                                     .cursor_pointer()
                                                     .hover(|s| s.opacity(0.9))
@@ -1314,6 +1320,7 @@ impl Root {
                                     .child(
                                         div()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
                                             .justify_center()
                                             .gap(px(6.))

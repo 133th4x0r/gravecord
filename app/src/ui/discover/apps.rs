@@ -863,9 +863,16 @@ impl Root {
                                 "--text-muted"
                             },
                         )
+                        .min_w_0()
+                        .truncate()
                         .child(name),
                     )
-                    .child(text(12., 16., 500., "--text-muted").child(data::group_digits(count)))
+                    .child(
+                        text(12., 16., 500., "--text-muted")
+                            .flex_none()
+                            .ml(px(8.))
+                            .child(data::group_digits(count)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(search) = this.discover.apps.search.as_mut() {
                             search.category = id;
@@ -1663,6 +1670,7 @@ impl Root {
                 .child(icon(glyph, 24., "--text-default"))
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(4.))
