@@ -467,7 +467,7 @@ impl Root {
         };
         let avatar_opts = crate::ui::member_avatars::AvatarOptions {
             guild: open_guild,
-            status: &self.stores.status,
+            status: self.live_status(),
             size: avatar_kind,
             probe: false,
             hovered: true,

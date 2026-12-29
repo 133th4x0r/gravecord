@@ -579,7 +579,7 @@ impl Root {
                                     .child(self.profile_avatar_hoverable(
                                         &user,
                                         self.guild,
-                                        &self.stores.status,
+                                        self.live_status(),
                                         "self-popout-avatar",
                                         cx,
                                     ))

@@ -490,7 +490,7 @@ impl Root {
                     .as_ref()
                     .is_some_and(|me| me.id == answer.user_id)
                 {
-                    self.stores.status.clone()
+                    self.live_status().to_owned()
                 } else {
                     self.stores.status(answer.user_id).to_owned()
                 };

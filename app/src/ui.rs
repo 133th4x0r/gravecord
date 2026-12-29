@@ -11720,7 +11720,7 @@ impl Root {
                         &user,
                         member_avatars::AvatarOptions {
                             guild: None,
-                            status: &self.stores.status,
+                            status: self.live_status(),
                             size: member_avatars::Size::Member,
                             probe: false,
                             hovered: false,
@@ -11759,7 +11759,7 @@ impl Root {
                                 .text_size(px(11.))
                                 .line_height(px(13.))
                                 .text_color(color("--interactive-text-default"))
-                                .child(status_label(&self.stores.status)),
+                                .child(status_label(self.live_status())),
                         )
                     }),
             )
@@ -14051,7 +14051,7 @@ impl Root {
                         &user,
                         member_avatars::AvatarOptions {
                             guild: None,
-                            status: &self.stores.status,
+                            status: self.live_status(),
                             size: member_avatars::Size::Member,
                             probe: false,
                             hovered: self.avatar_hovered("panel-avatar"),
@@ -14182,7 +14182,7 @@ impl Root {
                                             "--interactive-text-default",
                                         ) {
                                             Some(line) => line,
-                                            None => status_label(&self.stores.status)
+                                            None => status_label(self.live_status())
                                                 .into_any_element(),
                                         }
                                     }),

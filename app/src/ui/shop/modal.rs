@@ -1209,7 +1209,7 @@ impl Root {
             .map(|u| u.username.clone())
             .unwrap_or_default();
         let presence = if !self.stores.status.is_empty() {
-            self.stores.status.clone()
+            self.live_status().to_owned()
         } else {
             current_user
                 .as_ref()

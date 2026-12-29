@@ -1235,14 +1235,14 @@ impl Root {
         let (height_pad, content): (f32, AnyElement) = match entry {
             Entry::User { user, name } => {
                 let (key, _) = avatar_source(user);
-                // The account's own presence is its settings status; others come from presences and member chunks.
+                // The account's own presence is its live status; others come from presences and member chunks.
                 let status = if self
                     .stores
                     .current_user
                     .as_ref()
                     .is_some_and(|me| me.id == user.id)
                 {
-                    self.stores.status.clone()
+                    self.live_status().to_owned()
                 } else {
                     self.stores.status(user.id).to_owned()
                 };

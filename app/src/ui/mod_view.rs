@@ -2037,7 +2037,7 @@ impl Root {
             .as_ref()
             .is_some_and(|me| me.id == user_id)
         {
-            self.stores.status.clone()
+            self.live_status().to_owned()
         } else {
             self.stores
                 .known_status(user_id)

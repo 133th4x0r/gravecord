@@ -510,6 +510,16 @@ impl Root {
         }
     }
 
+    /// `SelfPresenceStore.getStatus` (module 894768): the status the account shows, which is `idle` while an online
+    /// account is idle. `stores.status` is the chosen one.
+    pub(super) fn live_status(&self) -> &str {
+        if self.stores.status == "online" && self.detect.idle.since() > 0 {
+            "idle"
+        } else {
+            &self.stores.status
+        }
+    }
+
     /// `SelfPresenceStore` and `ConnectionStore`: the account's own presence follows the visible game, and a
     /// changed activity list goes to the gateway as op 3 (never in a harness run, see `Request::Presence`).
     pub(super) fn refresh_own_presence(&mut self) {
@@ -1600,5 +1610,33 @@ mod tests {
         assert_eq!(NO_GAMES[0].0, "No games added");
         assert_eq!(IGDB.len(), 3);
         assert!(IGDB[1].1);
+    }
+
+    /// The account's own dot turns with the idle state, and a chosen status stays as it is.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_own_status_reads_idle_while_an_online_account_is_idle() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                root.update(cx, |root, _| {
+                    root.stores.status = "online".to_owned();
+                    assert_eq!(root.live_status(), "online");
+                    root.detect.idle.since_ms = Some(1);
+                    assert_eq!(root.live_status(), "idle");
+                    root.stores.status = "dnd".to_owned();
+                    assert_eq!(root.live_status(), "dnd");
+                    root.stores.status = "online".to_owned();
+                    root.detect.idle.since_ms = None;
+                    assert_eq!(root.live_status(), "online");
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

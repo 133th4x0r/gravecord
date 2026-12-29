@@ -718,7 +718,7 @@ impl Root {
     }
 
     fn status_row_label(&self) -> &'static str {
-        status_label_and_detail(&self.stores.status).0
+        status_label_and_detail(self.live_status()).0
     }
 
     /// One row of the popout's menus: icon, label, and a chevron when it opens something.
@@ -823,7 +823,7 @@ impl Root {
             self.banner_color(&user)
         };
         let custom_status = self.resolve_custom_status(user.id);
-        let status = self.stores.status.clone();
+        let status = self.live_status().to_owned();
         let icon_default: Hsla = palette.token("--interactive-text-default").into();
         let icon_muted: Hsla = palette.token("--interactive-icon-default").into();
         let menu_bg = palette.token(if themed {
@@ -1904,7 +1904,7 @@ impl Root {
         let user = self.stores.current_user.clone().unwrap_or_default();
         let avatar = self.images.get(&avatar_source(&user).0).cloned();
         let banner = self.banner_color(&user);
-        let status = self.stores.status.clone();
+        let status = self.live_status().to_owned();
         let palette = self.profile_palette(user.id, None, false);
         let profile = self.fetched.get(&format!("profile:{}", user.id));
         let pronouns = profile

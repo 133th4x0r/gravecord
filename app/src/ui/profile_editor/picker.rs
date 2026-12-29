@@ -910,7 +910,7 @@ impl Root {
                     let custom = has_custom
                         .then(|| self.profile_editor_avatar_image(&user))
                         .flatten();
-                    (open_guild, custom, self.stores.status.clone())
+                    (open_guild, custom, self.live_status().to_owned())
                 };
                 let mut draw = |size: crate::ui::member_avatars::Size,
                             show_status: bool,
