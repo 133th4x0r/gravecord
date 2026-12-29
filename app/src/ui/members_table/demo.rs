@@ -59,10 +59,10 @@ fn person(at: usize, row: &Row, now: chrono::DateTime<chrono::Utc>) -> Value {
     let on = |bit: u64| signals & bit != 0;
     let soon = (now + chrono::Duration::hours(3)).to_rfc3339();
     let joined = now - chrono::Duration::days(days) - chrono::Duration::hours(2);
-    let id = ((now.timestamp_millis() - 1_420_070_400_000) as u64)
-        .saturating_sub((days as u64 + 90) * 86_400_000 * 2)
-        << 22
-        | at as u64;
+    // An account twice as old as the membership and half a year more.
+    let created =
+        (now.timestamp_millis() - 1_420_070_400_000) as u64 - (days as u64 + 90) * 86_400_000 * 2;
+    let id = (created << 22) | at as u64;
     json!({
         "member": {
             "user": {
