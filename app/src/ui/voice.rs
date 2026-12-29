@@ -326,6 +326,8 @@ impl Root {
     /// played).
     fn open_call_with(&mut self, guild: Id, channel: Id, controls: dc_voice::Controls) {
         self.clips_stop_mic();
+        // The connection of a call this one replaces (a move to another channel) no longer tells who stops speaking.
+        self.speaking.clear();
         controls.set_self_mute(self.engine_mute());
         controls.set_self_deaf(self.self_deaf);
         self.give_call_the_mix(&controls);
@@ -374,7 +376,6 @@ impl Root {
         let camera = call.camera;
         let controls = call.controls.rejoin();
         call.controls.disconnect();
-        self.speaking.clear();
         self.vv.invite_suggestions.on_disconnect_for_reconnect();
         let server = self.stores.voice_server.take();
         self.open_call_with(call.guild, call.channel, controls);
@@ -3408,6 +3409,20 @@ mod crowded_voice_tests {
             root.update(cx, |root, cx| {
                 root.speaking.insert(FIRST);
                 root.end_voice(true, cx);
+            });
+            assert!(root.read_with(cx, |root, _| root.speaking.is_empty()));
+        });
+    }
+
+    /// So does a call that takes the place of another one, as a click on another voice channel does.
+    #[test]
+    fn a_call_in_another_channel_puts_out_the_speaking_rings_of_the_last() {
+        window_test(|cx| {
+            let (root, cx) = crowded(cx);
+            root.update(cx, |root, _| {
+                root.open_call(GUILD, VOICE);
+                root.speaking.insert(FIRST);
+                root.open_call(GUILD, VOICE + 1);
             });
             assert!(root.read_with(cx, |root, _| root.speaking.is_empty()));
         });
