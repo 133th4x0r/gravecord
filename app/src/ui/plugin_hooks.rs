@@ -174,7 +174,7 @@ pub(in crate::ui) mod view_raw;
 pub(crate) use equi_tweaks::{
     disable_holiday_notifications as equi_tweaks_disable_holiday,
     json_gateway as equi_tweaks_json_gateway,
-    maybe_auto_correct_after_insert,
+    maybe_auto_correct_after_insert, no_bullet_points_send,
 };
 pub(crate) use font_loader::active_code_font;
 pub(in crate::ui) mod voice_channel_log;

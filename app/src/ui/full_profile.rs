@@ -907,7 +907,8 @@ fn connection_url(kind: &str, id: &str, name: &str) -> Option<String> {
         "letterboxd" => format!("https://letterboxd.com/{name}/"),
         "mastodon" => id.to_owned(),
         "domain" => format!("https://{id}/"),
-        _ => return None,
+        // Not in the pinned client: EquiTweaks links Xbox and Epic Games accounts.
+        _ => return super::plugin_hooks::equi_tweaks::platform_url(kind, &enc_id, &name),
     })
 }
 

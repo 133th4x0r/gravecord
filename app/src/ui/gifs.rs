@@ -646,6 +646,8 @@ impl Root {
 
     pub(super) fn ensure_gifs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_gif_provider_cache(cx);
+        // Not in the pinned client: EquiTweaks' `gifPickerTyping`.
+        self.gif_picker_typing_start(cx);
         if let Some(gifs) = self.gifs.as_mut() {
             gifs.view = GifView::Categories;
             gifs.provider_menu_open = false;
@@ -1141,11 +1143,6 @@ impl Root {
             && let Ok(mut at) = VIEW_CHANGED.lock()
         {
             *at = Some(std::time::Instant::now());
-        }
-        if target == GifPickerTarget::SendToChat
-            && super::plugin_hooks::equi_tweaks::gif_picker_typing()
-        {
-            self.notify_typing();
         }
         let Some(gifs) = self.gifs_slot_mut(target) else {
             return;

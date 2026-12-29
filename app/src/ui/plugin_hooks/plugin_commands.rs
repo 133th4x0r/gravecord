@@ -11,6 +11,7 @@
 //!
 //! - BetterCommands (Equicord `src/equicordplugins/betterCommands`): /refresh fetches the open channel's (or server's)
 //!   application command index again, Clyde saying so before and after.
+//! - EquiTweaks (Equicord `src/equicordplugins/equiTweaks`): /refresh-commands does the same without its options.
 //!
 //! GAP: BetterCommands' `user` option asks for a bot's own application index, which the app does not fetch (it keeps
 //! the channel and server indexes). SpotifyShareCommands' "Failed to find the track on spotify." for a local file: the app's Spotify store keeps
@@ -35,6 +36,8 @@ enum Does {
     Tags,
     /// BetterCommands' `/refresh`.
     Refresh,
+    /// EquiTweaks' `/refresh-commands`, with its `refreshSlashCommands`.
+    RefreshCommands,
     /// SilentTyping's `/silent-typing` (`silent_typing.rs`).
     SilentTyping,
     /// GoogleThat's `/googlethat <input>`.
@@ -83,6 +86,12 @@ const COMMANDS: &[Command] = &[
         name: "refresh",
         description: "Refreshes the specified applications commands locally",
         does: Does::Refresh,
+    },
+    Command {
+        plugin: "EquiTweaks",
+        name: "refresh-commands",
+        description: "Refresh Slash Commands",
+        does: Does::RefreshCommands,
     },
     Command {
         plugin: "SilentTyping",
@@ -266,6 +275,10 @@ impl Root {
             .iter()
             .enumerate()
             .filter(|(_, command)| command.does != Does::Tags && crate::plugins::on(command.plugin))
+            .filter(|(_, command)| {
+                command.does != Does::RefreshCommands
+                    || super::equi_tweaks::refresh_slash_commands()
+            })
             .map(|(index, command)| {
                 let options = match command.does {
                     Does::Track | Does::Album | Does::Artist => {
@@ -457,6 +470,13 @@ impl Root {
                 }
                 self.request_command_index();
                 self.clyde_says(channel, "Commands refreshed successfully!", "Clyde");
+            }
+            Does::RefreshCommands => {
+                if let Some(key) = self.command_index_key() {
+                    self.requested.remove(&key);
+                }
+                self.request_command_index();
+                self.clyde_says(channel, "Slash Commands refreshed successfully.", "Clyde");
             }
             Does::CreateInvite | Does::ViewInvites | Does::RevokeInvites => {
                 let (method, body, tag) = match command.does {

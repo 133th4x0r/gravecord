@@ -8,7 +8,7 @@ mod account_panels;
 mod mfa;
 pub(in crate::ui) use account_dialogs::FORM_KEY as ACCOUNT_FORM_KEY;
 pub(in crate::ui) use account_dialogs::USERNAME_KEY as ACCOUNT_USERNAME_KEY;
-pub(in crate::ui) use account_nested::SAFETY_HUB_KEY;
+pub(in crate::ui) use account_nested::{SAFETY_HUB_KEY, Standing, standing_of, standing_request};
 pub(in crate::ui) use account_panels::LOGOUT_KEY as SESSIONS_LOGOUT_KEY;
 pub(in crate::ui) use mfa::{CREDENTIALS_KEY as MFA_CREDENTIALS_KEY, MFA_KEY};
 mod actions;
@@ -2799,19 +2799,6 @@ impl Root {
                             .text_color(color("--text-strong"))
                             .child(dc_intl::tr("Account Status")),
                     )
-                    .when(super::plugin_hooks::equi_tweaks::account_standing_button(), |hdr| {
-                        hdr.child(
-                            super::plugin_hooks::action_chip(
-                                "equitweaks-account-standing-btn",
-                                dc_intl::tr("Account Standing"),
-                                false,
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.account_panel_open(account_panels::Panel::Standing, cx);
-                            })),
-                        )
-                    }),
             )
             .child(div().relative().h(px(1.)).child(marker(2)))
             .child(

@@ -775,12 +775,7 @@ impl Root {
                         number,
                         spans,
                     } => {
-                        let no_bullets = super::plugin_hooks::equi_tweaks::no_bullet_points();
-                        let indent = if no_bullets {
-                            0.
-                        } else {
-                            16. * (f32::from(depth) + 1.)
-                        };
+                        let indent = 16. * (f32::from(depth) + 1.);
                         let mt = if index == 0 { 0. } else { 4. };
                         let marker_color = color("--channels-default");
                         let marker = match number {
@@ -812,7 +807,7 @@ impl Root {
                             .mt(px(mt))
                             .ml(px(indent))
                             .min_h(px(line))
-                            .when(!no_bullets, |d| d.child(marker))
+                            .child(marker)
                             .child(
                                 self.embed_inline_block(&spans, base, size, 400., line, block_key),
                             )

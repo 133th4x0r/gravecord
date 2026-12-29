@@ -451,7 +451,8 @@ pub(crate) use gift_embed::GIFT_BOX_KEY;
 pub(crate) use plugin_hooks::expression_sticker_url;
 pub(crate) use plugin_hooks::spotify_premium_forced;
 pub(crate) use plugin_hooks::{
-    ingtoninator_send, more_commands_outgoing, no_rpc_disabled, polish_wording_send,
+    ingtoninator_send, more_commands_outgoing, no_bullet_points_send, no_rpc_disabled,
+    polish_wording_send,
     send_timestamps_on, signature_send, talk_in_reverse_send, text_replace_send,
     write_upper_case_words,
 };
@@ -10940,6 +10941,8 @@ impl Root {
         let friends = self.stores.experiments.variant("2026-02-friends-list") == Some(1);
         let buttons = 1
             + usize::from(friends)
+            + usize::from(plugin_hooks::equi_tweaks::account_standing_button())
+            + usize::from(self.call.is_some() && crate::plugin_on!("VoiceChannelLog"))
             + usize::from(plugin_hooks::message_logger_enhanced::show_logs_button())
             + usize::from(plugin_hooks::passcode_lock::enabled());
         // `update_button`: 24px and 16px.
@@ -11185,6 +11188,8 @@ impl Root {
                     })
                 },
             )
+            // Not in the pinned client: EquiTweaks' account standing (`plugin_hooks/equi_tweaks.rs`).
+            .children(self.account_standing_header_button(cx))
             // Not in the pinned client: VoiceChannelLog's logs (`plugin_hooks/voice_channel_log.rs`).
             .children(self.voice_channel_log_button(cx))
             // Not in the pinned client: MessageLoggerEnhanced's Open Logs
@@ -18288,15 +18293,9 @@ impl Root {
                         div()
                             .relative()
                             .mt(px(gap))
-                            .ml(px(if plugin_hooks::equi_tweaks::no_bullet_points() {
-                                0.
-                            } else {
-                                indent
-                            }))
+                            .ml(px(indent))
                             .min_h(px(22.))
-                            .when(!plugin_hooks::equi_tweaks::no_bullet_points(), |d| {
-                                d.child(marker)
-                            })
+                            .child(marker)
                             .child(self.spans_edited(&spans, text, key, tail_marks))
                             .into_any_element()
                     }

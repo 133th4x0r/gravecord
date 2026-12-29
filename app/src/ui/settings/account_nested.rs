@@ -368,6 +368,12 @@ impl Root {
         cx.notify();
     }
 
+    /// `openUserSettings("account_standing_panel")`: the Account page with its Account Standing panel.
+    pub(in crate::ui) fn open_standing_panel(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_page("account", cx);
+        self.account_panel_open(super::account_panels::Panel::Standing, cx);
+    }
+
     /// `openUserSettings(FAMILY_CENTER_PANEL)` (module 371158's link): the Account page with its Family Center panel.
     pub(in crate::ui) fn open_family_center_panel(&mut self, cx: &mut Context<Self>) {
         self.open_settings_page("account", cx);

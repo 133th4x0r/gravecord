@@ -485,6 +485,8 @@ pub(super) enum Act {
     PluginDecorDelete,
     /// Not in the pinned client: GameActivityToggle's "Share Spotify Activity", by the account's place.
     PluginSpotifyActivity(usize),
+    /// EquiTweaks' Enable Autocorrect.
+    PluginAutoCorrect,
     /// Not in the pinned client: PermissionsViewer's View Permissions (`plugin_hooks/permissions_viewer.rs`).
     PluginViewPermissions,
     /// Not in the pinned client: MessageLogger's Clear Message Log (`plugin_hooks/message_logger.rs`).
@@ -849,6 +851,7 @@ impl Act {
         Act::PluginDecorCopyHash,
         Act::PluginDecorDelete,
         Act::PluginSpotifyActivity(0),
+        Act::PluginAutoCorrect,
         Act::PluginViewPermissions,
         Act::PluginClearMessageLog,
         Act::PluginMessageLogger,
@@ -1170,6 +1173,7 @@ impl Act {
             Act::PluginDecorCopyHash => 200,
             Act::PluginDecorDelete => 201,
             Act::PluginSpotifyActivity(_) => 278,
+            Act::PluginAutoCorrect => 279,
             Act::PluginMessageLogger => 202,
             Act::PluginSilentTyping => 203,
             Act::PluginCopyUserMention => 204,
@@ -1338,6 +1342,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginDecorCopyHash
         | Act::PluginDecorDelete
         | Act::PluginSpotifyActivity(_)
+        | Act::PluginAutoCorrect
         | Act::PluginViewPermissions
         | Act::PluginClearMessageLog
         | Act::PluginMessageLogger
@@ -2233,6 +2238,10 @@ pub(super) fn composer_items(menu: &ComposerMenu) -> Vec<Entry> {
         ));
     }
     spelling.push(Row::new(Act::Spellcheck, dc_intl::tr("Spellcheck")).check(menu.enabled));
+    // Not in the pinned client: EquiTweaks' `enableAutoCorrect`, right below Spellcheck.
+    if let Some(on) = super::plugin_hooks::equi_tweaks::auto_correct_row() {
+        spelling.push(Row::new(Act::PluginAutoCorrect, "Enable Autocorrect").check(on));
+    }
     if menu.enabled {
         spelling.push(Row::new(Act::SpellLanguages, dc_intl::tr("Languages")));
     }
@@ -9376,6 +9385,9 @@ impl Root {
             (Act::Spellcheck, Target::Composer | Target::TextArea) => {
                 spellcheck::toggle();
                 self.refresh_spelling(cx);
+            }
+            (Act::PluginAutoCorrect, Target::Composer | Target::TextArea) => {
+                super::plugin_hooks::equi_tweaks::toggle_auto_correct();
             }
             (Act::SpellLanguages, Target::Composer | Target::TextArea) => {
                 cx.open_url(SPELLCHECK_HELP)

@@ -474,6 +474,8 @@ pub(crate) fn outgoing(content: &str) -> String {
 /// (`onBeforeMessageSend` alone), in their order: TextReplace, SendTimestamps, WriteUpperCase, PolishWording, Signature.
 pub(crate) fn outgoing_send(content: &str, channel: Option<dc_state::Id>) -> String {
     let mut content = outgoing(content);
+    // EquiTweaks' `noBulletPoints`.
+    content = crate::ui::no_bullet_points_send(content);
     content = crate::ui::text_replace_send(&content, channel);
     if crate::ui::send_timestamps_on() {
         content = outgoing_text::send_timestamps(&content, chrono::Local::now());

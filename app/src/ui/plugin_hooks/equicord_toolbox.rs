@@ -210,20 +210,6 @@ impl Root {
                     )),
                 )
             })
-            .when(super::equi_tweaks::refresh_slash_commands(), |this| {
-                this.child(
-                    action_btn("tb-refresh-slash", "Refresh Slash Commands").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            close();
-                            if let Some(key) = this.command_index_key() {
-                                this.requested.remove(&key);
-                            }
-                            this.request_command_index();
-                            this.show_success_toast("Commands refreshed successfully!".to_owned(), cx);
-                        },
-                    )),
-                )
-            })
             .when(plugins::on("RandomVoice"), |this| {
                 this.child(
                     action_btn("tb-random-voice", "Join Random Voice Channel").on_click(
