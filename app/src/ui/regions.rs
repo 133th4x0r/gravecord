@@ -747,9 +747,10 @@ impl Root {
             Kind::Rail => self.rail(cx).into_any_element(),
             Kind::Sidebar if self.in_favorites() => self.favorites_sidebar(cx).into_any_element(),
             Kind::Sidebar if self.guild.is_some() => {
-                self.sidebar_window
-                    .borrow_mut()
-                    .look(sidebar_window::Grid::new(window.scale_factor()));
+                self.sidebar_window.borrow_mut().look(
+                    sidebar_window::Grid::new(window.scale_factor()),
+                    window.mouse_position(),
+                );
                 self.sidebar(cx).into_any_element()
             }
             Kind::Sidebar => self.home_sidebar(cx).into_any_element(),

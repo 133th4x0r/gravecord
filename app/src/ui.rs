@@ -11854,7 +11854,9 @@ impl Root {
         self.ui_density().channel_name_line_extra()
     }
 
-    fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> AnyElement {
+    /// The row of `channel` in the channel list. Its action icons show under the pointer: `icons` says whether it can
+    /// be there, a row that shows them anyway has them in any case.
+    fn channel_row(&self, channel: &Channel, icons: bool, cx: &mut Context<Self>) -> AnyElement {
         let density = self.ui_density();
         let space_xs = density.space_xs();
         let space_md = density.space_md();
@@ -12191,6 +12193,7 @@ impl Root {
             || (selected && !has_channel_info && !voice);
         let show_channel_info = !(in_call && self.vv.row_focus);
         let has_actions = !permitted_actions.is_empty();
+        let icons = icons || force_actions;
         let info_hover_group = group.clone();
         let actions_hover_group = group.clone();
         let is_new = self.is_new_channel(channel);
@@ -12513,7 +12516,8 @@ impl Root {
                                                 // `.iconItem_Wx6SnQ { margin-inline-start: 4px }` on the first icon.
                                                 // Hidden icons take no width and no pointer (the zero-width clip),
                                                 // and stay painted at zero opacity so the hover that shows them is
-                                                // laid out in the frame it starts.
+                                                // laid out in the frame it starts. The rows the pointer is not near
+                                                // have none.
                                                 .when(force_actions, |this| this.ml(px(4.)))
                                                 .when(!force_actions, |this| {
                                                     this.w(px(0.))
@@ -12523,7 +12527,7 @@ impl Root {
                                                             style.w_auto().ml(px(4.)).opacity(1.)
                                                         })
                                                 })
-                                                .children(permitted_actions.into_iter().map(|name| {
+                                                .children(permitted_actions.into_iter().filter(|_| icons).map(|name| {
                                                     // "Create Invite" opens the invite dialog for this channel;
                                                     // the gear opens its settings.
                                                     let invite =
@@ -12964,11 +12968,19 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, sidebar_window::Frame) {
         let grid = heights.grid();
+        let list = self.sidebar_scroll.handle.bounds();
+        // Where the pointer is in the content. The icons of the rows next to it are built too, should the list have
+        // moved since its place was taken.
+        let pointer = heights.pointer();
+        let pointer = list
+            .contains(&pointer)
+            .then(|| f32::from(pointer.y - list.top()) + scroll_y);
+        let around = self.ui_density().channel_row_height();
         let mut frame = sidebar_window::Frame::default();
         let mut rows = vec![div().flex_none().h(px(0.)).into_any_element()];
         let mut left_out = 0.;
         #[cfg(feature = "capture")]
-        let mut built = 0;
+        let mut built = (0, 0);
         let gap = |height: &mut f32, rows: &mut Vec<AnyElement>, frame: &mut sidebar_window::Frame| {
             if *height > 0. {
                 frame.gaps.push(rows.len());
@@ -13003,11 +13015,15 @@ impl Root {
                     let header = if header_far {
                         div().flex_none().h(px(line.header)).into_any_element()
                     } else {
+                        let icons = pointer.is_some_and(|y| {
+                            y >= line.top - around && y <= line.top + line.header + around
+                        });
                         #[cfg(feature = "capture")]
                         {
-                            built += 1;
+                            built.0 += 1;
+                            built.1 += usize::from(icons);
                         }
-                        let header = self.channel_row(row, cx);
+                        let header = self.channel_row(row, icons, cx);
                         self.channel_drag_wrap(row, header, cx)
                     };
                     if vocal {
@@ -13046,7 +13062,7 @@ impl Root {
         }
         gap(&mut left_out, &mut rows, &mut frame);
         #[cfg(feature = "capture")]
-        for _ in 0..built {
+        for _ in 0..built.0 {
             crate::perf::tally("sidebar_row_built");
         }
         #[cfg(all(test, feature = "capture"))]

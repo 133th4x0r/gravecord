@@ -5,7 +5,7 @@
 
 use super::{Root, regions, sidebar_sections};
 use dc_state::Id;
-use gpui::{Bounds, Pixels, Window};
+use gpui::{Bounds, Pixels, Point, Window};
 use std::collections::HashMap;
 
 /// Device pixels to a logical one. The layout rounds every given length to whole device pixels, so at 125% a row of 34
@@ -82,21 +82,23 @@ impl Frame {
 pub(super) struct Heights {
     list: Option<(Id, u8, Grid)>,
     grid: Grid,
+    pointer: Point<Pixels>,
     /// How far below its booked place the top of the rows is.
     top: f32,
     /// How much higher than booked the lines are that did not come out as booked.
     off: HashMap<Key, f32>,
     /// Frames in a row that showed an empty box.
     gaps: u8,
-    /// The channel rows of the last frame.
+    /// The channel rows of the last frame, and those of them with their icons.
     #[cfg(all(test, feature = "capture"))]
-    pub(super) rows: usize,
+    pub(super) rows: (usize, usize),
 }
 
 impl Heights {
-    /// Before the list is built: the window's pixels.
-    pub(super) fn look(&mut self, grid: Grid) {
+    /// Before the list is built: the window's pixels and where the pointer is.
+    pub(super) fn look(&mut self, grid: Grid, pointer: Point<Pixels>) {
         self.grid = grid;
+        self.pointer = pointer;
     }
 
     /// The list of `guild` is built next. What was measured of another one, or at another density or scale, goes.
@@ -112,6 +114,10 @@ impl Heights {
 
     pub(super) fn grid(&self) -> Grid {
         self.grid
+    }
+
+    pub(super) fn pointer(&self) -> Point<Pixels> {
+        self.pointer
     }
 
     /// The top of the rows, booked at `top`.
@@ -338,7 +344,7 @@ mod window_tests {
     use super::super::watched::{GUILD, in_a_guild, settle};
     use super::*;
     use gpui::{
-        Entity, ScrollDelta, ScrollEvent, VisualContext, VisualTestContext, point, px,
+        Entity, Modifiers, ScrollDelta, ScrollEvent, VisualContext, VisualTestContext, point, px,
     };
     use serde_json::{Value, json};
 
@@ -384,7 +390,7 @@ mod window_tests {
         settle(cx);
     }
 
-    fn rows(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
+    fn rows(root: &Entity<Root>, cx: &mut VisualTestContext) -> (usize, usize) {
         root.read_with(cx, |root, _| root.sidebar_window.borrow().rows)
     }
 
@@ -429,7 +435,7 @@ mod window_tests {
                 settle(cx);
                 for _ in 0..60 {
                     scroll(root, 170., cx);
-                    let built = rows(root, cx);
+                    let (built, _) = rows(root, cx);
                     assert!((8..=34).contains(&built), "{built} rows at {scale}");
                     root.read_with(cx, |root, _| {
                         assert!(root.sidebar_window.borrow().is_exact(), "the books at {scale}");
@@ -462,7 +468,7 @@ mod window_tests {
                 let handle = &root.sidebar_scroll.handle;
                 assert!((-handle.offset().y - handle.max_offset().y).abs() < px(1.));
             });
-            let built = rows(root, cx);
+            let (built, _) = rows(root, cx);
             assert!((8..=34).contains(&built), "{built} rows");
         });
     }
@@ -482,6 +488,22 @@ mod window_tests {
             fill(root, 48, cx);
             let after = row(root, category, cx).expect("still in view");
             assert!((after - top).abs() <= 1., "{top} {after}");
+        });
+    }
+
+    /// The icons of a row are built where the pointer is, and only there.
+    #[test]
+    fn only_the_rows_at_the_pointer_have_icons() {
+        in_a_guild(channels(), |root, cx, _| {
+            cx.simulate_mouse_move(point(px(900.), px(400.)), None, Modifiers::none());
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_eq!(rows(root, cx).1, 0, "the pointer is elsewhere");
+            let list = root.read_with(cx, |root, _| root.sidebar_scroll.handle.bounds());
+            cx.simulate_mouse_move(list.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            let (_, icons) = rows(root, cx);
+            assert!((1..=5).contains(&icons), "{icons} rows with icons");
         });
     }
 }
