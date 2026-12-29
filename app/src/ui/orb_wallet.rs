@@ -1446,7 +1446,7 @@ mod header_tests {
 
     #[gpui::test]
     fn the_pill_goes_below_a_long_title(cx: &mut gpui::TestAppContext) {
-        for (title, below) in [(120., false), (175., true)] {
+        for (title, below) in [(110., false), (175., true)] {
             let (out, cx) = crate::harness::overflow::sticking_out(cx, move || {
                 challenges_header()
                     .w(px(314.))

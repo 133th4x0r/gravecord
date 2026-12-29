@@ -4050,7 +4050,7 @@ mod gravecord_gpui_tests {
         struct Label(&'static str);
         impl Render for Label {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().flex().child(
+                div().flex().items_start().child(
                     div()
                         .w(px(184.))
                         .debug_selector(|| "label".into())
