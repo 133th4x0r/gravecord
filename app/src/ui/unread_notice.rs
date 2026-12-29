@@ -236,6 +236,7 @@ impl Root {
                 .justify_between()
                 .child(
                     div()
+                        .min_w_0()
                         .flex_1()
                         .text_size(px(14.))
                         .line_height(px(18.))

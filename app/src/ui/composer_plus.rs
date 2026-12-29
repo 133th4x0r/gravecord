@@ -950,7 +950,7 @@ impl Root {
                             .hover(|this| this.bg(color("--background-mod-subtle")))
                             .text_size(px(14.))
                             .text_color(color("--text-default"))
-                            .child(dc_intl::tr(text))
+                            .child(div().min_w_0().truncate().child(dc_intl::tr(text)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(form) = this.poll.as_mut() {
                                     form.duration = hours;
@@ -1038,10 +1038,11 @@ impl Root {
                             .cursor_pointer()
                             .text_size(px(16.))
                             .text_color(color("--text-strong"))
-                            .child(div().flex_1().child(duration_label))
+                            .child(div().min_w_0().truncate().flex_1().child(duration_label))
                             // `.chevronButton_vWC4bk`: 36px wide with `padding-inline: 0 var(--space-4)`.
                             .child(
                                 div()
+                                    .flex_none()
                                     .w(px(36.))
                                     .pr(px(4.))
                                     .flex()

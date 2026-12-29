@@ -482,6 +482,7 @@ impl Root {
                         .child(entry)
                         .child(
                             div()
+                                .min_w_0()
                                 .ml(px(8.))
                                 .text_size(px(16.))
                                 .line_height(px(20.))
@@ -1457,6 +1458,7 @@ impl Root {
                                     .when(shown == Select::Guild, |row| {
                                         row.child(
                                             div()
+                                                .flex_none()
                                                 .mr(px(12.))
                                                 .size(px(16.))
                                                 .rounded_full()
@@ -1476,7 +1478,7 @@ impl Root {
                                                 ),
                                         )
                                     })
-                                    .child(label)
+                                    .child(div().min_w_0().truncate().child(label))
                             },
                         )),
                 )

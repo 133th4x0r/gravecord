@@ -1505,7 +1505,7 @@ impl Root {
                                                         12.,
                                                         "--text-strong",
                                                     ))
-                                                    .child(label),
+                                                    .child(div().min_w_0().child(label)),
                                                 cx,
                                             )
                                             .flex_none()
@@ -1547,7 +1547,7 @@ impl Root {
                                         .line_height(px(16.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--badge-expressive-text"))
-                                        .child(label)
+                                        .child(div().min_w_0().truncate().child(label))
                                         .into_any_element()
                                 });
                                 self.home_link_with_trailing(

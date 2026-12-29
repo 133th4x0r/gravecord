@@ -444,7 +444,7 @@ impl Root {
                 .line_height(px(18.))
                 .font_weight(FontWeight(500.))
                 .text_color(text)
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         div()
             .size_full()
@@ -745,6 +745,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(18.))
                                     .line_height(px(22.))
                                     .font_weight(FontWeight(700.))
@@ -753,6 +754,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .id("clear-activity-history-close")
                                     .size(px(28.))
                                     .rounded(px(crate::ui::theme_radius(6.)))
@@ -906,7 +908,7 @@ impl Root {
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--white"))
-                            .child(confirm_label)
+                            .child(div().min_w_0().truncate().child(confirm_label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(m) = this.clear_activity_history_modal.as_mut() {
                                     if m.busy {

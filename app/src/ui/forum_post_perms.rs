@@ -384,12 +384,15 @@ impl Root {
                                                                 .gap(px(8.))
                                                                 .child(
                                                                     div()
+                                                                        .flex_none()
                                                                         .size(px(8.))
                                                                         .rounded_full()
                                                                         .bg(col),
                                                                 )
                                                                 .child(
                                                                     div()
+                                                                        .min_w_0()
+                                                                        .truncate()
                                                                         .text_size(px(14.))
                                                                         .text_color(color(
                                                                             "--text-strong",

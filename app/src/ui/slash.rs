@@ -2788,6 +2788,7 @@ impl Root {
                         .child(self.header_icon(section, command))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(600.))
@@ -3088,7 +3089,7 @@ impl Root {
                     chip.bg(color("--background-mod-subtle"))
                         .text_color(color("--text-default"))
                 })
-                .child(text)
+                .child(div().min_w_0().truncate().child(text))
         };
         let mut chips =
             vec![chip(format!("/{}", pending.cmd.display_name()), true).into_any_element()];
@@ -3106,6 +3107,7 @@ impl Root {
                     .items_center()
                     .child(
                         div()
+                            .min_w_0()
                             .mr(px(4.))
                             .text_size(px(14.))
                             .text_color(color("--text-muted"))
@@ -3176,7 +3178,7 @@ impl Root {
                     .text_color(color("--text-default"))
                     .when(selected, |row| row.bg(color("--background-mod-subtle")))
                     .hover(|row| row.bg(color("--background-mod-subtle")))
-                    .child(choice.label)
+                    .child(div().min_w_0().truncate().child(choice.label))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -3209,7 +3211,7 @@ impl Root {
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-default"))
-                        .child(opt.name.clone()),
+                        .child(div().min_w_0().truncate().child(opt.name.clone())),
                 )
                 .children(hint.map(|hint| {
                     div()

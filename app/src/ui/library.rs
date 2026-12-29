@@ -670,7 +670,7 @@ impl Root {
                         this.open_library(which, cx);
                     }
                 }))
-                .child(dc_intl::tr(label))
+                .child(div().min_w_0().truncate().child(dc_intl::tr(label)))
         };
         // `libraryFilter_JpdZpJ`: a 144 by 40 search field with the magnifier in a 30px box.
         let filter = (current == Tab::Games).then(|| {
@@ -962,6 +962,7 @@ impl Root {
                             .items_center()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
@@ -1348,6 +1349,7 @@ impl Root {
                                         .gap(px(12.))
                                         .child(
                                             div()
+                                                .min_w_0()
                                                 .text_size(px(14.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(color("--text-strong"))
@@ -1567,6 +1569,7 @@ impl Root {
             .when_some(disabled_reason, |row, reason| {
                 row.child(
                     div()
+                        .min_w_0()
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(color("--text-muted"))
@@ -1635,6 +1638,7 @@ impl Root {
             )
             .child(
                 div()
+                    .flex_none()
                     .id(SharedString::from(format!("library-app-more-{app_id}")))
                     .size(px(32.))
                     .rounded(px(8.))

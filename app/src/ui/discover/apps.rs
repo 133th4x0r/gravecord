@@ -1654,6 +1654,7 @@ impl Root {
                 .child(icon(glyph, 24., "--text-default"))
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(4.))

@@ -140,6 +140,7 @@ impl Root {
                                         .gap(px(6.))
                                         .child(
                                             div()
+                                                .min_w_0()
                                                 .text_size(px(13.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(color("--text-strong"))
@@ -147,6 +148,7 @@ impl Root {
                                         )
                                         .child(
                                             div()
+                                                .min_w_0()
                                                 .text_size(px(12.))
                                                 .text_color(color("--text-muted"))
                                                 .child(format!("· {}", item.guild_name)),
@@ -285,6 +287,7 @@ impl Root {
                                 .gap(px(6.))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--text-strong"))

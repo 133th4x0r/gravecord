@@ -2191,7 +2191,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--text-strong"))
-            .child(trigger_label)
+            .child(div().min_w_0().truncate().child(trigger_label))
             .child(icon("chevron_down", 16., "--interactive-icon-default"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(open) = this.custom_status.as_mut() {
@@ -2257,7 +2257,12 @@ impl Root {
                                                         .bg(color("--interactive-background-hover"))
                                                         .text_color(color("--text-strong"))
                                                 })
-                                                .child(choice.label)
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(choice.label),
+                                                )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if let Some(open) = this.custom_status.as_mut()
                                                     {

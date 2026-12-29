@@ -549,6 +549,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .ml(px(8.))
                             .flex_1()
                             .flex()
@@ -886,6 +887,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .child(
@@ -1155,7 +1157,7 @@ impl Root {
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
             .text_color(color("--control-primary-text-default"))
-            .child(label)
+            .child(div().min_w_0().truncate().child(label))
     }
 
     /// `Wr` and `Fi` of module 347951: invites are paused (`INVITES_DISABLED`, or `invites_disabled_until` still to
@@ -1545,6 +1547,7 @@ impl Root {
                             ))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .child(
@@ -1781,6 +1784,7 @@ impl Root {
                         ))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .pl(px(8.))
                                 .flex()

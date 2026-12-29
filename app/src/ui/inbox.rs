@@ -740,6 +740,8 @@ impl Root {
                 .gap(px(8.))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .flex_1()
                         .text_size(px(14.))
                         .line_height(px(18.))
@@ -749,6 +751,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .flex_none()
                         .size(px(20.))
                         .rounded(px(4.))
                         .border_1()
@@ -987,6 +990,7 @@ impl Root {
                             .child(icon(lead_icon, 12., "--channels-default"))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-default"))
@@ -1265,6 +1269,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
@@ -1432,6 +1437,8 @@ impl Root {
                     ))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))

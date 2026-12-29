@@ -738,7 +738,7 @@ impl Root {
                         .text_color(color("--control-secondary-text-default"))
                         .hover(|style| style.bg(color("--control-secondary-background-hover")))
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         let started = on();
         div()

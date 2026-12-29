@@ -623,6 +623,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .relative()
                             .child(
                                 div()

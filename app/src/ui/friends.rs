@@ -1029,6 +1029,7 @@ impl Root {
                                     .items_center()
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .line_height(px(20.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-strong"))
@@ -1123,7 +1124,7 @@ impl Root {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.set_friends_tab(which, window, cx)),
                 )
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .children(if which == FriendsTab::Pending {
                     super::unread_badges::animated_number(
                         super::motion::key("friends-pending-badge"),

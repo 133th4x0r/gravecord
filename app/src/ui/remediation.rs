@@ -201,6 +201,7 @@ impl Root {
                             .child(icon(glyph, 24., "--icon-subtle"))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))

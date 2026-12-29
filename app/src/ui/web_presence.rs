@@ -648,6 +648,7 @@ impl Root {
                             .gap(px(8.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-strong"))
@@ -660,6 +661,7 @@ impl Root {
                                     .gap(px(8.))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(12.))
                                             .text_color(color("--text-muted"))
                                             .child(count_label),
@@ -779,6 +781,7 @@ impl Root {
                                             )
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(14.))
                                                     .font_weight(FontWeight(500.))
                                                     .text_color(color("--text-strong"))

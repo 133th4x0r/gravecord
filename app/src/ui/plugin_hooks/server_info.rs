@@ -355,6 +355,7 @@ impl Root {
             .child(title_icon)
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(3.))

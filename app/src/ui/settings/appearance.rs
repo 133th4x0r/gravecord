@@ -328,6 +328,7 @@ impl Root {
                 .child(picture)
                 .child(
                     div()
+                        .min_w_0()
                         .flex_1()
                         .child(label)
                         .when(kept, |column| {

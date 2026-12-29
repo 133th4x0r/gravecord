@@ -791,6 +791,7 @@ impl Root {
                         }))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .pl(px(4.))
                                 .text_size(px(14.))

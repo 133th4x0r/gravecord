@@ -751,7 +751,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child(label)
+                    .child(div().min_w_0().child(label))
                     .when(required, |this| {
                         this.child(
                             div()

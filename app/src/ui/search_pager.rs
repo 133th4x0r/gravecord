@@ -176,7 +176,7 @@ fn page_end(
                 .hover(|style| style.bg(color("--background-mod-normal")))
         })
         .when(back, |this| this.child(div().mr(px(4.)).child(chevron())))
-        .child(dc_intl::t(label))
+        .child(div().min_w_0().truncate().child(dc_intl::t(label)))
         .when(!back, |this| this.child(div().ml(px(4.)).child(chevron())))
 }
 

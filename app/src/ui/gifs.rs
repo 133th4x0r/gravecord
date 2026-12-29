@@ -1386,6 +1386,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(16.))
                             .line_height(px(16.))
                             .font_weight(FontWeight(600.))
@@ -2119,6 +2120,7 @@ impl Root {
                         }))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(14.))
                                 .line_height(px(20.))
                                 .font_weight(FontWeight(500.))
@@ -2193,6 +2195,8 @@ impl Root {
                                             }))
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_size(px(14.))
                                                     .line_height(px(20.))
                                                     .font_weight(FontWeight(if selected {
@@ -2210,6 +2214,7 @@ impl Root {
                                             .when(selected, |row| {
                                                 row.child(
                                                     div()
+                                                        .flex_none()
                                                         .size(px(18.))
                                                         .rounded_full()
                                                         .bg(color("--control-primary-background-default"))

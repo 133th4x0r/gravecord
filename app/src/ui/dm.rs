@@ -99,7 +99,7 @@ pub(super) fn small_button(
         .text_color(color(text))
         .when(enabled, |this| this.cursor_pointer())
         .when(!enabled, |this| this.opacity(0.5))
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
 }
 
 /// A run of a message drawn between flex children: its edge spaces kept as no-break spaces, as the line wraps.

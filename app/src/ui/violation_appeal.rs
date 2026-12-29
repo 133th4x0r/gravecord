@@ -430,6 +430,7 @@ impl Root {
                                         .gap(px(8.))
                                         .child(
                                             div()
+                                                .min_w_0()
                                                 .text_size(px(14.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(color("--text-strong"))
@@ -625,6 +626,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .flex_none()
                                     .size(px(18.))
                                     .rounded(px(9.))
                                     .border_2()
@@ -647,6 +649,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex_1()
                                     .text_size(px(14.))
                                     .line_height(px(20.))

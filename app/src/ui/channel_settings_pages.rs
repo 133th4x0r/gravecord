@@ -239,8 +239,25 @@ impl Root {
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .child(div().flex_1().pl(px(12.)).text_size(px(16.)).text_color(color("--text-default")).child(hours_label))
-                    .child(div().w(px(36.)).pr(px(4.)).flex().justify_center().child(icon("combo_chevron", 20., "--text-strong")))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .flex_1()
+                            .pl(px(12.))
+                            .text_size(px(16.))
+                            .text_color(color("--text-default"))
+                            .child(hours_label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(36.))
+                            .pr(px(4.))
+                            .flex()
+                            .justify_center()
+                            .child(icon("combo_chevron", 20., "--text-strong")),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(open) = this.security_actions.as_mut() {
                             open.select_open = !open.select_open;
@@ -342,6 +359,8 @@ impl Root {
                 .items_center()
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .flex_1()
                         .pl(px(8.))
                         .text_size(px(16.))
@@ -763,11 +782,12 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .child(div().size(px(24.)).rounded_full().children(
+                            .child(div().flex_none().size(px(24.)).rounded_full().children(
                                 picture.map(|picture| img(picture).size(px(24.)).rounded_full()),
                             ))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
@@ -987,6 +1007,7 @@ impl Root {
                 .gap(px(20.))
                 .child(
                     div()
+                        .flex_none()
                         .size(px(40.))
                         .flex()
                         .items_center()
@@ -995,6 +1016,7 @@ impl Root {
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .flex_1()
                         .flex()
                         .flex_col()
@@ -1032,7 +1054,7 @@ impl Root {
                 .line_height(px(18.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--control-primary-text-default"))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         let count = |n: usize, one: &str, many: &str| {
             if n == 1 {
@@ -1421,7 +1443,7 @@ impl Root {
                     .when(!chosen, |this| {
                         this.hover(|style| style.bg(color("--background-mod-subtle")))
                     })
-                    .child(name.clone())
+                    .child(div().min_w_0().truncate().child(name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(settings) = this.channel_settings.as_mut() {
                             settings.perm_target = Some(id);

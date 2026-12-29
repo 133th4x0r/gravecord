@@ -518,13 +518,15 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().size(px(6.)).rounded_full().bg(if warning {
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(if warning {
                         gpui::rgb(0xfdb833)
                     } else {
                         color("--background-mod-muted")
                     }))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .text_color(if warning {
@@ -1121,6 +1123,8 @@ impl Root {
                     .items_center()
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .flex_1()
                             .text_size(px(16.))
                             .line_height(px(20.))
@@ -1281,6 +1285,8 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .font_weight(FontWeight(600.))
@@ -1959,7 +1965,7 @@ impl Root {
                 } else {
                     color("--control-secondary-text-default")
                 })
-                .child(text)
+                .child(div().min_w_0().truncate().child(text))
         };
         let go = |page: super::server_settings::Page| {
             cx.listener(move |this: &mut Root, _: &gpui::ClickEvent, _, cx| {
@@ -2324,6 +2330,8 @@ impl Root {
                     .items_center()
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .flex_1()
                             .text_size(px(16.))
                             .line_height(px(20.))

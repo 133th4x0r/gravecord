@@ -332,6 +332,7 @@ impl Root {
                                             .gap(px(12.))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .flex_1()
                                                     .text_size(px(20.))
                                                     .line_height(px(26.))
@@ -341,6 +342,7 @@ impl Root {
                                             )
                                             .child(
                                                 div()
+                                                    .flex_none()
                                                     .id("age-verification-modal-close")
                                                     .size(px(28.))
                                                     .rounded(px(6.))

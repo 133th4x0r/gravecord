@@ -692,7 +692,7 @@ impl Root {
                         .whitespace_nowrap()
                         .on_click(cx.listener(move |this, _, _, cx| run(this, cx)))
                         .child(mask_icon(icon, 16., "--control-secondary-text-default"))
-                        .child(label)
+                        .child(div().min_w_0().truncate().child(label))
                         .into_any_element()
                 };
                 body.push(

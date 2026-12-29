@@ -1244,7 +1244,12 @@ impl Root {
                             .gap(px(4.))
                             .text_size(px(16.))
                             .line_height(px(20.))
-                            .child(div().text_color(color("--text-default")).child(name))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(color("--text-default"))
+                                    .child(name),
+                            )
                             .child(
                                 div()
                                     .text_color(color("--text-subtle"))

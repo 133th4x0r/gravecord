@@ -177,7 +177,7 @@ impl Root {
                             .rounded(px(4.))
                     })
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         let separator = || {
             div()

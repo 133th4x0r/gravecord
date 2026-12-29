@@ -456,7 +456,7 @@ impl Root {
                     .child(if recording { String::new() } else { text }),
             )
             .child(
-                div().p(px(4.)).child(
+                div().min_w_0().p(px(4.)).child(
                     div()
                         .h(px(32.))
                         .px(px(11.))
@@ -471,7 +471,7 @@ impl Root {
                         .font_weight(FontWeight(500.))
                         .text_color(color("--control-secondary-text-default"))
                         .whitespace_nowrap()
-                        .child(label),
+                        .child(div().min_w_0().truncate().child(label)),
                 ),
             );
         div()

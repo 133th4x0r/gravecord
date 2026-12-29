@@ -673,8 +673,8 @@ fn role_pill(guild: &Guild, role: Id) -> AnyElement {
         .gap(px(4.))
         .text_size(px(14.))
         .line_height(px(20.))
-        .child(div().size(px(8.)).rounded_full().bg(role_dot(guild, role)))
-        .child(SharedString::from(name))
+        .child(div().flex_none().size(px(8.)).rounded_full().bg(role_dot(guild, role)))
+        .child(div().min_w_0().child(SharedString::from(name)))
         .into_any_element()
 }
 

@@ -359,7 +359,7 @@ impl Root {
                             .line_height(px(16.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--white"))
-                            .child(name),
+                            .child(div().min_w_0().truncate().child(name)),
                     ),
             );
         }

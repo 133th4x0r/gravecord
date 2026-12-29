@@ -101,6 +101,7 @@ pub(super) fn failure_line(message: Option<&str>, _reason: Option<u64>) -> AnyEl
         )
         .child(
             div()
+                .min_w_0()
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .text_color(color("--text-feedback-critical"))

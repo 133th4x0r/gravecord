@@ -793,7 +793,7 @@ pub(super) fn live_indicator(quality: Option<String>) -> AnyElement {
             .line_height(px(line))
             .font_weight(FontWeight(600.))
             .text_color(rgba(0xffffffff))
-            .child(text)
+            .child(div().min_w_0().truncate().child(text))
     };
     let live = pill(
         dc_intl::t("dI3q4h").to_uppercase(),
@@ -3166,7 +3166,7 @@ impl Root {
                     .line_height(px(16.))
                     .font_weight(FontWeight(600.))
                     .text_color(rgba(0xffffffff))
-                    .child(text)
+                    .child(div().min_w_0().truncate().child(text))
             };
             let quality = stream.label.clone();
             let live = pill(
@@ -3184,11 +3184,11 @@ impl Root {
                 .when_some(quality, |this, text| {
                     this.child(quality_pill(text).rounded_l(px(crate::ui::theme_radius(16.))))
                 })
-                .child(if stream.label.is_none() {
+                .child(div().min_w_0().child(if stream.label.is_none() {
                     live.rounded_l(px(crate::ui::theme_radius(16.)))
                 } else {
                     live
-                })
+                }))
         });
         let stage_mod_badge = {
             let (guild, channel) = self.vv.shown_call;
@@ -4130,7 +4130,7 @@ impl Root {
                 .font_weight(FontWeight(500.))
                 .text_color(mid("--control-secondary-text-default"))
                 .child(icon(glyph, 20., "--control-secondary-text-default"))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         div()
             .flex_none()
@@ -6192,10 +6192,11 @@ impl Root {
             .font_weight(FontWeight(500.))
             .text_color(color("--text-strong"))
             .child(icon("voice_view_chat", 20., "--channels-default"))
-            .child(div().flex_1().child(name))
+            .child(div().min_w_0().flex_1().child(name))
             .when(overflow, |header| {
                 header.child(
                     div()
+                        .flex_none()
                         .id("voice-chat-overflow")
                         .size(px(32.))
                         .rounded(px(crate::ui::theme_radius(4.)))
@@ -6222,6 +6223,7 @@ impl Root {
             })
             .child(
                 div()
+                    .flex_none()
                     .id("voice-chat-close")
                     .size(px(32.))
                     .flex()

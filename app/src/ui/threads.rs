@@ -1436,7 +1436,7 @@ impl Root {
                 .line_height(px(18.67))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-default"))
-                .child(text)
+                .child(div().min_w_0().truncate().child(text))
                 .into_any_element()
         };
         if !joined.is_empty() {
@@ -1870,6 +1870,7 @@ impl Root {
                         .items_center()
                         .child(
                             div()
+                                .min_w_0()
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-strong"))
                                 .child(message.author.display_name().to_owned()),

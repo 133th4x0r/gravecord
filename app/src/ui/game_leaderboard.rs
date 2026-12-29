@@ -331,6 +331,7 @@ impl Root {
                                             ))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(16.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-strong"))
@@ -905,6 +906,7 @@ impl Root {
                                     .child(SharedString::from(song.clone()))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_color(color("--text-muted"))
                                             .child(SharedString::from(artist.clone())),
                                     )

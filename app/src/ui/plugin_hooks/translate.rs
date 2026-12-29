@@ -547,6 +547,8 @@ impl Root {
                                         }))
                                         .child(
                                             div()
+                                                .min_w_0()
+                                                .truncate()
                                                 .text_size(px(13.))
                                                 .text_color(color("--text-strong"))
                                                 .child(*label),
@@ -580,12 +582,14 @@ impl Root {
                         }))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(13.))
                                 .text_color(color("--text-strong"))
                                 .child(label),
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(12.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-link"))

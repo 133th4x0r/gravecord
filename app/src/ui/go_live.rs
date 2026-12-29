@@ -2534,7 +2534,7 @@ impl Root {
                         color("--interactive-text-default")
                     })
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         // `tI`: shown while HD is out of reach. It always reads SD; HD opens the upsell, and closing that closes the
         // picker.
@@ -3008,7 +3008,7 @@ impl Root {
                                         20.,
                                         "--interactive-icon-default",
                                     ))
-                                    .child(source.name.clone()),
+                                    .child(div().min_w_0().child(source.name.clone())),
                             )
                             .child(
                                 div()
@@ -4372,7 +4372,7 @@ pub(super) fn premium_label(text: String) -> AnyElement {
         .items_center()
         .gap(px(4.))
         .mr(px(32.))
-        .child(text)
+        .child(div().min_w_0().child(text))
         .child(
             svg()
                 .path("icons/nitro_wheel.svg")

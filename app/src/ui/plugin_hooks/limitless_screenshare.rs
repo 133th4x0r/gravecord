@@ -400,6 +400,7 @@ impl Root {
                         .border_color(color("--border-subtle"))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-default"))
@@ -407,6 +408,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .id(SharedString::from(format!(
                                     "limitless-delete-{kind}-{index}"
                                 )))

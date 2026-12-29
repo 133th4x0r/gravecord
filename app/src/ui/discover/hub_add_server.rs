@@ -552,6 +552,7 @@ impl Root {
                         .justify_between()
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(15.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))
@@ -885,6 +886,8 @@ impl Root {
                                             .justify_between()
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_size(px(14.))
                                                     .text_color(if modal.category_id.is_some() {
                                                         color("--text-strong")

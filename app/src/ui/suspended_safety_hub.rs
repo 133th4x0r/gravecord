@@ -305,7 +305,7 @@ pub(in crate::ui) fn status_banner(
                 .text_size(px(13.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--control-primary-text-default"))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     handler(this, cx);
                 }))
@@ -832,6 +832,7 @@ impl Root {
                                 })
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(14.))
                                         .line_height(px(20.))
                                         .font_weight(FontWeight(600.))
@@ -1214,6 +1215,7 @@ impl Root {
                                 .gap(px(10.))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .flex_1()
                                         .flex()
                                         .flex_col()

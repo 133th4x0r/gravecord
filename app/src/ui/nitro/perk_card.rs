@@ -548,7 +548,7 @@ impl Root {
                         .items_center()
                         .gap(px(8.))
                         .child(icon(glyph, 18., "--text-default"))
-                        .child(label),
+                        .child(div().min_w_0().child(label)),
                 )
                 .child(value)
         };

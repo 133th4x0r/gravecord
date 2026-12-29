@@ -1469,6 +1469,7 @@ impl Root {
             .child(crate::ui::server_games::checkbox(checked))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .text_color(color("--text-default"))
@@ -1518,6 +1519,8 @@ impl Root {
                     .child(crate::ui::settings::render::radio_dot(choice == value))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .text_color(color("--text-default"))

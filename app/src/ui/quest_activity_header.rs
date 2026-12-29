@@ -107,7 +107,7 @@ impl Root {
                             .text_size(px(13.))
                             .font_weight(FontWeight(600.))
                             .text_color(color("--control-secondary-text-default"))
-                            .child(title.clone())
+                            .child(div().min_w_0().truncate().child(title.clone()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(s) = this.quest_activity_header.as_mut() {
                                     s.show_popout = !s.show_popout;

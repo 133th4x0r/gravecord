@@ -283,7 +283,7 @@ impl Root {
                         this.setting_choices.insert(TAB, Choice::Index(index));
                         cx.notify();
                     }))
-                    .child(*name)
+                    .child(div().min_w_0().truncate().child(*name))
             }));
         let root = cx.weak_entity();
         let adult = self.stores.account.nsfw_allowed;
@@ -422,6 +422,8 @@ impl Root {
                                 .child(mask_icon(icon_of(value), 16., tone))
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .flex_1()
                                         .text_size(px(16.))
                                         .line_height(px(20.))

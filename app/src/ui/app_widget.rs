@@ -744,6 +744,8 @@ impl Root {
             )
             .child(match name {
                 Some(name) => div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(FontWeight(500.))

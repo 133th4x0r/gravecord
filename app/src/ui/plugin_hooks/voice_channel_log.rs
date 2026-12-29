@@ -430,6 +430,7 @@ impl Root {
                                     .border_color(color("--border-subtle"))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(16.))
                                             .font_weight(FontWeight(700.))
                                             .text_color(color("--text-strong"))

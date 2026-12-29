@@ -228,6 +228,7 @@ fn empty_row(id: &'static str, text: &'static str) -> AnyElement {
         .child(icon("billing_empty", 30., "--text-strong"))
         .child(
             div()
+                .min_w_0()
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .font_weight(FontWeight(500.))
@@ -314,6 +315,7 @@ impl Root {
                         .justify_between()
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(color("--text-strong"))

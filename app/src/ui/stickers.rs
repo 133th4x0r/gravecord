@@ -1029,6 +1029,7 @@ impl Root {
                     .children(icon)
                     .child(
                         div()
+                            .min_w_0()
                             .ml(px(4.))
                             .text_size(px(14.))
                             .line_height(px(18.))

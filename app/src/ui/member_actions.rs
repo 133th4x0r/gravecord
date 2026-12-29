@@ -782,7 +782,7 @@ impl Root {
                             }
                             cx.notify();
                         }))
-                        .child(text)
+                        .child(div().min_w_0().truncate().child(text))
                 }))
         };
         let ban_cfg = (dialog.kind == Kind::Ban)

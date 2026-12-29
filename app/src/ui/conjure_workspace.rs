@@ -729,6 +729,8 @@ impl Root {
                                             .child(icon("bot_game_controller", 18., "--text-brand"))
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_size(px(14.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(color("--text-strong"))
@@ -1179,6 +1181,7 @@ impl Root {
                                             .when(has_frame && !is_ended, |d| {
                                                 d.child(
                                                     div()
+                                                        .min_w_0()
                                                         .flex()
                                                         .flex_col()
                                                         .items_center()
@@ -1280,6 +1283,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(18.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-strong"))
@@ -1287,6 +1291,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .id("cj-pn-close")
                                     .size(px(28.))
                                     .rounded(px(6.))
@@ -1352,6 +1357,7 @@ impl Root {
                                             .gap(px(8.))
                                             .children(footer_preview.map(|line| {
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(12.))
                                                     .text_color(color("--text-link"))
                                                     .child(line)
@@ -1431,6 +1437,7 @@ impl Root {
                                                         ))
                                                         .child(
                                                             div()
+                                                                .min_w_0()
                                                                 .text_size(px(13.))
                                                                 .font_weight(FontWeight(
                                                                     if active {
@@ -1699,6 +1706,8 @@ impl Root {
                                                 .justify_between()
                                                 .child(
                                                     div()
+                                                        .min_w_0()
+                                                        .truncate()
                                                         .text_size(px(14.))
                                                         .text_color(color("--text-strong"))
                                                         .child(copy_name.clone()),
@@ -1755,6 +1764,8 @@ impl Root {
                                                 .justify_between()
                                                 .child(
                                                     div()
+                                                        .min_w_0()
+                                                        .truncate()
                                                         .text_size(px(14.))
                                                         .font_weight(FontWeight(500.))
                                                         .text_color(color("--text-strong"))
@@ -1890,6 +1901,7 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(18.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-strong"))
@@ -1897,6 +1909,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .id("cj-sp-gate-x")
                                         .size(px(28.))
                                         .rounded(px(6.))
@@ -1982,6 +1995,7 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(18.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-strong"))
@@ -1989,6 +2003,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .id("cj-sp-close")
                                         .size(px(28.))
                                         .rounded(px(6.))

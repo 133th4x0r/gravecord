@@ -648,6 +648,7 @@ impl Root {
             )
             .child(
                 div()
+                    .min_w_0()
                     .flex_1()
                     .text_size(px(16.))
                     .line_height(px(20.))
@@ -1026,7 +1027,7 @@ impl Root {
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .text_color(color("--text-strong"))
-                        .child(text)
+                        .child(div().min_w_0().truncate().child(text))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(add) = this.add_server.as_mut() {
                                 add.error = None;
@@ -1185,7 +1186,7 @@ impl Root {
                         .bg(color("--input-background-default"))
                         .flex()
                         .items_center()
-                        .child(topic),
+                        .child(div().min_w_0().truncate().child(topic)),
                 )
                 .children(error.clone().map(|err| {
                     div()
@@ -2131,6 +2132,7 @@ impl Root {
                                 .when(!is_cat, |row| row.child(icon(glyph, 14., "--icon-muted")))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(if is_cat { 11. } else { 13. }))
                                         .font_weight(FontWeight(if is_cat { 700. } else { 500. }))
                                         .text_color(color(if is_cat {
@@ -2177,9 +2179,16 @@ impl Root {
                                             .flex()
                                             .items_center()
                                             .gap(px(5.))
-                                            .child(div().size(px(8.)).rounded_full().bg(dot))
                                             .child(
                                                 div()
+                                                    .flex_none()
+                                                    .size(px(8.))
+                                                    .rounded_full()
+                                                    .bg(dot),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
                                                     .text_size(px(12.))
                                                     .text_color(color("--text-default"))
                                                     .child(role.name.clone()),

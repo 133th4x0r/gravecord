@@ -1186,6 +1186,7 @@ impl Root {
             }))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(FontWeight(500.))
@@ -1314,6 +1315,7 @@ impl Root {
             .child(icon_view)
             .child(
                 div()
+                    .min_w_0()
                     .flex_1()
                     .text_size(px(14.))
                     .line_height(px(18.))
@@ -2105,6 +2107,7 @@ impl Root {
                     .child(
                         // `memberNameAndTagContainer_ebzPvR`: its top is the avatar's (names at y 52 and 76).
                         div()
+                            .min_w_0()
                             .self_start()
                             .flex()
                             .flex_col()
@@ -2372,6 +2375,8 @@ impl Root {
                         })
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .font_weight(FontWeight(500.))

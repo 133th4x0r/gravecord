@@ -1538,7 +1538,7 @@ impl Root {
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(text_color)
-                                .child(label)
+                                .child(div().min_w_0().truncate().child(label))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.badge_cta_pressed(action, cx)
                                 }))

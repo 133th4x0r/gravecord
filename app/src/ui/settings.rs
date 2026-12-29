@@ -995,6 +995,7 @@ impl Row {
             .gap(px(8.))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
@@ -1101,7 +1102,7 @@ fn category_header(
                         .line_height(px(32.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-strong"))
-                        .child(dc_intl::tr(title))
+                        .child(div().min_w_0().child(dc_intl::tr(title)))
                         .when(beta, |this| this.child(beta_badge())),
                 )
                 .when(!description.is_empty(), |this| {
@@ -3262,6 +3263,7 @@ impl Root {
                         )
                     } else {
                         div()
+                            .min_w_0()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
@@ -3271,6 +3273,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .flex_none()
                             .id("settings-close")
                             .size(px(32.))
                             .rounded(px(super::theme_radii().sm_or(8.)))

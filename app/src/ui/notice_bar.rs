@@ -545,7 +545,7 @@ impl Root {
                             }))
                     })
                     .when(submitting, |btn| btn.opacity(0.6))
-                    .child(join_label),
+                    .child(div().min_w_0().truncate().child(join_label)),
             )
             .into_any_element()
     }

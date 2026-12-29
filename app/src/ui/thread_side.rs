@@ -1291,7 +1291,7 @@ impl Root {
                         .bg(color("--background-surface-higher"))
                         .text_size(px(14.))
                         .text_color(color("--text-default"))
-                        .child(name)
+                        .child(gpui::div().min_w_0().child(name))
                         .child(
                             gpui::div()
                                 .id((kind.id(Part::FileRemove), index))

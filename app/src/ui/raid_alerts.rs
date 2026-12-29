@@ -590,7 +590,7 @@ impl Root {
                 } else {
                     color("--text-default")
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(m) = this.security_actions_modal.as_mut() {
                         m.duration_hours = hours;

@@ -3061,7 +3061,7 @@ impl Root {
                 cx.notify();
             }))
             .children(icon_view)
-            .child(div().mx(px(4.)).child(section.title.clone()))
+            .child(div().min_w_0().mx(px(4.)).child(section.title.clone()))
             .when(!searching, |this| {
                 this.child(
                     svg()

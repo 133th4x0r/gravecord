@@ -1011,6 +1011,7 @@ pub(super) fn render_squad_card(
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(12.))
                                         .text_color(color("--text-muted"))
                                         .child(accepted_label),
@@ -1636,7 +1637,7 @@ impl Root {
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(500.))
                                             .text_color(color("--text-feedback-critical"))
-                                            .child(canceled_label)
+                                            .child(div().min_w_0().child(canceled_label))
                                             .child(plan_price.clone()),
                                     )
                                     .child(div().h(px(1.)).bg(color("--border-muted")))
@@ -1711,6 +1712,7 @@ impl Root {
                                                     .justify_between()
                                                     .child(
                                                         div()
+                                                            .min_w_0()
                                                             .flex()
                                                             .flex_col()
                                                             .gap(px(2.))
@@ -2285,6 +2287,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(18.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-strong"))
@@ -2292,6 +2295,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .id("nitro-mgmt-showcase-close")
                                     .size(px(28.))
                                     .flex()
@@ -2444,6 +2448,7 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(500.))
                                         .text_color(color("--text-strong"))

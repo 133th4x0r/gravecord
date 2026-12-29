@@ -717,6 +717,7 @@ impl Root {
                 .gap(px(16.))
                 .child(
                     div()
+                        .min_w_0()
                         .flex_1()
                         .text_size(px(14.))
                         .line_height(px(18.))
@@ -1436,6 +1437,7 @@ impl Root {
                         .child(super::server_onboarding::checkbox(checked, false))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .text_color(super::color("--text-strong"))
@@ -1557,6 +1559,7 @@ impl Root {
                                     .child(super::server_onboarding::checkbox(checked, false))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(16.))
                                             .line_height(px(20.))
                                             .text_color(super::color("--text-strong"))
@@ -2000,6 +2003,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .ml(px(12.))
                                     .text_size(px(16.))
                                     .line_height(px(20.))

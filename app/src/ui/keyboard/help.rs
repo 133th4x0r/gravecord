@@ -570,6 +570,8 @@ impl Root {
                     .text_color(color("--text-strong"))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .w(px(title_width))
                             .whitespace_nowrap()
                             .mr(px(20.))

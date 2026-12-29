@@ -1975,16 +1975,23 @@ impl Root {
                             .gap(px(6.))
                             .cursor_pointer()
                             .children(cover_img.map(|image| {
-                                div().size(px(22.)).rounded(px(crate::ui::theme_radius(4.))).overflow_hidden().child(
-                                    img(image)
-                                        .size(px(22.))
-                                        .rounded(px(crate::ui::theme_radius(4.)))
-                                        .object_fit(gpui::ObjectFit::Cover),
-                                )
+                                div()
+                                    .flex_none()
+                                    .size(px(22.))
+                                    .rounded(px(crate::ui::theme_radius(4.)))
+                                    .overflow_hidden()
+                                    .child(
+                                        img(image)
+                                            .size(px(22.))
+                                            .rounded(px(crate::ui::theme_radius(4.)))
+                                            .object_fit(gpui::ObjectFit::Cover),
+                                    )
                             }))
                             .child(icon("plus_small", 14., "--text-strong"))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(13.))
                                     .line_height(px(16.))
                                     .font_weight(FontWeight(500.))

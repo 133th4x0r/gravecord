@@ -487,7 +487,7 @@ impl Root {
                                         color("--text-strong")
                                     })
                                     .children(cta_icon.map(|g| icon(g, 13., "--white")))
-                                    .child(cta_label)
+                                    .child(div().min_w_0().truncate().child(cta_label))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         if !cta_disabled {
@@ -1177,6 +1177,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-muted"))
                                     .child(format!("· {}", modal.guild_name)),
@@ -1302,9 +1303,10 @@ impl Root {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(div().size(px(10.)).rounded_full().bg(rgba(dot_rgba)))
+                .child(div().flex_none().size(px(10.)).rounded_full().bg(rgba(dot_rgba)))
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(13.))
                         .font_weight(FontWeight(500.))
                         .text_color(color("--text-strong"))
@@ -1336,7 +1338,7 @@ impl Root {
                         .text_size(px(13.))
                         .text_color(color("--text-default"))
                         .child(icon("plugin_cloud_download", 14., "--text-muted"))
-                        .child(fname.clone())
+                        .child(div().min_w_0().child(fname.clone()))
                         .child(
                             div()
                                 .text_color(color("--text-muted"))
@@ -1374,6 +1376,7 @@ impl Root {
                             }))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
@@ -1462,6 +1465,7 @@ impl Root {
                     .gap(px(12.))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(2.))
@@ -1631,7 +1635,7 @@ impl Root {
                                 color("--text-strong")
                             })
                             .children(cta_icon.map(|g| icon(g, 15., "--white")))
-                            .child(cta_label)
+                            .child(div().min_w_0().truncate().child(cta_label))
                             .when(!cta_disabled, |btn| {
                                 btn.on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(m) = this.server_shop_modal.as_mut() {
@@ -1721,6 +1725,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(18.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--text-strong"))
@@ -1728,6 +1733,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .id("srv-shop-report-close")
                             .size(px(28.))
                             .rounded(px(6.))

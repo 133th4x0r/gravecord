@@ -334,7 +334,7 @@ fn footer_button_shape(
             // `.buttonChildren.loading{opacity:0}` keeps the label's width; the dots sit centred over it
             // (`.spinnerWrapper` absolute, 100% size; `.spinner-md{transform:scale(.9)}`).
             this.relative()
-                .child(div().opacity(0.).child(spec.label.clone()))
+                .child(div().min_w_0().opacity(0.).child(spec.label.clone()))
                 .child(
                     div()
                         .absolute()
@@ -918,6 +918,8 @@ impl Root {
                             .items_center()
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .line_height(px(22.))
                                     .font_weight(FontWeight(500.))
                                     // The name keeps its role colour, as in the chat.

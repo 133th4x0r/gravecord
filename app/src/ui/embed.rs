@@ -2339,7 +2339,7 @@ impl Root {
                                     visible,
                                 )
                             } else {
-                                div().child(field.name.clone()).into_any_element()
+                                div().min_w_0().child(field.name.clone()).into_any_element()
                             };
                             let value = if embed.kind == "rich" {
                                 self.embed_text(

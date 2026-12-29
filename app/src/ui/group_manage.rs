@@ -613,6 +613,8 @@ impl Root {
             )
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
@@ -704,7 +706,7 @@ impl Root {
                     .font_weight(FontWeight(500.))
                     .text_color(color(tint))
                     .child(icon(glyph, 20., tint))
-                    .child(label)
+                    .child(div().min_w_0().truncate().child(label))
             };
         div()
             .pt(px(16.))

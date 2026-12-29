@@ -432,6 +432,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight(600.))
                                 .text_color(rgba(0xffffffff))
@@ -1972,6 +1973,8 @@ impl Root {
                 .items_center()
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .flex_1()
                         .child(text(message, 14., 18., 400., message_token)),
                 )

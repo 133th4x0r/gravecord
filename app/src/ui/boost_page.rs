@@ -1456,7 +1456,7 @@ impl Root {
                                                 16.,
                                                 "--guild-boosting-pink-refresh",
                                             ))
-                                            .child(cost_label),
+                                            .child(div().min_w_0().truncate().child(cost_label)),
                                     )
                                     .when(perk_active, |row| {
                                         row.child(
@@ -3340,6 +3340,7 @@ impl Root {
                         .child(icon(ico, 20., "--text-subtle"))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .text_size(px(13.))
                                 .line_height(px(18.))
@@ -3549,6 +3550,7 @@ impl Root {
                     .child(icon(ico, 20., "--text-subtle"))
                     .child(
                         div()
+                            .min_w_0()
                             .flex_1()
                             .text_size(px(13.))
                             .line_height(px(18.))
@@ -3681,6 +3683,7 @@ impl Root {
                             .gap(px(12.))
                             .child(
                                 div()
+                                    .flex_none()
                                     .size(px(40.))
                                     .rounded_full()
                                     .bg(if is_active {
@@ -3695,6 +3698,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
@@ -3756,6 +3760,7 @@ impl Root {
                                 .child(icon("circle_info", 16., "--text-subtle"))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .flex_1()
                                         .text_size(px(13.))
                                         .line_height(px(18.))
@@ -4079,6 +4084,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(4.))
@@ -4100,6 +4106,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .id("powerup-multi-perk-close")
                             .size(px(28.))
                             .rounded(px(6.))

@@ -712,6 +712,7 @@ impl Root {
                                 .gap(px(6.))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(11.))
                                         .text_color(color("--text-muted"))
                                         .child(format!("{right_label}{attempt_text}")),
@@ -811,6 +812,7 @@ impl Root {
             .gap(px(8.))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(12.))
                     .text_color(color("--text-default"))
                     .child(label),
@@ -1331,6 +1333,7 @@ impl Root {
                     .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(12.))
                             .text_color(color("--text-default"))
                             .child(format!("{}. {}", i + 1, svc.label())),

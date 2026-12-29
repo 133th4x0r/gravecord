@@ -1141,6 +1141,8 @@ impl Root {
                                                         .justify_between()
                                                         .child(
                                                             div()
+                                                                .min_w_0()
+                                                                .truncate()
                                                                 .text_size(px(14.))
                                                                 .text_color(
                                                                     if modal.selected_team_id.is_some()

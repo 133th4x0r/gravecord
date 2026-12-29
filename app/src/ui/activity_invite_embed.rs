@@ -1158,7 +1158,7 @@ impl Root {
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--control-primary-text-default"))
-                                            .child(label)
+                                            .child(div().min_w_0().truncate().child(label))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.put_app_toast(label.to_owned(), true, cx);
                                             }))

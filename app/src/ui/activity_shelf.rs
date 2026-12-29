@@ -168,7 +168,7 @@ pub(crate) fn activity_notification_label(label_type: u64, collapsed: bool) -> O
             .text_size(px(12.))
             .line_height(px(16.))
             .font_weight(FontWeight(600.))
-            .child(text)
+            .child(div().min_w_0().truncate().child(text))
             .into_any_element(),
     )
 }

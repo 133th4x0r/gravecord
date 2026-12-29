@@ -632,6 +632,7 @@ impl Root {
                                             .gap(px(6.))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(15.))
                                                     .line_height(px(20.))
                                                     .font_weight(FontWeight(500.))
@@ -944,6 +945,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-default"))
@@ -963,7 +965,7 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(div().size(px(16.)).rounded_full().bg(gpui::rgb(
+                            .child(div().flex_none().size(px(16.)).rounded_full().bg(gpui::rgb(
                                 if modal.role_color == 0 {
                                     0x5865f2
                                 } else {
@@ -972,6 +974,7 @@ impl Root {
                             )))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(16.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
@@ -1031,6 +1034,7 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(20.))
                                         .line_height(px(24.))
                                         .font_weight(FontWeight(600.))

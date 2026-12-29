@@ -1696,6 +1696,7 @@ impl Root {
                         .items_center()
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .text_size(px(16.))
                                 .line_height(px(20.))
@@ -1705,6 +1706,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .id("server-settings-reset")
                                 .w(px(60.))
                                 .h(px(32.))

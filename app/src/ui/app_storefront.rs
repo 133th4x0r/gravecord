@@ -301,7 +301,7 @@ fn heading(glyph: Option<&'static str>, label: &str) -> gpui::Div {
         .font_weight(FontWeight(600.))
         .text_color(color("--text-default"))
         .children(glyph.map(|glyph| icon(glyph, 20., "--interactive-text-default")))
-        .child(label.to_owned())
+        .child(div().min_w_0().child(label.to_owned()))
 }
 
 /// The read a Premium button makes for its SKU (`D` of module 232430: `STOREFRONT_PREMIUM_BUTTON`,
@@ -953,6 +953,7 @@ impl Root {
                     }))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(4.))
@@ -1141,6 +1142,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .text_color(color("--text-default"))
@@ -1661,7 +1663,7 @@ impl Root {
                                 16.,
                                 "--control-primary-background-default",
                             ))
-                            .child(b.name.clone())
+                            .child(div().min_w_0().child(b.name.clone()))
                             .into_any_element()
                     })
                     .collect();
@@ -1787,12 +1789,14 @@ impl Root {
                                 .gap(px(8.))
                                 .children(app_icon_img.map(|im| {
                                     img(im)
+                                        .flex_none()
                                         .size(px(25.))
                                         .rounded(px(6.))
                                         .object_fit(gpui::ObjectFit::Cover)
                                 }))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
                                         .text_color(color("--text-strong"))
@@ -1837,6 +1841,7 @@ impl Root {
                     .gap(px(12.))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(4.))
@@ -1858,6 +1863,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .id("storefront-detail-close")
                             .size(px(28.))
                             .rounded(px(6.))
@@ -2245,6 +2251,7 @@ impl Root {
                                                             .gap(px(10.))
                                                             .child(
                                                                 div()
+                                                                    .flex_none()
                                                                     .size(px(24.))
                                                                     .rounded(px(6.))
                                                                     .bg(color("--brand-500"))
@@ -2265,6 +2272,7 @@ impl Root {
                                                             )
                                                             .child(
                                                                 div()
+                                                                    .min_w_0()
                                                                     .flex()
                                                                     .flex_col()
                                                                     .child(

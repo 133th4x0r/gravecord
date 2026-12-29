@@ -382,7 +382,7 @@ fn indicator(text: &str, background: &'static str) -> AnyElement {
         .text_size(px(12.))
         .line_height(px(14.))
         .font_weight(FontWeight(600.))
-        .child(text.to_uppercase())
+        .child(div().min_w_0().truncate().child(text.to_uppercase()))
         .into_any_element()
 }
 
@@ -522,6 +522,7 @@ impl Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(18.))
                             .line_height(px(24.))
                             .font_weight(FontWeight(600.))
@@ -530,6 +531,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .id("payment-picker-close")
                             .size(px(32.))
                             .rounded(px(8.))
@@ -653,6 +655,8 @@ impl Root {
                                         .justify_between()
                                         .child(
                                             div()
+                                                .min_w_0()
+                                                .truncate()
                                                 .text_size(px(14.))
                                                 .font_weight(FontWeight(500.))
                                                 .text_color(color("--text-strong"))
@@ -747,7 +751,7 @@ impl Root {
                                                         .justify_between()
                                                         .text_size(px(14.))
                                                         .text_color(color("--text-strong"))
-                                                        .child(label)
+                                                        .child(div().min_w_0().truncate().child(label))
                                                         .when(is_sel, |d| {
                                                             d.child(crate::ui::icon(
                                                     "select_check",
@@ -1299,6 +1303,7 @@ impl crate::ui::Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(18.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--text-strong"))
@@ -1306,6 +1311,7 @@ impl crate::ui::Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .id("payment-auth-x")
                             .size(px(28.))
                             .rounded(px(6.))

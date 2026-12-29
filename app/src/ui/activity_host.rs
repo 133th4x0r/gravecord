@@ -436,6 +436,7 @@ impl Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .child(
@@ -1983,6 +1984,8 @@ impl Root {
                                         .child(icon("home_quests", 14., "--icon-subtle"))
                                         .child(
                                             div()
+                                                .min_w_0()
+                                                .truncate()
                                                 .text_size(px(12.))
                                                 .font_weight(FontWeight(600.))
                                                 .text_color(color("--text-strong"))

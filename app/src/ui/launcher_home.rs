@@ -293,7 +293,7 @@ impl Root {
             .text_size(px(16.))
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
-            .child(div().text_color(color("--text-strong")).child(title))
+            .child(div().min_w_0().truncate().text_color(color("--text-strong")).child(title))
             .children(more.map(|collection| {
                 div()
                     .id(SharedString::from(format!("launcher-more-{collection}")))
@@ -423,6 +423,8 @@ impl Root {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
@@ -692,6 +694,8 @@ impl Root {
                 })
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(14.))
                         .line_height(px(18.))
                         .font_weight(FontWeight(600.))

@@ -393,6 +393,7 @@ impl Root {
                                                 .gap(px(12.))
                                                 .child(
                                                     div()
+                                                        .flex_none()
                                                         .size(px(40.))
                                                         .rounded_full()
                                                         .bg(color("--background-brand"))
@@ -406,6 +407,7 @@ impl Root {
                                                 )
                                                 .child(
                                                     div()
+                                                        .min_w_0()
                                                         .flex()
                                                         .flex_col()
                                                         .child(

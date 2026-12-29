@@ -227,7 +227,13 @@ impl Root {
                                             .justify_between()
                                             .text_size(px(12.))
                                             .text_color(color("--text-default"))
-                                            .child(SharedString::from(task_description.clone()))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .child(SharedString::from(
+                                                        task_description.clone(),
+                                                    )),
+                                            )
                                             .child(SharedString::from(format!("{percent}%"))),
                                     )
                                     .child(

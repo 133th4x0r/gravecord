@@ -1420,7 +1420,7 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child(dc_intl::tr(label))
+                    .child(div().min_w_0().truncate().child(dc_intl::tr(label)))
             }));
         let art = div()
             .rounded(px(if item.large { 8. } else { 12. }))
@@ -1871,6 +1871,8 @@ impl Root {
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .ml(px(6.))
                         .text_size(px(14.))
                         .line_height(px(18.))
@@ -2105,7 +2107,7 @@ impl Root {
                         .when(index > 0, |this| {
                             this.border_t_1().border_color(color("--border-strong"))
                         })
-                        .child(div().flex_1().child(Self::nitro_text(
+                        .child(div().min_w_0().flex_1().child(Self::nitro_text(
                             shown_name,
                             16.,
                             20.,
@@ -2436,7 +2438,7 @@ impl Root {
                     .line_height(px(18.))
                     .font_weight(FontWeight(500.))
                     .text_color(color("--text-strong"))
-                    .child(dc_intl::tr(label))
+                    .child(div().min_w_0().truncate().child(dc_intl::tr(label)))
                     .when(index == active, |this| {
                         this.child(
                             div()

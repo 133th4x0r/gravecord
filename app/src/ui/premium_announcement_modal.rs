@@ -449,6 +449,8 @@ impl Root {
                                                     .child(icon("nitro_wheel", 18., "--white"))
                                                     .child(
                                                         div()
+                                                            .min_w_0()
+                                                            .truncate()
                                                             .text_size(px(15.))
                                                             .font_weight(FontWeight(600.))
                                                             .text_color(color("--white"))

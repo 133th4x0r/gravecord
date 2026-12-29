@@ -475,6 +475,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
@@ -495,6 +496,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .id("changelog-close")
                                     .size(px(28.))
                                     .flex()
@@ -544,6 +546,7 @@ impl Root {
                                             .gap(px(8.))
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .text_size(px(13.))
                                                     .font_weight(FontWeight(700.))
                                                     .text_color(accent)

@@ -4315,6 +4315,8 @@ impl Root {
             })
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(13.))
                     .font_weight(gpui::FontWeight(600.))
                     .text_color(color("--text-strong"))
@@ -4571,6 +4573,7 @@ impl Root {
                         }))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
@@ -4751,7 +4754,7 @@ impl Root {
                                         .font_weight(gpui::FontWeight(600.))
                                         .text_color(color("--white"))
                                         .child(icon("shop_orb_18", 14., "--white"))
-                                        .child(orbs_target_label),
+                                        .child(div().min_w_0().child(orbs_target_label)),
                                 )
                             })
                             .child(
@@ -5064,7 +5067,7 @@ impl Root {
                             .text_size(px(13.))
                             .font_weight(gpui::FontWeight(600.))
                             .text_color(color("--control-primary-text-default"))
-                            .child(modal.cta_label.clone())
+                            .child(div().min_w_0().truncate().child(modal.cta_label.clone()))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 if !cta_link_footer.is_empty() {
                                     cx.open_url(&cta_link_footer);

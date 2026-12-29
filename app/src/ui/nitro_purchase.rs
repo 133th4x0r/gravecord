@@ -1760,6 +1760,8 @@ impl Root {
                             .gap(px(8.))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(20.))
                                     .line_height(px(24.))
                                     .font_weight(FontWeight(600.))
@@ -2834,6 +2836,7 @@ impl Root {
                 ))
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(12.))
                         .text_color(color("--text-muted"))
                         .child(format!("@{}", user.username)),
@@ -3455,6 +3458,7 @@ impl Root {
             .child(ring)
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(
@@ -4040,7 +4044,7 @@ impl Root {
                 } else {
                     "--text-muted"
                 }))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(p) = this.nitro.purchase.as_mut() {
                         p.extra.provider = step;
@@ -6070,7 +6074,7 @@ impl Root {
                             .justify_between()
                             .text_size(px(13.))
                             .text_color(color("--text-default"))
-                            .child(plan_summary)
+                            .child(div().min_w_0().child(plan_summary))
                             .child(raw_subtotal),
                     )
                     .when(discount_cents > 0, |col| {
@@ -6170,6 +6174,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))

@@ -271,9 +271,10 @@ impl Root {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .child(div().size(px(8.)).rounded_full().bg(color(tint)))
+                .child(div().flex_none().size(px(8.)).rounded_full().bg(color(tint)))
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(color("--text-muted"))
