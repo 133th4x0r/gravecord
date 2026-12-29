@@ -751,6 +751,7 @@ impl Root {
             .and_then(|body| body.as_array().cloned())
             .unwrap_or_default();
         let now = chrono::Utc::now().timestamp_millis();
+        let extra = super::server_settings_pages::uses_column_extra(cx);
         let guild = self.guild_of_channel(channel);
         let column = |width: f32| div().w(px(width)).flex_none();
         let head = |text: &'static str, width: f32| {
@@ -791,7 +792,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .child(
-                        column(210.)
+                        column(210. - extra)
                             .flex()
                             .items_center()
                             .gap(px(12.))
@@ -812,7 +813,7 @@ impl Root {
                             ),
                     )
                     .child(column(162.).child(self.invite_source_cell(&code, &invite, cx)))
-                    .child(column(68.).child(mono(if max > 0 {
+                    .child(column(68. + extra).child(mono(if max > 0 {
                         format!("{uses}/{max}")
                     } else {
                         uses.to_string()
@@ -968,7 +969,7 @@ impl Root {
                     .child(
                         div()
                             .flex()
-                            .child(head(dc_intl::t("EgHyKy"), 203.))
+                            .child(head(dc_intl::t("EgHyKy"), 203. - extra))
                             .child(head(
                                 if has_linked {
                                     dc_intl::t("l7VISQ")
@@ -977,7 +978,7 @@ impl Root {
                                 },
                                 163.,
                             ))
-                            .child(head(dc_intl::t("erWrmA"), 71.))
+                            .child(head(dc_intl::t("erWrmA"), 71. + extra))
                             .child(head(dc_intl::t("1aM27d"), 121.))
                             .child(head(dc_intl::t("LPJmL/"), 102.)),
                     )

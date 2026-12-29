@@ -196,13 +196,14 @@ impl Root {
                 .child(text.to_owned())
         };
 
+        let extra = super::server_settings_pages::uses_column_extra(cx);
         let content = div()
             .flex()
             .gap(px(20.))
             .items_center()
             .child(
                 div()
-                    .w(px(190.))
+                    .w(px(190. - extra))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -279,7 +280,7 @@ impl Root {
             )
             .child(
                 div()
-                    .w(px(48.))
+                    .w(px(48. + extra))
                     .flex_none()
                     .child(mono(dc_intl::t("jHpxwo"))),
             )

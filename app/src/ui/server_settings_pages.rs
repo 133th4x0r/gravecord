@@ -19,6 +19,28 @@ use gpui::{
 };
 use serde_json::Value;
 
+/// The "Uses" column of the invites table.
+const USES_WIDTH: f32 = 71.;
+
+/// What the "Uses" column needs beyond its width when its header is longer than the English one. The first column has
+/// the most room to spare and gives it.
+pub(super) fn uses_column_extra(cx: &gpui::App) -> f32 {
+    let mut font = gpui::font(super::ui_font());
+    font.fallbacks = Some(crate::intl::font_fallbacks());
+    font.weight = FontWeight(500.);
+    let font = cx.text_system().resolve_font(&font);
+    let label = dc_intl::t("erWrmA")
+        .chars()
+        .map(|ch| f32::from(cx.text_system().layout_width(font, px(16.), ch)))
+        .sum::<f32>();
+    uses_extra(label)
+}
+
+/// 8px stay free between the header and the next one.
+fn uses_extra(label: f32) -> f32 {
+    (label.ceil() + 8. - USES_WIDTH).clamp(0., 60.)
+}
+
 pub(super) const INVITES_PREFIX: &str = "guild-invites:";
 pub(super) const BANS_PREFIX: &str = "guild-bans:";
 pub(super) const WEBHOOKS_PREFIX: &str = "guild-webhooks:";
@@ -1477,6 +1499,7 @@ impl Root {
             .and_then(|body| body.as_array().cloned())
             .unwrap_or_default();
         let now = chrono::Utc::now().timestamp_millis();
+        let extra = uses_column_extra(cx);
         let channel_name = |id: &str| {
             self.stores
                 .guilds
@@ -1536,7 +1559,7 @@ impl Root {
                     .items_center()
                     .child(
                         div()
-                            .w(px(190.))
+                            .w(px(190. - extra))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -1570,7 +1593,7 @@ impl Root {
                             ),
                     )
                     .child(div().w(px(142.)).flex_none().child(source))
-                    .child(div().w(px(48.)).flex_none().child(mono(if max > 0 {
+                    .child(div().w(px(48. + extra)).flex_none().child(mono(if max > 0 {
                         format!("{uses}/{max}")
                     } else {
                         uses.to_string()
@@ -1716,7 +1739,7 @@ impl Root {
             .child(
                 div()
                     .flex()
-                    .child(head(dc_intl::t("EgHyKy"), 203.))
+                    .child(head(dc_intl::t("EgHyKy"), 203. - extra))
                     .child(head(
                         if has_linked {
                             dc_intl::t("l7VISQ")
@@ -1725,7 +1748,7 @@ impl Root {
                         },
                         163.,
                     ))
-                    .child(head(dc_intl::t("erWrmA"), 71.))
+                    .child(head(dc_intl::t("erWrmA"), USES_WIDTH + extra))
                     .child(head(dc_intl::t("1aM27d"), 121.))
                     .child(head(dc_intl::t("LPJmL/"), 102.)),
             )
@@ -2025,6 +2048,14 @@ fn followed_avatar(hook: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_uses_header_widens_its_column() {
+        assert_eq!(uses_extra(35.2), 0.);
+        assert_eq!(uses_extra(63.), 0.);
+        assert_eq!(uses_extra(104.3), 42.);
+        assert_eq!(uses_extra(400.), 60.);
+    }
 
     #[test]
     fn a_followed_channel_webhook_without_avatar_gets_the_default() {
