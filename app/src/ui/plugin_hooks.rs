@@ -264,6 +264,7 @@ pub(in crate::ui) use limitless_screenshare::{
 mod member_count;
 mod message_clicks;
 pub(in crate::ui) mod message_colors;
+mod message_diff;
 mod message_logger;
 pub(in crate::ui) use message_logger::{
     message_logger_attachment_gray, message_logger_deleted, message_logger_highlight,
