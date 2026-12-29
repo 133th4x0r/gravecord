@@ -1488,22 +1488,9 @@ trait MapCorner {
     fn map_corner(self, corner: usize, outer: f32) -> Self;
 }
 
-/// The 2x2 grid of `folderPreview_RTMSuZ`: 19px tiles 2px apart in 40px. Its rows are laid out one by one: at a scale
-/// such as 187.5% the two tiles and the gap are each rounded to whole pixels, come out a pixel wider than the grid, and
-/// a wrapping row would put every tile on a line of its own.
+/// The 2x2 grid of `folderPreview_RTMSuZ`: 19px tiles 2px apart in 40px.
 fn mini_grid(tiles: impl Iterator<Item = AnyElement>) -> gpui::Div {
-    let mut tiles = tiles.peekable();
-    let mut grid = div().size(px(AVATAR)).flex().flex_col().gap(px(2.));
-    while tiles.peek().is_some() {
-        grid = grid.child(
-            div()
-                .flex_none()
-                .flex()
-                .gap(px(2.))
-                .children(tiles.by_ref().take(2)),
-        );
-    }
-    grid
+    super::tile_rows::tile_rows(2, 2., tiles).size(px(AVATAR))
 }
 
 /// A folder's corner radius: the official literal (`.folderPreviewGuildIcon_RTMSuZ`, `.folderPreviewWrapper_RTMSuZ`),
