@@ -2640,9 +2640,17 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::{
-        VoiceAppSurfaceState, elapsed_text, pip_activity_title, pip_expand_aria_label,
-        voice_app_surface_status_copy,
+        VoiceAppSurfaceState, camera_label, elapsed_text, pip_activity_title,
+        pip_expand_aria_label, voice_app_surface_status_copy,
     };
+
+    #[test]
+    fn the_camera_button_says_what_it_would_do_or_that_it_may_not() {
+        assert_eq!(dc_intl::t(camera_label(false, true)), "Turn On Camera");
+        assert_eq!(dc_intl::t(camera_label(true, true)), "Turn Off Camera");
+        assert_eq!(camera_label(false, false), "uQn9B8");
+        assert_eq!(camera_label(true, false), "uQn9B8");
+    }
 
     #[test]
     fn the_bot_membership_is_told_only_from_what_the_stores_know() {
