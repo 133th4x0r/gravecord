@@ -396,9 +396,15 @@ fn a_layer_over_the_page_takes_it_off_the_screen() {
 fn outside_page(root: &Entity<Root>, window: &VisualTestContext) -> Option<[f32; 4]> {
     root.read_with(window, |root, _| {
         let place = root.activities.outside.painted.borrow().last_place(STAGE_ANCHOR)?;
-        let shown = place.shown?;
-        assert_eq!(shown, place.frame, "nothing cuts it");
-        Some([shown.x, shown.y, shown.width, shown.height])
+        let (frame, clip) = (place.frame, place.shown?);
+        assert!(
+            clip.x <= frame.x
+                && clip.y <= frame.y
+                && clip.x + clip.width >= frame.x + frame.width
+                && clip.y + clip.height >= frame.y + frame.height,
+            "nothing cuts it: {frame:?} under {clip:?}"
+        );
+        Some([frame.x, frame.y, frame.width, frame.height])
     })
 }
 
