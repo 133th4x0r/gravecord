@@ -8,7 +8,7 @@
 //! state redraws everything exactly as before; only the animations that name the view they are drawn in
 //! (`note_drawn`, `wake`, the region driver of `motion`) leave the other regions alone.
 
-use super::{Root, motion};
+use super::{Root, motion, sidebar_window};
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityId, IntoElement,
     ParentElement, Render, StyleRefinement, Styled, Subscription, WeakEntity, Window, div, list,
@@ -746,7 +746,12 @@ impl Root {
             Kind::Titlebar => self.titlebar(cx).into_any_element(),
             Kind::Rail => self.rail(cx).into_any_element(),
             Kind::Sidebar if self.in_favorites() => self.favorites_sidebar(cx).into_any_element(),
-            Kind::Sidebar if self.guild.is_some() => self.sidebar(cx).into_any_element(),
+            Kind::Sidebar if self.guild.is_some() => {
+                self.sidebar_window
+                    .borrow_mut()
+                    .look(sidebar_window::Grid::new(window.scale_factor()));
+                self.sidebar(cx).into_any_element()
+            }
             Kind::Sidebar => self.home_sidebar(cx).into_any_element(),
             Kind::Header => self.header(cx).into_any_element(),
             Kind::Members => self.member_panel(cx).into_any_element(),

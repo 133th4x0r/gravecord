@@ -56,7 +56,7 @@ impl Watch {
     }
 }
 
-/// Runs `test` in a window of 1280 by 720 that shows the first of `channels` of a server.
+/// Runs `test` in a window of 1280 by 720 that shows the first text channel of a server's `channels`.
 pub(super) fn in_a_guild(
     channels: Value,
     test: impl FnOnce(&Entity<Root>, &mut VisualTestContext, &Watch) + Send + 'static,
@@ -68,7 +68,12 @@ pub(super) fn in_a_guild(
         let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
         cx.simulate_resize(size(px(1280.), px(720.)));
         let allowed = dc_state::permissions::VIEW_CHANNEL | dc_state::permissions::CONNECT;
-        let first = channels[0]["id"].as_str().and_then(|id| id.parse().ok());
+        let first = channels
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|channel| channel["type"] == 0)
+            .and_then(|channel| channel["id"].as_str()?.parse().ok());
         root.update(cx, |root, cx| {
             root.stores.dispatch(
                 "READY",

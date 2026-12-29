@@ -2157,8 +2157,8 @@ pub struct Root {
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
     sidebar_places: std::cell::RefCell<sidebar_scroll::Places>,
     sidebar_anchor: std::cell::Cell<Option<sidebar_scroll::Anchor>>,
-    /// Which rows of the channel list the last frames built (`sidebar_window`).
-    sidebar_window: std::cell::Cell<sidebar_window::State>,
+    /// How high the rows of the channel list came out (`sidebar_window`).
+    sidebar_window: std::cell::RefCell<sidebar_window::Heights>,
     /// The servers whose voice section is open (`ChannelListVoiceCategoryStore`).
     open_voice_sections: HashSet<Id>,
     kept_channel_sections: sidebar_sections::Kept,
@@ -12818,7 +12818,277 @@ fn sidebar_section_divider(boost_bar_closes_top: bool, first_row_gap: f32) -> (b
     }
 }
 
+/// A line of a server's channel list and where it goes.
+struct SidebarLine<'a> {
+    item: sidebar_sections::Item<'a>,
+    key: sidebar_window::Key,
+    top: f32,
+    /// The height of the channel's own row, or of what the section adds.
+    header: f32,
+    /// The bookkeeping's height of the whole line, with the threads or the people under it.
+    booked: f32,
+    /// The same as it came out when it was last built.
+    height: f32,
+    threads: Vec<dc_state::Thread>,
+    /// There are rows of people under the channel.
+    occupied: bool,
+}
+
+impl<'a> SidebarLine<'a> {
+    fn channel(&self) -> Option<&'a Channel> {
+        match self.item {
+            sidebar_sections::Item::Row(row) => Some(row),
+            sidebar_sections::Item::Extra(_) => None,
+        }
+    }
+}
+
 impl Root {
+    /// The lines of the channel list from `top` down, and where the last one ends.
+    fn sidebar_lines<'a>(
+        &self,
+        guild: &Guild,
+        items: Vec<sidebar_sections::Item<'a>>,
+        top: f32,
+        heights: &sidebar_window::Heights,
+    ) -> (Vec<SidebarLine<'a>>, f32) {
+        let density = self.ui_density();
+        let grid = heights.grid();
+        let channel_row_h = grid.snap(density.channel_row_height());
+        let mut y = top;
+        let lines = items
+            .into_iter()
+            .map(|item| {
+                let key = sidebar_window::key_of(&item);
+                let mut threads = Vec::new();
+                let mut people = None;
+                let header = match item {
+                    sidebar_sections::Item::Extra(extra) => grid.snap(extra.height(density)),
+                    sidebar_sections::Item::Row(row) => {
+                        if matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
+                            || row.is_forum()
+                        {
+                            threads = self.sidebar_threads(row.id);
+                        }
+                        if voice_drag::is_vocal_channel(row.kind) {
+                            people = self.voice_rows_height(
+                                guild.id,
+                                row,
+                                self.voice_row_collapsed(row),
+                                grid,
+                            );
+                        }
+                        if row.kind == ChannelKind::Category {
+                            grid.snap(density.category_space_before()) + grid.snap(24.)
+                        } else if self.voice_row_has_line(row) {
+                            grid.snap(50. + density.channel_name_line_extra())
+                        } else {
+                            channel_row_h
+                        }
+                    }
+                };
+                // `.list_6Du7S1`: `padding-bottom: var(--space-xs)` after non-empty voice list.
+                let booked = header
+                    + channel_row_h * threads.len() as f32
+                    + people.map_or(0., |people| people + grid.snap(density.space_xs()));
+                let line = SidebarLine {
+                    item,
+                    key,
+                    top: y,
+                    header,
+                    booked,
+                    height: heights.height(key, booked),
+                    threads,
+                    occupied: people.is_some(),
+                };
+                y += line.height;
+                line
+            })
+            .collect();
+        (lines, y)
+    }
+
+    /// The channels and threads with something unread, as the bars over and under the list point to them: from where
+    /// to where, unread, and mentioned.
+    fn sidebar_marks(
+        &self,
+        guild: Option<&Guild>,
+        lines: &[SidebarLine],
+        grid: sidebar_window::Grid,
+    ) -> Vec<(f32, f32, bool, bool)> {
+        let Some(guild) = guild else {
+            return Vec::new();
+        };
+        let now = chrono::Utc::now();
+        let thread_h = grid.snap(self.ui_density().channel_row_height());
+        let mut marks = Vec::new();
+        for line in lines {
+            let Some(row) = line
+                .channel()
+                .filter(|row| row.kind != ChannelKind::Category)
+            else {
+                continue;
+            };
+            let unread = matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
+                && !self
+                    .stores
+                    .guild_settings
+                    .channel_muted(guild.id, row.id, now)
+                && self.sidebar_row_unread(row);
+            let mentioned = self.stores.read_states.mentions(row.id) > 0;
+            let mut top = line.top + line.header;
+            if unread || mentioned {
+                marks.push((line.top, top, unread, mentioned));
+            }
+            for thread in &line.threads {
+                let mentioned = self.stores.read_states.mentions(thread.id) > 0;
+                let unread = !thread.is_muted(now) && self.stores.is_unread(thread.id);
+                if unread || mentioned {
+                    marks.push((top, top + thread_h, unread, mentioned));
+                }
+                top += thread_h;
+            }
+        }
+        marks
+    }
+
+    /// The children of the channel list: an empty one at the top of the rows, the lines that meet `near` (all of them
+    /// without it) and an empty box for each stretch that is left out.
+    fn sidebar_rows(
+        &self,
+        guild: &Guild,
+        lines: &[SidebarLine],
+        near: Option<(f32, f32)>,
+        scroll_y: f32,
+        heights: &mut sidebar_window::Heights,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, sidebar_window::Frame) {
+        let grid = heights.grid();
+        let mut frame = sidebar_window::Frame::default();
+        let mut rows = vec![div().flex_none().h(px(0.)).into_any_element()];
+        let mut left_out = 0.;
+        #[cfg(feature = "capture")]
+        let mut built = 0;
+        let gap = |height: &mut f32, rows: &mut Vec<AnyElement>, frame: &mut sidebar_window::Frame| {
+            if *height > 0. {
+                frame.gaps.push(rows.len());
+                rows.push(div().flex_none().h(px(*height)).into_any_element());
+                *height = 0.;
+            }
+        };
+        for line in lines {
+            let wanted = line
+                .channel()
+                .is_some_and(|row| self.tutorial_wants_row(row.id));
+            let far = !wanted && sidebar_window::is_far(near, line.top, line.height);
+            // The people under a channel can be near the view without its own row.
+            let header_far = !wanted
+                && line.occupied
+                && sidebar_window::is_far(near, line.top, line.header);
+            if let Some(row) = line.channel().filter(|_| far || header_far) {
+                self.sidebar_row_left_out(row, line, scroll_y, far);
+            }
+            if far {
+                left_out += line.height;
+                continue;
+            }
+            gap(&mut left_out, &mut rows, &mut frame);
+            let first = rows.len();
+            match line.item {
+                sidebar_sections::Item::Extra(extra) => {
+                    rows.push(self.sidebar_extra(guild.id, extra, cx));
+                }
+                sidebar_sections::Item::Row(row) => {
+                    let vocal = voice_drag::is_vocal_channel(row.kind);
+                    let header = if header_far {
+                        div().flex_none().h(px(line.header)).into_any_element()
+                    } else {
+                        #[cfg(feature = "capture")]
+                        {
+                            built += 1;
+                        }
+                        let header = self.channel_row(row, cx);
+                        self.channel_drag_wrap(row, header, cx)
+                    };
+                    if vocal {
+                        let body = line.top + line.header;
+                        let people = self.voice_rows(
+                            guild.id,
+                            row,
+                            self.voice_row_collapsed(row),
+                            near.map(|(from, to)| (from - body, to - body)),
+                            grid,
+                            cx,
+                        );
+                        rows.push(self.voice_drag_target_wrap(row.id, header, people));
+                        if line.occupied {
+                            rows.push(
+                                div()
+                                    .flex_none()
+                                    .h(px(self.ui_density().space_xs()))
+                                    .into_any_element(),
+                            );
+                        }
+                    } else {
+                        rows.push(header);
+                        if !line.threads.is_empty() {
+                            rows.extend(self.thread_rows(row.id, cx));
+                        }
+                    }
+                }
+            }
+            frame.built.push(sidebar_window::Built {
+                key: line.key,
+                first,
+                end: rows.len(),
+                booked: line.booked,
+            });
+        }
+        gap(&mut left_out, &mut rows, &mut frame);
+        #[cfg(feature = "capture")]
+        for _ in 0..built {
+            crate::perf::tally("sidebar_row_built");
+        }
+        #[cfg(all(test, feature = "capture"))]
+        {
+            heights.rows = built;
+        }
+        (rows, frame)
+    }
+
+    /// A channel's row is not built: its mention badge keeps its place in its transition, and those of the threads
+    /// under it when they are left out `with_threads`.
+    fn sidebar_row_left_out(
+        &self,
+        row: &Channel,
+        line: &SidebarLine,
+        _scroll_y: f32,
+        with_threads: bool,
+    ) {
+        if row.kind == ChannelKind::Category {
+            return;
+        }
+        let mentions = |id: Id| self.stores.read_states.mentions(id);
+        motion::unseen(|| {
+            motion::badges::frame(motion::key(&("channel-badge", row.id)), mentions(row.id));
+            for thread in line.threads.iter().filter(|_| with_threads) {
+                motion::badges::frame(motion::key(&("thread-badge", thread.id)), mentions(thread.id));
+            }
+        });
+        // Capture only: where the row would be, for `channel click` to scroll to it.
+        #[cfg(feature = "capture")]
+        {
+            let list = self.sidebar_scroll.handle.bounds();
+            self.tip_anchors.borrow_mut().insert(
+                format!("capture-channel-{}", row.id).into(),
+                gpui::Bounds::new(
+                    gpui::point(list.left() + px(8.), list.top() + px(line.top - _scroll_y)),
+                    gpui::size(list.size.width - px(16.), px(line.header)),
+                ),
+            );
+        }
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let guild = self.current_guild();
         let name = guild.map(|guild| guild.name.clone()).unwrap_or_default();
@@ -12858,7 +13128,6 @@ impl Root {
                     .set_offset(gpui::point(px(0.), px(-place)));
             }
         }
-        let banner_state = guild_banner_scroll_state(raw_scroll_y);
         let channel_notice = self.channel_notice(cx);
         let live_now = self.live_now_card(cx);
         let guide_rows = self.guild_guide_rows(cx);
@@ -12873,7 +13142,6 @@ impl Root {
         let space_xs = density.space_xs();
         let space_md = density.space_md();
         let channel_row_h = density.channel_row_height();
-        let name_extra = density.channel_name_line_extra();
         let section_divider_h = density.section_divider_height();
         let plain_link_w = self.sidebar_row_width() + 8. - space_xs;
         let has_boosts = self.sidebar_has_boosts();
@@ -12994,241 +13262,34 @@ impl Root {
         if !section_divider {
             top_content_height -= section_divider_h;
         }
-        let mut sidebar_items: Vec<(f32, f32, bool, bool)> = Vec::new();
         let pending_scroll = self.pending_sidebar_scroll_channel.get();
-        let mut pending_scroll_span: Option<(f32, f32)> = None;
         self.tutorial_sidebar_begin();
         let view_h = f32::from(self.sidebar_scroll.handle.bounds().size.height);
-        let max_scroll = f32::from(self.sidebar_scroll.handle.max_offset().y);
-        // The rows far from view are left out (`sidebar_window`), unless something needs every row: a drag over
-        // the list, the keyboard moving through it, a tutorial tip looking for its row, a channel about to be
-        // scrolled into view (the list moves after its rows are built).
-        let mut window = self.sidebar_window.get();
-        #[cfg(feature = "capture")]
-        let was_off = window.is_off();
-        let near = guild
-            .filter(|guild| {
-                window.begin(
-                    guild.id,
-                    density as u8,
-                    (max_scroll > 0.5).then_some(max_scroll + view_h),
+        // Where every line goes, before any of them is built: the list is scrolled to its place first.
+        let mut heights = self.sidebar_window.take();
+        let grid = heights.grid();
+        let (lines, rows_bottom) = guild
+            .map(|guild| {
+                heights.begin(guild.id, density as u8);
+                self.sidebar_lines(
+                    guild,
+                    sidebar_sections::items(
+                        ordered,
+                        sections.as_deref(),
+                        self.voice_section_collapsed(guild.id),
+                    ),
+                    heights.top(top_content_height + rows_pt),
+                    &heights,
                 )
             })
-            .filter(|_| {
-                view_h > 1.
-                    && pending_scroll.is_none()
-                    && self.channel_drag.drag.is_none()
-                    && self.voice_drag.active.is_none()
-                    && !self.keyboard_mode()
-                    && !self.tutorial_tips.should_show_any()
-            })
-            .map(|_| sidebar_window::near_span(raw_scroll_y, view_h));
-        #[cfg(feature = "capture")]
-        let near = near.filter(|_| !crate::perf::legacy("sidebar"));
-        #[cfg(feature = "capture")]
-        if window.is_off() && !was_off {
-            crate::perf::tally("sidebar_off");
-        }
-        let mut rows_height = 0.;
-        let mut row_tops: Vec<(Id, f32)> = Vec::new();
-        let rows: Vec<AnyElement> = guild
-            .map(|guild| {
-                let now = chrono::Utc::now();
-                let mut y = top_content_height + rows_pt;
-                let mut rows = Vec::new();
-                // The height of the rows left out since the last one built.
-                let mut far_height = 0.;
-                for item in sidebar_sections::items(
-                    ordered,
-                    sections.as_deref(),
-                    self.voice_section_collapsed(guild.id),
-                ) {
-                    let row = match item {
-                        sidebar_sections::Item::Row(row) => row,
-                        sidebar_sections::Item::Extra(extra) => {
-                            let h = extra.height(density);
-                            if sidebar_window::is_far(near, y, h) {
-                                far_height += h;
-                            } else {
-                                if far_height > 0. {
-                                    rows.push(
-                                        div().flex_none().h(px(far_height)).into_any_element(),
-                                    );
-                                    far_height = 0.;
-                                }
-                                rows.push(self.sidebar_extra(guild.id, extra, cx));
-                            }
-                            y += h;
-                            continue;
-                        }
-                    };
-                    row_tops.push((row.id, y));
-                    let is_vocal = voice_drag::is_vocal_channel(row.kind);
-                    let threaded = matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
-                        || row.is_forum();
-                    let h = if row.kind == ChannelKind::Category {
-                        density.category_space_before() + 24.
-                    } else if self.voice_row_has_line(row) {
-                        50. + name_extra
-                    } else {
-                        channel_row_h
-                    };
-                    let thread_meta = if threaded {
-                        self.sidebar_threads(row.id)
-                    } else {
-                        Vec::new()
-                    };
-                    // A voice or stage channel lists who is in it: it is always built.
-                    let unit = h + channel_row_h * thread_meta.len() as f32;
-                    let far = !is_vocal && sidebar_window::is_far(near, y, unit);
-                    let mut wrapped_header = None;
-                    if far {
-                        far_height += unit;
-                    } else {
-                        if far_height > 0. {
-                            rows.push(div().flex_none().h(px(far_height)).into_any_element());
-                            far_height = 0.;
-                        }
-                        let line = self.channel_row(row, cx);
-                        wrapped_header = Some(self.channel_drag_wrap(row, line, cx));
-                    }
-                    if !is_vocal && let Some(header) = wrapped_header.take() {
-                        rows.push(header);
-                    }
-                    if row.kind == ChannelKind::Category {
-                        y += h;
-                    } else {
-                        let muted = self
-                            .stores
-                            .guild_settings
-                            .channel_muted(guild.id, row.id, now);
-                        let mentions = self.stores.read_states.mentions(row.id);
-                        let unread = !muted
-                            && matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
-                            && self.sidebar_row_unread(row);
-                        if unread || mentions > 0 {
-                            sidebar_items.push((y, y + h, unread, mentions > 0));
-                        }
-                        if pending_scroll == Some(row.id) {
-                            pending_scroll_span = Some((y, y + h));
-                        }
-                        if far {
-                            // The mention badge keeps its place in its transition while the row is not built.
-                            motion::unseen(|| {
-                                motion::badges::frame(
-                                    motion::key(&("channel-badge", row.id)),
-                                    mentions,
-                                )
-                            });
-                            // Capture only: where the row would be, for `channel click` to scroll to it.
-                            #[cfg(feature = "capture")]
-                            {
-                                let list = self.sidebar_scroll.handle.bounds();
-                                self.tip_anchors.borrow_mut().insert(
-                                    format!("capture-channel-{}", row.id).into(),
-                                    gpui::Bounds::new(
-                                        gpui::point(
-                                            list.left() + px(8.),
-                                            list.top() + px(y - raw_scroll_y),
-                                        ),
-                                        gpui::size(list.size.width - px(16.), px(h)),
-                                    ),
-                                );
-                            }
-                        }
-                        y += h;
-                    }
-                    if threaded {
-                        for thread in &thread_meta {
-                            let mentions = self.stores.read_states.mentions(thread.id);
-                            let unread = !thread.is_muted(now) && self.stores.is_unread(thread.id);
-                            if unread || mentions > 0 {
-                                sidebar_items.push((y, y + channel_row_h, unread, mentions > 0));
-                            }
-                            if far {
-                                motion::unseen(|| {
-                                    motion::badges::frame(
-                                        motion::key(&("thread-badge", thread.id)),
-                                        mentions,
-                                    )
-                                });
-                            }
-                            y += channel_row_h;
-                        }
-                        if !far {
-                            rows.extend(self.thread_rows(row.id, cx));
-                        }
-                    }
-                    if is_vocal {
-                        let mut children = Vec::new();
-                        let mut extra_h = 0.;
-                        let collapsed = self.voice_row_collapsed(row);
-                        if row.kind == ChannelKind::Voice {
-                            // Hide Names collapses the channel (`CollapsedVoiceChannelStore`) into an overlapping
-                            // avatar strip (up to 6 avatars + `+N` overflow pill, module 588224 `collapsed: true`).
-                            if collapsed {
-                                if let Some((strip, strip_h)) =
-                                    self.voice_members_collapsed(guild.id, row.id, false, cx)
-                                {
-                                    children.push(strip);
-                                    extra_h += strip_h;
-                                }
-                            } else {
-                                // The rows start under the channel's own: `y` is past it here.
-                                let (members, members_h) = self.voice_member_rows(
-                                    guild.id,
-                                    row.id,
-                                    near.map(|(from, to)| (from - y, to - y)),
-                                    cx,
-                                );
-                                extra_h += members_h;
-                                children.extend(members);
-                            }
-                            let activity_rows = self.voice_activity_rows(guild.id, row.id, cx);
-                            extra_h += 32. * (activity_rows.len() as f32);
-                            children.extend(activity_rows);
-                            if !collapsed
-                                && let Some((invite, invite_h)) =
-                                    self.voice_invite_row(guild.id, row.id, cx)
-                            {
-                                extra_h += invite_h;
-                                children.push(invite);
-                            }
-                        } else if row.kind == ChannelKind::Other(13) {
-                            let (stage_rows, stage_h) =
-                                self.stage_members_and_audience(guild.id, row.id, collapsed, cx);
-                            extra_h += stage_h;
-                            children.extend(stage_rows);
-                        }
-                        let added = children.len();
-                        if let Some(header) = wrapped_header.take() {
-                            rows.push(self.voice_drag_target_wrap(row.id, header, children));
-                        }
-                        if added > 0 {
-                            // `.list_6Du7S1`: `padding-bottom: var(--space-xs)` after non-empty voice list.
-                            rows.push(div().flex_none().h(px(space_xs)).into_any_element());
-                            y += extra_h + space_xs;
-                        }
-                    }
-                }
-                if far_height > 0. {
-                    rows.push(div().flex_none().h(px(far_height)).into_any_element());
-                }
-                rows_height = y;
-                rows
-            })
             .unwrap_or_default();
-        if guild.is_some() {
-            window.end(rows_height, near.is_some());
-            self.sidebar_window.set(window);
-            #[cfg(feature = "capture")]
-            crate::perf::tally(if near.is_some() {
-                "sidebar_near_rows"
-            } else {
-                "sidebar_all_rows"
-            });
-        }
+        // The rows and the space under them.
+        let max_scroll = (rows_bottom + grid.snap(16.) - view_h).max(0.);
         if let Some(guild) = guild.map(|guild| guild.id) {
+            let row_tops: Vec<(Id, f32)> = lines
+                .iter()
+                .filter_map(|line| line.channel().map(|row| (row.id, line.top)))
+                .collect();
             let moved = self
                 .sidebar_anchor
                 .get()
@@ -13240,29 +13301,62 @@ impl Root {
                     .handle
                     .set_offset(gpui::point(px(0.), px(-raw_scroll_y)));
             }
+            if view_h > 1. && pending_scroll.is_some() {
+                self.pending_sidebar_scroll_channel.set(None);
+                let target = lines
+                    .iter()
+                    .find(|line| {
+                        line.channel().is_some_and(|row| {
+                            pending_scroll == Some(row.id) && row.kind != ChannelKind::Category
+                        })
+                    })
+                    .and_then(|line| {
+                        voice_panel::sidebar_channel_scroll_target(
+                            line.top,
+                            line.top + line.header,
+                            raw_scroll_y,
+                            view_h,
+                        )
+                    });
+                if let Some(target) = target {
+                    raw_scroll_y = target.clamp(0., max_scroll);
+                    self.sidebar_scroll
+                        .handle
+                        .set_offset(gpui::point(px(0.), px(-raw_scroll_y)));
+                }
+            }
             self.sidebar_anchor.set(sidebar_scroll::Anchor::pick(
                 guild,
                 raw_scroll_y,
                 &row_tops,
             ));
         }
-        if view_h > 1. {
-            if let Some((row_top, row_bottom)) = pending_scroll_span {
-                self.pending_sidebar_scroll_channel.set(None);
-                if let Some(target_y) = voice_panel::sidebar_channel_scroll_target(
-                    row_top,
-                    row_bottom,
-                    raw_scroll_y,
-                    view_h,
-                ) {
-                    self.sidebar_scroll
-                        .handle
-                        .set_offset(gpui::point(px(0.), px(-target_y)));
-                }
-            } else if pending_scroll.is_some() {
-                self.pending_sidebar_scroll_channel.set(None);
-            }
-        }
+        let banner_state = guild_banner_scroll_state(raw_scroll_y);
+        // The rows far from view are left out (`sidebar_window`), unless something needs every row: a drag over
+        // the list, or the keyboard moving through it.
+        let near = (self.channel_drag.drag.is_none()
+            && self.voice_drag.active.is_none()
+            && !self.keyboard_mode())
+        .then(|| {
+            // Before the list was ever laid out, the window's height stands for its own.
+            let view = if view_h > 1. { view_h } else { self.viewport.1 };
+            sidebar_window::near_span(raw_scroll_y.min(max_scroll), view, channel_row_h)
+        });
+        #[cfg(feature = "capture")]
+        let near = near.filter(|_| !crate::perf::legacy("sidebar"));
+        let (rows, mut frame) = guild
+            .map(|guild| {
+                #[cfg(feature = "capture")]
+                crate::perf::tally(if near.is_some() {
+                    "sidebar_near_rows"
+                } else {
+                    "sidebar_all_rows"
+                });
+                self.sidebar_rows(guild, &lines, near, raw_scroll_y, &mut heights, cx)
+            })
+            .unwrap_or_default();
+        frame.top = top_content_height + rows_pt;
+        *self.sidebar_window.borrow_mut() = heights;
         let (top_bar, bottom_bar) = if view_h > 1. && max_scroll > 0.5 {
             let scroll_y = raw_scroll_y.clamp(0., max_scroll);
             let mut top_mentions = false;
@@ -13271,7 +13365,7 @@ impl Root {
             let mut bottom_mentions = false;
             let mut bottom_unread = false;
             let mut bottom_target: Option<f32> = None;
-            for &(row_top, row_bottom, unread, mentioned) in &sidebar_items {
+            for (row_top, row_bottom, unread, mentioned) in self.sidebar_marks(guild, &lines, grid) {
                 if row_bottom <= scroll_y + 2. {
                     if mentioned && !top_mentions {
                         top_mentions = true;
@@ -13322,6 +13416,7 @@ impl Root {
                 bg
             });
         let has_top_notice = self.notice_bar_height(cx) > 0.;
+        let root = cx.weak_entity();
         div()
             .parity("sidebar")
             .relative()
@@ -13589,6 +13684,13 @@ impl Root {
                                         })
                                         .child(
                                             div()
+                                                .on_children_prepainted(move |bounds, window, cx| {
+                                                    if let Some(root) = root.upgrade() {
+                                                        root.read(cx).sidebar_laid_out(
+                                                            &frame, &bounds, window,
+                                                        );
+                                                    }
+                                                })
                                                 .id("sidebar-channel-list")
                                                 .flex_none()
                                                 .flex()

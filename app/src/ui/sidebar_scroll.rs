@@ -72,6 +72,18 @@ impl Anchor {
         rows.get(at).map(|&(row, top)| Self { guild, row, top })
     }
 
+    pub(super) fn row(self) -> dc_state::Id {
+        self.row
+    }
+
+    /// The same row, which the next frame has `by` lower without having moved on screen.
+    pub(super) fn booked_lower(self, by: f32) -> Self {
+        Self {
+            top: self.top + by,
+            ..self
+        }
+    }
+
     /// How far the list has to scroll for the row to stay where it was. Nothing when the row is gone.
     pub(super) fn moved(self, guild: dc_state::Id, rows: &[(dc_state::Id, f32)]) -> f32 {
         if self.guild != guild {
