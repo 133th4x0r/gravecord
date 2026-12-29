@@ -118,6 +118,25 @@ pub(super) fn menu_label_width(window: &Window, text: &str) -> f32 {
     super::threads::measure_text(window, text, 14., 500.).ceil()
 }
 
+/// `submenu_M3qk4j`'s least width.
+const SUBMENU_MIN_WIDTH: f32 = 188.;
+
+thread_local! {
+    /// The labels of the submenu rows made since the last submenu was placed, and whether each has
+    /// something before it.
+    static SUBMENU_LABELS: std::cell::RefCell<Vec<(String, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `submenu_M3qk4j` is as wide as its widest row: 8px of padding either side of the label, 20px and
+/// 8px for what stands before it, the menu's own 8px and the border, kept between 188 and 320.
+fn submenu_width(labels: impl Iterator<Item = (f32, bool)>) -> f32 {
+    let widest = labels
+        .map(|(label, leading)| message_row_width(label, leading, false))
+        .fold(0., f32::max);
+    flexible_width_unclamped(widest).clamp(SUBMENU_MIN_WIDTH, FLEXIBLE_MAX_WIDTH)
+}
+
 /// The hover bar menu's top and max-height for a More button at `button_top` (ReferencePositionLayer, module 623646).
 /// The layer measures the menu before its first layout sets `--reference-position-layer-max-height`, so a tall menu
 /// is measured at the CSS fallback cap. `nudgeTopAlignment` then lifts that measured height to keep 12px off the
@@ -2695,15 +2714,22 @@ impl Root {
         Some(self.submenu_frame(rows, submenu.row, window))
     }
 
-    /// `submenu_M3qk4j`: 188 wide, its first row level with the row it hangs off (8px padding and the border
-    /// above it), to the right when it fits, else to the left, 4px off the row; nudged 8px inside the window.
+    /// `submenu_M3qk4j`: as wide as the widest [`Self::submenu_item`], its first row level with the row
+    /// it hangs off (8px padding and the border above it), to the right when it fits, else to the left,
+    /// 4px off the row; nudged 8px inside the window.
     pub(super) fn submenu_frame(
         &self,
         rows: Vec<(AnyElement, f32)>,
         row: gpui::Bounds<Pixels>,
         window: &Window,
     ) -> AnyElement {
-        self.submenu_frame_wide(rows, row, window, 188.)
+        let labels = SUBMENU_LABELS.with(std::cell::RefCell::take);
+        let width = submenu_width(
+            labels
+                .iter()
+                .map(|(label, leading)| (menu_label_width(window, label), *leading)),
+        );
+        self.submenu_frame_wide(rows, row, window, width)
     }
 
     /// The submenu at another width: it grows with its longest label (the invite list's server names).
@@ -2755,7 +2781,20 @@ impl Root {
         .into_any_element()
     }
 
+    /// A row whose label the next [`Self::submenu_frame`] is made wide enough for.
     pub(super) fn submenu_item(
+        &self,
+        id: SharedString,
+        leading: Option<AnyElement>,
+        label: String,
+        height: f32,
+    ) -> gpui::Stateful<gpui::Div> {
+        SUBMENU_LABELS.with_borrow_mut(|labels| labels.push((label.clone(), leading.is_some())));
+        self.submenu_row(id, leading, label, height)
+    }
+
+    /// The row alone, for a submenu whose width its maker works out.
+    pub(super) fn submenu_row(
         &self,
         id: SharedString,
         leading: Option<AnyElement>,
@@ -3590,5 +3629,16 @@ mod width_tests {
             message_menu_width([message_row_width(600., true, true)].into_iter()),
             FLEXIBLE_MAX_WIDTH
         );
+    }
+
+    #[test]
+    fn a_submenu_keeps_188_until_a_label_needs_more() {
+        // 188 less the border, the menu's padding and the row's leaves 154 for a label, 126 beside an emoji.
+        assert_eq!(submenu_width([(154., false)].into_iter()), SUBMENU_MIN_WIDTH);
+        assert_eq!(submenu_width([(126., true)].into_iter()), SUBMENU_MIN_WIDTH);
+        assert_eq!(submenu_width([(60., true), (200., false)].into_iter()), 234.);
+        assert_eq!(submenu_width([(200., true)].into_iter()), 262.);
+        assert_eq!(submenu_width([(900., false)].into_iter()), FLEXIBLE_MAX_WIDTH);
+        assert_eq!(submenu_width(std::iter::empty()), SUBMENU_MIN_WIDTH);
     }
 }

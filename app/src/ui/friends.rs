@@ -1373,7 +1373,8 @@ impl Root {
             .id("send-friend-request")
             .ml(px(16.))
             .flex_none()
-            .w(px(149.02))
+            .min_w(px(149.02))
+            .px(px(8.))
             .h(px(32.))
             .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
@@ -1825,7 +1826,7 @@ impl Root {
                         })
                         .rounded(px(super::theme_radii().xs_or(4.)))
                 })
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         Some(
             deferred(
@@ -1838,7 +1839,8 @@ impl Root {
                             .id("friend-menu")
                             .occlude()
                             // `menu_M3qk4j`, 144 wide at the pointer, 8px inside; items 34 tall.
-                            .w(px(144.))
+                            .min_w(px(144.))
+                            .max_w(px(super::menu::FLEXIBLE_MAX_WIDTH))
                             .p(px(8.))
                             .rounded(px(super::theme_radii().sm_or(8.)))
                             .border_1()

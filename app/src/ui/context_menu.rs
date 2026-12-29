@@ -10726,7 +10726,7 @@ impl Root {
                             .then(|| icon("checkbox_check", 16., "--text-link").into_any_element()),
                     };
                     let mut item = self
-                        .submenu_item(
+                        .submenu_row(
                             SharedString::from(format!("context-sub-{index}")),
                             leading,
                             label,
@@ -10808,7 +10808,7 @@ impl Root {
                 .map(|(index, sub)| {
                     let disabled = sub.disabled;
                     let mut item = self
-                        .submenu_item(
+                        .submenu_row(
                             SharedString::from(format!("context-nested-{index}")),
                             None,
                             sub.label,

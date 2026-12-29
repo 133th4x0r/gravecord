@@ -775,6 +775,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(dc_intl::t!(
@@ -843,6 +844,7 @@ impl Root {
                             .gap(px(20.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex_1()
                                     .flex()
                                     .flex_col()
@@ -889,6 +891,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .flex_1()
                                     .flex()
                                     .flex_col()
@@ -1091,7 +1094,8 @@ impl Root {
                                     .absolute()
                                     .top(px(52.))
                                     .right(px(52.))
-                                    .w(px(196.))
+                                    .min_w(px(196.))
+                                    .max_w(px(320.))
                                     .p(px(6.))
                                     .rounded(px(6.))
                                     .border_1()
@@ -1113,7 +1117,12 @@ impl Root {
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(500.))
                                             .text_color(color("--text-feedback-critical"))
-                                            .child(dc_intl::t("vytvJF"))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(dc_intl::t("vytvJF")),
+                                            )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let _ = this.requests.send(
                                                     unassign_guild_role_connection_request(
