@@ -120,6 +120,8 @@ mod menu_and_tab_tests;
 mod popout_member_tests;
 #[cfg(all(test, feature = "capture"))]
 mod status_form_tests;
+#[cfg(all(test, feature = "capture"))]
+mod watched;
 mod desktop_tabs;
 #[cfg(feature = "capture")]
 mod crawl_reset;
