@@ -1993,7 +1993,9 @@ impl Root {
         .when(focused, |this| this.child(super::keyboard::hollow_ring(8.)))
         .child(
             div()
+                .debug_selector(|| "settings-avatar".into())
                 .size(px(48.))
+                .flex_none()
                 .rounded(px(radii.avatar_or(24.)))
                 .overflow_hidden()
                 .children(avatar.map(|image| {
@@ -2004,11 +2006,13 @@ impl Root {
         )
         .child(
             div()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
                 .child(
                     div()
+                        .truncate()
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
@@ -2022,9 +2026,10 @@ impl Root {
                         .gap(px(4.))
                         .text_size(px(14.))
                         .line_height(px(18.))
-                        .child(dc_intl::tr("Edit Profiles"))
+                        .child(div().min_w_0().truncate().child(dc_intl::tr("Edit Profiles")))
                         .child(
                             mask_icon("settings_edit_pencil", 12., "--text-muted")
+                                .flex_none()
                                 .text_color(profile_muted)
                                 .group_hover("settings-edit-profiles", |style| {
                                     style.text_color(color("--text-strong"))
@@ -4010,6 +4015,34 @@ mod gravecord_gpui_tests {
             near(fill.r, 37.) && near(fill.g, 172.) && near(fill.b, 232.) && (fill.a - 0.5).abs() < 0.01,
             "{fill:?}"
         );
+    }
+
+    /// The card is 220px wide: a long name ends in an ellipsis and leaves the avatar whole.
+    #[gpui::test]
+    fn a_long_name_leaves_the_settings_avatar_its_size(cx: &mut gpui::TestAppContext) {
+        struct Card(Entity<Root>);
+        impl Render for Card {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let card = self.0.update(cx, |root, cx| root.settings_profile(cx));
+                div().w(px(220.)).child(card)
+            }
+        }
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let root = cx.new(|cx| Root::new(requests, updates, cx));
+            root.update(cx, |root, _| {
+                let name = "a name of thirty two letters abc";
+                let me = serde_json::json!({"user": {"id": "1", "username": name}, "user_settings_proto": ""});
+                root.stores.dispatch("READY", &me);
+            });
+            Card(root)
+        });
+        cx.run_until_parked();
+        let avatar = cx.debug_bounds("settings-avatar").expect("the avatar");
+        assert_eq!(avatar.size.width, px(48.));
+        let faults = crate::harness::overflow::faults(cx);
+        assert!(faults.is_empty(), "{faults:#?}");
     }
 
     /// Module 466448: the badge of Account Status goes for good once its page has been left.
