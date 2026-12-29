@@ -214,6 +214,10 @@ pub(super) fn member_patch_keyed(
 }
 
 pub(super) fn member_patch(guild: Id, user: Id, field: &str, value: Value) -> Request {
+    // Not in the pinned client: RelationshipNotifier's `removeRole` (`plugin_hooks/relationship_notifier.rs`).
+    if field == "roles" {
+        super::plugin_hooks::relationship_roles_set(guild, user, &value);
+    }
     Request::Rest {
         key: None,
         method: reqwest::Method::PATCH,

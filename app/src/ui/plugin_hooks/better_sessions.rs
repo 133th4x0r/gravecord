@@ -561,6 +561,7 @@ mod tests {
                 })).collect::<Vec<_>>()})
             };
             let me = super::super::test_root::ME.to_string();
+            root.notification_focused = true;
             let new = |hash: &str| {
                 STATE.with_borrow(|st| st.data.by_account[&me].get(hash).map(|saved| saved.is_new))
             };

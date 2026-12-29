@@ -311,7 +311,7 @@ mod read_all;
 mod relationship_notifier;
 mod reply_ping_control;
 mod reply_timestamp;
-pub(in crate::ui) use relationship_notifier::relationship_removed_by_you;
+pub(in crate::ui) use relationship_notifier::{relationship_removed_by_you, relationship_roles_set};
 pub(in crate::ui) use reply_timestamp::reply_timestamp;
 mod role_color_everywhere;
 mod screen_recorder;

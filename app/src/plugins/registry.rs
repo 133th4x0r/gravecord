@@ -10477,6 +10477,12 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "Notify when removed from a group chat",
                 kind: Kind::Switch { default: true },
             },
+            Setting {
+                key: "roles",
+                label: "Roles",
+                description: "Notify when a role is removed from you",
+                kind: Kind::Switch { default: true },
+            },
         ],
     },
     Def {
