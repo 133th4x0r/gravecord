@@ -555,6 +555,16 @@ impl Root {
                     if weight >= 700. {
                         piece.font.weight = FontWeight(weight);
                     }
+                    // A mention, date or spoiler takes the content area of 14px text here, on the embed's own line.
+                    if size == 14.
+                        && !span.style.code
+                        && !matches!(span.kind, Kind::Sound { .. })
+                        && let Some(chip) = piece.boxed.take()
+                    {
+                        let mut chip = super::preview_box(chip);
+                        chip.text_line_height = px(line);
+                        piece.boxed = Some(chip);
+                    }
                     piece
                 })
                 .collect()
