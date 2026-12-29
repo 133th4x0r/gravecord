@@ -291,34 +291,40 @@ fn the_account_panels_chevrons_answer_a_right_click_like_a_click() {
     });
 }
 
+/// This account speaking on a running Stage it moderates, with the pointer over it: only then are its controls drawn.
+fn on_stage(app: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+    super::motion::force_reduced(Some(true));
+    list_cameras_as(&CAMERAS);
+    let (root, cx) = root(app);
+    root.update(cx, |root, cx| {
+        root.stores.dispatch(
+            "CHANNEL_CREATE",
+            &json!({
+                "id": STAGE.to_string(), "guild_id": GUILD.to_string(), "type": 13,
+                "name": "stage", "position": 2,
+            }),
+        );
+        root.stores.stage_instances.dispatch(
+            "STAGE_INSTANCE_CREATE",
+            &json!({
+                "id": "504", "guild_id": GUILD.to_string(), "channel_id": STAGE.to_string(),
+                "topic": "Meetup", "privacy_level": 2,
+            }),
+        );
+        enter(root, GUILD, STAGE, cx);
+    });
+    settle(&root, cx);
+    // The controls show while the pointer is over the stage.
+    cx.simulate_mouse_move(point(px(800.), px(500.)), None, Modifiers::none());
+    settle(&root, cx);
+    (root, cx)
+}
+
 #[test]
 fn a_right_click_on_a_moderators_leave_button_offers_to_end_the_stage() {
     with_stack(|| {
         let mut app = TestAppContext::single();
-        super::motion::force_reduced(Some(true));
-        list_cameras_as(&CAMERAS);
-        let (root, cx) = root(&mut app);
-        root.update(cx, |root, cx| {
-            root.stores.dispatch(
-                "CHANNEL_CREATE",
-                &json!({
-                    "id": STAGE.to_string(), "guild_id": GUILD.to_string(), "type": 13,
-                    "name": "stage", "position": 2,
-                }),
-            );
-            root.stores.stage_instances.dispatch(
-                "STAGE_INSTANCE_CREATE",
-                &json!({
-                    "id": "504", "guild_id": GUILD.to_string(), "channel_id": STAGE.to_string(),
-                    "topic": "Meetup", "privacy_level": 2,
-                }),
-            );
-            enter(root, GUILD, STAGE, cx);
-        });
-        settle(&root, cx);
-        // The controls show while the pointer is over the stage.
-        cx.simulate_mouse_move(point(px(800.), px(500.)), None, Modifiers::none());
-        settle(&root, cx);
+        let (root, cx) = on_stage(&mut app);
         let menu = |cx: &VisualTestContext| root.read_with(cx, |root, _| root.stage_leave_menu);
         let leave = cx
             .debug_bounds("stage-leave")
@@ -328,5 +334,62 @@ fn a_right_click_on_a_moderators_leave_button_offers_to_end_the_stage() {
         assert!(menu(cx));
         right_click_at(&root, cx, leave);
         assert!(!menu(cx));
+    });
+}
+
+#[test]
+fn a_right_click_on_a_speakers_microphone_opens_the_stages_audio_menu() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = on_stage(&mut app);
+        let microphone = bounds(&root, cx, "stage-mic");
+        right_click_at(&root, cx, microphone.center());
+        let menu = cx.debug_bounds("audio-menu").expect("the audio menu");
+        assert!(near(menu.size.height, px(380.)), "{menu:?}");
+        assert!(near(menu.right(), microphone.right()), "{menu:?}");
+        assert!(near(menu.bottom(), microphone.top() - px(16.)), "{menu:?}");
+
+        // Push to Talk switches the input mode and leaves the menu open.
+        let push_to_talk = cx
+            .debug_bounds("audio-push-to-talk")
+            .expect("the Push to Talk row")
+            .center();
+        let before = root.read_with(cx, |root, _| root.kb_push_to_talk());
+        cx.simulate_mouse_move(push_to_talk, None, Modifiers::none());
+        cx.simulate_click(push_to_talk, Modifiers::none());
+        let after = root.update(cx, |root, _| {
+            let after = root.kb_push_to_talk();
+            root.set_push_to_talk(before);
+            after
+        });
+        assert_eq!(after, !before);
+        let open = |cx: &VisualTestContext| root.read_with(cx, |root, _| root.audio_menu.is_some());
+        assert!(open(cx));
+
+        right_click_at(&root, cx, microphone.center());
+        assert!(!open(cx));
+    });
+}
+
+#[test]
+fn the_share_button_has_its_chevrons_menu_only_while_streaming() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = in_call(&mut app, &CAMERAS);
+        right_click(&root, cx, "call-screen-tip");
+        assert_eq!(bar_menu(&root, cx), None);
+
+        // Our stream as state only: nothing is captured or sent.
+        root.update(cx, |root, cx| {
+            root.fake_stream(1, false, (640, 360), cx);
+            assert!(root.own_stream_active());
+        });
+        settle(&root, cx);
+        let share = bounds(&root, cx, "call-screen-tip").center();
+        right_click_at(&root, cx, share);
+        assert_eq!(bar_menu(&root, cx), Some(Menu::Share));
+        right_click_at(&root, cx, share);
+        assert_eq!(bar_menu(&root, cx), None);
+        assert!(root.read_with(cx, |root, _| root.own_stream_active()));
     });
 }
