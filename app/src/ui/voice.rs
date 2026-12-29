@@ -885,6 +885,7 @@ impl Root {
                 } else {
                     self.speaking.remove(&user_id);
                 }
+                self.overlay.tally.1 = self.overlay.tally.1.saturating_add(1);
                 self.orbolay_speaking(user_id, speaking);
             }
             dc_voice::Event::Ping { ms } => {
