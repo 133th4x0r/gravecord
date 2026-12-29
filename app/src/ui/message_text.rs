@@ -116,6 +116,7 @@ pub(super) fn linked_message(
     let mut links = Vec::new();
     let mut targets = Vec::new();
     for (part, tag, address) in dc_intl::link_runs(key, values) {
+        let part = unbroken(part);
         let start = text.len();
         text.push_str(&part);
         let range = start..text.len();

@@ -12,8 +12,7 @@ use super::channel_status::{HEADER_WIDTH, MODAL_WIDTH, header_gradient};
 use super::{Root, color, icon, links};
 use crate::parity::Parity;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, StyledText, deferred, div, img, prelude::*, px,
-    rgba,
+    AnyElement, Context, FontWeight, IntoElement, deferred, div, img, prelude::*, px, rgba,
 };
 use sha2::{Digest, Sha256};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};

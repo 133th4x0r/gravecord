@@ -12,8 +12,8 @@ use crate::ui::nitro::{oklab, rgb};
 use crate::ui::{color, icon};
 use dc_state::Id;
 use gpui::{
-    AnyElement, Context, FontWeight, HighlightStyle, InteractiveText, IntoElement, SharedString,
-    StyledText, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgba,
+    AnyElement, Context, FontWeight, IntoElement, SharedString, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, rgba,
 };
 
 /// `GUILD_BOOSTING_FAQ` of the help centre (module 652215): the article the "Learn more" link opens.

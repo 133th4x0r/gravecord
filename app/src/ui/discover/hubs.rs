@@ -12,8 +12,8 @@ use crate::parity::Parity;
 use crate::ui::motion::Posed as _;
 use crate::ui::{color, editor_style, icon};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, HighlightStyle, InteractiveText, IntoElement,
-    SharedString, StyledText, Subscription, Window, deferred, div, prelude::*, px, rgba,
+    AnyElement, Context, Entity, FontWeight, IntoElement, SharedString, Subscription, Window,
+    deferred, div, prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
 

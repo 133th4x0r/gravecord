@@ -1793,17 +1793,22 @@ impl Root {
                 .text_color(color("--text-subtle"))
                 .child(dc_intl::t("ueCrHB"))
                 .into_any_element(),
-            InviteTarget::Server => div()
-                .flex()
-                .items_center()
-                .child(super::message_text::split_message("MkSwTR", &[], "channelNameHook").0)
-                .child(div().ml(px(2.)).mr(px(2.)).child(icon(
-                    "text_channel",
-                    16.,
-                    "--text-subtle",
-                )))
-                .child(div().min_w_0().child(channel_name))
-                .into_any_element(),
+            InviteTarget::Server => {
+                let (before, _, after) =
+                    super::message_text::split_message("MkSwTR", &[], "channelNameHook");
+                div()
+                    .flex()
+                    .items_center()
+                    .child(before)
+                    .child(div().ml(px(2.)).mr(px(2.)).child(icon(
+                        "text_channel",
+                        16.,
+                        "--text-subtle",
+                    )))
+                    .child(div().min_w_0().child(channel_name))
+                    .children((!after.is_empty()).then_some(after))
+                    .into_any_element()
+            }
         };
         Some(modal::render(
             modal::Spec {

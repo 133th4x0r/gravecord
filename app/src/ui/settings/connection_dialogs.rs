@@ -20,8 +20,8 @@ use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::ui::{color, editor_style, modal};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, HighlightStyle, InteractiveText, IntoElement,
-    SharedString, StyledText, Subscription, Window, deferred, div, prelude::*, px, rgba,
+    AnyElement, Context, Entity, FontWeight, IntoElement, Subscription, Window, deferred, div,
+    prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
 

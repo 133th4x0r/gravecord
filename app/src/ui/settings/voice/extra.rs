@@ -16,8 +16,7 @@ use crate::ui::settings::model::Choice;
 use dc_state::Id;
 use dc_voice::devices::{ConnectedDevices, InUse, Kind, Suggestion};
 use gpui::{
-    AnyElement, Context, FontWeight, HighlightStyle, IntoElement, SharedString, StyledText, div,
-    prelude::*, px,
+    AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

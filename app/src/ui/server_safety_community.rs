@@ -17,8 +17,7 @@ use crate::ui::motion::Posed as _;
 use crate::ui::settings::client_theme::solid;
 use dc_state::{Id, permissions};
 use gpui::{
-    AnyElement, Context, FontWeight, HighlightStyle, IntoElement, SharedString, StyledText,
-    deferred, div, prelude::*, px, rgba,
+    AnyElement, Context, FontWeight, IntoElement, SharedString, deferred, div, prelude::*, px, rgba,
 };
 use serde_json::json;
 
