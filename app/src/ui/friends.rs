@@ -863,7 +863,7 @@ impl Root {
             }
             _ => status_label(&status).to_owned(),
         };
-        let actions: Vec<AnyElement> = match kind {
+        let mut actions: Vec<AnyElement> = match kind {
             RELATIONSHIP_INCOMING => vec![
                 action(
                     "friend_accept",
@@ -939,6 +939,16 @@ impl Root {
                 .into_any_element(),
             ],
         };
+        // Not in the pinned client: UserVoiceShow (`plugin_hooks/user_voice_show.rs`).
+        if kind == RELATIONSHIP_FRIEND
+            && let Some(speaker) = self.user_voice_friend_action(
+                id,
+                |icon, key| action(icon, key, "--interactive-text-default"),
+                cx,
+            )
+        {
+            actions.insert(0, speaker);
+        }
         div()
             .relative()
             .w_full()
