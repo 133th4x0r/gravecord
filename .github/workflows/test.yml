@@ -25,6 +25,8 @@ jobs:
         include:
           - name: tests
             run: cargo test --locked --no-fail-fast -p gravecord -p dc-detect -p dc-hotkey -p dc-overlay -p dc-state -p dc-voice --features gravecord/capture
+          - name: tests of the window backend
+            run: cargo test --locked -p gpui_windows --lib -- --include-ignored
           - name: clippy with capture
             run: cargo clippy --locked --no-deps --all-targets -p gravecord -p dc-detect -p dc-hotkey -p dc-media -p dc-overlay -p dc-state -p dc-voice --features gravecord/capture -- -D warnings
           - name: clippy of the release app

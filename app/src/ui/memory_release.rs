@@ -1189,6 +1189,7 @@ impl Root {
 
 /// Power mode decision from window focus, visible `AlwaysAnimate` playback, the in-game overlay, active voice call, real-time media
 /// playback (including `VoiceMessagesInBackground` and `PictureInPicture`), and active Clips recording.
+#[allow(clippy::too_many_arguments)]
 fn power_mode(
     focused: bool,
     always_animate_shown: bool,
