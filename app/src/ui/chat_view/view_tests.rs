@@ -51,7 +51,10 @@ fn beside(test: impl FnOnce(Entity<Root>, RequestQueue, &mut VisualTestContext) 
                     | permissions::READ_MESSAGE_HISTORY
                     | permissions::SEND_MESSAGES
                     | permissions::SEND_MESSAGES_IN_THREADS
+                    | permissions::ADD_REACTIONS
                     | permissions::ATTACH_FILES;
+                // The tests share one storage: none starts with the text another one saved.
+                root.stores.drafts = dc_state::draft::DraftStore::initialize(None, None);
                 root.stores.dispatch(
                     "READY",
                     &json!({
@@ -139,6 +142,17 @@ fn typing_channels(queue: &mut RequestQueue) -> Vec<Id> {
             _ => None,
         })
         .collect()
+}
+
+/// Draws until the message a jump of the thread view landed on flashes there; false when none does.
+fn flashes(root: &Entity<Root>, cx: &mut VisualTestContext, message: Id) -> bool {
+    (0..12).any(|_| {
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            root.in_view(SIDE, |root| !root.flash_layers(message).is_empty())
+        }) == Some(true)
+    })
 }
 
 #[test]
@@ -282,25 +296,47 @@ fn the_view_loads_older_messages_and_jumps_inside_itself() {
             root.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
         }
-        let asked: Vec<_> = sent(&mut queue)
+        let mut asked: Vec<_> = sent(&mut queue)
             .into_iter()
             .filter_map(|request| match request {
-                Request::FetchMessages { spec } => Some((spec.channel, spec.before)),
+                Request::FetchMessages { spec } => Some(spec),
                 _ => None,
             })
             .collect();
-        assert_eq!(asked, [(THREAD, Some(2_000))]);
+        assert_eq!(asked.len(), 1);
+        let spec = asked.remove(0);
+        assert_eq!((spec.channel, spec.before), (THREAD, Some(2_000)));
 
-        root.update(cx, |root, _| {
-            let before = root.list.logical_scroll_top();
+        // The page goes above what is read, which stays where it is.
+        side(&root, cx, |side, _| {
+            let row = side
+                .rows
+                .iter()
+                .position(|row| matches!(row, crate::ui::Row::Message { index: 5, .. }))
+                .unwrap();
+            side.list.scroll_to(gpui::ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+        });
+        root.update(cx, |root, cx| {
+            root.window_loaded(spec, page(THREAD, 1_950), cx);
+            assert_eq!(root.stores.messages[&THREAD][0].id, 1_950);
+            let top = root.in_view(SIDE, |root| root.scroll_anchor());
+            assert_eq!(top.flatten().map(|(id, _)| id), Some(2_005));
+        });
+
+        let before = root.update(cx, |root, _| {
             root.in_view(SIDE, |root| {
                 root.jump_to_message_id(THREAD, 2_010, true, None)
             });
+            root.list.logical_scroll_top()
+        });
+        assert!(flashes(&root, cx, 2_010));
+        root.read_with(cx, |root, _| {
             assert_eq!(root.channel, Some(CHAT), "the chat does not follow");
             assert_eq!(root.list.logical_scroll_top(), before);
-            let flashes = |root: &mut Root| !root.flash_layers(2_010).is_empty();
-            assert_eq!(root.in_view(SIDE, flashes), Some(true));
-            assert!(!flashes(root));
+            assert!(root.flash_layers(2_010).is_empty());
         });
     });
 }
@@ -408,6 +444,10 @@ fn the_view_keeps_its_draft_by_channel() {
 fn what_a_message_of_the_view_opens_is_about_its_channel() {
     beside(|root, _queue, cx| {
         let list = side(&root, cx, |side, _| side.list.clone());
+        // An unread thread opens at its first unread message.
+        list.scroll_to_end();
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
         let last = side(&root, cx, |side, _| {
             side.rows
                 .iter()
@@ -416,9 +456,14 @@ fn what_a_message_of_the_view_opens_is_about_its_channel() {
         });
         let row = list
             .bounds_for_item(last)
-            .expect("the newest message is in view");
+            .expect("the newest message is drawn");
+        assert!(
+            list.viewport_bounds().contains(&row.center()),
+            "the newest message is in view: {row:?}"
+        );
         cx.simulate_mouse_move(row.center(), None, Modifiers::default());
         cx.run_until_parked();
+        root.read_with(cx, |root, _| assert_eq!(root.hovered, Some(2_049)));
         let react = root.read_with(cx, |root, _| {
             root.tip_anchors.borrow().get("toolbar-msg_react").copied()
         });
@@ -441,15 +486,13 @@ fn what_a_message_of_the_view_opens_is_about_its_channel() {
             );
         });
 
-        // A link to a message of the thread is followed inside the view.
+        // A link to a place of the app is a route: it takes the place of the chat, also from the view.
         root.update(cx, |root, cx| {
             root.picker = None;
             let link = format!("https://discord.com/channels/{GUILD}/{THREAD}/2010");
             root.in_view(SIDE, |root| root.follow_link(&link, &link, cx));
-            assert_eq!(root.channel, Some(CHAT));
-            assert!(root.thread_side.is_some());
-            let flashes = root.in_view(SIDE, |root| !root.flash_layers(2_010).is_empty());
-            assert_eq!(flashes, Some(true));
+            assert_eq!(root.channel, Some(THREAD));
         });
+        cx.run_until_parked();
     });
 }
