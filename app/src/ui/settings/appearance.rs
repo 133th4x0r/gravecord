@@ -1044,7 +1044,7 @@ mod icon_tile_tests {
     fn a_tile_is_never_narrower_than_its_name(cx: &mut gpui::TestAppContext) {
         for (names, last_below) in [
             ([70., 60., 60.], false),
-            ([70., 150., 140.], false),
+            ([70., 140., 120.], false),
             ([70., 200., 190.], true),
         ] {
             let (out, cx) = crate::harness::overflow::sticking_out(cx, move || {

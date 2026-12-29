@@ -459,6 +459,7 @@ mod tests {
     #[test]
     fn rows_taller_than_a_fixed_height_are_found() {
         let mut frame = menu(120.);
+        frame.texts[0].text = "Kamera Ayarları".to_owned();
         frame.texts[0].rows = vec![rect(116., 104., 120., 16.), rect(116., 134., 120., 16.)];
         assert_eq!(kinds(&frame), ["wide"]);
         assert!(frame.check()[0].down);
