@@ -1374,5 +1374,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "capture")]
+mod demo;
 #[cfg(all(test, feature = "capture"))]
 pub(super) mod window_tests;

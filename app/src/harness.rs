@@ -2432,6 +2432,17 @@ pub async fn run(
                 let line = root.update(cx, |root, cx| root.script_member_bulk_bar(&arg, cx));
                 let _ = writeln!(output, "{line}");
             }
+            // `members-demo <view|settings|fill|select|list>`: the members table with made-up members.
+            ["members-demo", what] => {
+                let line = cx.update(|cx| {
+                    window
+                        .update(cx, |_, window, cx| {
+                            root.update(cx, |root, cx| root.script_members_demo(what, window, cx))
+                        })
+                        .unwrap_or_default()
+                });
+                let _ = writeln!(output, "{line}");
+            }
             // `text-context [text]`: Standalone Text Selection Context Menu (898811).
             ["text-context", rest @ ..] => {
                 let arg = rest.join(" ");
