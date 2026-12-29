@@ -265,7 +265,8 @@ mod root_tests {
             let message = |id: &str, author: &str| {
                 dc_state::Message::from_value(&json!({
                     "id": id, "channel_id": "32", "type": 0, "content": "hi",
-                    "author": {"id": author, "username": "somebody"}
+                    "author": {"id": author, "username": "somebody", "discriminator": "0"},
+                    "timestamp": "2026-01-01T00:00:00.000Z", "attachments": []
                 }))
                 .unwrap()
             };
