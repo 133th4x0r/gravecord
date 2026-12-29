@@ -228,8 +228,7 @@ impl Root {
         let _ = self.requests.send(Request::VoiceState {
             guild,
             channel,
-            // Advertise the same effective mute that the audio engine applies.
-            self_mute: self.engine_mute(),
+            self_mute: self.announced_mute(),
             self_deaf: self.self_deaf,
             self_video: self.call.as_ref().is_some_and(|call| call.camera),
             flags: self.voice_flags(),

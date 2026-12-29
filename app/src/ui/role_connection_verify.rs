@@ -3,7 +3,7 @@
 //!
 //! Guides a member through connecting external accounts/applications to earn a Linked Role:
 //! - Step 0 (`Verify`): shows grouped platform requirements (`GET /guilds/{guild}/roles/{role}/connections/eligibility`),
-//!   passed/failed checks, disabled/deprecated/Steam hints, and `Finish` (`POST /guilds/{guild}/roles/{role}/connections`).
+//!   passed/failed checks, disabled/deprecated/Steam hints, and `Finish` (`POST /guilds/{guild}/roles/{role}/connections/assign`).
 //! - Step 1 (`Connected`): shows `{platformName} connected!`, Connection Preview and Privacy switches.
 //! - Step 2 (`Granted`): shows `Role granted!` and the channels unlocked by the role.
 
@@ -29,6 +29,16 @@ pub(crate) fn unassign_guild_role_connection_request(guild_id: Id, role_id: Id) 
         key: Some(format!("{ROLE_CONN_UNASSIGN_PREFIX}{guild_id}:{role_id}")),
         method: reqwest::Method::POST,
         route: format!("/guilds/{guild_id}/roles/{role_id}/connections/unassign"),
+        body: Some(json!({})),
+    }
+}
+
+/// Module 778858 (`assignGuildRoleConnection`): `POST /guilds/{guildId}/roles/{roleId}/connections/assign`.
+fn assign_guild_role_connection_request(guild_id: Id, role_id: Id) -> Request {
+    Request::Rest {
+        key: Some(format!("{ROLE_CONN_ASSIGN_PREFIX}{guild_id}:{role_id}")),
+        method: reqwest::Method::POST,
+        route: format!("/guilds/{guild_id}/roles/{role_id}/connections/assign"),
         body: Some(json!({})),
     }
 }
@@ -1184,16 +1194,11 @@ impl Root {
                                                             if let Some(m) = this.role_verify.as_mut() {
                                                                 m.assigning = true;
                                                             }
-                                                            let _ = this.requests.send(Request::Rest {
-                                                                key: Some(format!(
-                                                                    "{ROLE_CONN_ASSIGN_PREFIX}{guild_id}:{role_id}"
-                                                                )),
-                                                                method: reqwest::Method::POST,
-                                                                route: format!(
-                                                                    "/guilds/{guild_id}/roles/{role_id}/connections"
+                                                            let _ = this.requests.send(
+                                                                assign_guild_role_connection_request(
+                                                                    guild_id, role_id,
                                                                 ),
-                                                                body: Some(json!({})),
-                                                            });
+                                                            );
                                                             cx.notify();
                                                         }
                                                         Step::Connected => {
@@ -1292,6 +1297,13 @@ mod tests {
         assert!(dc_intl::t!("Rzz1Xs", platformName = "X").contains("X"));
         assert!(dc_intl::t!("6u6J0q", platform = "Steam").contains("Steam"));
         assert_eq!(dc_intl::t("vytvJF"), "Leave Linked Role");
+        match assign_guild_role_connection_request(10, 20) {
+            Request::Rest { method, route, .. } => {
+                assert_eq!(method, reqwest::Method::POST);
+                assert_eq!(route, "/guilds/10/roles/20/connections/assign");
+            }
+            _ => panic!("expected Rest request"),
+        }
         match unassign_guild_role_connection_request(10, 20) {
             Request::Rest { method, route, .. } => {
                 assert_eq!(method, reqwest::Method::POST);

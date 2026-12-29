@@ -3303,7 +3303,7 @@ mod layout_tests {
 #[cfg(all(test, feature = "capture"))]
 mod unreads_page_tests {
     use super::*;
-    use gpui::{AvailableSpace, TestAppContext, point, size};
+    use gpui::{AvailableSpace, Entity, Render, ScrollHandle, TestAppContext, point, size};
     use serde_json::json;
 
     const CARDS: u64 = 12;
@@ -3362,6 +3362,26 @@ mod unreads_page_tests {
             .unwrap();
     }
 
+    /// The page in a view of its own: what it draws asks for the view it is in.
+    struct Page {
+        root: Entity<Root>,
+        scroll: ScrollHandle,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let page = self
+                .root
+                .update(cx, |root, cx| root.inbox_page(InboxTab::Unreads, cx));
+            div()
+                .w(px(560.))
+                .h(px(500.))
+                .flex()
+                .flex_col()
+                .child(page_scroller(&self.scroll, page))
+        }
+    }
+
     fn long_page_body(cx: &mut TestAppContext) {
         let (requests, _queue) = crate::net::request_channel();
         let (updates, _) = tokio::sync::mpsc::unbounded_channel();
@@ -3369,22 +3389,21 @@ mod unreads_page_tests {
         let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
         root.update(cx, |root, _| unread_root(root));
         let scroll = root.update(cx, |root, _| root.inbox_scroll.clone());
-        let space = size(px(560.), px(500.));
+        let view = cx.update(|_, cx| {
+            cx.new(|_| Page {
+                root: root.clone(),
+                scroll: scroll.clone(),
+            })
+        });
         let mut draw = |offset: f32| -> usize {
             scroll.set_offset(point(px(0.), px(-offset)));
             root.update(cx, |root, _| root.inbox_window.borrow_mut().drawn.clear());
             let room = size(
-                AvailableSpace::Definite(space.width),
-                AvailableSpace::Definite(space.height),
+                AvailableSpace::Definite(px(560.)),
+                AvailableSpace::Definite(px(500.)),
             );
-            cx.draw(point(px(0.), px(0.)), room, |_, cx| {
-                let page = root.update(cx, |root, cx| root.inbox_page(InboxTab::Unreads, cx));
-                div()
-                    .w(space.width)
-                    .h(space.height)
-                    .flex()
-                    .flex_col()
-                    .child(page_scroller(&scroll, page))
+            cx.draw(point(px(0.), px(0.)), room, |_, _| {
+                div().size_full().child(view.clone())
             });
             root.update(cx, |root, _| root.inbox_window.borrow().drawn.len())
         };
