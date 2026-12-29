@@ -1451,45 +1451,55 @@ pub(crate) async fn run(
         session_id: &session_id,
         token: &token,
     };
+    let started_at = Instant::now();
     let hardware = !matches!(source, Some(StreamSource::Synthetic { .. }));
-    if sending && hardware {
-        // Offering a codec whose encoder does not open costs the stream seconds: the server picks it first.
-        let checked = tokio::task::spawn_blocking(dc_media::check_hardware_encoders);
-        if timeout(ENCODER_CHECK, checked).await.is_err() {
-            warn!("the video encoders took too long to check; going on without");
-        }
-    }
-    let mut codecs = CodecTable::build(
-        dc_media::video_capabilities(),
-        signal::disabled_encode_codecs(),
-        hardware,
-    );
-    let mut active_outbound_codec = codecs.preferred_encode_codec();
     let mut overrides = source_overrides(source.as_ref());
     // Encoded pictures waiting for the pacer. From `HOLD_AT` waiting the capture skips pictures before encoding them;
     // only a full queue drops an encoded one, and that costs a keyframe.
     let (mut frame_send, mut frames) = mpsc::channel::<EncodedFrame>(FRAME_QUEUE);
     let mut dropped = Arc::new(AtomicBool::new(false));
     let (mut audio_send, mut sound) = mpsc::channel::<AudioChunk>(AUDIO_QUEUE);
-    // The clip buffer's tap while this sender runs; dropping it, on any exit, frees the buffer.
-    let mut _clip_guard: Option<dc_clips::TapGuard> = None;
-    let mut capture_task: Option<tokio::task::JoinHandle<Result<Capture, &'static str>>> = None;
-    // The capture and its encoder take about as long to start as the connection: both start now. Nothing it makes
-    // leaves before the connection is secure.
-    if sending && let Some(source) = source.clone() {
-        let (task, guard) = spawn_capture(
-            source,
-            active_outbound_codec,
-            None,
-            &frame_send,
-            &audio_send,
-            &dropped,
-            &join.session_id,
+    // The encoder check, the capture and its encoder take about as long to start as the connection: all start now.
+    // Nothing the capture makes leaves before the connection is secure.
+    let prepare = async {
+        let mut checked = true;
+        if sending && hardware {
+            // Offering a codec whose encoder does not open costs the stream seconds: the server picks it first.
+            let check = tokio::task::spawn_blocking(dc_media::check_hardware_encoders);
+            checked = timeout(ENCODER_CHECK, check).await.is_ok();
+        }
+        let mut codecs = CodecTable::build(
+            dc_media::video_capabilities(),
+            signal::disabled_encode_codecs(),
+            hardware,
         );
-        capture_task = Some(task);
-        _clip_guard = guard;
-    }
-    let opened = open_with_stages("stream", &url).await?;
+        if !checked {
+            warn!("the video encoders took too long to check; this stream goes out as H.264");
+            codecs.disable_encode(VideoCodec::H265);
+            codecs.disable_encode(VideoCodec::Av1);
+        }
+        let codec = codecs.preferred_encode_codec();
+        let capture = source.clone().filter(|_| sending).map(|source| {
+            spawn_capture(
+                source,
+                codec,
+                None,
+                &frame_send,
+                &audio_send,
+                &dropped,
+                &join.session_id,
+            )
+        });
+        (codecs, codec, capture)
+    };
+    let (opened, (mut codecs, mut active_outbound_codec, first_capture)) =
+        tokio::join!(open_with_stages("stream", &url), prepare);
+    let opened = opened?;
+    // The clip buffer's tap while this sender runs; dropping it, on any exit, frees the buffer.
+    let (mut capture_task, mut _clip_guard) = match first_capture {
+        Some((task, guard)) => (Some(task), guard),
+        None => (None, None),
+    };
     let mut ws: Option<Socket> = Some(opened.ws);
     let mut ws_resume_task: Option<tokio::task::JoinHandle<Result<OpenedSocket, &'static str>>> =
         None;
@@ -1763,6 +1773,10 @@ pub(crate) async fn run(
                         awaiting_keyframe = false;
                         if !live_announced {
                             live_announced = true;
+                            debug!(
+                                after_ms = started_at.elapsed().as_millis() as u64,
+                                "stream live: its first keyframe left"
+                            );
                             let _ = events.send(StreamEvent::Live { privacy_code: dave.session.voice_privacy_code().map(str::to_owned) });
                         }
                     }
@@ -2146,6 +2160,10 @@ pub(crate) async fn run(
                         while frames.try_recv().is_ok() {
                             awaiting_keyframe = true;
                             sent_keyframe = false;
+                        }
+                        if !sent_keyframe {
+                            while sound.try_recv().is_ok() {}
+                            pending_audio.clear();
                         }
                     } else if !media_open
                         && awaiting_keyframe
