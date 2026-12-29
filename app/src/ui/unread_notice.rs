@@ -96,6 +96,10 @@ impl Root {
         if !kind.is_some_and(shows_notice) {
             return;
         }
+        // Not in the pinned client: StopAutoUnread (Equicord `src/equicordplugins/stopAutoUnread`).
+        if crate::plugin_on!("StopAutoUnread") {
+            return;
+        }
         if let Some((guild, flags)) =
             self.unread_notice
                 .store

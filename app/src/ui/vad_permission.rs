@@ -67,6 +67,10 @@ impl Root {
         let Some(call) = self.call.as_ref() else {
             return true;
         };
+        // Not in the pinned client: NoPushToTalk (Equicord `src/equicordplugins/noPushToTalk`).
+        if crate::plugin_on!("NoPushToTalk") {
+            return true;
+        }
         let server_channel = self.stores.guild(call.guild).and_then(|guild| {
             let channel = guild
                 .channels

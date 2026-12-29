@@ -212,6 +212,14 @@ assert len(idle) == idle_entries, f'IDLE_SETTINGS: read {len(idle)} of {idle_ent
 
 # How each ported plugin is built here, and its proof.
 PORTED = {
+    'AdvancedPermissions': 'plugin_hooks/advanced_permissions.rs + channel_settings_pages.rs: the Permissions page of a channel or category keeps the advanced permissions open without their header; the Private Channel card goes, folds under "Simplified permissions" or stays.',
+    'ILoveSpam': 'blocked.rs `is_likely_spammer`: nobody carries the likely spammer flag (1<<20), so their messages do not fold and a jump to them asks nothing.',
+    'NeverPausePreviews': 'voice_video.rs: the preview of your own stream plays on while the window has no focus, whatever the Voice & Video setting says. A window that is minimised or fully covered still draws nothing.',
+    'NoOnboardingDelay': "member_onboarding.rs: the welcome cover of a server's onboarding goes on at once, not after its three seconds.",
+    'NoPushToTalk': 'vad_permission.rs `compute_vad_permission`: Use Voice Activity always counts as given, so voice activity stays open and the "Push to Talk Required" window does not show. A switch acts on the call at once.',
+    'NoUnblockToJump': 'blocked.rs `jump_allowed`: a jump to the message of a blocked or ignored person or a likely spammer goes there without the alert.',
+    'ShowResourceChannels': 'sidebar_sections.rs: Suggested lists the resource channels that the Server Guide holds.',
+    'StopAutoUnread': 'unread_notice.rs: a channel you read often is never set to All Messages by itself (`maybeAutoUpgradeChannel`).',
     'ImageFilename': 'plugin_hooks/image_filename.rs, plugins/image_filename.rs, media_image.rs, embed.rs: shows the filename (or full URL when `showFullUrl` is enabled or for tenor/giphy/imgur GIF hosts) as a hover tooltip on images and GIFs.',
     'ImageLink': 'plugin_hooks/image_link.rs, embed.rs: `hides_inline_media_content` returns false while active so image and GIF URLs remain visible even when they are the message\'s sole content.',
     'JumpToTop': 'plugin_hooks/jump_to_top.rs, jump.rs, ui.rs: adds a "Jump to Top" button to DM, group DM, and server channel header toolbars (excluding forum posts) that scrolls to the earliest message of the channel (`has_more_before` fetches around the channel id).',
@@ -571,6 +579,14 @@ PORTED = {
     'RemixRevived': 'plugins/remix_revived.rs + plugin_hooks/remix_revived.rs + ui/uploads.rs + ui/lightbox.rs + ui/context_menu.rs + ui/menu.rs + ui.rs: native CPU pixel image markup editor (`Brush`, `Erase`, `Rectangle`, `Circle`, `Line`, `Arrow` with stroke/fill, interactive `Crop` overlay, color swatches & hex picker, size slider, and bounded undo) accessible from image menus, lightbox toolbar, and pending upload cards.',
 }
 TESTS = {
+    'AdvancedPermissions': '`plugin_hooks::advanced_permissions::tests` (1)',
+    'ILoveSpam': '`blocked::jump_tests`',
+    'NeverPausePreviews': '',
+    'NoOnboardingDelay': '',
+    'NoPushToTalk': '',
+    'NoUnblockToJump': '`blocked::jump_tests`',
+    'ShowResourceChannels': '`sidebar_sections::list_tests::show_resource_channels_brings_back_what_the_server_guide_lists`',
+    'StopAutoUnread': '',
     'ImageFilename': 'plugins: `resolves_filenames_and_gif_host_urls_like_original`, hooks `off_state_returns_no_tooltip_and_on_respects_show_full_url`',
     'ImageLink': 'hooks: `off_state_keeps_default_inline_link_hiding`',
     'JumpToTop': 'hooks: `off_state_adds_no_jump_to_top_button`',
@@ -1144,31 +1160,13 @@ NATIVE = {
                              "opens a link or a picture (a middle press starts the pinned client's autoscroll instead), "
                              "which is what pasteScope and openScope ask for; the pinned client's own middle-click link "
                              "opening is not ported yet (GAP: main app), and when it is, openScope needs its hook there.",
-    'IloveSpam': "the app does not hide the messages of users flagged as likely spammers (the user flag 1<<20 that the "
-                 "pinned client's message list checks) yet (GAP: main app), so they already show as any other; when the "
-                 "app adds the rule, this plugin needs its hook there.",
-    'StopAutoUnread': 'the app never raises a channel to All Messages by itself: the pinned client\'s '
-                      '`maybeAutoUpgradeChannel` (called by the unreads notice hook in module 626977) is not ported '
-                      '(GAP: main app), so there is nothing to stop.',
     'NoTrack': 'gravecord sends no analytics, metrics or Sentry reports; its only `/science` post is the overlay problem '
                'report the user submits.',
     'ForceOwnerCrown': 'the member list shows the owner crown at any server size.',
     'NormalizeMessageLinks': 'Copy Message Link already writes discord.com links.',
-    'NoPushToTalk': "the app does not enforce Use Voice Activity yet (the pinned client's PermissionVADStore and its "
-                    "warning), so voice activity already works where a server requires push to talk; when the app adds "
-                    "the rule, this plugin needs its hook there.",
-    'NoUnblockToJump': "the app has no 'unblock to jump' dialog yet, so jumping to a blocked or ignored user's message "
-                       "already works; when the app adds the dialog, this plugin needs its hook there.",
     'AlwaysExpandRoles': 'profile popouts and modals (`profile_other.rs`, `full_profile.rs`) already display all member '
                          'role chips without a collapse toggle or chevron (GAP: main app), so there is no collapsed '
                          'role list to expand; if role collapsing is added later, `hideArrow` needs its hook there.',
-    'NoOnboardingDelay': 'the server onboarding questionnaire modal (`member_onboarding.rs`) enables Next immediately '
-                         'with no 3-second countdown lock (GAP: main app).',
-    'ShowResourceChannels': "gravecord's channel list and `dc-state` never hide resource channels or check channel "
-                            'flag `1 << 7` (`IS_GUILD_RESOURCE_CHANNEL`), so resource channels always appear directly.',
-    'AdvancedPermissions': "the channel permission editor (`app/src/ui/channel_settings.rs`) and role permission "
-                           "editor (`app/src/ui/server_role_editor.rs`) always show the full permission grid "
-                           "directly with no collapsed simplified permissions card (`PrivateChannelSettingCard` / `collapsedByDefault`).",
 }
 
 # Plumbing of the client mod itself: nothing to port.

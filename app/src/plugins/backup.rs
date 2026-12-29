@@ -5,6 +5,7 @@
 //! plugin's name to `{ enabled, ...its settings }`. Only that part is read: Quick CSS and themes have no equivalent
 //! here, and the data store holds other services' login tokens and logs, which are never copied.
 
+use super::native;
 use super::registry::def;
 use super::state::{Entry, State};
 use serde_json::{Map, Value, json};
@@ -26,6 +27,8 @@ pub(crate) struct Report {
     /// off, `kept_off` of them), so a later port starts from them.
     pub kept: Vec<String>,
     pub kept_off: usize,
+    /// Plugins the file turns on whose feature the app has without one ([`super::native`]).
+    pub built_in: Vec<String>,
     /// `Plugin.setting` values the file had that cannot be that setting's (left at what they were).
     pub invalid: Vec<String>,
     /// Parts of the file that were not read.
@@ -94,6 +97,10 @@ pub(crate) fn import(state: &mut State, file: &Value) -> Result<Report, ImportEr
             .filter(|(key, _)| !matches!(key.as_str(), "enabled" | "isFavorite"))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
+        // A plugin renamed upstream goes to the one it is here, unless the file has that one too.
+        let id = native::renamed(id)
+            .filter(|known| !plugins.contains_key(*known))
+            .unwrap_or(id);
         apply(state, &mut report, id, enabled, favorite, settings);
     }
     if file
@@ -136,6 +143,7 @@ pub(crate) fn import(state: &mut State, file: &Value) -> Result<Report, ImportEr
     }
     report.ported.sort_unstable();
     report.kept.sort_unstable();
+    report.built_in.sort_unstable();
     report.invalid.sort_unstable();
     Ok(report)
 }
@@ -156,6 +164,7 @@ fn import_ours(state: &mut State, file: &Value) -> Report {
     }
     report.ported.sort_unstable();
     report.kept.sort_unstable();
+    report.built_in.sort_unstable();
     report.invalid.sort_unstable();
     report
 }
@@ -183,10 +192,12 @@ fn apply(
         .collect();
     let Some(def) = def(id) else {
         // Not ported: kept as the file has it.
-        if enabled == Some(true) {
-            report.kept.push(id.to_owned());
-        } else {
+        if enabled != Some(true) {
             report.kept_off += 1;
+        } else if native::is_built_in(id) {
+            report.built_in.push(id.to_owned());
+        } else if !native::is_plumbing(id) {
+            report.kept.push(id.to_owned());
         }
         state.plugins.insert(
             id.to_owned(),
@@ -274,7 +285,8 @@ mod tests {
             vec!["AlwaysTrust", "ClearURLs", "MessageClickActions"]
         );
         assert_eq!(report.turned_on, 2);
-        assert_eq!(report.kept, vec!["BadgeAPI", "SomethingNew"]);
+        // BadgeAPI is a part of the mod: nobody misses it.
+        assert_eq!(report.kept, vec!["SomethingNew"]);
         // SPIN is not an action of the original: the setting keeps its value and the import says so.
         assert_eq!(
             report.invalid,
@@ -318,6 +330,27 @@ mod tests {
                 .settings
                 .contains_key("authToken")
         );
+    }
+
+    #[test]
+    fn renamed_plugins_are_found_and_built_in_ones_are_not_missing() {
+        let backup = json!({"plugins": {
+            "BetterYouTubeEmbeds": {"enabled": true, "blockAds": false},
+            "CustomCommands": {"enabled": true},
+            "MessageTags": {"enabled": false},
+            "ForceOwnerCrown": {"enabled": true},
+            "NoTrack": {"enabled": false},
+            "CommandsAPI": {"enabled": true},
+            "ConsoleJanitor": {"enabled": true},
+        }});
+        let mut state = State::default();
+        let report = import(&mut state, &backup).unwrap();
+        assert!(state.enabled("FixYoutubeEmbeds"));
+        assert_eq!(state.value("FixYoutubeEmbeds", "blockAds"), json!(false));
+        // The file has the plugin under both names: the one that is ours counts.
+        assert!(!state.enabled("MessageTags"));
+        assert_eq!(report.built_in, vec!["ForceOwnerCrown"]);
+        assert_eq!(report.kept, vec!["CustomCommands"]);
     }
 
     #[test]

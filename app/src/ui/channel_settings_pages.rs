@@ -478,6 +478,8 @@ impl Root {
                 .bg(color("--background-mod-subtle"))
                 .child(child)
         };
+        // Not in the pinned client: AdvancedPermissions (`plugin_hooks/advanced_permissions.rs`).
+        let simplified = super::plugin_hooks::advanced_permissions::simplified_card();
         div()
             .flex()
             .flex_col()
@@ -559,7 +561,8 @@ impl Root {
                     .mb(px(16.)),
                 )
             })
-            .child(card(
+            .children(self.simplified_permissions_header(simplified, cx))
+            .children(self.simplified_permissions_shown(simplified).then(|| card(
                 div()
                     .flex()
                     .flex_col()
@@ -690,7 +693,7 @@ impl Root {
                         )
                     })
                     .into_any_element(),
-            ))
+            )))
             .child(self.advanced_permissions(channel, cx))
             .into_any_element()
     }
@@ -1255,9 +1258,12 @@ impl Root {
     /// "Advanced permissions" (`channelPermissionSettingsAdvancedModeOn`): the roles and members with an overwrite,
     /// and for the chosen one every permission of module 558393's spec as deny / pass through / allow.
     fn advanced_permissions(&self, channel: &Channel, cx: &mut Context<Self>) -> AnyElement {
-        let open = crate::storage::get(ADVANCED_KEY)
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
+        // Not in the pinned client: AdvancedPermissions keeps them open and leaves the header out.
+        let forced = super::plugin_hooks::advanced_permissions::simplified_card().is_some();
+        let open = forced
+            || crate::storage::get(ADVANCED_KEY)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
         let header = div()
             .id("channel-permissions-advanced")
             .mt(px(40.))
@@ -1641,7 +1647,8 @@ impl Root {
         div()
             .flex()
             .flex_col()
-            .child(header)
+            .when(!forced, |this| this.child(header))
+            .when(forced, |this| this.mt(px(16.)))
             .child(div().flex().child(list).child(form))
             .into_any_element()
     }

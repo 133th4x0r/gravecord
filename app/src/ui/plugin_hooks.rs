@@ -2,6 +2,7 @@
 
 mod account_panel;
 pub(in crate::ui) mod add_attachments;
+pub(in crate::ui) mod advanced_permissions;
 mod alt_krisp_switch;
 pub(in crate::ui) use alt_krisp_switch::noise_popout_off;
 pub(in crate::ui) use super_reaction_tweaks::super_reaction_limit;
