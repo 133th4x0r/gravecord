@@ -22391,6 +22391,8 @@ impl Render for Root {
         self.sync_presence_plugin();
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "capture")]
+        regions::name_draw(window);
         if plugin_hooks::passcode_lock::locked() {
             return self.passcode_lock_screen(window, cx);
         }

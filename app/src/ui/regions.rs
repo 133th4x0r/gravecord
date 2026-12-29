@@ -118,6 +118,9 @@ thread_local! {
     /// The regions (`reader_bit`) redrawn for a change since they were last built: the main view was notified, or
     /// `wake_kinds` named them.
     static CHANGED: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+    /// The main view was notified since its last render, so that render draws every region again.
+    #[cfg(feature = "capture")]
+    static ALL_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See `only_moves`.
     static ONLY_MOVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -142,6 +145,21 @@ fn take_changed(kind: Kind) -> bool {
     let changed = CHANGED.get();
     CHANGED.set(changed & !reader_bit(kind));
     changed & reader_bit(kind) != 0
+}
+
+/// Capture only: counts a render of the main view under the line that asked for it first, as `draw_all` when it draws
+/// every region again and as `draw_some` when it leaves the others alone. `perf ticks` lists them.
+#[cfg(feature = "capture")]
+pub(crate) fn name_draw(window: &Window) {
+    let what = if ALL_ASKED.replace(false) {
+        "draw_all"
+    } else {
+        "draw_some"
+    };
+    match window.became_dirty_by() {
+        Some(at) => crate::perf::tally_at(what, at),
+        None => crate::perf::tally(what),
+    }
 }
 
 /// Starts a render of the main view: computes which cached regions mounted in the previous frame reused their
@@ -458,6 +476,8 @@ impl Region {
             // Whatever the main view notifies, every region redraws.
             _observing: cx.observe(root, move |_, _, cx| {
                 CHANGED.set(CHANGED.get() | reader_bit(kind));
+                #[cfg(feature = "capture")]
+                ALL_ASKED.set(true);
                 cx.notify();
             }),
         }
@@ -535,6 +555,9 @@ impl Regions {
         if !self.views.is_empty() {
             return;
         }
+        // Each draw knows who asked for it (`name_draw`).
+        #[cfg(feature = "capture")]
+        gpui::set_dirty_stamps(true);
         self.views = ALL
             .iter()
             .map(|kind| cx.new(|cx| Region::new(root, *kind, cx)))
@@ -1193,5 +1216,41 @@ mod fade_tests {
         assert_eq!(super::chat_fade_extent(false, false), (16., 16.));
         assert_eq!(super::chat_fade_extent(true, true), (32., 8.));
         assert_eq!(super::chat_fade_extent(true, false), (96., 72.));
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod named_draw_tests {
+    use super::super::watched::{in_a_guild, one_channel};
+    use super::wake_main;
+
+    /// Every draw is counted under the line that asked for it, and one of the whole window apart from one of a part.
+    #[test]
+    fn a_draw_is_counted_under_the_line_that_asked_for_it() {
+        in_a_guild(one_channel(), |root, cx, _| {
+            let count = |what: &str, line: u32| {
+                let name = format!("{what}@regions.rs:{line}");
+                crate::perf::tallies().get(name.as_str()).copied().unwrap_or(0)
+            };
+            let line = std::cell::Cell::new(0);
+            for _ in 0..3 {
+                root.update(cx, |_, cx| {
+                    line.set(line!() + 1);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            assert_eq!((count("draw_all", line.get()), count("draw_some", line.get())), (3, 0));
+            for _ in 0..2 {
+                root.update(cx, |_, cx| wake_main(cx));
+                cx.run_until_parked();
+            }
+            let pulses: u64 = crate::perf::tallies()
+                .iter()
+                .filter(|(name, _)| name.starts_with("draw_some@regions.rs"))
+                .map(|(_, count)| count)
+                .sum();
+            assert!(pulses >= 2, "the main view alone: {pulses}");
+        });
     }
 }
