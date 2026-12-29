@@ -12347,7 +12347,7 @@ impl Root {
                     this.hover_channel(Some(target), *inside, cx);
                     // Lays the row out again with the hover state its icons and `channelInfo` last painted, which a
                     // row that moved under a still pointer has not had yet.
-                    cx.notify();
+                    this.wake_sidebar(cx);
                 }))
                 .map(|row| Self::middle_click_tab(row, self.guild, Some(target), cx))
                 .on_click(
@@ -13322,7 +13322,6 @@ impl Root {
                 bg
             });
         let has_top_notice = self.notice_bar_height(cx) > 0.;
-        let weak_root = cx.entity().downgrade();
         div()
             .parity("sidebar")
             .relative()
@@ -13519,7 +13518,11 @@ impl Root {
                             div()
                                 .id("sidebar-rows")
                                 .track_scroll(&self.sidebar_scroll.handle)
-                                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                                .on_scroll(cx.listener(|_, _, _, cx| {
+                                    if !regions::move_kinds(cx, &[regions::Kind::Sidebar]) {
+                                        cx.notify();
+                                    }
+                                }))
                                 .flex_1()
                                 .min_h(px(0.))
                                 .mb(px(4.))
@@ -13643,7 +13646,7 @@ impl Root {
                         )
                         // `.scroller_ysO7Gy` (`ed1ab6525c3040dd.css`): 4px bottom margin + 16px scrollbar-track
                         // bottom margin keeps the thumb cleanly above the floating `user_panel`.
-                        .child(self.sidebar_scroll.bar_notifying_with_bottom(weak_root, 20.))
+                        .child(self.sidebar_scroll.bar_with_bottom(20.))
                         .children(self.sidebar_unread_pill(
                             "sidebar-unread-top",
                             self.guild.unwrap_or(0),

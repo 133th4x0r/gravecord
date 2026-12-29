@@ -268,6 +268,13 @@ pub(crate) fn move_kinds(cx: &mut App, kinds: &[Kind]) -> bool {
     true
 }
 
+/// Redraws `view` alone: for a listener set while painting it (`Window::current_view`), of something only that view
+/// shows, such as its scrollbar. The main view leaves its regions as they are.
+#[track_caller]
+pub(crate) fn wake_painted(cx: &mut App, view: EntityId) {
+    wake_views(cx, &[view]);
+}
+
 /// The view of the region named in `NAMES`, or the main view for `root`.
 #[cfg_attr(not(feature = "capture"), allow(dead_code))]
 pub(crate) fn view_named(name: &str) -> Option<EntityId> {
@@ -327,6 +334,14 @@ impl Root {
             return;
         }
         wake_main(cx);
+    }
+
+    /// Redraws the channel list of the main window for a change that shows on nothing else (the row the pointer is on).
+    #[track_caller]
+    pub(super) fn wake_sidebar(&self, cx: &mut Context<Self>) {
+        if !wake_kinds(cx, &[Kind::Sidebar]) {
+            cx.notify();
+        }
     }
 
     /// Redraws the tooltips, which the main view draws over its regions; every window with another one open, where

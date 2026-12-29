@@ -1910,7 +1910,8 @@ impl Root {
                 {
                     let list = list.clone();
                     let hitbox = hitbox.clone();
-                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _| {
+                    let view = window.current_view();
+                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Bubble {
                             return;
                         }
@@ -1935,7 +1936,7 @@ impl Root {
                             }
                             window.refresh();
                         } else if over(&hitbox, window) != inside {
-                            window.refresh();
+                            super::regions::wake_painted(cx, view);
                         }
                     });
                 }
