@@ -242,7 +242,30 @@ thread_local! {
     static LOCAL_CACHE: RefCell<Option<Arc<CachedPlugins>>> = const { RefCell::new(None) };
 }
 
+#[cfg(all(test, feature = "capture"))]
+thread_local! {
+    /// A window test's own state, for a plugin that would change what the tests running beside it draw.
+    static OWN: RefCell<Option<Arc<CachedPlugins>>> = const { RefCell::new(None) };
+}
+
+/// [`update`] for the calling test's thread alone, from the defaults. Every later `update` on the thread stays there.
+#[cfg(all(test, feature = "capture"))]
+pub(crate) fn update_on_this_thread(change: impl FnOnce(&mut State)) {
+    let mut state = OWN.with(|own| {
+        own.borrow()
+            .as_ref()
+            .map_or_else(State::default, |cached| (*cached.state).clone())
+    });
+    change(&mut state);
+    let next = CachedPlugins::from_state(revision(), state);
+    OWN.with(|own| *own.borrow_mut() = Some(next));
+}
+
 fn current_cached() -> Arc<CachedPlugins> {
+    #[cfg(all(test, feature = "capture"))]
+    if let Some(own) = OWN.with(|own| own.borrow().clone()) {
+        return own;
+    }
     let rev = REVISION.load(std::sync::atomic::Ordering::Acquire);
     if let Some(cached) = LOCAL_CACHE.with(|cache| {
         cache
@@ -364,6 +387,11 @@ pub(crate) fn on(id: &str) -> bool {
 
 /// Changes the state and writes it through to `storage.json` (a harness run keeps it in memory, see `storage`).
 pub(crate) fn update(change: impl FnOnce(&mut State)) {
+    #[cfg(all(test, feature = "capture"))]
+    if OWN.with(|own| own.borrow().is_some()) {
+        update_on_this_thread(change);
+        return;
+    }
     let Ok(mut guard) = cell().write() else {
         return;
     };

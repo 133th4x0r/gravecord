@@ -3391,6 +3391,13 @@ pub(crate) const DEFS: &[Def] = &[
                     step: 1.,
                 },
             },
+            // Not in Equicord, which has no pinned tabs.
+            Setting {
+                key: "pinnedTabsAsIcons",
+                label: "Pinned Tabs as Icons",
+                description: "Show a pinned tab as only its server icon or avatar, without a name.",
+                kind: Kind::Switch { default: false },
+            },
         ],
     },
     Def {

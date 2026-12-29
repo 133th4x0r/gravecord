@@ -233,6 +233,10 @@ pub(super) enum Target {
     ChannelChatPanelOverflow(Id),
     /// More under the version line of the User Settings sidebar (`settings-footer-more-menu`, module 276530).
     SettingsFooterMore,
+    /// Not in the pinned client: a tab of ChannelTabs, its bar, and a bookmark of a channel (`plugin_hooks/channel_tabs.rs`).
+    PluginTab(u64),
+    PluginTabBar,
+    PluginTabBookmark(Id),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -616,6 +620,12 @@ pub(super) enum Act {
     PluginViewReviews,
     /// Not in the pinned client: ChannelTabs bookmark toggle (`plugin_hooks/channel_tabs.rs`).
     PluginBookmarkChannel,
+    /// Not in the pinned client: the menus of ChannelTabs' bar (`plugin_hooks/channel_tabs.rs`).
+    PluginTabCompact,
+    PluginTabsCloseLeft,
+    PluginTabReopen,
+    PluginBookmarkBar,
+    PluginBookmarkDelete,
     /// Not in the pinned client: GifCollections context menu actions (`plugin_hooks/gif_collections.rs`).
     PluginGcAddSub,
     PluginGcCopyUrl,
@@ -663,7 +673,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 270] = [
+    pub(super) const ALL: [Act; 275] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -934,6 +944,11 @@ impl Act {
         Act::CloseChannelTabsRight,
         Act::MemberRole(0),
         Act::PluginHideUserPresence,
+        Act::PluginTabCompact,
+        Act::PluginTabsCloseLeft,
+        Act::PluginTabReopen,
+        Act::PluginBookmarkBar,
+        Act::PluginBookmarkDelete,
     ];
 
     #[cfg(test)]
@@ -1208,6 +1223,11 @@ impl Act {
             Act::CloseOtherChannelTabs => 267,
             Act::CloseChannelTabsRight => 268,
             Act::MemberRole(_) => 269,
+            Act::PluginTabCompact => 270,
+            Act::PluginTabsCloseLeft => 271,
+            Act::PluginTabReopen => 272,
+            Act::PluginBookmarkBar => 273,
+            Act::PluginBookmarkDelete => 274,
             Act::PluginHideUserPresence => 189,
         }
     }
@@ -1346,6 +1366,11 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginVoiceChannelLog
         | Act::PluginViewReviews
         | Act::PluginBookmarkChannel
+        | Act::PluginTabCompact
+        | Act::PluginTabsCloseLeft
+        | Act::PluginTabReopen
+        | Act::PluginBookmarkBar
+        | Act::PluginBookmarkDelete
         | Act::PluginGcAddSub
         | Act::PluginGcCopyUrl
         | Act::PluginGcRenameCollection
@@ -2607,7 +2632,7 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         }
         Target::OverlayVoiceChannel(_) | Target::OverlayChannel(_) => Some(dc_intl::t("Xm41aV")),
         Target::ModerationRoles { .. } => Some(dc_intl::t("liqwPJ")),
-        Target::ChannelTab(_) => Some(dc_intl::t("dd5Eyn")),
+        Target::ChannelTab(_) | Target::PluginTab(_) => Some(dc_intl::t("dd5Eyn")),
         Target::OverlayUser { .. } => Some(dc_intl::t("ogxXGq")),
         Target::GameMention(_) => Some(dc_intl::t("Hf9fuS")),
         Target::Image | Target::Link => Some(dc_intl::t("Zow2V5")),
@@ -5773,6 +5798,9 @@ impl Root {
                 vec![Entry::Row(Row::new(Act::CleanUpGdms, dc_intl::t("RQbtb8")))]
             }
             Target::SettingsFooterMore => super::settings::footer::more_menu_items(),
+            Target::PluginTab(tab) => self.channel_tab_menu(tab),
+            Target::PluginTabBar => self.channel_tab_bar_menu(),
+            Target::PluginTabBookmark(channel) => self.channel_tab_bookmark_menu(channel),
             Target::PickerSort => self.picker_sort_menu(),
             Target::GdmCleanupSort => {
                 let newest = self
@@ -7250,6 +7278,13 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         match (act, target) {
+            // Not in the pinned client: ChannelTabs (`plugin_hooks/channel_tabs.rs`).
+            (
+                act,
+                target @ (Target::PluginTab(_)
+                | Target::PluginTabBar
+                | Target::PluginTabBookmark(_)),
+            ) => self.channel_tabs_menu_run(act, target, cx),
             // Not in the pinned client: AccountPanelServerProfile (`plugin_hooks/account_panel.rs`).
             (Act::PluginAlternateProfile, Target::AccountPanel) => {
                 self.account_panel_alternate(cx);
@@ -8429,6 +8464,9 @@ impl Root {
                     Target::PluginPermissionUser(user) => user,
                     Target::PinCategory(_)
                     | Target::Greet { .. }
+                    | Target::PluginTab(_)
+                    | Target::PluginTabBar
+                    | Target::PluginTabBookmark(_)
                     | Target::PluginBadge
                     | Target::MusicCover { .. }
                     | Target::PluginDecoration => return,
