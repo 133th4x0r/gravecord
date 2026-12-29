@@ -5718,11 +5718,17 @@ impl Root {
                 let can_manage_nick =
                     self.my_permission(guild, None, permissions::MANAGE_NICKNAMES)
                         || cfg!(feature = "capture");
-                let can_kick = self.my_permission(guild, None, permissions::KICK_MEMBERS)
+                // `canManageUser` (module 576705): not oneself, and nobody whose roles are as high.
+                let manages = self.stores.current_user.as_ref().map(|me| me.id) != Some(user)
+                    && self.outranks(guild, user);
+                let can_kick = manages
+                    && self.my_permission(guild, None, permissions::KICK_MEMBERS)
                     || cfg!(feature = "capture");
-                let can_ban = self.my_permission(guild, None, permissions::BAN_MEMBERS)
+                let can_ban = manages && self.my_permission(guild, None, permissions::BAN_MEMBERS)
                     || cfg!(feature = "capture");
-                let can_timeout = self.my_permission(guild, None, permissions::MODERATE_MEMBERS)
+                let can_timeout = manages
+                    && !self.member_is_admin(guild, user)
+                    && self.my_permission(guild, None, permissions::MODERATE_MEMBERS)
                     || cfg!(feature = "capture");
                 let alert_completed = alert_id.and_then(|mid| {
                     let cid = channel?;
