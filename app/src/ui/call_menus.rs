@@ -1388,7 +1388,33 @@ impl Root {
     fn tile_menu_items(&self, open: &Open) -> Vec<Item> {
         let mut items = self.tile_menu_items_bare(open);
         self.fill_person_submenus(&mut items);
+        if let Subject::Stream(owner) = open.subject {
+            items.extend(self.stream_preview_items(owner));
+        }
         items
+    }
+
+    /// Not in the pinned client: BiggerStreamPreview's row at the end of a stream's menu
+    /// (`plugin_hooks/bigger_stream_preview.rs`).
+    pub(super) fn stream_preview_items(&self, owner: Id) -> Vec<Item> {
+        if !self.stream_preview_offered(owner) {
+            return Vec::new();
+        }
+        let target = Target::User {
+            user: owner,
+            guild: None,
+        };
+        vec![
+            Item::Separator,
+            Item::Line(
+                Line::new(
+                    "view-stream-preview",
+                    "View Stream Preview",
+                    Run::Context(Act::PluginViewStreamPreview, target),
+                )
+                .icon("plugin_screenshare"),
+            ),
+        ]
     }
 
     /// A person-menu row with a submenu gets the person menu's own submenu rows (`context_sub_rows`), each run by it.
