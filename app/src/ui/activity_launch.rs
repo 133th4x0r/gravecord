@@ -62,6 +62,8 @@ pub(crate) struct Running {
     pub frame_id: String,
     /// When this session joined: the panel's "elapsed" counts from here.
     pub started: std::time::Instant,
+    /// The page wants the pointer in the floating window (`config.useInteractivePIP`, set by its `SET_CONFIG`).
+    pub interactive_pip: bool,
 }
 
 #[derive(Clone)]
@@ -668,6 +670,7 @@ impl Root {
             url: None,
             frame_id: frame_id(),
             started: std::time::Instant::now(),
+            interactive_pip: false,
         });
         let _ = self.requests.send(Request::Rest {
             key: Some(format!("{ACTIVITY_PREFIX}ticket:{app}")),
@@ -994,6 +997,7 @@ impl Root {
                     url: None,
                     frame_id: frame_id(),
                     started: std::time::Instant::now(),
+                    interactive_pip: false,
                 });
                 let _ = self.requests.send(Request::Rest {
                     key: Some(format!("{ACTIVITY_PREFIX}ticket:{app}")),
@@ -1477,6 +1481,7 @@ mod tests {
             url: None,
             frame_id: "f".into(),
             started: std::time::Instant::now(),
+            interactive_pip: false,
         };
         assert_eq!(
             leave_request(&running, "sess"),

@@ -25,6 +25,16 @@ fn floating(app: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) 
     (root, cx)
 }
 
+/// The same with an activity that takes the pointer in the window (`SET_CONFIG {use_interactive_pip: true}`).
+fn floating_interactive(app: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+    let (root, cx) = floating(app);
+    root.update(cx, |root, _| {
+        root.activities.running.as_mut().unwrap().interactive_pip = true;
+    });
+    settle(cx, &root);
+    (root, cx)
+}
+
 /// Runs the frames until every transition has ended.
 fn settle(cx: &mut VisualTestContext, root: &Entity<Root>) {
     for _ in 0..4 {
@@ -63,11 +73,90 @@ fn center(cx: &mut VisualTestContext, id: &'static str) -> Point<gpui::Pixels> {
     cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center()
 }
 
+/// Module 449571: a page that did not ask for the pointer gets none of it. The window moves from anywhere on it, and a
+/// double click goes to the activity's channel.
+#[test]
+fn a_press_on_the_page_drags_the_window_and_a_double_click_goes_to_the_channel() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = floating(&mut app);
+        assert!(!root.read_with(cx, |root, _| root.activity_pip_interactive()));
+        let whole = [1000., 888., 320., 180.];
+        assert_eq!(card(), Some(whole));
+        assert_eq!(page(cx, &root), Some((whole, whole)), "over all of the window");
+
+        // From the middle of the page to the upper left, and let go there.
+        let press = point(px(1160.), px(978.));
+        let end = point(px(300.), px(200.));
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        settle(cx, &root);
+        assert_eq!(card(), Some([140., 110., 320., 180.]));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        settle(cx, &root);
+        assert_eq!(card(), Some([80., 80., 320., 180.]));
+        root.read_with(cx, |root, _| assert_eq!(root.channel, Some(501), "still elsewhere"));
+
+        let middle = point(px(240.), px(170.));
+        cx.simulate_click(middle, Modifiers::none());
+        settle(cx, &root);
+        assert!(card().is_some(), "one click does nothing");
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: middle,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: middle,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+        });
+        settle(cx, &root);
+        assert_eq!(card(), None, "back in the call");
+        root.read_with(cx, |root, _| assert!(root.activity_stage_focused()));
+    });
+}
+
+/// The controls show while the pointer moves over the window, in strips the page gives up without changing its size.
+#[test]
+fn the_controls_come_with_the_pointer_and_go_with_it() {
+    with_stack(|| {
+        let mut app = TestAppContext::single();
+        let (root, cx) = floating(&mut app);
+        let whole = [1000., 888., 320., 180.];
+        let cut = [1000., 928., 320., 100.];
+        assert!(cx.debug_bounds("activity-pip-leave").is_none());
+        cx.simulate_mouse_move(point(px(1160.), px(978.)), None, Modifiers::none());
+        settle(cx, &root);
+        assert_eq!(page(cx, &root), Some((whole, cut)));
+        for id in ["activity-pip-title", "activity-pip-leave"] {
+            let at = center(cx, id);
+            assert!(!(928. ..1028.).contains(&f32::from(at.y)), "{id} is not on the page");
+        }
+        cx.simulate_mouse_move(point(px(500.), px(300.)), None, Modifiers::none());
+        settle(cx, &root);
+        assert_eq!(page(cx, &root), Some((whole, whole)));
+
+        cx.simulate_mouse_move(point(px(1160.), px(978.)), None, Modifiers::none());
+        settle(cx, &root);
+        let leave = center(cx, "activity-pip-leave");
+        cx.simulate_click(leave, Modifiers::none());
+        settle(cx, &root);
+        assert_eq!(card(), None);
+        root.read_with(cx, |root, _| assert!(root.activities.running.is_none()));
+    });
+}
+
 #[test]
 fn the_page_moves_with_the_window_and_docks_with_it() {
     with_stack(|| {
         let mut app = TestAppContext::single();
-        let (root, cx) = floating(&mut app);
+        let (root, cx) = floating_interactive(&mut app);
         assert_eq!(card(), Some([1000., 888., 320., 180.]));
         let whole = [1000., 900., 320., 168.];
         assert_eq!(page(cx, &root), Some((whole, whole)), "under the 12px strip");
@@ -133,7 +222,7 @@ fn the_page_moves_with_the_window_and_docks_with_it() {
 fn the_window_resizes_between_the_widths_of_the_video_one_and_keeps_its_own() {
     with_stack(|| {
         let mut app = TestAppContext::single();
-        let (root, cx) = floating(&mut app);
+        let (root, cx) = floating_interactive(&mut app);
         for (to, held, kept) in [(-1000., 980., 960.), (1000., 200., 200.), (-190., 390., 400.)] {
             let handle = center(cx, "activity-pip-resize");
             let end = handle + point(px(to), px(0.));
@@ -169,7 +258,7 @@ fn the_heights_are_the_official_ones_and_fit_the_window() {
 fn the_header_s_buttons_expand_go_back_and_leave() {
     with_stack(|| {
         let mut app = TestAppContext::single();
-        let (root, cx) = floating(&mut app);
+        let (root, cx) = floating_interactive(&mut app);
         assert!(cx.debug_bounds("activity-pip-title").is_none(), "closed");
         root.update(cx, |root, _| root.activities.pip_controls_pinned = true);
         settle(cx, &root);
