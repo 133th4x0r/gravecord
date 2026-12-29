@@ -48,6 +48,11 @@ fn bounds(root: &Entity<Root>, cx: &VisualTestContext, key: &str) -> Bounds<Pixe
     drawn(root, cx, key).unwrap_or_else(|| panic!("{key} is not drawn"))
 }
 
+/// A menu's outer edge: what it records lies inside its 1px border.
+fn menu_bounds(root: &Entity<Root>, cx: &VisualTestContext, key: &str) -> Bounds<Pixels> {
+    bounds(root, cx, key).dilate(px(1.))
+}
+
 /// Equal within the rounding to a pixel.
 fn near(a: Pixels, b: Pixels) -> bool {
     (a - b).abs() <= px(1.)
@@ -74,7 +79,7 @@ fn click(root: &Entity<Root>, cx: &mut VisualTestContext, at: Point<Pixels>) {
 
 /// The middle of a row of the camera menu: the Camera row is 52 high, and the 17px separator follows it.
 fn camera_menu_row(root: &Entity<Root>, cx: &VisualTestContext, index: usize) -> Point<Pixels> {
-    let panel = bounds(root, cx, "voice-camera-menu");
+    let panel = menu_bounds(root, cx, "voice-camera-menu");
     let y = [26., 87., 123.][index];
     point(panel.center().x, panel.top() + px(9. + y))
 }
@@ -101,7 +106,7 @@ fn the_panels_camera_button_opens_its_menu_over_it() {
         right_click(&root, cx, "voice-camera");
         assert_eq!(panel_popout(&root, cx), Some(Popout::Camera));
         let button = bounds(&root, cx, "voice-camera");
-        let menu = bounds(&root, cx, "voice-camera-menu");
+        let menu = menu_bounds(&root, cx, "voice-camera-menu");
         assert_eq!(menu.size.width, px(220.));
         assert!(near(menu.size.height, px(159.)), "{menu:?}");
         assert!(near(menu.bottom(), button.top() - px(8.)), "{menu:?}");
@@ -112,7 +117,7 @@ fn the_panels_camera_button_opens_its_menu_over_it() {
         cx.simulate_mouse_move(row, None, Modifiers::none());
         settle(&root, cx);
         let row = bounds(&root, cx, "vmenu-cameras");
-        let cameras = bounds(&root, cx, "voice-cameras-menu");
+        let cameras = menu_bounds(&root, cx, "voice-cameras-menu");
         assert!(near(cameras.left(), row.right() + px(4.)), "{cameras:?}");
         assert!(near(cameras.top(), row.top() - px(9.)), "{cameras:?}");
         assert!(near(cameras.size.height, px(18. + 2. * 36.)), "{cameras:?}");
@@ -194,7 +199,7 @@ fn a_right_click_on_a_call_bar_button_opens_and_closes_its_chevrons_menu() {
         let camera = bounds(&root, cx, "call-camera-tip").center();
         right_click_at(&root, cx, camera);
         assert_eq!(bar_menu(&root, cx), Some(Menu::Camera));
-        let menu = bounds(&root, cx, "voice-camera-menu");
+        let menu = menu_bounds(&root, cx, "voice-camera-menu");
         assert_eq!(menu.size.width, px(220.));
         let group = bounds(&root, cx, "call-camera-group");
         assert!(near(menu.bottom(), group.top() - px(8.)), "{menu:?}");
