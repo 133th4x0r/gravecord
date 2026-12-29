@@ -156,7 +156,7 @@ impl Root {
                     .child(label),
             )
             .children((!cfg.sound_id.is_empty()).then(|| {
-                super::action_chip("exit-sound-clear", "Clear", false, false).on_click(cx.listener(
+                super::action_chip("exit-sound-clear", dc_intl::tr("Clear"), false, false).on_click(cx.listener(
                     |_this, _, _, cx| {
                         crate::plugins::update(|state| {
                             state.set_value(ID, "soundGuildId", &Value::String(String::new()));

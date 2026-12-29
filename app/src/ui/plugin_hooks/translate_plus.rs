@@ -240,7 +240,7 @@ impl Root {
         let dismiss_at = pieces.len();
         // `.eq-trans-dismiss`: the link colour, underlined on hover and focus.
         let mut dismiss = self.piece(
-            &plain("Dismiss".to_owned()),
+            &plain(dc_intl::tr("Dismiss").to_owned()),
             super::super::color("--text-link").into(),
             size,
             400.,

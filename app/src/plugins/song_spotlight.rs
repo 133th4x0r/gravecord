@@ -72,7 +72,7 @@ pub fn service_label(service: &str) -> &'static str {
         "soundcloud" => "Soundcloud",
         "tidal" => "Tidal",
         "song.link" => "song.link",
-        _ => "Music",
+        _ => dc_intl::tr("Music"),
     }
 }
 

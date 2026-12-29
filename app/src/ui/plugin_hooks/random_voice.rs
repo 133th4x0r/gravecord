@@ -64,7 +64,7 @@ fn read_in(state: &State) -> Option<Config> {
             .unwrap_or("<")
             .to_owned(),
         vc_limit: state.value(ID, "vcLimit").as_f64().unwrap_or(5.0) as usize,
-        servers_raw: state.value(ID, "Servers").as_str().unwrap_or("").to_owned(),
+        servers_raw: state.value(ID, dc_intl::tr("Servers")).as_str().unwrap_or("").to_owned(),
         avoid_stages: state.value(ID, "avoidStages").as_bool().unwrap_or(false),
         avoid_afk: state.value(ID, "avoidAfk").as_bool().unwrap_or(false),
         prioritize_friends: state

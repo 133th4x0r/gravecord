@@ -190,8 +190,8 @@ fn with_choices(mut option: Opt, choices: &[(&str, &str)]) -> Opt {
 /// The command's options, as the plugin declares them (`RequiredMessageOption` is /me's, `OptionalMessageOption`
 /// /shrug's).
 fn options(does: Does) -> Vec<Opt> {
-    let required = || message_option("Your message", true);
-    let optional = || message_option("Your message", false);
+    let required = || message_option(dc_intl::tr("Your message"), true);
+    let optional = || message_option(dc_intl::tr("Your message"), false);
     match does {
         Does::Choose => vec![Opt::new(
             "choices",
@@ -884,7 +884,7 @@ fn browser(agent: &str) -> String {
             from = at + name.len();
         }
     }
-    best.map_or_else(|| "Unknown".to_owned(), |(_, found)| found)
+    best.map_or_else(|| dc_intl::t("yWkgeO").to_owned(), |(_, found)| found)
 }
 
 thread_local! {
@@ -967,7 +967,7 @@ impl Root {
                 } else if cfg!(target_os = "linux") {
                     "Linux"
                 } else {
-                    "Unknown"
+                    dc_intl::t("yWkgeO")
                 };
                 let cores = std::thread::available_parallelism()
                     .map_or_else(|_| "N/A".to_owned(), |n| n.get().to_string());

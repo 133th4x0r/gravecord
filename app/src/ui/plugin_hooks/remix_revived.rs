@@ -564,7 +564,7 @@ impl Root {
                         })),
                 )
                 .child(
-                    action_chip("remix-tool-crop", "Crop", tool == RemixTool::Crop, false)
+                    action_chip("remix-tool-crop", dc_intl::tr("Crop"), tool == RemixTool::Crop, false)
                         .on_click(cx.listener(|_, _, _, cx| {
                             REMIX.with(|r| {
                                 let mut st = r.borrow_mut();
@@ -575,7 +575,7 @@ impl Root {
                         })),
                 )
                 .child(
-                    action_chip("remix-undo", "Undo", false, canvas_dims.is_none()).on_click(
+                    action_chip("remix-undo", dc_intl::tr("Undo"), false, canvas_dims.is_none()).on_click(
                         cx.listener(|_, _, _, cx| {
                             REMIX.with(|r| {
                                 let mut st = r.borrow_mut();
@@ -590,7 +590,7 @@ impl Root {
                     ),
                 )
                 .child(
-                    action_chip("remix-clear", "Clear", false, canvas_dims.is_none()).on_click(
+                    action_chip("remix-clear", dc_intl::tr("Clear"), false, canvas_dims.is_none()).on_click(
                         cx.listener(|_, _, _, cx| {
                             REMIX.with(|r| {
                                 let mut st = r.borrow_mut();
@@ -858,7 +858,7 @@ impl Root {
         let has_canvas = canvas_dims.is_some();
         let card = plugin_modal::shell("remix-revived-modal", 720.)
             .child(plugin_modal::header(
-                "Remix",
+                dc_intl::tr("Remix"),
                 None,
                 cx.listener(|_, _, _, cx| {
                     REMIX.with(|r| r.borrow_mut().open = false);
@@ -870,13 +870,13 @@ impl Root {
             .child(stage)
             .children(drag_listener)
             .child(plugin_modal::footer(vec![
-                action_chip("remix-cancel", "Cancel", false, false)
+                action_chip("remix-cancel", dc_intl::tr("Cancel"), false, false)
                     .on_click(cx.listener(|_, _, _, cx| {
                         REMIX.with(|r| r.borrow_mut().open = false);
                         cx.notify();
                     }))
                     .into_any_element(),
-                action_chip("remix-send", "Send", true, !has_canvas)
+                action_chip("remix-send", dc_intl::tr("Send"), true, !has_canvas)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let exported = REMIX.with(|r| {
                             let st = r.borrow();

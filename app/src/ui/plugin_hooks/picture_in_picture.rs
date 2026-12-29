@@ -211,7 +211,7 @@ impl Render for PiPWindow {
                     div()
                         .text_size(px(12.))
                         .text_color(gpui::white())
-                        .child("Loading video..."),
+                        .child(dc_intl::tr("Loading video...")),
                 )
             })
             .child(
@@ -235,7 +235,7 @@ impl Render for PiPWindow {
                             .child(if looping { "PiP • Loop" } else { "PiP" }),
                     )
                     .child(
-                        action_chip("pip-close-btn", "Close", false, false)
+                        action_chip("pip-close-btn", dc_intl::tr("Close"), false, false)
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -276,7 +276,7 @@ impl Render for PiPWindow {
                                     })
                                     .size(px(14.)),
                             )
-                            .child(if playing { "Pause" } else { "Play" })
+                            .child(if playing { dc_intl::tr("Pause") } else { dc_intl::t("359Pbd") })
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })
@@ -301,7 +301,7 @@ impl Render for PiPWindow {
                             .cursor_pointer()
                             .text_size(px(11.))
                             .text_color(gpui::white())
-                            .child(if muted { "Unmute" } else { "Mute" })
+                            .child(if muted { dc_intl::t("6QK4H+") } else { dc_intl::t("w4m945") })
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })

@@ -143,8 +143,8 @@ impl Root {
         let mut items = vec![
             ActionItem {
                 id: "nav.quickswitcher".into(),
-                label: "Open Quick Switcher".into(),
-                category: "Navigation",
+                label: dc_intl::tr("Open Quick Switcher").into(),
+                category: dc_intl::t("yGE+jg"),
                 keywords: "ctrl k switch channel dm server".into(),
                 badge: Some("Ctrl+K".into()),
                 kind: ActionKind::OpenQuickSwitcher,
@@ -152,7 +152,7 @@ impl Root {
             ActionItem {
                 id: "nav.friends".into(),
                 label: "Go to Friends".into(),
-                category: "Navigation",
+                category: dc_intl::t("yGE+jg"),
                 keywords: "home direct messages dms".into(),
                 badge: None,
                 kind: ActionKind::OpenFriends,
@@ -160,7 +160,7 @@ impl Root {
             ActionItem {
                 id: "settings.plugins".into(),
                 label: "Open Plugins Settings".into(),
-                category: "Settings",
+                category: dc_intl::tr("Settings"),
                 keywords: "mods plugins configuration".into(),
                 badge: None,
                 kind: ActionKind::OpenSettings("Plugins"),
@@ -168,7 +168,7 @@ impl Root {
             ActionItem {
                 id: "settings.account".into(),
                 label: "Open My Account".into(),
-                category: "Settings",
+                category: dc_intl::tr("Settings"),
                 keywords: "profile security email".into(),
                 badge: None,
                 kind: ActionKind::OpenSettings("My Account"),
@@ -176,7 +176,7 @@ impl Root {
             ActionItem {
                 id: "settings.appearance".into(),
                 label: "Open Appearance Settings".into(),
-                category: "Settings",
+                category: dc_intl::tr("Settings"),
                 keywords: "theme dark light compact".into(),
                 badge: None,
                 kind: ActionKind::OpenSettings("Appearance"),
@@ -184,7 +184,7 @@ impl Root {
             ActionItem {
                 id: "settings.voice".into(),
                 label: "Open Voice & Video Settings".into(),
-                category: "Settings",
+                category: dc_intl::tr("Settings"),
                 keywords: "mic audio output camera".into(),
                 badge: None,
                 kind: ActionKind::OpenSettings("Voice & Video"),
@@ -192,7 +192,7 @@ impl Root {
             ActionItem {
                 id: "settings.accessibility".into(),
                 label: "Open Accessibility Settings".into(),
-                category: "Settings",
+                category: dc_intl::tr("Settings"),
                 keywords: "motion contrast font".into(),
                 badge: None,
                 kind: ActionKind::OpenSettings("Accessibility"),
@@ -200,7 +200,7 @@ impl Root {
             ActionItem {
                 id: "settings.backup".into(),
                 label: "Open Backup & Restore".into(),
-                category: "Settings",
+                category: dc_intl::tr("Settings"),
                 keywords: "export import json settings".into(),
                 badge: None,
                 kind: ActionKind::OpenSettings("Backup & Restore"),
@@ -208,7 +208,7 @@ impl Root {
             ActionItem {
                 id: "status.online".into(),
                 label: "Set Status: Online".into(),
-                category: "Status",
+                category: dc_intl::t("oypxxw"),
                 keywords: "presence green available".into(),
                 badge: None,
                 kind: ActionKind::SwitchStatus("online"),
@@ -216,7 +216,7 @@ impl Root {
             ActionItem {
                 id: "status.idle".into(),
                 label: "Set Status: Idle".into(),
-                category: "Status",
+                category: dc_intl::t("oypxxw"),
                 keywords: "presence away yellow".into(),
                 badge: None,
                 kind: ActionKind::SwitchStatus("idle"),
@@ -224,7 +224,7 @@ impl Root {
             ActionItem {
                 id: "status.dnd".into(),
                 label: "Set Status: Do Not Disturb".into(),
-                category: "Status",
+                category: dc_intl::t("oypxxw"),
                 keywords: "presence dnd red mute notifications".into(),
                 badge: None,
                 kind: ActionKind::SwitchStatus("dnd"),
@@ -232,7 +232,7 @@ impl Root {
             ActionItem {
                 id: "status.invisible".into(),
                 label: "Set Status: Invisible".into(),
-                category: "Status",
+                category: dc_intl::t("oypxxw"),
                 keywords: "presence offline hidden".into(),
                 badge: None,
                 kind: ActionKind::SwitchStatus("invisible"),
@@ -244,7 +244,7 @@ impl Root {
                 } else {
                     "Mute Microphone".into()
                 },
-                category: "Voice",
+                category: dc_intl::t("0kBmow"),
                 keywords: "mic voice toggle".into(),
                 badge: None,
                 kind: ActionKind::ToggleMute,
@@ -256,7 +256,7 @@ impl Root {
                 } else {
                     "Deafen Audio".into()
                 },
-                category: "Voice",
+                category: dc_intl::t("0kBmow"),
                 keywords: "headphones voice toggle".into(),
                 badge: None,
                 kind: ActionKind::ToggleDeafen,
@@ -304,7 +304,7 @@ impl Root {
             items.push(ActionItem {
                 id: format!("dm.{}", dm.id),
                 label: format!("Go to DM: {}", self.private_channel_name(dm)),
-                category: "Direct Messages",
+                category: dc_intl::tr("Direct Messages"),
                 keywords: "channel message jump".into(),
                 badge: None,
                 kind: ActionKind::SelectChannel(None, dm.id),
@@ -318,7 +318,7 @@ impl Root {
                     id: format!("toggle.{}", def.id),
                     label: format!(
                         "{} {}",
-                        if enabled { "Disable" } else { "Enable" },
+                        if enabled { dc_intl::tr("Disable") } else { dc_intl::tr("Enable") },
                         def.name
                     ),
                     category: "Plugins",
@@ -592,7 +592,7 @@ impl Root {
                             .child(
                                 action_chip(
                                     SharedString::from(format!("cmdpal-pin-{idx}")),
-                                    if pinned { "Unpin" } else { "Pin" },
+                                    if pinned { dc_intl::tr("Unpin") } else { dc_intl::t("uKw3A+") },
                                     false,
                                     false,
                                 )
@@ -658,7 +658,7 @@ impl Root {
                 body: Some(body.into_any_element()),
                 buttons: vec![modal::button(
                     "cmdpal-close",
-                    "Close",
+                    dc_intl::tr("Close"),
                     Tone::Secondary,
                     |_, _, cx| {
                         close_modal();

@@ -257,7 +257,7 @@ impl Root {
                                     .child(
                                         super::action_chip(
                                             SharedString::from(format!("npm-tog-{id}")),
-                                            if enabled { "Enabled" } else { "Enable" },
+                                            if enabled { dc_intl::t("5IF76e") } else { dc_intl::tr("Enable") },
                                             enabled,
                                             false,
                                         )
@@ -275,7 +275,7 @@ impl Root {
             .child(plugin_modal::footer(vec![
                 plugin_modal::secondary_button(
                     "npm-never",
-                    "Don't show this again",
+                    dc_intl::tr("Don't show this again"),
                     cx.listener(|_, _, _, cx| {
                         never_again();
                         cx.notify();
@@ -283,7 +283,7 @@ impl Root {
                 ),
                 plugin_modal::primary_button(
                     "npm-continue",
-                    "Continue",
+                    dc_intl::tr("Continue"),
                     cx.listener(|_, _, _, cx| {
                         acknowledge_all();
                         cx.notify();

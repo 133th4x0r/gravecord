@@ -158,7 +158,7 @@ impl Root {
             self.show_success_toast(
                 format!(
                     "{} added successfully!",
-                    if one { "Attachment" } else { "Attachments" }
+                    if one { dc_intl::tr("Attachment") } else { dc_intl::tr("Attachments") }
                 ),
                 cx,
             );

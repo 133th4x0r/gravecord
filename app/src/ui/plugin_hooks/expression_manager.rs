@@ -255,7 +255,7 @@ impl Root {
                     && let Some(guild) = self.em_can_manage(sticker.guild_id)
                 {
                     let _ = guild;
-                    manage.extend(manage_rows("Sticker"));
+                    manage.extend(manage_rows(dc_intl::tr("Sticker")));
                 }
                 push_group(&mut items, manage);
             }
@@ -282,7 +282,7 @@ impl Root {
                             .map(|guild| guild.id);
                         let mut group = vec![clone_emoji_row()];
                         if self.em_can_manage(guild).is_some() {
-                            group.extend(manage_rows("Emoji"));
+                            group.extend(manage_rows(dc_intl::t("XBkDoA")));
                         }
                         push_group(&mut items, group);
                     }
@@ -336,7 +336,7 @@ impl Root {
                 let id = emoji_of_url(url)?;
                 Some((
                     id,
-                    self.em_known_name(id).unwrap_or_else(|| "Emoji".to_owned()),
+                    self.em_known_name(id).unwrap_or_else(|| dc_intl::t("XBkDoA").to_owned()),
                 ))
             }
             Target::ForumTag(tag) => {
@@ -718,9 +718,9 @@ impl Root {
         }
         if let Some(rest) = key.strip_prefix(DELETE_KEY) {
             let what = if rest.starts_with("sticker") {
-                "Sticker"
+                dc_intl::tr("Sticker")
             } else {
-                "Emoji"
+                dc_intl::t("XBkDoA")
             };
             if body["ok"] == true {
                 self.show_success_toast(format!("{what} deleted successfully."), cx);
@@ -837,7 +837,7 @@ impl Root {
                         "Are you sure you want to delete this {}?",
                         if *sticker { "sticker" } else { "emoji" }
                     ),
-                    "Delete",
+                    dc_intl::t("oyYWHE"),
                 ),
                 Confirm::Recents { sticker, .. } => (
                     "Remove From Recents".to_owned(),
@@ -857,7 +857,7 @@ impl Root {
                 buttons: vec![
                     modal::button(
                         "em-confirm-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         modal::Tone::Secondary,
                         |_, _, cx| {
                             CONFIRM.with(|open| open.borrow_mut().take());

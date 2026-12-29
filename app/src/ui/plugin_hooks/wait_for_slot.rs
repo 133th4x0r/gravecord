@@ -174,7 +174,7 @@ impl Root {
             } else {
                 self.plugin_notice_with(
                     format!("Hey, someone just left #{name} and there's a spot for you now!"),
-                    "Join".to_owned(),
+                    dc_intl::t("ycbXPw").to_owned(),
                     NoticeAction::WaitForSlotJoin(guild_id, channel_id),
                     cx,
                 );

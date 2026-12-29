@@ -70,12 +70,12 @@ fn spec(bit: u32) -> (&'static str, &'static str) {
         .iter()
         .flat_map(|section| section.permissions.iter())
         .find(|permission| permission.flag == flag)
-        .map(|permission| (permission.title, permission.description))
+        .map(|permission| (dc_intl::tr(permission.title), dc_intl::tr(permission.description)))
         .or_else(|| {
             HIDDEN_SPECS
                 .iter()
                 .find(|(hidden, _, _)| *hidden == bit)
-                .map(|(_, title, description)| (*title, *description))
+                .map(|(_, title, description)| (dc_intl::tr(title), dc_intl::tr(description)))
         })
         .unwrap_or(("", ""))
 }
@@ -237,8 +237,8 @@ fn granted(guild: &dc_state::Guild, user: Id, roles: &[Id], lowest: bool) -> Vec
     let mut out = Vec::new();
     if guild.owner_id == Some(user) {
         out.push(Granted {
-            permission: "Server Owner",
-            role: "Owner".to_owned(),
+            permission: dc_intl::tr("Server Owner"),
+            role: dc_intl::tr("Owner").to_owned(),
             color: None,
             position: f64::INFINITY,
         });
@@ -497,7 +497,7 @@ impl Root {
                             format!("{}#{}", user.username, user.discriminator)
                         }
                     })
-                    .unwrap_or_else(|| "Unknown User".to_owned()),
+                    .unwrap_or_else(|| dc_intl::tr("Unknown User").to_owned()),
             ),
             Kind::Owner => None,
         }
@@ -1023,7 +1023,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-default"))
-                            .child("Granted By"),
+                            .child(dc_intl::tr("Granted By")),
                     )
                     .child(self.permission_pill(pill.role.clone(), tint))
                     .into_any_element(),
@@ -1107,7 +1107,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-default"))
-                                    .child("Permissions"),
+                                    .child(dc_intl::tr("Permissions")),
                             )
                             .child(
                                 div()

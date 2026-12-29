@@ -21,7 +21,7 @@ pub(in crate::ui) fn enabled() -> bool {
 
 pub(in crate::ui) fn button_tooltip(has_text: bool, copied: bool) -> &'static str {
     if copied {
-        "Copied!"
+        dc_intl::tr("Copied!")
     } else if has_text {
         "Copy File Contents"
     } else {

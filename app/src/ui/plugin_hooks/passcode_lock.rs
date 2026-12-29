@@ -737,7 +737,7 @@ impl Root {
             .child(plugin_modal::footer(vec![
                 plugin_modal::secondary_button(
                     "passcode-stay",
-                    "Cancel",
+                    dc_intl::tr("Cancel"),
                     cx.listener(|this, _, _, cx| {
                         this.passcode.sign_out = false;
                         cx.notify();

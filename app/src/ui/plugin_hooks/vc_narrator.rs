@@ -66,7 +66,7 @@ impl Root {
             .stores
             .guild(guild_id)
             .and_then(|g| g.channels.iter().find(|c| c.id == channel_id))
-            .map_or("Voice", |c| c.name.as_str());
+            .map_or(dc_intl::t("0kBmow"), |c| c.name.as_str());
         let cfg = current_config();
         let spoken = format_message(event, &cfg, display_name, nickname, is_self, channel_name);
         if !spoken.is_empty() {
@@ -206,7 +206,7 @@ impl Root {
         }
 
         let speak_preview = |event: VoiceEvent| {
-            let text = format_message(event, &cfg, "Sample User", "Sample User", false, "General");
+            let text = format_message(event, &cfg, "Sample User", "Sample User", false, dc_intl::tr("General"));
             (text, cfg.rate, cfg.volume)
         };
         let (join_txt, rate, vol) = speak_preview(VoiceEvent::Join);

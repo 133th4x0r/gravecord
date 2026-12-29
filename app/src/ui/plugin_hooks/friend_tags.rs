@@ -51,7 +51,7 @@ impl Root {
         if user.is_none() || tags().is_empty() {
             return items;
         }
-        items.push(Entry::Row(Row::new(Act::PluginFriendTags, "Tag").caret()));
+        items.push(Entry::Row(Row::new(Act::PluginFriendTags, dc_intl::tr("Tag")).caret()));
         items
     }
 

@@ -182,7 +182,7 @@ pub(crate) fn activity(
 /// `makeValidator(maxLength, isRequired)`.
 pub(crate) fn length_error(value: &str, max: usize, required: bool) -> Option<String> {
     if required && value.is_empty() {
-        return Some("This field is required.".to_owned());
+        return Some(dc_intl::tr("This field is required.").to_owned());
     }
     (value.encode_utf16().count() > max)
         .then(|| format!("Must be not longer than {max} characters."))

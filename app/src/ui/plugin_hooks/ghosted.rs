@@ -198,7 +198,7 @@ impl Root {
                 } else {
                     self.stores
                         .dm_recipient(ch)
-                        .map_or_else(|| "Unknown User".to_owned(), |user| user.username.clone())
+                        .map_or_else(|| dc_intl::tr("Unknown User").to_owned(), |user| user.username.clone())
                 };
                 out.push((ch.id, name));
             }
@@ -366,7 +366,7 @@ impl Root {
                     .child(
                         super::action_chip(
                             SharedString::from(format!("ghosted-unghost-{id}")),
-                            "Clear",
+                            dc_intl::tr("Clear"),
                             false,
                             false,
                         )
@@ -396,7 +396,7 @@ impl Root {
         let clear_all = (count > 0).then(|| {
             modal::button(
                 "ghosted-clear-all",
-                "Clear All",
+                dc_intl::tr("Clear All"),
                 modal::Tone::Primary,
                 move |_, _, cx| {
                     ensure_unghosted(|set| {

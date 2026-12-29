@@ -91,7 +91,7 @@ pub(super) fn format_ping_body(
     }
     out.push_str(rest);
     if out.trim().is_empty() {
-        "Sent a message".to_owned()
+        dc_intl::tr("Sent a message").to_owned()
     } else {
         out
     }
@@ -175,11 +175,11 @@ impl Root {
         let is_friend = self.stores.relationships.get(&author_id) == Some(&1);
 
         let reason = if is_dm && settings.dms {
-            Some("DM")
+            Some(dc_intl::tr("DM"))
         } else if is_mention && settings.mentions {
-            Some("Mention")
+            Some(dc_intl::tr("Mention"))
         } else if !is_dm && is_friend && settings.friends {
-            Some("Friend")
+            Some(dc_intl::tr("Friend"))
         } else {
             None
         };

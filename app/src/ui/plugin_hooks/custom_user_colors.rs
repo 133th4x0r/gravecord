@@ -257,7 +257,7 @@ impl Root {
                     ),
                     modal::button(
                         "custom-color-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         Tone::Secondary,
                         |_, _, cx| {
                             close();

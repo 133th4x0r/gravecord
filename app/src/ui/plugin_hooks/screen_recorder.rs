@@ -148,7 +148,7 @@ pub(super) fn plus_label_in(state: &State, recording: bool) -> Option<&'static s
         return None;
     }
     Some(if recording {
-        "Stop Recording"
+        dc_intl::tr("Stop Recording")
     } else {
         "Start Recording"
     })
@@ -508,7 +508,7 @@ impl Root {
                                 } else {
                                     "--text-muted"
                                 }))
-                                .child(if include_audio { "On" } else { "Off" }),
+                                .child(if include_audio { dc_intl::tr("On") } else { dc_intl::t("nrUzFL") }),
                         )
                         .on_click(cx.listener(|_, _, _, cx| {
                             RECORDER.with(|r| {
@@ -544,7 +544,7 @@ impl Root {
                 body: Some(content.into_any_element()),
                 buttons: vec![modal::button(
                     "screen-recorder-cancel",
-                    "Cancel",
+                    dc_intl::tr("Cancel"),
                     modal::Tone::Secondary,
                     |_, _, cx| {
                         RECORDER.with(|r| r.borrow_mut().picker = None);

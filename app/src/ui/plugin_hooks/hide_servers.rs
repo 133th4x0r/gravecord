@@ -307,7 +307,7 @@ impl Root {
         }
         buttons.push(modal::button(
             "hidden-servers-close",
-            "Close",
+            dc_intl::tr("Close"),
             modal::Tone::Primary,
             |_, _, cx| {
                 MODAL_OPEN.with(|open| open.set(false));

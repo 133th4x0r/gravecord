@@ -120,7 +120,7 @@ impl Root {
         }
         if opts.show_button {
             let label = if opts.show_message || name.is_empty() {
-                "Unblock".to_owned()
+                dc_intl::tr("Unblock").to_owned()
             } else {
                 format!("Unblock {name}")
             };

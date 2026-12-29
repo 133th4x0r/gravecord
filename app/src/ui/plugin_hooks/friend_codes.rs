@@ -195,7 +195,7 @@ impl Root {
                         div()
                             .text_size(px(13.))
                             .text_color(color("--text-muted"))
-                            .child("Loading..."),
+                            .child(dc_intl::tr("Loading...")),
                     )
                 })
                 .when(!loading && invites.is_empty(), |col| {
@@ -249,7 +249,7 @@ impl Root {
                                 .child(
                                     super::action_chip(
                                         SharedString::from(format!("fc-copy-{code_copy}")),
-                                        if copied { "Copied!" } else { "Copy" },
+                                        if copied { dc_intl::tr("Copied!") } else { dc_intl::tr("Copy") },
                                         !copied,
                                         false,
                                     )

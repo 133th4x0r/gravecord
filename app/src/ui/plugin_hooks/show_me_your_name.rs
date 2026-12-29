@@ -610,7 +610,7 @@ impl Root {
                     .child(
                         action_chip(
                             SharedString::from(format!("smyn-rm-{uid}")),
-                            "Remove",
+                            dc_intl::t("N86XcP"),
                             false,
                             false,
                         )
@@ -667,7 +667,7 @@ impl Root {
                             .items_center()
                             .child(nick_ed),
                     )
-                    .child(action_chip("smyn-add-nick", "Save", true, false).on_click(
+                    .child(action_chip("smyn-add-nick", dc_intl::tr("Save"), true, false).on_click(
                         cx.listener(move |_, _, _, cx| {
                             let raw_id = add_uid.read(cx).text().trim().to_owned();
                             let nick = add_nick.read(cx).text().trim().to_owned();

@@ -110,7 +110,7 @@ impl Root {
         Some(
             self.with_tip(
                 format!("incoming-ignore-{channel}"),
-                Tip::text("Ignore", Side::Top),
+                Tip::text(dc_intl::t("ICYEfY"), Side::Top),
                 button.on_click(cx.listener(move |this, _, _, cx| {
                     this.tip = None;
                     ENDED.with_borrow_mut(|ended| ended.insert(channel));

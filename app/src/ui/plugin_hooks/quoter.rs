@@ -145,7 +145,7 @@ impl Root {
             items.push(Item::Separator);
         }
         items.push(Item::Entry(
-            "Quote",
+            dc_intl::tr("Quote"),
             "plugin_quote",
             Action::PluginQuote,
             false,
@@ -545,13 +545,13 @@ impl Root {
             buttons: vec![
                 modal::button(
                     "quoter-export",
-                    "Export",
+                    dc_intl::tr("Export"),
                     modal::Tone::Primary,
                     |this, _, cx| this.quoter_export(cx),
                 ),
                 modal::button(
                     "quoter-send",
-                    "Send",
+                    dc_intl::tr("Send"),
                     modal::Tone::Primary,
                     |this, _, cx| this.quoter_send(cx),
                 ),

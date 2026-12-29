@@ -161,7 +161,7 @@ impl Root {
                     ),
             )
             .child(
-                action_chip("lwq-settings-open", "Scan QR Code", enabled, !enabled).on_click(
+                action_chip("lwq-settings-open", dc_intl::tr("Scan QR Code"), enabled, !enabled).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.open_login_with_qr_modal(cx);
                     }),
@@ -463,7 +463,7 @@ impl Root {
                 let manual_ed = ensure_manual_editor(cx);
                 plugin_modal::shell("login-with-qr-modal", 460.)
                     .child(plugin_modal::header(
-                        "Scan QR Code",
+                        dc_intl::tr("Scan QR Code"),
                         None,
                         cx.listener(|this, _, _, cx| this.close_qr_modal(cx)),
                     ))
@@ -499,7 +499,7 @@ impl Root {
                                     .items_center()
                                     .gap(px(8.))
                                     .child(
-                                        action_chip("lwq-pick-file", "Choose Image", true, loading)
+                                        action_chip("lwq-pick-file", dc_intl::tr("Choose Image"), true, loading)
                                             .on_click(cx.listener(|_this, _, _, cx| {
                                                 let rx = open_paths(
                                                     PathPromptOptions {
@@ -582,7 +582,7 @@ impl Root {
                             }),
                     )
                     .child(plugin_modal::footer(vec![
-                        action_chip("lwq-cancel-btn", "Close", false, false)
+                        action_chip("lwq-cancel-btn", dc_intl::tr("Close"), false, false)
                             .on_click(cx.listener(|this, _, _, cx| this.close_qr_modal(cx)))
                             .into_any_element(),
                     ]))
@@ -671,7 +671,7 @@ impl Root {
                         ),
                 )
                 .child(plugin_modal::footer(vec![
-                    action_chip("lwq-verify-cancel", "Cancel", false, false)
+                    action_chip("lwq-verify-cancel", dc_intl::tr("Cancel"), false, false)
                         .on_click(cx.listener(|this, _, _, cx| this.close_qr_modal(cx)))
                         .into_any_element(),
                 ])),
@@ -693,7 +693,7 @@ impl Root {
                                 .text_size(px(16.))
                                 .font_weight(FontWeight(700.))
                                 .text_color(color("--status-positive"))
-                                .child("You're in!"),
+                                .child(dc_intl::tr("You're in!")),
                         )
                         .child(
                             div()
@@ -703,7 +703,7 @@ impl Root {
                         ),
                 )
                 .child(plugin_modal::footer(vec![
-                    action_chip("lwq-done-btn", "Okay", true, false)
+                    action_chip("lwq-done-btn", dc_intl::tr("Okay"), true, false)
                         .on_click(cx.listener(|this, _, _, cx| this.close_qr_modal(cx)))
                         .into_any_element(),
                 ])),
@@ -737,7 +737,7 @@ impl Root {
                         ),
                 )
                 .child(plugin_modal::footer(vec![
-                    action_chip("lwq-nf-close", "Close", false, false)
+                    action_chip("lwq-nf-close", dc_intl::tr("Close"), false, false)
                         .on_click(cx.listener(|this, _, _, cx| this.close_qr_modal(cx)))
                         .into_any_element(),
                 ])),

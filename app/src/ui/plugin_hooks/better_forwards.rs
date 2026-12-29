@@ -128,7 +128,7 @@ fn sub_embeds(message: &Message) -> Vec<(String, Vec<SubEmbed>)> {
                 tags.push((id, "Embed + Video".to_owned(), true));
                 id += 1;
             } else {
-                tags.push((id, "Embed".to_owned(), true));
+                tags.push((id, dc_intl::tr("Embed").to_owned(), true));
                 id += 1;
             }
             (title, tags)
@@ -643,7 +643,7 @@ impl Root {
                     .child(self.anchor_probe(probe.clone()))
                     .children(icon)
                     .child(text(
-                        name.unwrap_or_else(|| "View server".to_owned()),
+                        name.unwrap_or_else(|| dc_intl::tr("View server").to_owned()),
                         false,
                     ))
                     .child(arrow())

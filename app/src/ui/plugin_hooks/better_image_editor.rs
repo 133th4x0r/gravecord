@@ -221,7 +221,7 @@ fn ensure_search_editor(cx: &mut Context<Root>) -> Entity<Editor> {
                 let ed = cx.new(|cx| {
                     let mut e = Editor::new(editor_style(), cx);
                     e.set_single_line(true);
-                    e.set_placeholder("Search".to_owned());
+                    e.set_placeholder(dc_intl::tr("Search").to_owned());
                     e
                 });
                 cx.subscribe(&ed, |_, entity, event: &EditorEvent, cx| {
@@ -1042,25 +1042,25 @@ impl Root {
                 "Forget every remembered crop?",
                 "Your pictures stay. Each one opens unframed from now on, until you crop it again.".to_owned(),
                 "Forget",
-                "Cancel",
+                dc_intl::tr("Cancel"),
             ),
             ConfirmDialog::ClearLibrary => (
                 "Clear saved pictures?",
                 "Every picture you have saved here goes, along with the crop remembered for each one. Discord's own archive and your current avatar and banner are not touched.".to_owned(),
-                "Clear",
-                "Cancel",
+                dc_intl::tr("Clear"),
+                dc_intl::tr("Cancel"),
             ),
             ConfirmDialog::ForgetPicture { name, .. } => (
                 "Remove this picture?",
                 format!("{name} goes from your saved pictures, along with the crop remembered for it."),
-                "Remove",
-                "Cancel",
+                dc_intl::t("0lFmC9"),
+                dc_intl::tr("Cancel"),
             ),
             ConfirmDialog::SaveCropped(p) => (
                 "Keep the cropped copy?",
                 format!("It goes on the {} shelf, next to your originals.", cropped_label(&p.kind).to_ascii_lowercase()),
                 "Keep",
-                "No thanks",
+                dc_intl::t("01Jl9Z"),
             ),
         };
 

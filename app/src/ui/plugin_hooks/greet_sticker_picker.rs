@@ -38,7 +38,7 @@ pub(in crate::ui) fn items(message: bool) -> Vec<Entry> {
     let mut greet = Row::new(Act::PluginGreetMode(false), "Greet");
     greet.check = Some(!message);
     greet.radio = true;
-    let mut normal = Row::new(Act::PluginGreetMode(true), "Message");
+    let mut normal = Row::new(Act::PluginGreetMode(true), dc_intl::t("BAB0yK"));
     normal.check = Some(message);
     normal.radio = true;
     let mut out = vec![

@@ -454,7 +454,7 @@ impl Root {
                     .filter_map(|u| {
                         Some((
                             u["discordID"].as_str()?.to_owned(),
-                            u["username"].as_str().unwrap_or("Unknown").to_owned(),
+                            u["username"].as_str().unwrap_or(dc_intl::t("yWkgeO")).to_owned(),
                         ))
                     })
                     .collect();
@@ -585,7 +585,7 @@ impl Root {
                                         .text_size(px(10.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--white"))
-                                        .child("SYSTEM"),
+                                        .child(dc_intl::tr("SYSTEM")),
                                 )
                             })
                             .when(!cfg.hide_timestamps && review.timestamp > 0, |row| {
@@ -680,7 +680,7 @@ impl Root {
                                         .text_size(px(11.))
                                         .text_color(color("--text-muted"))
                                         .hover(|s| s.bg(color("--background-mod-subtle")))
-                                        .child(if is_blocked { "Unblock" } else { "Block" })
+                                        .child(if is_blocked { dc_intl::tr("Unblock") } else { dc_intl::tr("Block") })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(tok) = token_for(this) {
                                                 let act = if is_blocked { "unblock" } else { "block" };
@@ -762,7 +762,7 @@ impl Root {
         let count_text = page_opt
             .as_ref()
             .map(|p| format!("Reviews ({})", p.review_count))
-            .unwrap_or_else(|| "Reviews".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Reviews").to_owned());
         let me_rdb = STATE.with(|c| c.borrow().me.clone());
         let votes = STATE.with(|c| {
             c.borrow()
@@ -967,7 +967,7 @@ impl Root {
                 ),
                 plugin_modal::secondary_button(
                     "rdb-next",
-                    "Next",
+                    dc_intl::t("PDTjLN"),
                     cx.listener(move |this, _, _, cx| {
                         if has_next {
                             let next = page_num + 1;
@@ -983,7 +983,7 @@ impl Root {
                 ),
                 plugin_modal::primary_button(
                     "rdb-done",
-                    "Close",
+                    dc_intl::tr("Close"),
                     cx.listener(|_, _, _, cx| {
                         STATE.with(|c| c.borrow_mut().modal = None);
                         cx.notify();
@@ -1030,7 +1030,7 @@ impl Root {
                     )
                     .when(tok.is_some(), |row| {
                         row.child(
-                            action_chip("rdb-logout-btn", "Log Out", false, false).on_click(
+                            action_chip("rdb-logout-btn", dc_intl::tr("Log Out"), false, false).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     if let Some(me) =
                                         this.stores.current_user.as_ref().map(|u| u.id)
@@ -1048,7 +1048,7 @@ impl Root {
                             ),
                         )
                         .child(
-                            action_chip("rdb-load-blocks-btn", "Blocked Users", false, false)
+                            action_chip("rdb-load-blocks-btn", dc_intl::tr("Blocked Users"), false, false)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(t) = token_for(this) {
                                         let _ = this.requests.send(Request::PluginRawService {
@@ -1102,7 +1102,7 @@ impl Root {
                                         .cursor_pointer()
                                         .text_size(px(12.))
                                         .text_color(color("--text-link"))
-                                        .child("Unblock")
+                                        .child(dc_intl::tr("Unblock"))
                                         .on_click(cx.listener(move |this, _, _, _| {
                                             if let Some(t) = token_for(this) {
                                                 let _ =

@@ -255,7 +255,7 @@ impl Root {
                                     .child(
                                         super::action_chip(
                                             SharedString::from(format!("cs-tog-{sid}")),
-                                            if ov.enabled { "On" } else { "Off" },
+                                            if ov.enabled { dc_intl::tr("On") } else { dc_intl::t("nrUzFL") },
                                             ov.enabled,
                                             false,
                                         )
@@ -277,7 +277,7 @@ impl Root {
                                     .child(
                                         super::action_chip(
                                             SharedString::from(format!("cs-pick-{sid}")),
-                                            "File",
+                                            dc_intl::tr("File"),
                                             false,
                                             false,
                                         )
@@ -332,7 +332,7 @@ impl Root {
                                     .child(
                                         super::action_chip(
                                             SharedString::from(format!("cs-play-{sid}")),
-                                            "Play",
+                                            dc_intl::t("359Pbd"),
                                             true,
                                             false,
                                         )

@@ -60,7 +60,7 @@ impl ChannelOpenScrollMode {
             Self::Saved => "Saved Position > Oldest Unread > Latest Message",
             Self::Unread => "Oldest Unread > Latest Message",
             Self::Bottom => "Latest Message",
-            Self::Default => "Discord Default",
+            Self::Default => dc_intl::tr("Discord Default"),
         }
     }
 }

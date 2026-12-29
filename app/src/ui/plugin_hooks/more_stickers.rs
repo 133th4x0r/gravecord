@@ -265,7 +265,7 @@ impl Root {
                     .child(
                         action_chip(
                             SharedString::from(format!("more-stickers-del-{i}")),
-                            "Delete",
+                            dc_intl::t("oyYWHE"),
                             false,
                             false,
                         )

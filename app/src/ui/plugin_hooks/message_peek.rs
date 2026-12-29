@@ -100,7 +100,7 @@ fn plural(count: usize, word: &str) -> String {
 
 fn attachment_kind(content_type: Option<&str>) -> (PeekIcon, &'static str) {
     match content_type.unwrap_or("") {
-        "image/gif" => (PeekIcon::Gif, "GIF"),
+        "image/gif" => (PeekIcon::Gif, dc_intl::tr("GIF")),
         kind if kind.starts_with("image/") => (PeekIcon::Image, "image"),
         kind if kind.starts_with("video/") => (PeekIcon::Video, "video"),
         _ => (PeekIcon::File, "file"),
@@ -1010,7 +1010,7 @@ impl Root {
         // `isSystemDM`.
         if channel.kind == 1 && channel.recipients.first() == Some(&SYSTEM_USER) {
             return self.peek_row(
-                &plain_spans("Official Discord Message".to_owned()),
+                &plain_spans(dc_intl::tr("Official Discord Message").to_owned()),
                 None,
                 activity_icons,
                 hovered,
@@ -1022,7 +1022,7 @@ impl Root {
         let Some(message) = last else {
             return if channel.kind == 3 {
                 self.peek_row(
-                    &plain_spans(format!("{} Members", channel.recipients.len() + 1)),
+                    &plain_spans(dc_intl::msg!("LM4ufZ", members = channel.recipients.len() + 1)),
                     None,
                     activity_icons,
                     hovered,
@@ -1051,7 +1051,7 @@ impl Root {
         };
         let me = self.stores.current_user.as_ref().map(|user| user.id);
         let author = if me == Some(message.author.id) {
-            "You".to_owned()
+            dc_intl::tr("You").to_owned()
         } else {
             self.stores
                 .friend_nickname(message.author.id)

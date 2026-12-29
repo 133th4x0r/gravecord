@@ -36,18 +36,18 @@ pub(in crate::ui) fn on() -> bool {
 
 /// `renderTabs`: the client's GIF tab, or the Media and Files tabs in its place
 /// (`QUICKSEARCH_MEDIA`, `QUICKSEARCH_FILES`).
-pub(in crate::ui) fn first_tabs() -> &'static [(&'static str, &'static str, Tab)] {
+pub(in crate::ui) fn first_tabs() -> Vec<(&'static str, &'static str, Tab)> {
     tabs_when(on())
 }
 
-fn tabs_when(on: bool) -> &'static [(&'static str, &'static str, Tab)] {
+fn tabs_when(on: bool) -> Vec<(&'static str, &'static str, Tab)> {
     if on {
-        &[
-            ("picker-tab-gifs", "Media", Tab::Gifs),
-            ("picker-tab-files", "Files", Tab::Files),
+        vec![
+            ("picker-tab-gifs", dc_intl::tr("Media"), Tab::Gifs),
+            ("picker-tab-files", dc_intl::tr("Files"), Tab::Files),
         ]
     } else {
-        &[("picker-tab-gifs", "GIFs", Tab::Gifs)]
+        vec![("picker-tab-gifs", "GIFs", Tab::Gifs)]
     }
 }
 
@@ -357,7 +357,7 @@ impl Root {
                     .child(
                         action_chip(
                             SharedString::from(format!("fa-copy-{idx}")),
-                            "Copy",
+                            dc_intl::tr("Copy"),
                             false,
                             false,
                         )
@@ -372,7 +372,7 @@ impl Root {
                     .child(
                         action_chip(
                             SharedString::from(format!("fa-remove-{idx}")),
-                            "Remove",
+                            dc_intl::t("0lFmC9"),
                             false,
                             false,
                         )

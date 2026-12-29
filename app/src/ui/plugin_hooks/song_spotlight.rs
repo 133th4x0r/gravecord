@@ -607,7 +607,7 @@ impl Root {
                             d.child(
                                 action_chip(
                                     SharedString::from(format!("ss-edit-prof-{user}")),
-                                    "Edit",
+                                    dc_intl::tr("Edit"),
                                     false,
                                     false,
                                 )
@@ -905,7 +905,7 @@ impl Root {
                                     d.child(
                                         action_chip(
                                             SharedString::from(format!("ss-open-{idx}")),
-                                            "Open",
+                                            dc_intl::tr("Open"),
                                             false,
                                             false,
                                         )
@@ -1194,7 +1194,7 @@ impl Root {
                         .flex()
                         .justify_end()
                         .gap(px(8.))
-                        .child(action_chip("ss-add-back", "Back", false, pending).on_click(
+                        .child(action_chip("ss-add-back", dc_intl::tr("Back"), false, pending).on_click(
                             cx.listener(|_, _, _, cx| {
                                 SPOTLIGHT.with(|s| {
                                     s.borrow_mut().manager.add_open = false;
@@ -1305,7 +1305,7 @@ impl Root {
                                 .child(
                                     action_chip(
                                         SharedString::from(format!("ss-rm-{i}")),
-                                        "Remove",
+                                        dc_intl::t("0lFmC9"),
                                         false,
                                         pending,
                                     )
@@ -1444,7 +1444,7 @@ impl Root {
         let mut footer_btns = Vec::new();
         if authorized && !add_open {
             footer_btns.push(
-                action_chip("ss-save-btn", "Save", true, pending)
+                action_chip("ss-save-btn", dc_intl::tr("Save"), true, pending)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some((access, refresh)) = this.song_spotlight_tokens(cx) {
                             let data = SPOTLIGHT.with(|s| {
@@ -1471,7 +1471,7 @@ impl Root {
             );
         }
         footer_btns.push(
-            action_chip("ss-mgr-close", "Close", false, false)
+            action_chip("ss-mgr-close", dc_intl::tr("Close"), false, false)
                 .on_click(cx.listener(|_, _, _, cx| {
                     SPOTLIGHT.with(|s| s.borrow_mut().manager.open = false);
                     cx.notify();

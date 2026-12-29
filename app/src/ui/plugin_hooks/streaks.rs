@@ -284,7 +284,7 @@ impl Root {
             self.with_tip(
                 format!("streaks-{place}-{user}"),
                 Tip::body(
-                    Body::Text(format!("{} day streak", streak.count).into()),
+                    Body::Text(dc_intl::msg!("nVLPBf", days = streak.count).into()),
                     Side::Top,
                 ),
                 badge,

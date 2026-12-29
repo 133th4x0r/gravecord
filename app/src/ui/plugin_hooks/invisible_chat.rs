@@ -127,7 +127,7 @@ impl Root {
             };
         let secret = mk_editor("Secret message...", "", cx);
         let cover = mk_editor("Cover message (2 or more words)", "", cx);
-        let password = mk_editor("Password", "password", cx);
+        let password = mk_editor(dc_intl::tr("Password"), "password", cx);
         let s1 = cx.subscribe(&secret, |_, _, ev: &EditorEvent, cx| {
             if matches!(ev, EditorEvent::Edited) {
                 cx.notify();
@@ -175,7 +175,7 @@ impl Root {
             let mut e = Editor::new(editor_style(), cx);
             e.set_single_line(true);
             e.set_text("password");
-            e.set_placeholder("Password".to_owned());
+            e.set_placeholder(dc_intl::tr("Password").to_owned());
             e
         });
         let sub = cx.subscribe(&password, |this, _, ev: &EditorEvent, cx| {
@@ -292,7 +292,7 @@ impl Root {
                                 .text_size(px(11.))
                                 .text_color(color("--text-link"))
                                 .cursor_pointer()
-                                .child("Hide")
+                                .child(dc_intl::tr("Hide"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     STATE.with(|c| {
                                         c.borrow_mut().revealed.remove(&msg_id);
@@ -367,7 +367,7 @@ impl Root {
                             .gap(px(10.))
                             .child(field_box("Secret", secret))
                             .child(field_box("Cover (2 or more words)", cover))
-                            .child(field_box("Password", password))
+                            .child(field_box(dc_intl::tr("Password"), password))
                             .child(
                                 div()
                                     .id("ic-no-cover-toggle")
@@ -403,7 +403,7 @@ impl Root {
                     .child(plugin_modal::footer(vec![
                         plugin_modal::secondary_button(
                             "ic-enc-cancel",
-                            "Cancel",
+                            dc_intl::tr("Cancel"),
                             cx.listener(|_, _, _, cx| {
                                 close_modals();
                                 cx.notify();
@@ -482,7 +482,7 @@ impl Root {
                     .child(plugin_modal::footer(vec![
                         plugin_modal::secondary_button(
                             "ic-dec-cancel",
-                            "Cancel",
+                            dc_intl::tr("Cancel"),
                             cx.listener(|_, _, _, cx| {
                                 close_modals();
                                 cx.notify();

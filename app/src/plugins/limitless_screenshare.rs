@@ -33,7 +33,7 @@ impl Preset {
     pub(crate) fn resolution(value: u32) -> Self {
         Self {
             label: if value == 0 {
-                "Source".to_owned()
+                dc_intl::tr("Source").to_owned()
             } else {
                 format!("{value}p")
             },

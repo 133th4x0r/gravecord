@@ -135,7 +135,7 @@ pub(in crate::ui) fn gif_collections_add_sub_label() -> &'static str {
 }
 
 pub(in crate::ui) fn gif_collections_copy_link_label() -> &'static str {
-    "Copy Image Link"
+    dc_intl::tr("Copy Image Link")
 }
 
 pub(in crate::ui) fn gif_collections_copied_toast() -> String {
@@ -160,7 +160,7 @@ pub(in crate::ui) fn gif_collections_item_labels()
 -> (&'static str, &'static str, &'static str, &'static str) {
     (
         "GIF Information",
-        "Copy Image Link",
+        dc_intl::tr("Copy Image Link"),
         "Move To Collection",
         "Remove from Collection",
     )
@@ -485,7 +485,7 @@ impl Root {
                             .flex()
                             .gap(px(6.))
                             .child(
-                                action_chip("gc-sort-name", "Name", st == 1, false).on_click(
+                                action_chip("gc-sort-name", dc_intl::tr("Name"), st == 1, false).on_click(
                                     cx.listener(|_, _, _, cx| {
                                         crate::plugins::update(|s| {
                                             s.set_value(ID, "collectionsSortType", &Value::from(1));
@@ -654,7 +654,7 @@ impl Root {
                 let footer = plugin_modal::footer(vec![
                     plugin_modal::secondary_button(
                         "gc-create-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         cx.listener(|_, _, _, cx| {
                             close_modal();
                             cx.notify();
@@ -662,7 +662,7 @@ impl Root {
                     ),
                     plugin_modal::primary_button(
                         "gc-create-save",
-                        "Create",
+                        dc_intl::tr("Create"),
                         cx.listener(move |this, _, _, cx| {
                             let name = ed_click.read(cx).text().trim().to_owned();
                             match create_collection(&name, &prefix, Some(entry_click.clone())) {
@@ -706,7 +706,7 @@ impl Root {
                 let footer = plugin_modal::footer(vec![
                     plugin_modal::secondary_button(
                         "gc-rename-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         cx.listener(|_, _, _, cx| {
                             close_modal();
                             cx.notify();
@@ -714,7 +714,7 @@ impl Root {
                     ),
                     plugin_modal::primary_button(
                         "gc-rename-save",
-                        "Rename",
+                        dc_intl::tr("Rename"),
                         cx.listener(move |this, _, _, cx| {
                             let new_name = ed_click.read(cx).text().trim().to_owned();
                             match rename_collection(&old_click, &new_name, &prefix) {
@@ -792,7 +792,7 @@ impl Root {
                 }
                 let footer = plugin_modal::footer(vec![plugin_modal::secondary_button(
                     "gc-move-close",
-                    "Close",
+                    dc_intl::tr("Close"),
                     cx.listener(|_, _, _, cx| {
                         close_modal();
                         cx.notify();
@@ -814,7 +814,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(info_row("Name", display))
+                    .child(info_row(dc_intl::tr("Name"), display))
                     .child(info_row("GIFs", col.gifs.len().to_string()))
                     .child(info_row(
                         "Created At (epoch ms)",
@@ -827,7 +827,7 @@ impl Root {
                     .into_any_element();
                 let footer = plugin_modal::footer(vec![plugin_modal::secondary_button(
                     "gc-info-close",
-                    "Close",
+                    dc_intl::tr("Close"),
                     cx.listener(|_, _, _, cx| {
                         close_modal();
                         cx.notify();
@@ -857,7 +857,7 @@ impl Root {
                     .into_any_element();
                 let footer = plugin_modal::footer(vec![plugin_modal::secondary_button(
                     "gc-gifinfo-close",
-                    "Close",
+                    dc_intl::tr("Close"),
                     cx.listener(|_, _, _, cx| {
                         close_modal();
                         cx.notify();
@@ -887,7 +887,7 @@ impl Root {
                 let footer = plugin_modal::footer(vec![
                     plugin_modal::secondary_button(
                         "gc-import-cancel",
-                        "Cancel",
+                        dc_intl::tr("Cancel"),
                         cx.listener(|_, _, _, cx| {
                             close_modal();
                             cx.notify();
@@ -895,7 +895,7 @@ impl Root {
                     ),
                     plugin_modal::primary_button(
                         "gc-import-run",
-                        "Import",
+                        dc_intl::t("90bIv9"),
                         cx.listener(move |this, _, _, cx| {
                             let raw = ed_click.read(cx).text().to_owned();
                             match import_json(&raw, &collection_prefix(), &item_prefix()) {

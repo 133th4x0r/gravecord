@@ -296,7 +296,7 @@ impl Root {
                             .text_size(px(12.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--control-secondary-text-default"))
-                            .child("Apply")
+                            .child(dc_intl::t("A8t4Nf"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.apply_status_preset(preset_apply.clone(), cx);
                             })),
@@ -314,7 +314,7 @@ impl Root {
                             .border_color(color("--control-secondary-border-default"))
                             .text_size(px(12.))
                             .text_color(color("--text-feedback-critical"))
-                            .child("Delete")
+                            .child(dc_intl::t("oyYWHE"))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 remove_preset(&remove_id);
                                 cx.notify();

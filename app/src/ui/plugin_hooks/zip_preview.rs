@@ -154,7 +154,7 @@ impl Root {
                     PromptLevel::Info,
                     "Discord is about to fetch this ZIP attachment for preview.",
                     Some(&detail),
-                    &["Cancel", "Preview ZIP"],
+                    &[dc_intl::tr("Cancel"), "Preview ZIP"],
                     cx,
                 );
                 let url = url.to_owned();
@@ -353,7 +353,7 @@ impl Root {
                     .into_any_element(),
                 vec![modal::button(
                     "zip-preview-download",
-                    "Download",
+                    dc_intl::t("ZDtJ10"),
                     modal::Tone::Primary,
                     download,
                 )],
@@ -377,7 +377,7 @@ impl Root {
                 vec![
                     modal::button(
                         "zip-preview-copy",
-                        "Copy",
+                        dc_intl::tr("Copy"),
                         modal::Tone::Secondary,
                         move |this, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
@@ -389,7 +389,7 @@ impl Root {
                     ),
                     modal::button(
                         "zip-preview-download",
-                        "Download",
+                        dc_intl::t("ZDtJ10"),
                         modal::Tone::Primary,
                         download,
                     ),

@@ -114,10 +114,10 @@ fn sort_key(user: &User, by: Sorting) -> Option<String> {
 /// `["None", "Low", "Medium", "High", "Highest"][verificationLevel] || "?"`.
 pub(super) fn verification(level: Option<u64>) -> &'static str {
     match level {
-        Some(0) => "None",
-        Some(1) => "Low",
-        Some(2) => "Medium",
-        Some(3) => "High",
+        Some(0) => dc_intl::tr("None"),
+        Some(1) => dc_intl::tr("Low"),
+        Some(2) => dc_intl::t("qwH4Ct"),
+        Some(3) => dc_intl::tr("High"),
         Some(4) => "Highest",
         _ => "?",
     }
@@ -391,9 +391,10 @@ impl Root {
             .children(TABS.iter().map(|(tab, label)| {
                 let tab = *tab;
                 let selected = tab == open.tab;
+                let label = dc_intl::tr(label);
                 let text = match count_of(tab) {
                     Some(count) if tab != Tab::ServerInfo => format!("{label} ({count})"),
-                    _ => (*label).to_owned(),
+                    _ => label.to_owned(),
                 };
                 div()
                     .id(SharedString::from(format!("server-info-tab-{}", tab as u8)))
@@ -557,7 +558,7 @@ impl Root {
                     )
                     .into_any_element()
             }
-            None => "Loading...".into_any_element(),
+            None => dc_intl::tr("Loading...").into_any_element(),
         };
         let channels = guild
             .channels
@@ -565,7 +566,7 @@ impl Root {
             .filter(|channel| channel.kind != dc_state::ChannelKind::Category)
             .count();
         let fields: Vec<(&str, AnyElement)> = vec![
-            ("Server Owner", owner),
+            (dc_intl::tr("Server Owner"), owner),
             (
                 "Created At",
                 stamp(snowflake_seconds(guild.id)).into_any_element(),
@@ -588,20 +589,20 @@ impl Root {
                     .into_any_element(),
             ),
             (
-                "Verification Level",
+                dc_intl::tr("Verification Level"),
                 verification(guild.verification_level).into_any_element(),
             ),
             (
-                "Server Boosts",
+                dc_intl::t("hjvcLO"),
                 format!(
                     "{} (Level {})",
                     guild.premium_subscription_count, guild.premium_tier
                 )
                 .into_any_element(),
             ),
-            ("Channels", channels.to_string().into_any_element()),
+            (dc_intl::tr("Channels"), channels.to_string().into_any_element()),
             (
-                "Roles",
+                dc_intl::tr("Roles"),
                 guild
                     .roles
                     .len()

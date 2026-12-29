@@ -56,7 +56,7 @@ pub(crate) fn resolve_menu_mode(options: &Options) -> SearchMenuMode {
             };
         }
         return SearchMenuMode::Direct {
-            label: "Search with Google".to_owned(),
+            label: dc_intl::tr("Search with Google").to_owned(),
             url_prefix: DEFAULT_ENGINES[0].1.to_owned(),
         };
     }

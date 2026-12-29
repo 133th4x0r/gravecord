@@ -72,7 +72,7 @@ pub(crate) fn duration_choices(
     let mut choices: Vec<TimeoutChoice> = base
         .iter()
         .map(|(label, ms)| TimeoutChoice {
-            label: (*label).to_owned(),
+            label: dc_intl::tr(label).to_owned(),
             duration_ms: *ms,
         })
         .collect();

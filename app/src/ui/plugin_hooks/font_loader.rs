@@ -244,9 +244,9 @@ impl Root {
                 is_family_loaded(&entry.family) || is_family_cached(&entry.family);
             let fam_click = entry.family.clone();
             let status_text = if is_loading.as_deref() == Some(entry.family.as_str()) {
-                "Loading...".to_owned()
+                dc_intl::tr("Loading...").to_owned()
             } else if is_selected {
-                "Active".to_owned()
+                dc_intl::tr("Active").to_owned()
             } else if loaded {
                 "Cached".to_owned()
             } else {

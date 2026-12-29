@@ -223,7 +223,7 @@ impl Root {
                                     })),
                             )
                             .child(
-                                super::action_chip("wl-emoji-reset", "Reset", false, false)
+                                super::action_chip("wl-emoji-reset", dc_intl::tr("Reset"), false, false)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         ensure_list(|wl| {
                                             wl.clear();
@@ -257,7 +257,7 @@ impl Root {
                             .child(import_ed.clone()),
                     )
                     .child(
-                        super::action_chip("wl-emoji-import", "Import", false, false).on_click(
+                        super::action_chip("wl-emoji-import", dc_intl::t("90bIv9"), false, false).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 let raw = import_ed.read(cx).text().to_owned();
                                 match parse_import(&raw) {

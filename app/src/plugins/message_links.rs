@@ -220,9 +220,9 @@ pub(crate) fn preview_snippet(
         };
     }
     if sticker_count > 0 {
-        return "Sticker".to_owned();
+        return dc_intl::tr("Sticker").to_owned();
     }
-    "Message".to_owned()
+    dc_intl::tr("Message").to_owned()
 }
 
 #[cfg(test)]

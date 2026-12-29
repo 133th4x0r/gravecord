@@ -32,7 +32,7 @@ impl Settings {
             label: match state.value(ID, "label").as_str() {
                 Some("Last seen") => "Last seen",
                 Some("Online") => "Online",
-                _ => "Active",
+                _ => dc_intl::tr("Active"),
             },
             exact: state.value(ID, "timeFormat").as_str() == Some("exact"),
         })

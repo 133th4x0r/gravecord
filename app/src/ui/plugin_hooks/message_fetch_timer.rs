@@ -113,7 +113,7 @@ pub(in crate::ui) fn format_time_ago(elapsed: Duration) -> String {
     } else if minutes > 0 {
         format!("{minutes} minute{} ago", if minutes > 1 { "s" } else { "" })
     } else {
-        "just now".to_owned()
+        dc_intl::tr("just now").to_owned()
     }
 }
 

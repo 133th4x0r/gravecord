@@ -126,10 +126,10 @@ impl QuestOrderStatus {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Unclaimed => "Unclaimed",
-            Self::Claimed => "Claimed",
-            Self::Ignored => "Ignored",
-            Self::Expired => "Expired",
+            Self::Unclaimed => dc_intl::tr("Unclaimed"),
+            Self::Claimed => dc_intl::tr("Claimed"),
+            Self::Ignored => dc_intl::tr("Ignored"),
+            Self::Expired => dc_intl::tr("Expired"),
         }
     }
 
@@ -959,7 +959,7 @@ pub(crate) fn new_excluded_notification_text(ids: &[String]) -> Option<(String, 
 pub(crate) fn completed_quest_notification_text(quest_name: &str) -> (String, String) {
     let name = normalize_quest_name(quest_name);
     (
-        "Quest Completed!".to_owned(),
+        dc_intl::tr("Quest Completed!").to_owned(),
         format!("The {name} Quest has completed."),
     )
 }
@@ -1222,7 +1222,7 @@ pub(crate) fn auto_complete_button_label(
             if kind == AutoCompleteKind::Achievement {
                 "Complete Now".to_owned()
             } else if progress_secs > 0.5 {
-                format!("Resume ({})", format_quest_time(remaining_secs))
+                dc_intl::msg!("ch+yrN", remainTime = format_quest_time(remaining_secs))
             } else {
                 format!("Complete ({})", format_quest_time(remaining_secs))
             }

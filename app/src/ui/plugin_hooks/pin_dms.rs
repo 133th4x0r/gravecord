@@ -221,10 +221,10 @@ fn pin_rows(list: &[Category], channel: Id, custom: bool) -> Vec<(PinRow, String
                 .unwrap_or(0);
             let mut rows = vec![(PinRow::Unpin, "Unpin DM".to_owned())];
             if custom && at > 0 {
-                rows.push((PinRow::Up, "Move Up".to_owned()));
+                rows.push((PinRow::Up, dc_intl::tr("Move Up").to_owned()));
             }
             if custom && at + 1 < category.channels.len() {
-                rows.push((PinRow::Down, "Move Down".to_owned()));
+                rows.push((PinRow::Down, dc_intl::tr("Move Down").to_owned()));
             }
             rows
         }
@@ -473,19 +473,19 @@ impl Root {
         }
         let mut out = vec![Entry::Row(Row::new(
             Act::PluginPinEditCategory,
-            "Edit Category",
+            dc_intl::tr("Edit Category"),
         ))];
         if index > 0 {
-            out.push(Entry::Row(Row::new(Act::PluginPinCategoryUp, "Move Up")));
+            out.push(Entry::Row(Row::new(Act::PluginPinCategoryUp, dc_intl::tr("Move Up"))));
         }
         if index + 1 < count {
             out.push(Entry::Row(Row::new(
                 Act::PluginPinCategoryDown,
-                "Move Down",
+                dc_intl::tr("Move Down"),
             )));
         }
         out.push(Entry::Separator);
-        let mut delete = Row::new(Act::PluginPinDeleteCategory, "Delete Category");
+        let mut delete = Row::new(Act::PluginPinDeleteCategory, dc_intl::tr("Delete Category"));
         delete.danger = true;
         out.push(Entry::Row(delete));
         out
