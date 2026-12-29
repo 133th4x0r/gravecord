@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(sorting(&state), Some(Sorting::DisplayName));
         state.set_value(ID, "sorting", &json!("username"));
         assert_eq!(sorting(&state), Some(Sorting::Username));
-        let mut people = vec![
+        let mut people = [
             User::from_value(&json!({"id": "1", "username": "zed", "global_name": "Alpha"}))
                 .unwrap(),
             User::from_value(&json!({"id": "2", "username": "amy", "global_name": "Zulu"}))
