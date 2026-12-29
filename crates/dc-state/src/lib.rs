@@ -4043,7 +4043,22 @@ impl Stores {
                         guild.guild_space_channel = Some(channel);
                     }
                 }
-                None => self.add_private_channel(data),
+                // An update can list the people as the one who made the change sees them: that person left out, the
+                // account itself among them. The people of a known channel change by recipient events alone.
+                None => match id(&data["id"]).filter(|_| name == "CHANNEL_UPDATE").and_then(|channel| {
+                    self.private_channels.iter().find(|known| known.id == channel)
+                }) {
+                    Some(known) => {
+                        let people: Vec<String> = known.recipients.iter().map(Id::to_string).collect();
+                        let mut data = data.clone();
+                        if let Some(fields) = data.as_object_mut() {
+                            fields.remove("recipients");
+                            fields.insert("recipient_ids".to_owned(), json!(people));
+                        }
+                        self.add_private_channel(&data);
+                    }
+                    None => self.add_private_channel(data),
+                },
             },
             "CHANNEL_DELETE" => {
                 if let Some(channel) = id(&data["id"]) {
@@ -4095,7 +4110,8 @@ impl Stores {
                         .find(|known| known.id == channel)
                     {
                         if name == "CHANNEL_RECIPIENT_ADD" {
-                            if !known.recipients.contains(&user) {
+                            let own = self.current_user.as_ref().is_some_and(|me| me.id == user);
+                            if !own && !known.recipients.contains(&user) {
                                 known.recipients.push(user);
                             }
                         } else {
