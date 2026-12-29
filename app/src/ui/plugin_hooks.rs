@@ -410,6 +410,7 @@ pub(in crate::ui) use always_animate::{
 };
 pub(in crate::ui) use download_all::{DOWNLOAD_ALL, download_all};
 
+pub(in crate::ui) use custom_folder_icons::import_icons as import_folder_icons;
 pub(super) use message_clicks::follow as follow_message_clicks;
 pub(super) use message_peek::Peek;
 pub(in crate::ui) use pin_dms::{
@@ -421,7 +422,6 @@ pub(in crate::ui) use preview_message::File as PreviewFile;
 pub(in crate::ui) use role_color_everywhere::{
     Place as RolePlace, label as role_colored_label, paint as role_colored,
 };
-pub(in crate::ui) use custom_folder_icons::import_icons as import_folder_icons;
 pub(in crate::ui) use voice_stats::import_totals as import_voice_totals;
 
 use crate::plugins::State;

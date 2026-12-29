@@ -2,8 +2,8 @@
 //! tracks unanswered DMs, renders the server-rail indicator & DM row badge,
 //! and opens the ghosted conversations modal.
 
-use super::super::tooltip::{Body, Tip};
 use super::super::motion::Transitions as _;
+use super::super::tooltip::{Body, Tip};
 use super::super::{Root, color, icon, modal};
 use crate::plugins::State;
 use crate::plugins::ghosted::{DmCandidate, Rules, is_dm_ghosted, parse_exempted_channels};

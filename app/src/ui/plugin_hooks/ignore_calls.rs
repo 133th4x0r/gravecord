@@ -256,7 +256,7 @@ mod root_tests {
             .into_iter()
             .filter_map(|entry| match entry {
                 Entry::Row(row) => Some((row.label.to_string(), row.check)),
-                Entry::Separator => None,
+                _ => None,
             })
             .collect()
     }

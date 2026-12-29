@@ -25,7 +25,7 @@ pub(super) fn run(
                     "READY",
                     &json!({
                         "session_id": "s1",
-                        "user": {"id": "10", "username": "me", "discriminator": "0"},
+                        "user": {"id": ME.to_string(), "username": "me", "discriminator": "0"},
                         "users": [
                             {"id": "20", "username": "ivy", "global_name": "Ivy", "discriminator": "0"},
                             {"id": "21", "username": "ben", "discriminator": "0"}
@@ -37,7 +37,7 @@ pub(super) fn run(
                             {"id": "32", "type": 3, "name": "group", "recipient_ids": ["20", "21"]}
                         ],
                         "guilds": [{
-                            "id": "40", "name": "Guild", "owner_id": "10",
+                            "id": "40", "name": "Guild", "owner_id": ME.to_string(),
                             "channels": [
                                 {"id": "41", "type": 0, "name": "general", "position": 0},
                                 {"id": "42", "type": 2, "name": "voice", "position": 1},
