@@ -20766,7 +20766,7 @@ index 0000000..556a6b3
 +    }
 +}
 diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index 4cf4b6b..d13ecde 100644
+index 4cf4b6b..56770c6 100644
 --- a/crates/gpui_windows/src/platform.rs
 +++ b/crates/gpui_windows/src/platform.rs
 @@ -14,7 +14,7 @@ use anyhow::{Context as _, Result, anyhow};
@@ -21331,7 +21331,7 @@ index 4cf4b6b..d13ecde 100644
  impl WindowsPlatformInner {
      fn new(context: &mut PlatformWindowCreateContext) -> Result<Rc<Self>> {
          let state = WindowsPlatformState::new(context.directx_devices.take());
-@@ -1180,13 +1494,26 @@ impl WindowsPlatformInner {
+@@ -1180,13 +1494,33 @@ impl WindowsPlatformInner {
              .and_then(|window| window_from_hwnd(window.as_raw()))
      }
  
@@ -21357,6 +21357,13 @@ index 4cf4b6b..d13ecde 100644
 +        unsafe {
 +            _ = TranslateMessage(msg);
 +            DispatchMessageW(msg);
++        }
++        if msg.message == WM_PAINT
++            && let Some(all_windows) = self.raw_window_handles.upgrade()
++        {
++            let windows: SmallVec<[HWND; 4]> =
++                all_windows.read().iter().map(TrackedWindow::as_raw).collect();
++            paint_click_through(&windows, msg.hwnd);
          }
 -
 -        self.window_from_hwnd(msg.hwnd)
@@ -21364,7 +21371,7 @@ index 4cf4b6b..d13ecde 100644
      }
  
      /// Calls `project` to project to the corresponding callback field, removes it from callbacks, calls `f` with the callback and then puts the callback back.
-@@ -1217,9 +1544,27 @@ impl WindowsPlatformInner {
+@@ -1217,9 +1551,27 @@ impl WindowsPlatformInner {
              | WM_GPUI_DISPLAYS_CHANGED
              | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
              WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
@@ -21394,7 +21401,7 @@ index 4cf4b6b..d13ecde 100644
              _ => None,
          };
          if let Some(result) = handled {
-@@ -1271,21 +1616,30 @@ impl WindowsPlatformInner {
+@@ -1271,21 +1623,30 @@ impl WindowsPlatformInner {
          Some(0)
      }
  
@@ -21439,7 +21446,7 @@ index 4cf4b6b..d13ecde 100644
          Some(0)
      }
  
-@@ -1317,12 +1671,7 @@ impl WindowsPlatformInner {
+@@ -1317,12 +1678,7 @@ impl WindowsPlatformInner {
                      // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
                      // if we don't we might not for example process window quit events
                      let mut msg = MSG::default();
@@ -21453,7 +21460,7 @@ index 4cf4b6b..d13ecde 100644
                      let peek_msg = |msg: &mut _, msg_kind| unsafe {
                          PeekMessageW(msg, None, 0, 0, PM_REMOVE | msg_kind).as_bool()
                      };
-@@ -1331,7 +1680,7 @@ impl WindowsPlatformInner {
+@@ -1331,7 +1687,7 @@ impl WindowsPlatformInner {
                      if peek_msg(&mut msg, PM_QS_PAINT) {
                          process_message(&msg);
                      }
@@ -21462,7 +21469,7 @@ index 4cf4b6b..d13ecde 100644
                          process_message(&msg);
                      }
                      // Allow the main loop to process other gpui events before going back into `run_foreground_task`
-@@ -1401,12 +1750,20 @@ impl WindowsPlatformInner {
+@@ -1401,12 +1757,20 @@ impl WindowsPlatformInner {
      fn handle_power_broadcast(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
          match wparam.0 as u32 {
              PBT_APMSUSPEND => {
@@ -21483,7 +21490,7 @@ index 4cf4b6b..d13ecde 100644
                  if let Some(enabled) = unsafe { power_saving_status(lparam) } {
                      if self.state.low_power_mode_enabled.replace(enabled) != enabled {
                          self.with_callback(
-@@ -1427,13 +1784,72 @@ impl WindowsPlatformInner {
+@@ -1427,13 +1791,72 @@ impl WindowsPlatformInner {
          let mut current = self.state.directx_devices.borrow_mut();
          // The platform may have switched to headless while the device was being recovered.
          if current.is_some() {
@@ -21557,7 +21564,7 @@ index 4cf4b6b..d13ecde 100644
  unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
      let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref()? };
      if setting.PowerSetting != GUID_POWER_SAVING_STATUS || setting.DataLength != 4 {
-@@ -1453,6 +1869,10 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
+@@ -1453,6 +1876,10 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
  
  impl Drop for WindowsPlatform {
      fn drop(&mut self) {
@@ -21568,7 +21575,7 @@ index 4cf4b6b..d13ecde 100644
          if let Some(stop) = self.vsync_stop.borrow_mut().take() {
              stop.store(true, Ordering::Release);
          }
-@@ -1464,6 +1884,11 @@ impl Drop for WindowsPlatform {
+@@ -1464,6 +1891,11 @@ impl Drop for WindowsPlatform {
              if let Some(notification) = self.power_saving_notification.borrow_mut().take() {
                  UnregisterPowerSettingNotification(notification).log_err();
              }
@@ -21580,7 +21587,7 @@ index 4cf4b6b..d13ecde 100644
              DestroyWindow(self.handle)
                  .context("Destroying platform window")
                  .log_err();
-@@ -1482,7 +1907,7 @@ pub(crate) struct WindowCreationInfo {
+@@ -1482,7 +1914,7 @@ pub(crate) struct WindowCreationInfo {
      pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
      pub(crate) platform_window_handle: HWND,
      pub(crate) disable_direct_composition: bool,
@@ -21589,7 +21596,7 @@ index 4cf4b6b..d13ecde 100644
      /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
      /// as resizing them has failed, causing us to have lost at least the render target.
      pub(crate) invalidate_devices: Arc<AtomicBool>,
-@@ -1496,7 +1921,7 @@ struct PlatformWindowCreateContext {
+@@ -1496,10 +1928,27 @@ struct PlatformWindowCreateContext {
      validation_number: usize,
      main_sender: Option<PriorityQueueSender<RunnableVariant>>,
      main_receiver: Option<PriorityQueueReceiver<RunnableVariant>>,
@@ -21598,7 +21605,27 @@ index 4cf4b6b..d13ecde 100644
      dispatcher: Option<Arc<WindowsDispatcher>>,
  }
  
-@@ -1705,6 +2130,45 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
++/// Paints the click-through windows among `windows` that wait for it, after a paint of `painted`. Windows gives a
++/// `WS_EX_TRANSPARENT` window its `WM_PAINT` only once no window of the thread below it waits for one: a window that
++/// draws a video on another monitor, invalid again before each paint ends, would leave the in-game overlay on its last
++/// picture. `UpdateWindow` waits in the same way, a message sent straight to the window does not.
++fn paint_click_through(windows: &[HWND], painted: HWND) {
++    for &hwnd in windows {
++        unsafe {
++            if hwnd != painted
++                && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0
++                && GetUpdateRect(hwnd, None, false).as_bool()
++            {
++                SendMessageW(hwnd, WM_PAINT, None, None);
++            }
++        }
++    }
++}
++
+ fn has_package_identity() -> bool {
+     let mut package_full_name_length = 0;
+     let result = unsafe {
+@@ -1705,6 +2154,45 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
      Ok(ui_settings.AutoHideScrollBars()?)
  }
  
@@ -21644,7 +21671,7 @@ index 4cf4b6b..d13ecde 100644
  fn check_device_lost(device: &ID3D11Device) -> bool {
      let device_state = unsafe { device.GetDeviceRemovedReason() };
      match device_state {
-@@ -1784,22 +2248,31 @@ fn handle_gpu_device_lost(
+@@ -1784,22 +2272,31 @@ fn handle_gpu_device_lost(
          );
      }
  
@@ -21682,7 +21709,7 @@ index 4cf4b6b..d13ecde 100644
                      WM_GPUI_FORCE_UPDATE_WINDOW,
                      Some(WPARAM(validation_number)),
                      None,
-@@ -1807,6 +2280,10 @@ fn handle_gpu_device_lost(
+@@ -1807,6 +2304,10 @@ fn handle_gpu_device_lost(
              }
          }
      }
@@ -21693,7 +21720,7 @@ index 4cf4b6b..d13ecde 100644
      Ok(())
  }
  
-@@ -1921,6 +2398,138 @@ mod tests {
+@@ -1921,6 +2422,204 @@ mod tests {
  
      use crate::{read_from_clipboard, write_to_clipboard};
      use gpui::ClipboardItem;
@@ -21819,6 +21846,72 @@ index 4cf4b6b..d13ecde 100644
 +        .unwrap();
 +    }
 +
++    /// Opens two windows without activating them: `cargo xtask headless <test exe> --ignored --exact <name>`.
++    #[test]
++    #[ignore = "opens windows; run it on a hidden desktop"]
++    fn a_click_through_window_is_painted_over_a_window_that_never_stops_drawing() {
++        use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
++
++        thread_local! {
++            static PAINTED: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
++        }
++        unsafe extern "system" fn procedure(
++            hwnd: HWND,
++            message: u32,
++            wparam: WPARAM,
++            lparam: LPARAM,
++        ) -> LRESULT {
++            unsafe {
++                if message == WM_PAINT {
++                    PAINTED.with_borrow_mut(|painted| painted.push(hwnd.0 as isize));
++                    let _ = ValidateRect(Some(hwnd), None);
++                    return LRESULT(0);
++                }
++                DefWindowProcW(hwnd, message, wparam, lparam)
++            }
++        }
++        unsafe {
++            let class = windows::core::w!("gpui-click-through-test");
++            RegisterClassW(&WNDCLASSW {
++                lpfnWndProc: Some(procedure),
++                lpszClassName: class,
++                ..Default::default()
++            });
++            let open = |ex_style, x| {
++                let hwnd = CreateWindowExW(
++                    ex_style, class, None, WS_POPUP, x, 0, 100, 100, None, None, None, None,
++                )
++                .unwrap();
++                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
++                hwnd
++            };
++            let below = open(WS_EX_NOACTIVATE, 0);
++            let above = open(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT, 200);
++            let paints = |help: bool| {
++                PAINTED.with_borrow_mut(Vec::clear);
++                for _ in 0..50 {
++                    for hwnd in [below, above] {
++                        let _ = InvalidateRect(Some(hwnd), None, false);
++                    }
++                    let mut msg = MSG::default();
++                    assert!(PeekMessageW(&mut msg, None, WM_PAINT, WM_PAINT, PM_REMOVE).as_bool());
++                    DispatchMessageW(&msg);
++                    if help {
++                        super::paint_click_through(&[below, above], msg.hwnd);
++                    }
++                }
++                PAINTED.with_borrow(|painted| {
++                    let of = |hwnd: HWND| painted.iter().filter(|id| **id == hwnd.0 as isize).count();
++                    (of(below), of(above))
++                })
++            };
++            assert_eq!(paints(false), (50, 0));
++            assert_eq!(paints(true), (50, 50));
++            DestroyWindow(above).unwrap();
++            DestroyWindow(below).unwrap();
++        }
++    }
++
 +    #[test]
 +    fn device_recovery_backs_off_and_resets() {
 +        let mut recovery = super::DeviceRecovery::default();
@@ -21832,7 +21925,7 @@ index 4cf4b6b..d13ecde 100644
      use windows::Win32::Security::Credentials::{
          CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
          CredWriteW,
-@@ -2023,4 +2632,244 @@ mod tests {
+@@ -2023,4 +2722,244 @@ mod tests {
              )),
          );
      }
