@@ -488,6 +488,7 @@ impl Root {
         let can_pause = !canceled && sub.status == status::ACTIVE && sub.payment_gateway.is_none();
         let sub_for_pause = sub.clone();
         let tools = div()
+            .flex_wrap()
             .absolute()
             .top(px(16.))
             .right(px(20.))
@@ -1253,6 +1254,7 @@ impl Root {
                 .children(rows)
                 .child(
                     div()
+                        .flex_wrap()
                         .mt(px(8.))
                         .flex()
                         .items_center()
@@ -1295,6 +1297,7 @@ impl Root {
             .justify_between()
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .text_size(px(14.))

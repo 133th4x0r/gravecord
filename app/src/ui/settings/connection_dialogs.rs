@@ -1269,7 +1269,7 @@ impl Root {
                                                     }),
                                             ),
                                     )
-                                    .child(dc_intl::t("12Kx2v")),
+                                    .child(div().min_w_0().child(dc_intl::t("12Kx2v"))),
                             )
                             .child(
                                 div()

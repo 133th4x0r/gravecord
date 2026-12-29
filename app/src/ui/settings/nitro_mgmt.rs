@@ -1914,6 +1914,7 @@ impl Root {
                     )
                     .child(
                         div()
+                            .flex_wrap()
                             .flex()
                             .justify_end()
                             .gap(px(10.))
@@ -2060,6 +2061,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .flex_wrap()
                             .flex()
                             .justify_end()
                             .gap(px(10.))
@@ -2554,6 +2556,7 @@ impl Root {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(18.))
                                     .font_weight(FontWeight(700.))
                                     .text_color(color("--text-strong"))
@@ -2561,6 +2564,7 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .id("change-pm-close")
                                     .size(px(28.))
                                     .rounded(px(6.))
@@ -2843,6 +2847,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .flex_wrap()
                             .px(px(24.))
                             .py(px(16.))
                             .border_t_1()
@@ -3340,6 +3345,7 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(18.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-strong"))
@@ -3347,6 +3353,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .id("nitro-invite-squad-err-x")
                                         .size(px(28.))
                                         .rounded(px(6.))
@@ -3393,6 +3400,7 @@ impl Root {
                                 .justify_between()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(18.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--text-strong"))
@@ -3400,6 +3408,7 @@ impl Root {
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .id("nitro-invite-squad-empty-x")
                                         .size(px(28.))
                                         .rounded(px(6.))

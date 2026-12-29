@@ -1958,6 +1958,7 @@ impl Root {
         let (uploading, spent) = self.upload_state();
         let busy = uploading || spent;
         div()
+            .flex_wrap()
             .flex()
             .gap(px(8.))
             .child(

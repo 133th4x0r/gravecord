@@ -970,7 +970,8 @@ fn overlay_report_card() -> AnyElement {
         dc_intl::tr("Report a Problem"),
         dc_intl::tr("If Overlay isn\u{2019}t working as expected, let us know so we can fix it."),
         div()
-            .w(px(100.))
+            .min_w(px(100.))
+            .flex_none()
             .flex()
             .justify_end()
             .child(button(

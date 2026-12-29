@@ -416,6 +416,7 @@ impl Root {
             .child(div().flex_none().w(px(32.)).h(px(22.)).children(picture))
             .child(
                 div()
+                    .min_w_0()
                     .ml(px(14.))
                     .flex()
                     .flex_col()
@@ -1181,6 +1182,7 @@ impl crate::ui::Root {
 
         let actions = if step == PaymentAuthStep::Required {
             div()
+                .flex_wrap()
                 .flex()
                 .items_center()
                 .justify_end()
@@ -1556,6 +1558,7 @@ impl crate::ui::Root {
                         .gap(px(10.))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .flex()
                                 .flex_col()
@@ -1592,6 +1595,7 @@ impl crate::ui::Root {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .flex_1()
                                 .flex()
                                 .flex_col()
@@ -1738,6 +1742,7 @@ impl crate::ui::Root {
                     .justify_between()
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(18.))
                             .font_weight(FontWeight(700.))
                             .text_color(color("--text-strong"))
@@ -1745,6 +1750,7 @@ impl crate::ui::Root {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .id("add-pm-close")
                             .size(px(28.))
                             .rounded(px(6.))

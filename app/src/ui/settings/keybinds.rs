@@ -1413,6 +1413,8 @@ impl Root {
             ))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
@@ -1472,6 +1474,7 @@ impl Root {
                     )))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .text_color(color("--text-strong"))
@@ -1639,7 +1642,7 @@ impl Root {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .whitespace_nowrap()
+                            .truncate()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .text_color(color("--text-strong"))
@@ -1822,8 +1825,7 @@ impl Root {
                     .line_height(px(22.))
                     .font_weight(FontWeight(weight))
                     .text_color(text_color)
-                    .whitespace_nowrap()
-                    .overflow_hidden()
+                    .truncate()
                     .child(text),
             )
             .child(div().flex_none().p(px(4.)).child(button))
