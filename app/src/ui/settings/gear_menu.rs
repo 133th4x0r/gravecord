@@ -363,7 +363,7 @@ mod tests {
     }
 
     /// Opens the submenu of `page` and gives the middle of its row `index`.
-    fn submenu_row(
+    fn gear_submenu_row(
         root: &Entity<Root>,
         cx: &mut VisualTestContext,
         page: Page,
@@ -463,7 +463,7 @@ mod tests {
             open_menu(&root, cx);
 
             // Compact, the second radio of Chat Message Display.
-            let compact = submenu_row(&root, cx, Page::Accessibility, 13);
+            let compact = gear_submenu_row(&root, cx, Page::Accessibility, 13);
             cx.simulate_click(compact, Modifiers::none());
             settle(&root, cx);
             root.read_with(cx, |root, _| {
@@ -472,7 +472,7 @@ mod tests {
             });
 
             // Role Colors opens its nested menu, another row closes it.
-            let colors = submenu_row(&root, cx, Page::Accessibility, 15);
+            let colors = gear_submenu_row(&root, cx, Page::Accessibility, 15);
             cx.simulate_mouse_move(colors, None, Modifiers::none());
             settle(&root, cx);
             bounds(&root, cx, "submenu2");
@@ -485,7 +485,7 @@ mod tests {
             });
 
             // Preview Markdown, on until it is clicked.
-            let preview = submenu_row(&root, cx, Page::Appearance, 7);
+            let preview = gear_submenu_row(&root, cx, Page::Appearance, 7);
             cx.simulate_click(preview, Modifiers::none());
             settle(&root, cx);
             root.read_with(cx, |root, _| {
