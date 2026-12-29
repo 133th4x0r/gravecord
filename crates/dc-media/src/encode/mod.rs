@@ -1469,16 +1469,18 @@ pub(crate) mod tests {
     }
 
     /// Rate steps on a running session, at a steady 60 and at a slow 24 pictures a second: each step's own rate, a
-    /// second after the change, against the target. Prints; the assertion is that a step up or down is followed.
+    /// second after the change, against the target. Prints them all, then asserts that every step was followed.
     #[cfg(windows)]
     #[test]
     #[ignore = "opens the machine's hardware encoders"]
     fn hardware_follows_rate_steps() {
         let (w, h) = (1280u32, 720u32);
-        // Noise that moves: no encoder gets away with fewer bits than it may spend.
+        // Faint noise that moves: an encoder spends whatever it may on it, and can also leave nearly all of it out.
+        // Strong noise costs several Mb/s at the coarsest quantizer, whatever the target.
         let noise: Vec<u8> = (0..(w * h * 3 / 2 + 4096) as usize)
-            .map(|i| ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as u8 / 3 + 80)
+            .map(|i| ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as u8 / 16 + 120)
             .collect();
+        let mut wrong = Vec::new();
         for codec in [VideoCodec::H264, VideoCodec::Hevc] {
             for fps in [60u64, 24] {
                 let config = Config {
@@ -1528,13 +1530,13 @@ pub(crate) mod tests {
                         got / 1000.,
                         encoder.live_refused
                     );
-                    assert!(
-                        (0.6..1.6).contains(&(got / f64::from(target))),
-                        "{target}: {got}"
-                    );
+                    if !(0.6..1.6).contains(&(got / f64::from(target))) {
+                        wrong.push(format!("{} at {fps} fps: {target} {got}", codec.label()));
+                    }
                 }
             }
         }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[cfg(windows)]
