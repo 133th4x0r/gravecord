@@ -444,16 +444,30 @@ mod tests {
             crate::ui::motion::force_reduced(Some(true));
             let mut app = TestAppContext::single();
             let (root, cx) = root(&mut app);
+            // The account's settings change only once they are here.
+            root.update(cx, |root, _| {
+                root.stores.dispatch(
+                    "READY",
+                    &serde_json::json!({
+                        "session_id": "s1",
+                        "user": {"id": "1", "username": "me"},
+                        "users": [],
+                        "private_channels": [],
+                        "guilds": [],
+                        "user_settings_proto": "",
+                    }),
+                );
+            });
             cx.simulate_resize(gpui::size(px(1280.), px(900.)));
             settle(&root, cx);
             open_menu(&root, cx);
 
-            // Compact, the first radio of UI Density.
-            let compact = submenu_row(&root, cx, Page::Accessibility, 7);
+            // Compact, the second radio of Chat Message Display.
+            let compact = submenu_row(&root, cx, Page::Accessibility, 13);
             cx.simulate_click(compact, Modifiers::none());
             settle(&root, cx);
             root.read_with(cx, |root, _| {
-                assert_eq!(root.pref_index(UI_DENSITY, 1), 0);
+                assert_eq!(root.pref_index(CHAT_DISPLAY, 0), 1);
                 assert!(root.context.open.is_some(), "a radio leaves the menu open");
             });
 
@@ -470,12 +484,13 @@ mod tests {
                 assert!(open.nested.is_none() && open.sub.is_some());
             });
 
-            let onyx = submenu_row(&root, cx, Page::Appearance, 3);
-            cx.simulate_click(onyx, Modifiers::none());
+            // Preview Markdown, on until it is clicked.
+            let preview = submenu_row(&root, cx, Page::Appearance, 7);
+            cx.simulate_click(preview, Modifiers::none());
             settle(&root, cx);
             root.read_with(cx, |root, _| {
-                assert!(root.settings_gear_chosen(Pick::Theme(Some(Theme::Midnight))));
-                assert!(!root.settings_gear_chosen(Pick::Theme(Some(Theme::Dark))));
+                assert!(!root.settings_gear_on("chat_text_box_previews", true));
+                assert!(root.context.open.is_some());
             });
         });
     }
