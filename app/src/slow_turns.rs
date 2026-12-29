@@ -1,6 +1,6 @@
 //! A line in the log for every time the window's thread was busy too long to answer, with what kept it: the message or
-//! task, its longer steps, and whether the thread was computing or waiting. The last lines go into a report
-//! (`bug_report`), where they are the only trace of a short freeze when the log was off.
+//! task, its longer steps, and whether the thread was computing or waiting, and for what. The last lines go into a
+//! report (`bug_report`), where they are the only trace of a short freeze when the log was off.
 //!
 //! A line holds kinds of work, places in the source and numbers: no channel, no person, no text.
 
@@ -10,6 +10,11 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::turns::{Detail, SlowTurn};
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod waits;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod watch;
 
 /// A turn this long shows as a stutter: three frames of a 60 Hz screen.
 const LIMIT: Duration = Duration::from_millis(50);
@@ -70,13 +75,27 @@ impl Lines {
 pub(crate) fn start() {
     // A draw is named by the line that asked for it.
     gpui::set_dirty_stamps(true);
-    gpui::turns::set_slow_turn_hook(LIMIT, thread_clock, report);
+    if gpui::turns::set_slow_turn_hook(LIMIT, turn_clock, report) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        watch::start();
+    }
+}
+
+/// The clock is read as each turn begins: the watching thread rests until then.
+fn turn_clock() -> Option<(u64, u64)> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    watch::wake();
+    thread_clock()
 }
 
 fn report(slow: SlowTurn) {
     let now = Instant::now();
     let trimmed = crate::heap_trim::beside(now.checked_sub(slow.took).unwrap_or(now), now);
-    let line = describe(&slow, trimmed);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let seen = watch::seen_since(now.checked_sub(slow.took).unwrap_or(now));
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let seen = String::new();
+    let line = describe(&slow, trimmed) + &seen;
     let logged = LINES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -321,7 +340,7 @@ mod tests {
         {
             let _turn = turn("a turn of the test", Detail::None);
             let _step = step("asleep", Detail::None);
-            std::thread::sleep(LIMIT + Duration::from_millis(15));
+            std::thread::sleep(LIMIT * 4);
         }
         let kept = kept().unwrap();
         let line = kept
@@ -331,5 +350,7 @@ mod tests {
         assert!(line.contains("; asleep "), "{line}");
         #[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
         assert!(line.contains(", waiting (ran "), "{line}");
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        assert!(line.contains(" times: "), "{line}");
     }
 }
