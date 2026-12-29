@@ -53,7 +53,7 @@ pub(super) mod streamer;
 mod streamer_cover;
 mod tester;
 pub(in crate::ui) use actions::{CONSENT_KEY, CONSENT_ROUTE};
-pub(in crate::ui) use render::{measure_text, plain_switch_with};
+pub(in crate::ui) use render::{measure_text, plain_switch_with, wrapped_rows};
 pub(crate) use render::{radio_dot, row_radio_dot};
 mod high_contrast_tokens;
 mod swatches;
@@ -622,22 +622,10 @@ fn anchors_of(entry: &Entry, typing: bool) -> Vec<Anchor> {
         .collect()
 }
 
-/// Lines a subnav label takes in its 184px column, wrapping between words.
+/// Lines a subnav label takes in its 184px column.
 fn wrapped_lines(window: &mut Window, label: &str, badge: bool) -> usize {
     let column = if badge { 184. - 8. - 41.6 } else { 184. };
-    let space = f32::from(render::measure_text(window, " ", 16., 400.));
-    let mut lines = 1;
-    let mut used = 0.;
-    for word in label.split_whitespace() {
-        let width = f32::from(render::measure_text(window, word, 16., 400.));
-        if used > 0. && used + space + width > column {
-            lines += 1;
-            used = width;
-        } else {
-            used += if used > 0. { space + width } else { width };
-        }
-    }
-    lines
+    render::wrapped_rows(window, label, 16., 400., column)
 }
 
 /// "Voice & Video" becomes "voice-video".
@@ -4043,6 +4031,39 @@ mod gravecord_gpui_tests {
         assert_eq!(avatar.size.width, px(48.));
         let faults = crate::harness::overflow::faults(cx);
         assert!(faults.is_empty(), "{faults:#?}");
+    }
+
+    /// A label without spaces and a word wider than the 184px column take the rows they are drawn on, so the height
+    /// of the list holds its last entry.
+    #[gpui::test]
+    fn a_category_label_counts_the_rows_it_is_drawn_on(cx: &mut gpui::TestAppContext) {
+        struct Label(&'static str);
+        impl Render for Label {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().child(
+                    div()
+                        .w(px(184.))
+                        .debug_selector(|| "label".into())
+                        .font_family(super::super::ui_font())
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .child(self.0),
+                )
+            }
+        }
+        for (label, least) in [
+            ("Voice", 1),
+            ("Direct Message Requests Here", 2),
+            ("ボイスチャットのエンドツーエンド暗号化を利用する方法", 2),
+            ("Datenschutzgrundverordnungseinstellungen", 2),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| Label(label));
+            cx.run_until_parked();
+            let drawn = cx.debug_bounds("label").expect("the label").size.height;
+            let rows = cx.update(|window, _| wrapped_lines(window, label, false));
+            assert!(rows >= least, "{label}: {rows}");
+            assert_eq!(px(20. * rows as f32), drawn, "{label}");
+        }
     }
 
     /// Module 466448: the badge of Account Status goes for good once its page has been left.
