@@ -273,20 +273,8 @@ impl Root {
 
     /// `title`: the application's name, "Activity" while it is not known.
     fn activity_window_title(&self) -> String {
-        self.activities
-            .running
-            .as_ref()
-            .map(|running| self.running_activity_name(running))
-            .filter(|name| !name.is_empty())
+        self.running_activity_name()
             .unwrap_or_else(|| dc_intl::t("IC5Ann").to_owned())
-    }
-
-    fn running_activity_name(&self, running: &super::activity_launch::Running) -> String {
-        Some(&running.name)
-            .filter(|name| !name.is_empty())
-            .or_else(|| self.activities.names.get(&running.application_id))
-            .cloned()
-            .unwrap_or_default()
     }
 
     /// The header over the page, or the spinner while there is no page (module 555444 `es`).
@@ -327,7 +315,7 @@ impl Root {
     ) -> Option<AnyElement> {
         let running = self.activities.running.as_ref()?;
         let app = running.application_id.clone();
-        let name = self.running_activity_name(running);
+        let name = self.running_activity_name()?;
         let guild = Some(running.guild).filter(|guild| *guild != 0);
         let users = running.instance.people();
         let picture = self.images.get(&format!("shelf-icon:{app}")).cloned();
