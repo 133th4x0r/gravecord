@@ -114,6 +114,11 @@ pub(super) fn spaced(text: &str) -> String {
     )
 }
 
+/// One word of a line that wraps word by word. A sentence without spaces is one word: it breaks inside the line.
+pub(super) fn line_word(word: impl Into<SharedString>) -> gpui::Div {
+    div().max_w_full().child(word.into())
+}
+
 impl Root {
     /// The start of a DM: the other person large, the opening line, mutual servers and the friend buttons.
     pub(super) fn dm_welcome(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -874,7 +879,7 @@ impl Root {
                     // rather than pushing an entire sentence down a line.
                     line = line.children(
                         text.split_inclusive(' ')
-                            .map(|word| div().child(spaced(word))),
+                            .map(|word| line_word(spaced(word))),
                     );
                     continue;
                 }
@@ -1050,5 +1055,29 @@ mod tests {
         );
         let (sticker, _) = welcome_sticker(None, 1_568_999_739_821_785_150);
         assert!(sticker > 0);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod line_tests {
+    use super::*;
+
+    /// Japanese has no spaces: the whole sentence after a name is one word of the line.
+    #[gpui::test]
+    fn a_sentence_without_spaces_breaks_inside_the_line(cx: &mut gpui::TestAppContext) {
+        let sentence = "は1週間にわたりディスカバリーの活動要件を満たせませんでした。";
+        let (out, cx) = crate::harness::overflow::sticking_out(cx, move || {
+            div()
+                .w(px(300.))
+                .flex()
+                .flex_wrap()
+                .line_height(px(22.))
+                .child(line_word("name"))
+                .child(line_word(sentence).debug_selector(|| "sentence".into()))
+                .into_any_element()
+        });
+        assert!(out.is_empty(), "{out:?}");
+        let sentence = cx.debug_bounds("sentence").expect("the sentence").size;
+        assert!(sentence.width <= px(300.) && sentence.height >= px(44.), "{sentence:?}");
     }
 }
