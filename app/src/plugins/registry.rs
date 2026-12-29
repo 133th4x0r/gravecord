@@ -2666,6 +2666,12 @@ pub(crate) const DEFS: &[Def] = &[
                 description: "Track users in large servers.",
                 kind: Kind::Switch { default: false },
             },
+            Setting {
+                key: "showInHoverCard",
+                label: "Show in hover card",
+                description: "Show how long a user has been connected when hovering over them in a voice channel.",
+                kind: Kind::Switch { default: true },
+            },
         ],
     },
     Def {
