@@ -1441,6 +1441,10 @@ impl Root {
         let account = self.stream_account();
         self.go_live = Some(State::new(generation, account));
         self.go_live_refresh(generation, cx);
+        // The start of the stream waits for this answer; it is ready long before a source is chosen.
+        #[cfg(not(any(test, feature = "capture")))]
+        cx.background_spawn(async { dc_media::check_hardware_encoders() })
+            .detach();
         cx.notify();
     }
 
