@@ -822,9 +822,10 @@ impl Root {
         self.video_background_save(choice, cx);
     }
 
-    /// Whether the grid shows: `supports(VIDEO_BACKGROUND_FILTER)` (the model is here) and a camera exists.
+    /// Whether the grid shows: `supports(VIDEO_BACKGROUND_FILTER)` (the model is here, or the cameras are made up) and
+    /// a camera exists.
     pub(in crate::ui) fn video_background_shown(&self) -> bool {
-        (ensure_model_dirs() || engine::available())
+        (ensure_model_dirs() || engine::available() || super::made_up_cameras())
             && (demo_camera()
                 || !self.voice.camera.devices.is_empty()
                 || !super::cameras().is_empty())
@@ -2696,6 +2697,28 @@ mod preview_tests {
                 let page = &root.voice.camera.background;
                 assert_eq!(page.error, Some(apply_failed()));
             });
+        });
+    }
+
+    #[test]
+    fn the_dialog_grows_with_the_window_up_to_800() {
+        with_stack(|| {
+            let mut app = TestAppContext::single();
+            let (root, cx) = preview(&mut app);
+            for (window, dialog) in [(1200., 800.), (720., 608.)] {
+                cx.simulate_resize(gpui::size(px(1400.), px(window)));
+                for _ in 0..2 {
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                }
+                let height = crate::parity::snapshot()
+                    .into_iter()
+                    .find(|(id, _)| id == "voice-camera-preview")
+                    .map(|(_, [_, _, _, height])| height)
+                    .expect("the dialog");
+                assert!((height - dialog).abs() <= 2., "{window}: {height}");
+            }
         });
     }
 
