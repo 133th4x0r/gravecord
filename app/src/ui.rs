@@ -25728,6 +25728,12 @@ impl Root {
                             .id("gift-coachmark-close")
                             .flex_none()
                             .size(px(24.))
+                            // The title of an earned badge is as wide as the card has room for beside the cross
+                            // alone, so the button reaches into the padding.
+                            .when(
+                                matches!(mode, GiftCoachmark::NewGiftingBadgeEarned { .. }),
+                                |close| close.mr(px(-10.)),
+                            )
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgba(0xffffff1a)))
