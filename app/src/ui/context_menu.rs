@@ -5628,7 +5628,9 @@ impl Root {
             Target::Role { role, guild } => self.better_role_items(role, guild),
             Target::PinCategory(index) => self.pin_category_items(usize::from(index)),
             Target::PluginBadge => self.global_badge_items(),
-            Target::MusicCover { .. } => vec![Entry::Row(Row::new(Act::Volume, "Volume"))],
+            Target::MusicCover { .. } => {
+                vec![Entry::Row(Row::new(Act::Volume, dc_intl::tr("Volume")))]
+            }
             Target::PluginDecoration => self.decor_menu_items(),
             Target::PluginPermissionRole { role, guild } => self.permission_role_items(role, guild),
             Target::PluginPermissionUser(_) => self.permission_user_items(),
