@@ -631,6 +631,26 @@ pub(crate) fn retry_missing_core_fonts(cx: &mut App) {
     spawn_background_font_load(cx, None);
 }
 
+/// How long the app may take to go once it quits. A device driver or a file on a sleeping disk can hold the last
+/// steps up without end, and a setup that waits for the app to go gives it 10 s.
+#[cfg(windows)]
+const QUIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(7);
+
+/// Ends the process when it is still there [`QUIT_LIMIT`] after quitting began. Everything is saved by then.
+#[cfg(windows)]
+fn limit_the_quit() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    let _ = std::thread::Builder::new()
+        .name("quit-limit".to_owned())
+        .spawn(|| {
+            std::thread::sleep(QUIT_LIMIT);
+            tracing::warn!("quitting takes too long; the process ends now");
+            unsafe {
+                let _ = TerminateProcess(GetCurrentProcess(), 0);
+            }
+        });
+}
+
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -846,6 +866,14 @@ fn run() -> Result<()> {
             cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
             // Keeps the decoded pictures within their budget (`ui/image_cache.rs`).
             ui::image_cache::start(cx);
+            #[cfg(windows)]
+            if !storage::is_capture_run() {
+                cx.on_app_quit(|_| {
+                    limit_the_quit();
+                    async {}
+                })
+                .detach();
+            }
             // Core faces (`gg sans` and `gg mono`) finish reading and register beside window creation and shell build,
             // and are joined before the initial paint so the first frame always shapes with the real faces.
             let text_system = cx.text_system().clone();
@@ -1186,6 +1214,8 @@ fn run() -> Result<()> {
     dc_voice::shutdown();
     // A call still open leaves with the gateway's close.
     net::close_gateway_at_exit();
+    // Dropping the runtime would wait for whatever its blocking threads read or look up.
+    runtime.shutdown_background();
     Ok(())
 }
 

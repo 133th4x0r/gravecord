@@ -194,7 +194,8 @@ host's splash does:
   button. A stored login's session, started beside the check, stays connected behind the splash and goes to the main
   window if it opens after all; quitting for the setup stops it.
 - Once a setup is started the splash stays until the setup closes it (it posts `WM_CLOSE` once it has checked
-  itself), 8 s at most, so the setup's own check is not a blank wait; the files are replaced after the app has quit,
+  itself), 8 s at most, so the setup's own check is not a blank wait; a copy of the app that is still there 10 s after
+  it was asked to quit is ended (the app has saved by then and ends itself after 7 s); the files are replaced after the app has quit,
   with nothing on screen. Started minimized there is no splash and the app quits at once.
 - A version is tried once from a given version (`update\attempt.json`): if the app comes back still at the old version,
   the update waits behind the title bar's button and the log says why. Capture runs, debug builds, portable or
