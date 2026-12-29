@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn a_group_update_from_another_persons_view_keeps_its_people() {
         let mut stores = Stores {
-            current_user: User::from_value(&json!({"id":"1","username":"me"})),
+            current_user: crate::User::from_value(&json!({"id":"1","username":"me"})),
             ..Stores::default()
         };
         stores.dispatch(
