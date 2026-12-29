@@ -1252,8 +1252,10 @@ impl Root {
                         .line_height(px(18.))
                         .font_weight(FontWeight(600.))
                         .text_color(color("--text-strong"))
-                        .child(name)
-                        .children(trailing),
+                        .child(div().min_w_0().truncate().child(name))
+                        .children(
+                            trailing.map(|button| div().flex_none().ml(px(8.)).child(button)),
+                        ),
                 )
                 .child(
                     div()
