@@ -3105,8 +3105,14 @@ mod hero_tests {
             });
             let first = cx.debug_bounds("tab0").expect("the first tab");
             let next = cx.debug_bounds("tab1").expect("the second tab");
-            assert!((first.size.width - px(tab)).abs() <= px(1.), "{room}: {first:?}");
-            assert!((next.left() - first.right() - px(gap)).abs() <= px(1.), "{room}: {next:?}");
+            assert!(
+                (first.size.width - px(tab)).abs() <= px(1.),
+                "{room}: {first:?}"
+            );
+            assert!(
+                (next.left() - first.right() - px(gap)).abs() <= px(1.),
+                "{room}: {next:?}"
+            );
         }
     }
 

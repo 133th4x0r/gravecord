@@ -1078,6 +1078,9 @@ mod line_tests {
         });
         assert!(out.is_empty(), "{out:?}");
         let sentence = cx.debug_bounds("sentence").expect("the sentence").size;
-        assert!(sentence.width <= px(300.) && sentence.height >= px(44.), "{sentence:?}");
+        assert!(
+            sentence.width <= px(300.) && sentence.height >= px(44.),
+            "{sentence:?}"
+        );
     }
 }

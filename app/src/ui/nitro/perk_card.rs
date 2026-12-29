@@ -12,8 +12,8 @@
 
 use super::super::{Root, color, icon, motion};
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ObjectFit, SharedString, Window, canvas, div, img,
-    linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, Context, FontWeight, IntoElement, ObjectFit, SharedString, Window, canvas, div,
+    img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use motion::Transitions as _;
 
