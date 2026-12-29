@@ -637,11 +637,12 @@ impl Root {
             return true;
         }
         let (size, _) = self.pip_rect(kind, max);
+        let headed = kind == PipWindowKind::Activity && self.activity_pip_interactive();
         let Some(drag) = self.video_pip.drag.as_mut() else {
             return false;
         };
         let dragging = drag.follow(pointer, size, max);
-        if kind == PipWindowKind::Activity && self.activity_pip_interactive() {
+        if headed {
             // The open header stays inside the app's window too.
             drag.at.1 = drag.at.1.max(super::activity_host::HEADER_LIFT);
         }
