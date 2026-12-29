@@ -116,6 +116,13 @@ impl CallStats {
         first.iter().map(|ping| ping.value).sum::<f64>() / first.len() as f64
     }
 
+    /// The kept pings: when, ms since the epoch, and how long.
+    pub fn pings(&self) -> impl Iterator<Item = (u64, f64)> {
+        self.pings
+            .iter()
+            .map(|ping| (ping.time as u64, ping.value))
+    }
+
     pub fn last(&self) -> Option<f64> {
         self.pings.last().map(|ping| ping.value)
     }

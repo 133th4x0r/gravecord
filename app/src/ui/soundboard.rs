@@ -974,6 +974,24 @@ impl Board {
         changed
     }
 
+    /// Everything asked for has arrived.
+    pub(super) fn loaded(&self) -> bool {
+        !self.defaults.is_empty()
+            && self
+                .requested
+                .iter()
+                .all(|guild| self.guilds.contains_key(guild))
+    }
+
+    /// The defaults, then every server's sounds, the oldest server first.
+    pub(super) fn all(&self) -> impl Iterator<Item = &Sound> {
+        let mut guilds: Vec<_> = self.guilds.iter().collect();
+        guilds.sort_by_key(|(guild, _)| **guild);
+        self.defaults
+            .iter()
+            .chain(guilds.into_iter().flat_map(|(_, sounds)| sounds))
+    }
+
     fn replace(&mut self, guild: Id, mut sounds: Vec<Sound>) {
         sort(&mut sounds);
         self.guilds.insert(guild, sounds);
@@ -1186,7 +1204,7 @@ impl Root {
     }
 
     /// The defaults, and every server's sounds once per session (op 31).
-    fn soundboard_request(&mut self) {
+    pub(super) fn soundboard_request(&mut self) {
         self.soundboard_request_defaults();
         let missing: Vec<Id> = self
             .stores
@@ -1474,7 +1492,7 @@ impl Root {
         self.soundboard.stop_all();
     }
 
-    fn soundboard_ctx(&self) -> Ctx {
+    pub(super) fn soundboard_ctx(&self) -> Ctx {
         let Some(call) = self.call.as_ref() else {
             return Ctx::default();
         };

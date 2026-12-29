@@ -4,6 +4,7 @@
 //! `design/dom/settings/voice-video*-darker-cozy.json`; strings from `STRINGS/en-US.json` by the hashes the spec names.
 
 pub(super) mod extra;
+mod rpc;
 
 use super::client_theme::solid;
 use super::model::{Choice, Node, Runs};
