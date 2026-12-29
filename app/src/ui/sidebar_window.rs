@@ -2,10 +2,13 @@
 //! the height the list's own bookkeeping gives them (the same figures place the unread bars and scroll a channel
 //! into view). The bookkeeping rounds lengths to device pixels as the layout does, and every row that is laid out is
 //! measured: one that came out at another height is booked with it from then on.
+//!
+//! The keyboard still reaches every row: in keyboard mode a row that is left out keeps its focus stop in its place,
+//! and the one that has focus is built wherever it is.
 
-use super::{Root, regions, sidebar_sections};
-use dc_state::Id;
-use gpui::{Bounds, Pixels, Point, Window};
+use super::{Root, keyboard, regions, sidebar_sections};
+use dc_state::{Channel, ChannelKind, Id};
+use gpui::{AnyElement, Bounds, Context, IntoElement, Pixels, Point, Styled, Window, div, px};
 use std::collections::HashMap;
 
 /// Device pixels to a logical one. The layout rounds every given length to whole device pixels, so at 125% a row of 34
@@ -189,12 +192,46 @@ pub(super) fn near_span(scrolled: f32, view: f32, row: f32) -> (f32, f32) {
     (scrolled - around, scrolled + view + around)
 }
 
+/// The group the arrow keys move through the rows in.
+pub(super) const STOPS: &str = "channels";
+
+/// The key of the focus stop of a channel's row.
+pub(super) fn stop_key(row: &Channel) -> String {
+    if row.kind == ChannelKind::Category {
+        format!("category-{}", row.id)
+    } else {
+        format!("channel-row-{}", row.id)
+    }
+}
+
 /// Whether a row of `height` at `top` lies outside `near` (nothing does when there is none).
 pub(super) fn is_far(near: Option<(f32, f32)>, top: f32, height: f32) -> bool {
     near.is_some_and(|(from, to)| top + height < from || top > to)
 }
 
 impl Root {
+    /// The focus stop of a row that is not built, as an empty box of its `height`: every row's in keyboard mode, and
+    /// at any time that of the selected channel, which is where Tab enters the list.
+    pub(super) fn sidebar_stop_left_out(
+        &self,
+        row: &Channel,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let selected = row.kind != ChannelKind::Category && self.channel_row_selected(row.id);
+        (selected || self.keyboard_mode()).then(|| {
+            self.group_stop(
+                div().flex_none().h(px(height)),
+                STOPS,
+                keyboard::Nav::List,
+                &stop_key(row),
+                selected,
+                cx,
+            )
+            .into_any_element()
+        })
+    }
+
     /// After the channel list was laid out: `bounds` are its children. The rows are booked as they came out, and the
     /// list is built again when an empty box shows in the view.
     pub(super) fn sidebar_laid_out(
@@ -488,6 +525,45 @@ mod window_tests {
             fill(root, 48, cx);
             let after = row(root, category, cx).expect("still in view");
             assert!((after - top).abs() <= 1., "{top} {after}");
+        });
+    }
+
+    /// The keyboard finds every row of the list, and that builds no more rows than the one it is on.
+    #[test]
+    fn the_keyboard_reaches_the_rows_that_are_not_built() {
+        in_a_guild(channels(), |root, cx, _| {
+            let stops = |root: &Entity<Root>, cx: &mut VisualTestContext| {
+                root.read_with(cx, |root, _| root.keys.stops.count(STOPS))
+            };
+            // The open channel is at the top. Out of view, it is still where Tab goes.
+            scroll(root, 4000., cx);
+            settle(cx);
+            let open = root.update(cx, |root, cx| {
+                root.stop(&format!("channel-row-{}", FIRST + 1), cx)
+            });
+            root.read_with(cx, |root, _| {
+                assert!(root.keys.stops.in_group(STOPS, &open));
+            });
+            let (built, _) = rows(root, cx);
+            assert_eq!(stops(root, cx), built + 1);
+
+            root.update(cx, |root, cx| {
+                root.keys.keyboard_modality = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(stops(root, cx) as Id, CHANNELS);
+            assert_eq!(rows(root, cx).0, built);
+            // A category at the end of the list takes focus, and is built.
+            let category = FIRST + CHANNELS - 12;
+            assert_eq!(row(root, category, cx), None);
+            let handle = root.update(cx, |root, cx| {
+                root.stop(&format!("category-{category}"), cx)
+            });
+            cx.update(|window, cx| window.focus(&handle, cx));
+            assert!(row(root, category, cx).is_some());
+            assert_eq!(rows(root, cx).0, built + 1);
+            assert_eq!(stops(root, cx) as Id, CHANNELS);
         });
     }
 

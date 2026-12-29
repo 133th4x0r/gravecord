@@ -11854,6 +11854,14 @@ impl Root {
         self.ui_density().channel_name_line_extra()
     }
 
+    /// Whether the row of `channel` is the selected one of the channel list.
+    fn channel_row_selected(&self, channel: Id) -> bool {
+        self.channel == Some(channel)
+            && self.member_view.is_none()
+            && !self.channel_browser_open
+            && !self.guild_space_open
+    }
+
     /// The row of `channel` in the channel list. Its action icons show under the pointer: `icons` says whether it can
     /// be there, a row that shows them anyway has them in any case.
     fn channel_row(&self, channel: &Channel, icons: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -11872,9 +11880,9 @@ impl Root {
             return self
                 .group_stop_hollow(
                     div().id(SharedString::from(format!("category-{}", channel.id))),
-                    "channels",
+                    sidebar_window::STOPS,
                     keyboard::Nav::List,
-                    &format!("category-{}", channel.id),
+                    &sidebar_window::stop_key(channel),
                     false,
                     4.,
                     cx,
@@ -11993,10 +12001,7 @@ impl Root {
                 .children(self.tutorial_channel_tip(channel, cx))
                 .into_any_element();
         }
-        let selected = self.channel == Some(channel.id)
-            && self.member_view.is_none()
-            && !self.channel_browser_open
-            && !self.guild_space_open;
+        let selected = self.channel_row_selected(channel.id);
         // The voice channel this client is in reads like a selected one, with a green speaker and a status line.
         let in_call = channel.kind == ChannelKind::Voice
             && self
@@ -12316,9 +12321,9 @@ impl Root {
             .child(
                 self.group_stop_hollow(
                     div().id(SharedString::from(format!("channel-row-{}", channel.id))),
-                    "channels",
+                    sidebar_window::STOPS,
                     keyboard::Nav::List,
-                    &format!("channel-row-{}", channel.id),
+                    &sidebar_window::stop_key(channel),
                     selected,
                     8.,
                     cx,
@@ -12988,10 +12993,15 @@ impl Root {
                 *height = 0.;
             }
         };
+        let focused = self
+            .keyboard_mode()
+            .then(|| self.keys.stops.focused_key())
+            .flatten();
         for line in lines {
-            let wanted = line
-                .channel()
-                .is_some_and(|row| self.tutorial_wants_row(row.id));
+            let wanted = line.channel().is_some_and(|row| {
+                self.tutorial_wants_row(row.id)
+                    || focused.as_deref().is_some_and(|key| key == sidebar_window::stop_key(row))
+            });
             let far = !wanted && sidebar_window::is_far(near, line.top, line.height);
             // The people under a channel can be near the view without its own row.
             let header_far = !wanted
@@ -13000,8 +13010,22 @@ impl Root {
             if let Some(row) = line.channel().filter(|_| far || header_far) {
                 self.sidebar_row_left_out(row, line, scroll_y, far);
             }
+            let stop = line
+                .channel()
+                .filter(|_| far || header_far)
+                .and_then(|row| {
+                    let height = if far { line.height } else { line.header };
+                    self.sidebar_stop_left_out(row, height, cx)
+                });
             if far {
-                left_out += line.height;
+                match stop {
+                    Some(stop) => {
+                        gap(&mut left_out, &mut rows, &mut frame);
+                        frame.gaps.push(rows.len());
+                        rows.push(stop);
+                    }
+                    None => left_out += line.height,
+                }
                 continue;
             }
             gap(&mut left_out, &mut rows, &mut frame);
@@ -13013,7 +13037,9 @@ impl Root {
                 sidebar_sections::Item::Row(row) => {
                     let vocal = voice_drag::is_vocal_channel(row.kind);
                     let header = if header_far {
-                        div().flex_none().h(px(line.header)).into_any_element()
+                        stop.unwrap_or_else(|| {
+                            div().flex_none().h(px(line.header)).into_any_element()
+                        })
                     } else {
                         let icons = pointer.is_some_and(|y| {
                             y >= line.top - around && y <= line.top + line.header + around
@@ -13348,12 +13374,8 @@ impl Root {
             ));
         }
         let banner_state = guild_banner_scroll_state(raw_scroll_y);
-        // The rows far from view are left out (`sidebar_window`), unless something needs every row: a drag over
-        // the list, or the keyboard moving through it.
-        let near = (self.channel_drag.drag.is_none()
-            && self.voice_drag.active.is_none()
-            && !self.keyboard_mode())
-        .then(|| {
+        // The rows far from view are left out (`sidebar_window`), except while something is dragged over the list.
+        let near = (self.channel_drag.drag.is_none() && self.voice_drag.active.is_none()).then(|| {
             // Before the list was ever laid out, the window's height stands for its own.
             let view = if view_h > 1. { view_h } else { self.viewport.1 };
             sidebar_window::near_span(raw_scroll_y.min(max_scroll), view, channel_row_h)
