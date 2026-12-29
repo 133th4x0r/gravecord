@@ -240,9 +240,9 @@ impl Root {
                         card.app_id
                     )))
                     .cursor_pointer()
+                    // `n$`: only the voice shelf's Recents start at once.
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.slash.launcher = None;
-                        this.launch_activity(&app_id, cx);
+                        this.open_launcher_app(app_id.clone(), cx);
                     }))
                     .child(self.shelf_icon(picture, 48.))
                     .into_any_element()
@@ -313,8 +313,40 @@ impl Root {
             .into_any_element()
     }
 
-    /// The application record a collection holds for this app.
+    /// The application record a collection or the activity shelf holds for this app.
     fn launcher_application(&self, id: &str) -> Option<Value> {
+        self.collected_application(id)
+            .or_else(|| self.shelved_application(id))
+    }
+
+    /// The shelf keeps an activity's configuration beside its application.
+    fn shelved_application(&self, id: &str) -> Option<Value> {
+        let shelf = self.fetched.get(&self.launcher_shelf_key())?;
+        let find = |list: &str, key: &str| {
+            shelf[list]
+                .as_array()?
+                .iter()
+                .find(|entry| entry[key].as_str() == Some(id))
+                .cloned()
+        };
+        let mut application = find("applications", "id")?;
+        if !application["embedded_activity_config"].is_object()
+            && let Some(config) = find("activities", "application_id")
+        {
+            application["embedded_activity_config"] = config;
+        }
+        Some(application)
+    }
+
+    /// The shelf the open launcher shows: the one of the call, or of the server in view.
+    fn launcher_shelf_key(&self) -> String {
+        shelf_key(match &self.activity_shelf {
+            Some(shelf) => shelf.guild,
+            None => self.guild,
+        })
+    }
+
+    fn collected_application(&self, id: &str) -> Option<Value> {
         self.fetched
             .get(COLLECTIONS_KEY)?
             .as_array()?
@@ -330,9 +362,25 @@ impl Root {
             .cloned()
     }
 
+    /// The page over the open launcher: the voice shelf's, else the text launcher's.
+    fn top_launcher_page(&mut self) -> Option<&mut LauncherPage> {
+        match self.activity_shelf.as_mut() {
+            Some(shelf) => shelf.page.as_mut(),
+            None => self.slash.launcher.as_mut()?.pages.last_mut(),
+        }
+    }
+
+    fn close_launcher_page(&mut self) {
+        if let Some(shelf) = self.activity_shelf.as_mut() {
+            shelf.page = None;
+        } else if let Some(launcher) = self.slash.launcher.as_mut() {
+            launcher.pages.pop();
+        }
+    }
+
     /// Opens an app's page over the launcher, and asks for its cover (the `embedded_cover` asset at 2048, `tk`).
     pub(super) fn open_launcher_app(&mut self, id: String, cx: &mut Context<Self>) {
-        let cover = self.fetched.get(&shelf_key(self.guild)).and_then(|body| {
+        let cover = self.fetched.get(&self.launcher_shelf_key()).and_then(|body| {
             body["assets"][id.as_str()]
                 .as_array()?
                 .iter()
@@ -353,11 +401,14 @@ impl Root {
                 format!("https://cdn.discordapp.com/app-assets/{id}/{asset}.webp?size=2048"),
             );
         }
-        if let Some(launcher) = self.slash.launcher.as_mut() {
-            launcher.pages.push(LauncherPage::App {
-                id,
-                expanded: false,
-            });
+        let page = LauncherPage::App {
+            id,
+            expanded: false,
+        };
+        if let Some(shelf) = self.activity_shelf.as_mut() {
+            shelf.page = Some(page);
+        } else if let Some(launcher) = self.slash.launcher.as_mut() {
+            launcher.pages.push(page);
         }
         cx.notify();
     }
@@ -585,6 +636,7 @@ impl Root {
     ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .size(px(34.))
             .rounded_full()
             .bg(color("--background-surface-highest").opacity(0.5))
@@ -599,7 +651,8 @@ impl Root {
             }))
     }
 
-    /// `tM` of module 621377: the page of one app in the text launcher.
+    /// `tM` of module 621377: the page of one app, in the text launcher and the voice shelf. Only the text launcher's
+    /// lists the app's commands.
     fn launcher_app_page(&self, id: &str, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(application) = self.launcher_application(id) else {
             return div().into_any_element();
@@ -656,7 +709,9 @@ impl Root {
         .into_iter()
         .filter(|command| command.app_id == app_id)
         .collect();
-        if commands.is_empty()
+        if self.activity_shelf.is_some() {
+            commands.clear();
+        } else if commands.is_empty()
             && let Some(index) = app_index
         {
             commands = super::slash::index_commands_for(index, me)
@@ -710,11 +765,7 @@ impl Root {
             .child(Self::launcher_page_button(
                 "launcher-app-back",
                 "arrow_large_left",
-                |this, _| {
-                    if let Some(launcher) = this.slash.launcher.as_mut() {
-                        launcher.pages.pop();
-                    }
-                },
+                |this, _| this.close_launcher_page(),
                 cx,
             ))
             .child(
@@ -854,9 +905,8 @@ impl Root {
                                         },
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(launcher) = this.slash.launcher.as_mut()
-                                            && let Some(LauncherPage::App { id, expanded }) =
-                                                launcher.pages.last_mut()
+                                        if let Some(LauncherPage::App { id, expanded }) =
+                                            this.top_launcher_page()
                                             && *id == toggle
                                         {
                                             *expanded = !*expanded;
@@ -955,6 +1005,7 @@ impl Root {
                     .child(
                         div()
                             .id("launcher-app-play")
+                            .debug_selector(|| "launcher-app-play".to_owned())
                             .flex_1()
                             .h(px(40.))
                             .rounded(px(8.))
@@ -977,6 +1028,7 @@ impl Root {
                     .children(bot.map(|bot| {
                         div()
                             .id("launcher-app-dm")
+                            .debug_selector(|| "launcher-app-dm".to_owned())
                             .flex_1()
                             .h(px(40.))
                             .rounded(px(8.))
@@ -993,6 +1045,7 @@ impl Root {
                             .child("Launch in DM")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.slash.launcher = None;
+                                this.close_activity_shelf(cx);
                                 this.open_dm_with(bot, cx);
                             }))
                     }))
