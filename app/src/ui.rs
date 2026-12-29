@@ -6302,6 +6302,13 @@ impl Root {
                 if key == settings::SAFETY_HUB_KEY {
                     self.standing_answered(cx);
                 }
+                if frecency {
+                    self.each_chat(|this| {
+                        if this.slash.launcher.is_some() {
+                            this.count_launcher_uses();
+                        }
+                    });
+                }
                 // A profile's `/games` answer names the icons of its collection breadcrumb: ask for them while a
                 // surface showing that profile is open (the popouts draw it without asking again on render).
                 if let Some(user) = dm_profile::profile_games_user(&key)

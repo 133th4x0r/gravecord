@@ -1225,6 +1225,8 @@ pub(super) struct State {
     /// This client's command uses by key (module 26909's `pendingUsages`, added up), for the account in `uses_for`.
     pub uses: Vec<(String, dc_state::frecency::Usage)>,
     pub uses_for: Option<Id>,
+    /// The uses the open launcher's app page orders its Recents by ([`Root::count_launcher_uses`]).
+    pub launcher_uses: Option<slash_rank::Frecency>,
     /// A reason the last Enter did not run the command.
     pub notice: Option<String>,
     /// `/gif` ran: the key handler opens the picker on its GIF tab, which needs the window.
@@ -1440,6 +1442,12 @@ impl Root {
             &[]
         };
         slash_rank::Frecency::new(synced, own, super::elapsed::now_ms())
+    }
+
+    /// Counts the command uses for the launcher's app page: as it opens, and when the synced ones arrive.
+    pub(super) fn count_launcher_uses(&mut self) {
+        self.load_command_uses();
+        self.slash.launcher_uses = Some(self.command_frecency());
     }
 
     /// Rebuilds the `/` list for what is typed. Called by the autocomplete refresh with the text after the slash.
@@ -5039,6 +5047,81 @@ mod window_tests {
             root.refresh_autocomplete(true, cx);
         });
         cx.run_until_parked();
+    }
+
+    /// Module 621377 `eA`: an app's page lists its commands used last, then all of them, by popularity while any has a
+    /// rank and by name when asked to.
+    #[test]
+    fn an_apps_page_has_its_recents_and_an_order_to_choose() {
+        fn order(cx: &mut VisualTestContext, names: [&'static str; 3]) -> Vec<&'static str> {
+            let mut at: Vec<(f32, &str)> = names
+                .into_iter()
+                .filter_map(|name| {
+                    let id: &'static str =
+                        Box::leak(format!("launcher-app-commands-{name}").into_boxed_str());
+                    Some((f32::from(cx.debug_bounds(id)?.top()), name))
+                })
+                .collect();
+            at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            at.into_iter().map(|(_, name)| name).collect()
+        }
+        run_on_big_stack(|cx| {
+            let (root, _rx, cx) = setup(cx);
+            let names = ["lockdown", "slowmode", "unlockdown"];
+            let mut index = down_index();
+            for (command, rank) in [(3, 2), (4, 1)] {
+                index["application_commands"][command]["global_popularity_rank"] = json!(rank);
+            }
+            root.update_in(cx, |root, window, cx| {
+                root.fetched
+                    .insert(format!("command-index:guild:{GUILD}"), index);
+                root.fetched.insert(
+                    super::super::launcher_home::COLLECTIONS_KEY.to_owned(),
+                    json!([{"application_directory_collection_items": [
+                        {"application": {"id": "702", "name": "Sentinel"}},
+                    ]}]),
+                );
+                root.open_launcher(window, cx);
+                root.open_launcher_app("702".to_owned(), cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(order(cx, names), ["slowmode", "unlockdown", "lockdown"]);
+            assert!(cx.debug_bounds("launcher-app-recents-lockdown").is_none());
+
+            // The other app's command is not this page's.
+            deliver_frecency(&root, &[("803", 5), ("805", 2), ("801", 9)], cx);
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let top = |cx: &mut VisualTestContext, id: &'static str| {
+                f32::from(cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).top())
+            };
+            let recent = top(cx, "launcher-app-recents-lockdown");
+            assert!(recent < top(cx, "launcher-app-recents-slowmode"));
+            assert!(top(cx, "launcher-app-recents-slowmode") < top(cx, "launcher-app-sort"));
+            assert!(cx.debug_bounds("launcher-app-recents-unlockdown").is_none());
+
+            let sort = cx.debug_bounds("launcher-app-sort").unwrap().center();
+            cx.simulate_click(sort, gpui::Modifiers::none());
+            cx.run_until_parked();
+            root.update_in(cx, |root, window, cx| {
+                use super::super::context_menu::{Act, Target};
+                assert_eq!(
+                    root.context.open.as_ref().map(|menu| menu.target),
+                    Some(Target::LauncherSort(None))
+                );
+                assert!(root.slash.launcher.is_some());
+                root.close_context_menu(cx);
+                root.run_context(
+                    Act::SortLauncher { alphabetical: true },
+                    Target::LauncherSort(None),
+                    window,
+                    cx,
+                );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(order(cx, names), names);
+        });
     }
 
     /// #302 and module 131057: `/down` lists the command named by the prefix first, then the names that hold it, as one

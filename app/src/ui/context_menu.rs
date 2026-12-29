@@ -110,6 +110,8 @@ pub(super) enum Target {
     AppDirectory(Id),
     /// The "..." of an app's page in the App Launcher (`app-details-more-menu` of module 621377).
     LauncherApp(Id),
+    /// The order of the commands on an app's page of the launcher, in the chat the launcher is open in.
+    LauncherSort(Option<super::thread_side::SideKind>),
     /// The "..." of a game's profile (`game-profile-context` of module 581745).
     GameProfile(Id),
     /// The game profile's Add to Profile menu.
@@ -665,6 +667,7 @@ pub(super) enum Act {
     FooterAcknowledgements,
     FooterSupport,
     SortEmoji(super::picker::PickerSort),
+    SortLauncher { alphabetical: bool },
     /// A role's check box of `guild-moderation-roles` (module 180798): gives the member the role or takes it away.
     MemberRole(Id),
 }
@@ -673,7 +676,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 275] = [
+    pub(super) const ALL: [Act; 276] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -940,6 +943,7 @@ impl Act {
         Act::FooterAcknowledgements,
         Act::FooterSupport,
         Act::SortEmoji(super::picker::PickerSort::Default),
+        Act::SortLauncher { alphabetical: false },
         Act::CloseOtherChannelTabs,
         Act::CloseChannelTabsRight,
         Act::MemberRole(0),
@@ -1228,6 +1232,7 @@ impl Act {
             Act::PluginTabReopen => 272,
             Act::PluginBookmarkBar => 273,
             Act::PluginBookmarkDelete => 274,
+            Act::SortLauncher { .. } => 275,
             Act::PluginHideUserPresence => 189,
         }
     }
@@ -1262,7 +1267,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::ShowAllChannels => Wired,
         Act::EditMainProfile | Act::EditGuildProfile => Wired,
         Act::CleanUpGdms | Act::GdmSortNewest | Act::GdmSortOldest => Wired,
-        Act::SortEmoji(_) => Wired,
+        Act::SortEmoji(_) | Act::SortLauncher { .. } => Wired,
         Act::FooterChangelog | Act::FooterAcknowledgements | Act::FooterSupport => Wired,
         Act::EditTags | Act::CopyGifLink => Wired,
         Act::MarkAlertCompleted
@@ -2626,6 +2631,7 @@ pub(super) fn menu_aria_label(target: Target) -> Option<&'static str> {
         Target::DmListMore => Some(dc_intl::t("/QQnjy")),
         Target::GdmCleanupSort => Some(dc_intl::t("yySzqH")),
         Target::PickerSort => Some(dc_intl::t("LxVjvJ")),
+        Target::LauncherSort(_) => Some(dc_intl::t("Ugo9ud")),
         Target::SettingsFooterMore => Some(dc_intl::t("6Ic4Ev")),
         Target::OverlayModReportChannel(_) | Target::ModReportChannel(_) => {
             Some(dc_intl::t("zp+z/E"))
@@ -5802,6 +5808,7 @@ impl Root {
             Target::PluginTabBar => self.channel_tab_bar_menu(),
             Target::PluginTabBookmark(channel) => self.channel_tab_bookmark_menu(channel),
             Target::PickerSort => self.picker_sort_menu(),
+            Target::LauncherSort(_) => self.launcher_sort_menu(),
             Target::GdmCleanupSort => {
                 let newest = self
                     .gdm_cleanup
@@ -7747,6 +7754,9 @@ impl Root {
             (Act::SortEmoji(order), Target::PickerSort) => {
                 self.set_picker_sort(order, window, cx);
             }
+            (Act::SortLauncher { alphabetical }, Target::LauncherSort(view)) => {
+                self.in_view(view, |this| this.sort_launcher(alphabetical));
+            }
             (Act::MemberRole(role), Target::ModerationRoles { guild, user }) => {
                 self.toggle_member_role(guild, user, role);
             }
@@ -8490,6 +8500,7 @@ impl Root {
                     | Target::DmListMore
                     | Target::GdmCleanupSort
                     | Target::PickerSort
+                    | Target::LauncherSort(_)
                     | Target::SettingsFooterMore
                     | Target::BadgeCustomization { .. }
                     | Target::GameShopSku
@@ -11123,7 +11134,9 @@ impl Root {
                 cx.notify();
                 return;
             }
-            if !is_check {
+            // `closePopout` of module 621377 after the pick.
+            let closes = matches!(act, Act::SortLauncher { .. });
+            if !is_check || closes {
                 this.close_context_menu(cx);
             } else if is_radio {
                 // A radio item stays open and its group follows the pick.
