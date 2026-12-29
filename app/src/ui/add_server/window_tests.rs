@@ -751,3 +751,21 @@ fn a_second_click_is_not_a_second_role_webhook_or_template() {
         );
     });
 }
+
+#[test]
+fn enter_starts_one_stage_with_the_typed_topic() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        root.update(cx, |root, cx| root.open_start_stage(CHAT, cx));
+        settle(&root, cx);
+        posts(&mut queue);
+        cx.simulate_input("tea");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        settle(&root, cx);
+        let sent = posts(&mut queue);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].route, "/stage-instances");
+        assert_eq!(sent[0].body["topic"], "tea");
+    });
+}
