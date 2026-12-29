@@ -2701,6 +2701,30 @@ mod preview_tests {
     }
 
     #[test]
+    fn video_settings_lands_with_the_camera_heading_in_view() {
+        with_stack(|| {
+            crate::ui::motion::force_reduced(Some(true));
+            list_cameras_as(&["Desk Camera"]);
+            let mut app = TestAppContext::single();
+            let (root, cx) = root(&mut app);
+            root.update(cx, |root, cx| {
+                root.open_settings_category("Voice & Video", "Camera", cx)
+            });
+            for _ in 0..4 {
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            root.read_with(cx, |root, _| {
+                let open = root.settings.as_ref().expect("Settings");
+                let marker = root.tip_anchors.borrow()["settings-marker:camera_category"];
+                // The marker is 52px under the top of the heading, which is 24px under the top of the page.
+                let below = f32::from(marker.top() - open.content.bounds().top());
+                assert!((below - 76.).abs() <= 1., "{below}");
+            });
+        });
+    }
+
+    #[test]
     fn the_dialog_grows_with_the_window_up_to_800() {
         with_stack(|| {
             let mut app = TestAppContext::single();

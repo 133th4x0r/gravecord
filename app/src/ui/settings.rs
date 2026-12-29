@@ -509,10 +509,10 @@ const ACCOUNT_KEYS: [&str; 4] = [
 
 /// Where the scroll-spy puts a clicked category's marker below the top of the view. The bundle scrolls the target
 /// to `padding: 16 + r` below the top (module 397274 `scrollIntoView({..., padding: 16 + r})`, `r` the bottom of
-/// the sticky decoration, 0 on this page); the reference frame (`account-status-darker-cozy`) has the heading
-/// 24px under the top, so the category's box starts 8px above its heading. Our marker is the spacer under the
-/// heading (32px line + 20px padding = 52px below the heading's top).
-const ACCOUNT_SCROLL_MARGIN: f32 = 16. + 8. + 52.;
+/// the sticky decoration, which only the Accessibility page has); the reference frame (`account-status-darker-cozy`)
+/// has the heading 24px under the top, so the category's box starts 8px above its heading. Our marker is the spacer
+/// under the heading (32px line + 20px padding = 52px below the heading's top).
+const CATEGORY_SCROLL_MARGIN: f32 = 16. + 8. + 52.;
 
 /// `TINY_BRONCO_SETTINGS` of module 554146: the content behind the NEW badges of Account Status, on its subnav entry and
 /// on the Age Group row (`getDismissibleBadges`, module 565133).
@@ -3237,12 +3237,10 @@ impl Root {
                             })
                             .collect()
                     },
-                    if page == Page::Account {
-                        ACCOUNT_SCROLL_MARGIN
-                    } else if page == Page::Accessibility {
+                    if page == Page::Accessibility {
                         self.accessibility_scroll_margin(window)
                     } else {
-                        0.
+                        CATEGORY_SCROLL_MARGIN
                     },
                     sidebar_view,
                 ))
