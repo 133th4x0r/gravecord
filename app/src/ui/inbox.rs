@@ -3294,7 +3294,8 @@ mod layout_tests {
 #[cfg(all(test, feature = "capture"))]
 mod unreads_page_tests {
     use super::*;
-    use gpui::{TestAppContext, point, size};
+    use gpui::{AvailableSpace, TestAppContext, point, size};
+    use serde_json::json;
 
     const CARDS: u64 = 12;
     const MESSAGES: u64 = 25;
@@ -3363,7 +3364,11 @@ mod unreads_page_tests {
         let mut draw = |offset: f32| -> usize {
             scroll.set_offset(point(px(0.), px(-offset)));
             root.update(cx, |root, _| root.inbox_window.borrow_mut().drawn.clear());
-            cx.draw(point(px(0.), px(0.)), space.map(Into::into), |_, cx| {
+            let room = size(
+                AvailableSpace::Definite(space.width),
+                AvailableSpace::Definite(space.height),
+            );
+            cx.draw(point(px(0.), px(0.)), room, |_, cx| {
                 let page = root.update(cx, |root, cx| root.inbox_page(InboxTab::Unreads, cx));
                 div()
                     .w(space.width)
