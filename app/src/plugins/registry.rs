@@ -10789,6 +10789,15 @@ pub(crate) const DEFS: &[Def] = &[
                 },
             },
             Setting {
+                key: "jf_omdbApiKey",
+                label: "Jellyfin OMDb API Key (Optional)",
+                description: "OMDb API key for public movie and TV poster art while watching on Jellyfin. Leave empty to use Jellyfin artwork.",
+                kind: Kind::Text {
+                    default: "",
+                    max_len: 128,
+                },
+            },
+            Setting {
                 key: "jf_userId",
                 label: "Jellyfin User ID / Name",
                 description: "Jellyfin user ID or username to match sessions against.",
