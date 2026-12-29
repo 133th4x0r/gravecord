@@ -481,6 +481,18 @@ fn a_thread_known_from_the_gateway_only_loads_when_it_opens() {
     });
 }
 
+/// Opens `channel` of the server, or the DM page.
+fn go(root: &Entity<Root>, cx: &mut VisualTestContext, channel: Option<Id>) {
+    root.update(cx, |root, cx| {
+        match channel {
+            Some(channel) => root.select(GUILD, Some(channel)),
+            None => root.select_home(None),
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
 #[test]
 fn the_panel_stays_with_the_channel_it_was_opened_in() {
     beside(|root, _queue, cx| {
@@ -491,19 +503,15 @@ fn the_panel_stays_with_the_channel_it_was_opened_in() {
         };
         focus(&root, cx, SIDE);
         cx.simulate_input("half a thought");
-        root.update(cx, |root, _| root.select_home(None));
-        cx.run_until_parked();
+        go(&root, cx, None);
         assert_eq!(open(&root, cx), None, "nothing of the server stands beside a DM");
-        root.update(cx, |root, _| root.select(GUILD, Some(CHAT)));
-        cx.run_until_parked();
+        go(&root, cx, Some(CHAT));
         assert_eq!(open(&root, cx), Some(THREAD), "the channel has its thread again");
         assert_eq!(side_text(&root, cx), "half a thought");
         // Closed, it does not come back.
         root.update(cx, |root, cx| root.close_thread_side(cx));
-        root.update(cx, |root, _| root.select_home(None));
-        cx.run_until_parked();
-        root.update(cx, |root, _| root.select(GUILD, Some(CHAT)));
-        cx.run_until_parked();
+        go(&root, cx, None);
+        go(&root, cx, Some(CHAT));
         assert_eq!(open(&root, cx), None);
     });
 }
@@ -519,12 +527,10 @@ fn the_form_of_a_new_thread_waits_in_its_channel() {
         root.update(cx, |root, cx| {
             let name = root.new_thread.as_ref().unwrap().name.clone();
             name.update(cx, |name, _| name.set_text("plans for later"));
-            root.select_home(None);
         });
-        cx.run_until_parked();
+        go(&root, cx, None);
         root.read_with(cx, |root, _| assert!(root.new_thread.is_none()));
-        root.update(cx, |root, _| root.select(GUILD, Some(CHAT)));
-        cx.run_until_parked();
+        go(&root, cx, Some(CHAT));
         root.read_with(cx, |root, cx| {
             let form = root.new_thread.as_ref().expect("the form is back");
             assert_eq!(form.name.read(cx).text(), "plans for later");

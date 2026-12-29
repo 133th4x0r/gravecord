@@ -90,6 +90,8 @@ pub(super) struct Built {
     pub(super) rows: usize,
     /// Whether placeholders stand above the first message and below the last one.
     pub(super) more: (bool, bool),
+    /// The messages are only what the gateway brought before the first page, so none of them has a row.
+    pub(super) gateway_only: bool,
 }
 
 /// How a view's list takes rows built again.
@@ -114,14 +116,15 @@ pub(super) fn list_change(
 ) -> ListChange {
     match before {
         Some(before)
-            if (before.first, before.last, before.messages, before.more)
-                == (now.first, now.last, now.messages, now.more) =>
+            if (before.first, before.last, before.messages, before.more, before.gateway_only)
+                == (now.first, now.last, now.messages, now.more, now.gateway_only) =>
         {
             ListChange::Keep
         }
         Some(before)
             if before.first == now.first
                 && before.more == now.more
+                && before.gateway_only == now.gateway_only
                 && old_last_now == Some(before.last)
                 && before.rows > 0
                 && now.messages > before.messages
@@ -1020,6 +1023,7 @@ impl Root {
                         window.has_more_after && !window.error,
                     )
                 }),
+            gateway_only: super::chat_skeleton::gateway_only(window),
         })
     }
 
@@ -1628,6 +1632,7 @@ mod tests {
             messages,
             rows,
             more: (false, false),
+            gateway_only: false,
         };
         // Messages 1 to 5 in 7 rows; message 5 was the last, at index 4.
         let before = built(1, 5, 5, 7);
@@ -1662,6 +1667,15 @@ mod tests {
         assert_eq!(
             list_change(Some(more), built(1, 5, 5, 7), Some(5)),
             ListChange::Reset(7)
+        );
+        // The first page has the one message the gateway had brought: it gets its row.
+        let waiting = Built {
+            gateway_only: true,
+            ..built(5, 5, 1, 0)
+        };
+        assert_eq!(
+            list_change(Some(waiting), built(5, 5, 1, 2), Some(5)),
+            ListChange::Reset(2)
         );
         // A delete above the last and two new messages while the chat was hidden: more messages than before, but
         // message 5 moved up (index 4 now holds message 6), so the rows start again.
