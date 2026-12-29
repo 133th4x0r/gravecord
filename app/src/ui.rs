@@ -7865,6 +7865,13 @@ impl Root {
                         .iter()
                         .filter_map(|m| m.extra.interaction.as_ref().map(|(_, u)| u.id)),
                 );
+                // Module 949744: the people a Server Hub message names.
+                users.extend(
+                    messages
+                        .iter()
+                        .filter_map(|m| m.extra.guild_space.as_ref())
+                        .flat_map(|data| data.users()),
+                );
             }
             if let Some(channel) = self.current_channel()
                 && self.channel_icon_facts(channel, false).private
