@@ -92,6 +92,20 @@ jobs:
           rustup toolchain install $env:RUST --profile minimal --component clippy
           cargo fetch --locked --target x86_64-pc-windows-msvc
 
+      # The server image has the animations of Windows off, which the app follows, and no ffmpeg, which makes the
+      # videos of the player's tests.
+      - name: Set up the desktop and ffmpeg
+        if: matrix.name == 'tests'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Add-Type -Namespace Win -Name Desktop -MemberDefinition @'
+          [DllImport("user32.dll", SetLastError = true)]
+          public static extern bool SystemParametersInfoW(uint action, uint param, IntPtr value, uint flags);
+          '@
+          if (-not [Win.Desktop]::SystemParametersInfoW(0x1043, 0, [IntPtr]1, 0)) { throw 'the animations stay off' }
+          choco install ffmpeg --no-progress --yes
+
       - name: ${{ matrix.name }}
         shell: pwsh
         run: ${{ matrix.run }}

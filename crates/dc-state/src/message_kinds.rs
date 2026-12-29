@@ -1088,7 +1088,7 @@ fn trim_end(mut parts: Vec<Part>) -> Vec<Part> {
 /// The three Server Hub lines of module 115115 (`eb`, `ej`, `eR`).
 fn hub_line(data: &GuildSpaceData, users: &[User]) -> Line {
     let known = |id: Option<Id>| id.and_then(|id| users.iter().find(|user| user.id == id));
-    // Somebody not loaded yet reads "unknown-user".
+    // Somebody not loaded yet has the catalog's word for an unknown user.
     let name = |user: Option<&User>| {
         user.map_or_else(
             || dc_intl::t("sKdZ6U").to_owned(),

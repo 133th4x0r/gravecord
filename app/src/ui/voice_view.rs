@@ -6823,7 +6823,9 @@ mod tests {
             let check = cx.debug_bounds("check").expect("the checkbox");
             assert_eq!(check.right(), menu.right() - px(16.), "{label}");
             assert_eq!(check.size.width, px(20.), "{label}");
-            assert_eq!(text.right(), check.left() - px(8.), "{label}");
+            // Within the rounding to a pixel.
+            let gap = f32::from(check.left() - text.right());
+            assert!((gap - 8.).abs() <= 0.5, "{label}: {gap}");
             // The right edge stays under the button.
             assert_eq!(menu.right(), px(MENU_MAX_WIDTH), "{label}");
             widths.push(f32::from(menu.size.width));
