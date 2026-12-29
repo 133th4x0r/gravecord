@@ -1937,7 +1937,7 @@ impl Root {
                 .items
                 .into_iter()
                 // `.filter(e => e.description !== HnNtEI)`: the easter egg is not listed.
-                .filter(|item| item.description != "Raging Demon")
+                .filter(|item| item.description != dc_intl::tr("Raging Demon"))
                 .map(|item| (item.description, item.binds))
                 .collect();
             page = page.child(

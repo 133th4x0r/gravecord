@@ -1466,52 +1466,27 @@ impl Root {
     }
 }
 
-/// `medium` date of the ICU message format (en-US): "Nov 12, 2026", read from an ISO 8601 timestamp.
+/// `medium` date of the ICU message format, "Nov 12, 2026" in en-US, read from an ISO 8601 timestamp.
 pub(in crate::ui) fn medium_date(iso: &str) -> Option<String> {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let mut parts = iso.get(..10)?.split('-');
-    let year: u32 = parts.next()?.parse().ok()?;
-    let month: usize = parts.next()?.parse().ok()?;
-    let day: u32 = parts.next()?.parse().ok()?;
-    Some(format!(
-        "{} {day}, {year}",
-        MONTHS.get(month.checked_sub(1)?)?
-    ))
+    let date = chrono::NaiveDate::parse_from_str(iso.get(..10)?, "%Y-%m-%d").ok()?;
+    Some(crate::ui::timestamps::date_words(date, "yMMMd"))
 }
 
 /// The sentence of `getBillingInformationString` (module 722178) by status, as (text, bold) runs: active renews
 /// ("Q18lRK"), canceled ends ("Whp/qk"), past due asks for payment info ("qEIzyi").
 fn info_segments(state: u64, date: Option<&str>, price: Option<&str>) -> Vec<(String, bool)> {
-    let date = date.unwrap_or("").to_owned();
-    let price = price.unwrap_or("").to_owned();
-    let run = |text: &str| (text.to_owned(), false);
-    if state == status::CANCELED {
-        vec![
-            run("Your subscription will end on "),
-            (date, true),
-            run("."),
-        ]
-    } else if state == status::PAST_DUE {
-        vec![
-            run("Your "),
-            (price, true),
-            run(
-                " subscription is past due. Please update your payment info or your subscription will end on ",
-            ),
-            (date, true),
-            run("."),
-        ]
-    } else {
-        vec![
-            run("Your subscriptions will automatically renew on "),
-            (date, true),
-            run(" and you'll be charged "),
-            (price, true),
-            run("."),
-        ]
-    }
+    let date = || date.unwrap_or("").into();
+    let price = || price.unwrap_or("").into();
+    let runs = match state {
+        status::CANCELED => dc_intl::format_runs("Whp/qk", &[("endDate", date())]),
+        status::PAST_DUE => {
+            dc_intl::format_runs("qEIzyi", &[("price", price()), ("endDate", date())])
+        }
+        _ => dc_intl::format_runs("Q18lRK", &[("renewalDate", date()), ("price", price())]),
+    };
+    runs.into_iter()
+        .map(|(text, tag)| (text, tag.is_some()))
+        .collect()
 }
 
 #[cfg(test)]

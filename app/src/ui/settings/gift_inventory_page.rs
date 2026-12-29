@@ -254,7 +254,7 @@ impl Root {
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .text_color(color("--text-muted"))
-                        .child("Feeling generous? Give someone the gift of ")
+                        .child(crate::ui::message_text::split_message("HezvJ8", &[], "$link").0)
                         .child(
                             div()
                                 .id("gifts-nitro-link")
@@ -266,7 +266,7 @@ impl Root {
                                     this.open_nitro(cx);
                                 })),
                         )
-                        .child(" and make their day!"),
+                        .child(crate::ui::message_text::split_message("HezvJ8", &[], "$link").2),
                 )
                 .into_any_element();
         }

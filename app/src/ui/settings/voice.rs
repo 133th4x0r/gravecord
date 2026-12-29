@@ -3142,7 +3142,7 @@ impl Root {
                     self.text_with_link(
                         "mic-test-help",
                         &format!("{text} "),
-                        dc_intl::tr("Help!"),
+                        "Help!",
                         "",
                         cx,
                         |_, cx| cx.open_url(NO_INPUT_HELP),

@@ -267,7 +267,7 @@ impl Root {
                 if this.speech.is_speaking() {
                     this.speech.stop();
                 } else {
-                    this.speech.speak(TTS_SAMPLE.to_owned(), this.speech_rate());
+                    this.speech.speak(dc_intl::tr(TTS_SAMPLE).to_owned(), this.speech_rate());
                 }
                 cx.notify();
             }))

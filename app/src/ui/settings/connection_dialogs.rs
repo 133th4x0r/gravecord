@@ -1036,26 +1036,14 @@ impl Root {
         article: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let shown = format!("{before}Learn more.");
-        let start = before.len();
-        let end = start + "Learn more".len();
-        let styled = StyledText::new(shown).with_highlights([(
-            start..end,
-            HighlightStyle {
-                color: Some(color("--text-link").into()),
-                ..HighlightStyle::default()
-            },
-        )]);
-        let root = cx.weak_entity();
-        let range = start..end;
-        InteractiveText::new(SharedString::from("connect-learn-more"), styled)
-            .on_click(vec![range], move |_, _, cx| {
-                let _ = root.update(cx, |this, cx| {
-                    this.settings_open_url(&format!("{HELP}{article}"), cx);
-                    cx.notify();
-                });
-            })
-            .into_any_element()
+        self.text_with_link(
+            "connect-learn-more",
+            before,
+            "Learn more",
+            ".",
+            cx,
+            move |this, cx| this.settings_open_url(&format!("{HELP}{article}"), cx),
+        )
     }
 
     /// The full-width footer button of a slide (`footerButton_N-Y7ZJ`: `align-self: stretch`).

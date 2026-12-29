@@ -1270,7 +1270,7 @@ pub(super) fn render_boost_and_payment_blocks(
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--white"))
-                                    .child(format!("{boost_count} Server Boosts")),
+                                    .child(dc_intl::msg!("DbkNFj", numBoosts = boost_count)),
                             ),
                     )
                     .child(
@@ -1497,7 +1497,7 @@ impl Root {
                     *applied = true;
                     *error = None;
                     self.refresh_subscriptions();
-                    self.show_success_toast("Discount applied!".to_owned(), cx);
+                    self.show_success_toast(dc_intl::tr("Discount applied!").to_owned(), cx);
                 } else {
                     *error = Some(
                         inner["message"]
@@ -2137,7 +2137,7 @@ impl Root {
                 let pending_notice = format_plain(
                     "ar1cPl",
                     &[
-                        ("planName", Arg::Str(Cow::Borrowed("Nitro Basic"))),
+                        ("planName", Arg::Str(Cow::Borrowed(dc_intl::t("t9uG/o")))),
                         (
                             "date",
                             Arg::When {
@@ -2751,11 +2751,11 @@ impl Root {
                 let perks = [
                     (
                         "nitroplan_special_nitro_badge_on_your_profile",
-                        "Nitro Badge",
+                        dc_intl::tr("Nitro Badge"),
                     ),
-                    ("nitroplan_custom_profiles_and_more", "Custom Profiles"),
+                    ("nitroplan_custom_profiles_and_more", dc_intl::tr("Custom Profiles")),
                     ("nitroplan_custom_emoji_anywhere", "Custom Emoji & Stickers"),
-                    ("boost_gem", "2 Server Boosts"),
+                    ("boost_gem", dc_intl::tr("2 Server Boosts")),
                     ("golive_tab_screen", "HD Screen Share"),
                     ("nitroplan_1gb_uploads", "500MB File Uploads"),
                 ];

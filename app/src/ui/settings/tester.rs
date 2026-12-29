@@ -78,7 +78,7 @@ impl Report {
 
 fn size_text(bytes: u64) -> String {
     if bytes < 100_000 {
-        format!("{} KB", bytes.div_ceil(1000))
+        dc_intl::msg!("bTzRR6", size = bytes.div_ceil(1000))
     } else {
         format!("{:.1} MB", bytes as f64 / 1_000_000.)
     }
@@ -106,7 +106,7 @@ impl MemoryMonitor {
 /// Formats private working set bytes as rounded MiB ("214 MB"), matching Task Manager's MB units.
 pub(crate) fn format_memory_mb(bytes: u64) -> String {
     let mb = bytes.saturating_add(1 << 19) >> 20;
-    format!("{mb} MB")
+    dc_intl::msg!("cS889N", size = mb)
 }
 
 /// Platform capability for updater status copy when `status.not_installed` is set.
@@ -148,24 +148,6 @@ pub(crate) struct UpdaterView {
     pub is_error: bool,
 }
 
-fn month_name(month: u32) -> Option<&'static str> {
-    match month {
-        1 => Some("January"),
-        2 => Some("February"),
-        3 => Some("March"),
-        4 => Some("April"),
-        5 => Some("May"),
-        6 => Some("June"),
-        7 => Some("July"),
-        8 => Some("August"),
-        9 => Some("September"),
-        10 => Some("October"),
-        11 => Some("November"),
-        12 => Some("December"),
-        _ => None,
-    }
-}
-
 fn parse_iso_date(text: &str) -> Option<(i32, u32, u32)> {
     let mut parts = text.trim().split('-');
     let year: i32 = parts.next()?.parse().ok()?;
@@ -189,7 +171,11 @@ pub(crate) fn version_subtitle(version: &Version, tester: bool, build_date: &str
     let date = version
         .nightly_stamp_date()
         .or_else(|| parse_iso_date(build_date))
-        .and_then(|(_, month, day)| month_name(month).map(|name| format!("{day} {name}")));
+        .and_then(|(year, month, day)| {
+            let date = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+            let name = crate::ui::timestamps::date_words(date, "MMMM");
+            Some(format!("{day} {name}"))
+        });
     match date {
         Some(date) => format!("{ver} {channel}, {date}"),
         None => format!("{ver} {channel}"),
@@ -298,7 +284,7 @@ pub(crate) fn updater_view_for(
         }
         State::NotAvailable => match &status.error {
             Some(error) => UpdaterView {
-                button_label: "Retry".to_owned(),
+                button_label: dc_intl::tr("Retry").to_owned(),
                 primary: false,
                 enabled: true,
                 action: UpdaterAction::Check,
@@ -785,7 +771,7 @@ impl Root {
                     .id("gravecord-server-open-press")
                     .flex_none()
                     .rounded(px(8.))
-                    .child(button("gravecord-server-open", "Open", ButtonKind::Secondary)),
+                    .child(button("gravecord-server-open", dc_intl::tr("Open"), ButtonKind::Secondary)),
                 "gravecord-server-open",
                 8.,
                 cx,
@@ -904,7 +890,7 @@ impl Root {
                 buttons.push(self.bug_report_button("report-save", "Save a New One", Secondary, Self::save_report, cx));
             }
             Report::Failed(_) => {
-                buttons.push(self.bug_report_button("report-save", "Try Again", Primary, Self::save_report, cx));
+                buttons.push(self.bug_report_button("report-save", dc_intl::tr("Try Again"), Primary, Self::save_report, cx));
             }
         }
         let card = div()
@@ -972,13 +958,13 @@ impl Root {
                 }
             }, cx)
         });
-        let copy = self.bug_report_button("report-copy-version", "Copy", Secondary, |this, cx| {
+        let copy = self.bug_report_button("report-copy-version", dc_intl::tr("Copy"), Secondary, |this, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(crate::bug_report::build()));
-            this.put_app_toast("Copied!".to_owned(), true, cx);
+            this.put_app_toast(dc_intl::tr("Copied!").to_owned(), true, cx);
         }, cx);
         // The whole version and commit: a report has to say which build it is about.
         let version = row(
-            "Version",
+            dc_intl::tr("Version"),
             crate::bug_report::build(),
             folder.into_iter().chain([copy]).collect(),
         );

@@ -402,20 +402,6 @@ fn handler(
     Box::new(run)
 }
 
-fn bold_run(before: &str, bold: &str, after: &str) -> AnyElement {
-    let text = format!("{before}{bold}{after}");
-    let range = before.len()..before.len() + bold.len();
-    StyledText::new(text)
-        .with_highlights([(
-            range,
-            HighlightStyle {
-                font_weight: Some(FontWeight(600.)),
-                ..Default::default()
-            },
-        )])
-        .into_any_element()
-}
-
 fn plain(text: &str) -> AnyElement {
     div()
         .child(SharedString::from(text.to_owned()))
@@ -1292,11 +1278,13 @@ impl Root {
                     modal::Spec {
                         id: "voice-switch-channel",
                         title: dc_intl::tr("You sure?").into(),
-                        subtitle: Some(bold_run(
-                            "Looks like you're in another voice channel. Are you sure you want to switch to ",
-                            &name,
-                            "?",
-                        )),
+                        subtitle: Some(
+                            crate::ui::message_text::bold_message(
+                                "vA+uEs",
+                                &[("channel", name.as_str().into())],
+                            )
+                            .into_any_element(),
+                        ),
                         body: None,
                         buttons: vec![
                             cancel(),
@@ -1483,20 +1471,14 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = suggestion.display_name.clone();
-        let (before, after) = match suggestion.kind {
-            Kind::Input => (
-                "Discord has detected a new audio input device named ",
-                "! Do you want to switch to it?",
-            ),
-            Kind::Output => (
-                "Discord has detected a new audio output device named ",
-                "! Do you want to switch to it?",
-            ),
-            Kind::InputAndOutput => (
-                "Discord has detected a new audio device named ",
-                "! Do you want to switch to it?",
-            ),
-        };
+        let question = crate::ui::message_text::bold_message(
+            match suggestion.kind {
+                Kind::Input => "stSaRi",
+                Kind::Output => "jyhYp1",
+                Kind::InputAndOutput => "Z7XQcr",
+            },
+            &[("name", name.as_str().into())],
+        );
         let both = suggestion.kind == Kind::InputAndOutput;
         let body = both.then(|| {
             let option = |label: &'static str, value: Kind, index: usize| {
@@ -1558,7 +1540,7 @@ impl Root {
             modal::Spec {
                 id: "voice-device-dialog",
                 title: dc_intl::tr("New Audio Device Detected").into(),
-                subtitle: Some(bold_run(before, &name, after)),
+                subtitle: Some(question.into_any_element()),
                 body,
                 buttons: vec![
                     modal::button(

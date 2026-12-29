@@ -1550,7 +1550,7 @@ impl Root {
                         .engine
                         .note("notification \"Unable to save clip\" (not drawn: no capture of it)");
                     if !crate::storage::is_capture_run() {
-                        self.show_app_toast("Unable to save clip", cx);
+                        self.show_app_toast(dc_intl::tr("Unable to save clip"), cx);
                         self.overlay_clip_notice("1ZbZuh", cx);
                     }
                     self.clips.engine.last_error = Some(message);

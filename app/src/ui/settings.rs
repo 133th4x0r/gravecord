@@ -793,22 +793,30 @@ fn noticed(parts: &[(&str, bool)], base: &str) -> impl IntoElement {
     )
 }
 
-/// The text of the runs and the byte ranges of its link runs.
-fn run_ranges(parts: &[(&str, bool)]) -> (String, Vec<std::ops::Range<usize>>) {
+/// The text of the runs in the interface's language, the byte ranges of its link runs, and each one's place among the
+/// links of `parts`.
+fn run_ranges(parts: &[(&str, bool)]) -> (String, Vec<std::ops::Range<usize>>, Vec<usize>) {
+    use dc_intl::parts::Style;
+    let parts: Vec<(&str, Style)> = parts
+        .iter()
+        .map(|(part, link)| (*part, if *link { Style::Link } else { Style::Plain }))
+        .collect();
     let mut text = String::new();
     let mut links = Vec::new();
-    for (part, link) in parts {
+    let mut places = Vec::new();
+    for (part, style, place) in dc_intl::parts::linked(&parts) {
         let start = text.len();
-        text.push_str(part);
-        if *link {
+        text.push_str(&part);
+        if style == Style::Link {
             links.push(start..text.len());
+            places.push(place);
         }
     }
-    (text, links)
+    (text, links, places)
 }
 
 fn styled_runs(parts: &[(&str, bool)], base: &str, link_style: HighlightStyle) -> impl IntoElement {
-    let (text, links) = run_ranges(parts);
+    let (text, links, _) = run_ranges(parts);
     div()
         .text_size(px(14.))
         .line_height(px(18.))
@@ -894,7 +902,7 @@ fn linked_runs_styled(
     link_style: HighlightStyle,
     press: LinkPress,
 ) -> impl IntoElement + use<> {
-    let (text, links) = run_ranges(parts);
+    let (text, links, places) = run_ranges(parts);
     let styled = StyledText::new(text)
         .with_highlights(links.iter().map(|range| (range.clone(), link_style)));
     div()
@@ -906,7 +914,7 @@ fn linked_runs_styled(
                 // `e.stopPropagation()`: a link in a pressable row does not also press the row.
                 .on_click(links, move |index, _, cx| {
                     cx.stop_propagation();
-                    press(index, cx);
+                    press(places[index], cx);
                 }),
         )
 }
@@ -2904,7 +2912,7 @@ impl Root {
                                 )
                                 .into_any_element(),
                                 None => described(
-                                    &[(dc_intl::tr("Loading your account standing..."), false)],
+                                    &[("Loading your account standing...", false)],
                                     "--text-subtle",
                                 )
                                 .into_any_element(),
@@ -2931,7 +2939,7 @@ impl Root {
                 Row::new(dc_intl::tr("Set up Family Center"))
                     .description(described(
                         &[(
-                            dc_intl::tr("Connect with a parent or guardian so they can stay in the loop. Your messages stay private and you\u{2019}ll always see exactly what they see."),
+                            "Connect with a parent or guardian so they can stay in the loop. Your messages stay private and you\u{2019}ll always see exactly what they see.",
                             false,
                         )],
                         "--text-subtle",
@@ -2950,7 +2958,7 @@ impl Root {
             vec![
                 Row::new(dc_intl::tr("Disable your account"))
                     .description(described(
-                        &[(dc_intl::tr("Temporarily disable your account."), false)],
+                        &[("Temporarily disable your account.", false)],
                         "--text-subtle",
                     ))
                     .trailing(opens(
@@ -2962,7 +2970,7 @@ impl Root {
                     )),
                 Row::new(dc_intl::tr("Close your account"))
                     .description(described(
-                        &[(dc_intl::tr("Permanently close your account."), false)],
+                        &[("Permanently close your account.", false)],
                         "--text-subtle",
                     ))
                     .trailing(opens(
@@ -3822,7 +3830,7 @@ mod tests {
             age_gated_article(stores.location_metadata.get_country_code())
                 .ends_with("38860612202775-Age-Assurance-for-Brazilian-Users")
         );
-        let (text, links) = run_ranges(&[("see ", false), ("blog", true), (".", false)]);
+        let (text, links, _) = run_ranges(&[("see ", false), ("blog", true), (".", false)]);
         assert_eq!(&text[links[0].clone()], "blog");
     }
 

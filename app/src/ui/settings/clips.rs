@@ -1205,7 +1205,7 @@ impl Root {
                 Some(self.text_with_link(
                     "clips-learn-more",
                     "Clip any fun or amazing gaming moments by saving them directly to your computer. ",
-                    dc_intl::tr("Learn more"),
+                    "Learn more",
                     "",
                     cx,
                     |_, cx| cx.open_url(LEARN_MORE),

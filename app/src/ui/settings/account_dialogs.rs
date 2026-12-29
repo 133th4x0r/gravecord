@@ -337,7 +337,7 @@ fn country_matches(query: &str) -> Vec<usize> {
     let mut ranked: Vec<(u8, usize)> = COUNTRIES
         .iter()
         .enumerate()
-        .filter_map(|(index, country)| Some((match_rank(country.name, query)?, index)))
+        .filter_map(|(index, country)| Some((match_rank(dc_intl::tr(country.name), query)?, index)))
         .collect();
     ranked.sort_by(|a, b| {
         b.0.cmp(&a.0).then_with(|| {
@@ -618,9 +618,6 @@ impl Root {
 
     /// `f` of module 938401: the "Country Code" select beside the number box, and the note under them.
     fn phone_number_body(&self, form: &Form, cx: &mut Context<Self>) -> AnyElement {
-        let note = "Your phone number can be used to verify one Discord account at a time and is only used for verification and login.";
-        let bold = "one Discord account";
-        let start = note.find(bold).unwrap_or(0);
         div()
             .flex()
             .flex_col()
@@ -660,13 +657,7 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(color("--text-default"))
-                    .child(gpui::StyledText::new(note).with_highlights([(
-                        start..start + bold.len(),
-                        gpui::HighlightStyle {
-                            font_weight: Some(FontWeight(600.)),
-                            ..Default::default()
-                        },
-                    )])),
+                    .child(crate::ui::message_text::bold_message("3BTmqX", &[])),
             )
             .into_any_element()
     }
@@ -824,7 +815,7 @@ impl Root {
                                 .text_size(px(16.))
                                 .line_height(px(20.))
                                 .text_color(color("--text-strong"))
-                                .child(country.name),
+                                .child(dc_intl::tr(country.name)),
                         )
                         .child(
                             div()
@@ -1630,17 +1621,14 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(text(
-                                &format!(
-                                    "We\u{2019}ll need to verify your old email address, {}, in order to change it.",
-                                    account.email.clone().unwrap_or_default()
-                                ),
-                                false,
-                            ))
-                            .child(text(
-                                "Lost access to your email? Please contact your email provider to regain access.",
-                                false,
-                            ))
+                            .children(
+                                crate::ui::message_text::paragraphs(
+                                    "oMFSgi",
+                                    &[("oldEmail", account.email.clone().unwrap_or_default().into())],
+                                )
+                                .iter()
+                                .map(|paragraph| text(paragraph, false)),
+                            )
                             .into_any_element(),
                     ],
                     vec![
@@ -1758,7 +1746,11 @@ impl Root {
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .child(text("Your current phone number is", false))
+                        .children(
+                            crate::ui::message_text::paragraphs("BxZHPD", &[])
+                                .first()
+                                .map(|line| text(line, false)),
+                        )
                         .child(text(account.phone.as_deref().unwrap_or(""), true))
                         .into_any_element()],
                     {
@@ -2193,13 +2185,19 @@ impl Root {
 
     /// Body text (`body-md/normal`, 16/20, `--text-default`) whose linked runs open their address.
     fn mfa_links(&self, id: &'static str, parts: &[(&str, Option<&'static str>)]) -> AnyElement {
+        use dc_intl::parts::Style;
+        let addresses: Vec<&'static str> = parts.iter().filter_map(|(_, url)| *url).collect();
+        let parts: Vec<(&str, Style)> = parts
+            .iter()
+            .map(|(part, url)| (*part, if url.is_some() { Style::Link } else { Style::Plain }))
+            .collect();
         let mut text = String::new();
         let mut highlights = Vec::new();
         let mut urls = Vec::new();
-        for (part, url) in parts {
+        for (part, style, place) in dc_intl::parts::linked(&parts) {
             let start = text.len();
-            text.push_str(part);
-            if let Some(url) = url {
+            text.push_str(&part);
+            if style == Style::Link {
                 highlights.push((
                     start..text.len(),
                     gpui::HighlightStyle {
@@ -2207,7 +2205,7 @@ impl Root {
                         ..Default::default()
                     },
                 ));
-                urls.push((start..text.len(), *url));
+                urls.push((start..text.len(), addresses[place]));
             }
         }
         let ranges: Vec<_> = urls.iter().map(|(range, _)| range.clone()).collect();
@@ -2314,10 +2312,10 @@ impl Root {
                     "mfa-apps",
                     &[
                         ("Download and install ", None),
-                        (dc_intl::tr("Authy"), Some("https://www.authy.com/")),
+                        ("Authy", Some("https://www.authy.com/")),
                         (" or ", None),
                         (
-                            dc_intl::tr("Google Authenticator"),
+                            "Google Authenticator",
                             Some("https://support.google.com/accounts/answer/1066447?hl=en"),
                         ),
                         (" for your phone or tablet.", None),

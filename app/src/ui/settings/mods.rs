@@ -55,7 +55,7 @@ impl StatusFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "Show All",
+            Self::All => dc_intl::tr("Show All"),
             Self::Favorites => "Show Favorites",
             Self::Enabled => "Show Enabled",
             Self::Disabled => "Show Disabled",
@@ -821,7 +821,7 @@ impl Root {
                     let tags_open =
                         this.settings_extra.mods.open_filter == Some(FilterDropdown::Tags);
                     let status_trigger = render::select_field_open(
-                        this.settings_extra.mods.status.label(),
+                        dc_intl::tr(this.settings_extra.mods.status.label()),
                         None,
                         status_open,
                     )
@@ -1002,7 +1002,7 @@ impl Root {
                                         .gap(px(4.))
                                         .text_size(px(12.))
                                         .text_color(color("--text-strong"))
-                                        .child(tag.label())
+                                        .child(dc_intl::tr(tag.label()))
                                         .child(mask_icon("settings_close", 10., "--text-muted"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_plugin_tag(tag, cx);
@@ -1021,7 +1021,7 @@ impl Root {
                                             .text_size(px(12.))
                                             .text_color(color("--text-muted"))
                                             .hover(|s| s.text_color(color("--text-strong")))
-                                            .child("Clear")
+                                            .child(dc_intl::tr("Clear"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.settings_extra.mods.selected_tags.clear();
                                                 cx.notify();
@@ -1129,7 +1129,7 @@ impl Root {
                                     .text_size(px(15.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-strong"))
-                                    .child(option.label()),
+                                    .child(dc_intl::tr(option.label())),
                             )
                             .when(chosen, |row| {
                                 row.child(mask_icon("select_check", 18., "--text-strong"))
@@ -1189,7 +1189,7 @@ impl Root {
                                         .text_size(px(15.))
                                         .line_height(px(20.))
                                         .text_color(color("--text-strong"))
-                                        .child(tag.label()),
+                                        .child(dc_intl::tr(tag.label())),
                                 )
                                 .child(
                                     div()
@@ -1317,7 +1317,7 @@ impl Root {
                 if favorited {
                     "Remove Favorite"
                 } else {
-                    "Favorite"
+                    dc_intl::tr("Favorite")
                 },
                 super::super::tooltip::Side::Top,
             ),
@@ -1438,11 +1438,11 @@ impl Root {
                                         .text_size(px(10.))
                                         .font_weight(FontWeight(700.))
                                         .text_color(color("--white"))
-                                        .child("NEW"),
+                                        .child(dc_intl::tr("NEW")),
                                 )
                             }),
                     )
-                    .child(subtle(def.description))
+                    .child(subtle(dc_intl::tr(def.description)))
                     .child(
                         div()
                             .text_size(px(12.))
@@ -1461,7 +1461,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(color("--text-muted"))
-                                .child(format!("By {}", def.authors.join(", "))),
+                                .child(dc_intl::msg!("qnimbL", username = def.authors.join(", "))),
                         )
                     }),
             )
@@ -1515,8 +1515,8 @@ impl Root {
             });
         let control = match &setting.kind {
             Kind::Switch { .. } => row(
-                setting.label,
-                setting.description,
+                dc_intl::tr(setting.label),
+                dc_intl::tr(setting.description),
                 render::plugin_switch(
                     SharedString::from(format!("plugin-setting-{id}-{key}")),
                     value.as_bool().unwrap_or(false),
@@ -1567,8 +1567,8 @@ impl Root {
                     format!("{current}")
                 };
                 row(
-                    setting.label,
-                    setting.description,
+                    dc_intl::tr(setting.label),
+                    dc_intl::tr(setting.description),
                     div()
                         .flex()
                         .items_center()
@@ -1590,8 +1590,8 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(label(setting.label))
-                .child(subtle(setting.description))
+                .child(label(dc_intl::tr(setting.label)))
+                .child(subtle(dc_intl::tr(setting.description)))
                 .child(div().flex().flex_col().gap(px(4.)).children(
                     options.iter().enumerate().map(|(index, (name, lit))| {
                         let selected = lit.matches(&value);
@@ -1621,7 +1621,7 @@ impl Root {
                                     .text_size(px(16.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
-                                    .child(*name),
+                                    .child(dc_intl::tr(name)),
                             )
                     }),
                 ))
@@ -1632,8 +1632,8 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(label(setting.label))
-                    .child(subtle(setting.description))
+                    .child(label(dc_intl::tr(setting.label)))
+                    .child(subtle(dc_intl::tr(setting.description)))
                     .children(field.map(|editor| {
                         let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
                         div()
@@ -1660,8 +1660,8 @@ impl Root {
             } => self.list_setting_editor(
                 id,
                 key,
-                setting.label,
-                setting.description,
+                dc_intl::tr(setting.label),
+                dc_intl::tr(setting.description),
                 fields,
                 *trailing_empty,
                 *object_key,
@@ -1862,7 +1862,7 @@ impl Root {
                                             .line_height(px(16.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-default"))
-                                            .child(field.label),
+                                            .child(dc_intl::tr(field.label)),
                                     )
                                 })
                                 .child(
@@ -1899,7 +1899,7 @@ impl Root {
                                             .line_height(px(16.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--text-default"))
-                                            .child(field.label),
+                                            .child(dc_intl::tr(field.label)),
                                     )
                                 })
                                 .child(div().flex().flex_col().gap(px(4.)).children(
@@ -1947,7 +1947,7 @@ impl Root {
                                                     .text_size(px(14.))
                                                     .line_height(px(18.))
                                                     .text_color(color("--text-default"))
-                                                    .child(*opt_name),
+                                                    .child(dc_intl::tr(opt_name)),
                                             )
                                     }),
                                 )),
@@ -1958,8 +1958,8 @@ impl Root {
                         let stored_for_switch = stored_rows.clone();
                         let field_key = field.key;
                         card = card.child(row(
-                            field.label,
-                            field.description,
+                            dc_intl::tr(field.label),
+                            dc_intl::tr(field.description),
                             render::plugin_switch(
                                 SharedString::from(format!(
                                     "plugin-list-switch-{id}-{key}-{row_index}-{field_key}"
@@ -2073,7 +2073,7 @@ impl Root {
             });
         let failed = matches!(self.settings_extra.mods.outcome, Some(Err(_)));
         vec![
-            heading("Import"),
+            heading(dc_intl::t("90bIv9")),
             row(
                 "Import a backup",
                 "An Equicord or Vencord backup (their Backup & Restore page, Export Settings), or a file exported here. \
@@ -2083,7 +2083,7 @@ impl Root {
                         .id("mods-import-press")
                         .flex_none()
                         .rounded(px(8.))
-                        .child(button("mods-import", "Import", ButtonKind::Primary)),
+                        .child(button("mods-import", dc_intl::t("90bIv9"), ButtonKind::Primary)),
                     "mods-import",
                     8.,
                     cx,
@@ -2113,7 +2113,7 @@ impl Root {
                 })
                 .into_any_element(),
             divider(),
-            heading("Export"),
+            heading(dc_intl::tr("Export")),
             row(
                 "Export plugin settings",
                 "Saves which plugins are on and their settings to a file that can be imported here again.",
@@ -2122,7 +2122,7 @@ impl Root {
                         .id("mods-export-press")
                         .flex_none()
                         .rounded(px(8.))
-                        .child(button("mods-export", "Export", ButtonKind::Secondary)),
+                        .child(button("mods-export", dc_intl::tr("Export"), ButtonKind::Secondary)),
                     "mods-export",
                     8.,
                     cx,
@@ -2473,7 +2473,7 @@ fn list_row_title(
             && let ListFieldKind::Select { options, .. } = field.kind
             && let Some((label, _)) = options.iter().find(|(_, lit)| lit.matches(key_val))
         {
-            return (*label).to_owned();
+            return dc_intl::tr(label).to_owned();
         }
         if let Some(text) = key_val.as_str()
             && !text.is_empty()
