@@ -17,8 +17,10 @@
 
 /// Rounding, and the side bearing of the last letter.
 const SLACK: f32 = 1.;
-/// Rows of one paragraph stand closer than the height of their tallest letters.
+/// Rows of one paragraph stand closer than the height of their tallest letters: by this many px, or by this part of
+/// the lower row where the letters are large.
 const OVERLAP: f32 = 3.;
+const OVERLAP_PART: f32 = 0.3;
 /// The height of a row of the interface font for a font size of 1.
 const ROW: f32 = 1.235;
 /// The width of the narrowest letters a long word is made of, for a font size of 1.
@@ -341,8 +343,11 @@ impl Frame {
             let hit = |other: &Rect| {
                 text.rows
                     .iter()
-                    .map(|row| row.overlap(other))
-                    .filter(|(across, down)| *across > SLACK * 2. && *down > OVERLAP)
+                    .map(|row| (row.overlap(other), row.h.min(other.h) * OVERLAP_PART))
+                    .filter(|((across, down), part)| {
+                        *across > SLACK * 2. && *down > OVERLAP.max(*part)
+                    })
+                    .map(|(overlap, _)| overlap)
                     .map(|(across, _)| across)
                     .reduce(f32::max)
             };
