@@ -496,6 +496,7 @@ impl Root {
                         .child(
                             div()
                                 .min_w_0()
+                                .truncate()
                                 .line_height(px(36.))
                                 .font_weight(FontWeight(600.))
                                 .child(text),

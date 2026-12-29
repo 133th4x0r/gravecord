@@ -3043,6 +3043,7 @@ impl Root {
                 let kind = *kind;
                 div()
                     .id(*name)
+                    .min_w_0()
                     .h(px(30.))
                     .when(index > 0, |this| this.ml(px(24.)))
                     .cursor_pointer()
@@ -3054,6 +3055,7 @@ impl Root {
                     })
                     .child(
                         div()
+                            .truncate()
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(if selected { 600. } else { 500. }))

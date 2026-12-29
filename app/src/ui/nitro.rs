@@ -1945,6 +1945,7 @@ impl Root {
         };
         let avatar_px = if brand_refresh { 24. } else { 32. };
         let avatars = div()
+            .flex_none()
             .flex()
             .items_center()
             .children(users.iter().enumerate().map(|(idx, (name, uid))| {
@@ -1996,7 +1997,7 @@ impl Root {
                 .items_center()
                 .gap(px(9.))
                 .child(avatars)
-                .child(Self::nitro_text(&copy, 14., 18., 500., "--text-strong"))
+                .child(Self::nitro_text(&copy, 14., 18., 500., "--text-strong").min_w_0())
         } else {
             div()
                 .id("nitro-affinity-banner")
@@ -2010,7 +2011,7 @@ impl Root {
                 .justify_center()
                 .gap(px(9.))
                 .child(avatars)
-                .child(Self::nitro_text(&copy, 16., 20., 500., "--text-strong"))
+                .child(Self::nitro_text(&copy, 16., 20., 500., "--text-strong").min_w_0())
         };
         Some(banner.into_any_element())
     }

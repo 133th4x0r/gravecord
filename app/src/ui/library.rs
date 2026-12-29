@@ -647,6 +647,7 @@ impl Root {
             let active = current == which;
             div()
                 .id(id)
+                .min_w_0()
                 .mx(px(8.))
                 .h(px(32.))
                 .px(px(12.))

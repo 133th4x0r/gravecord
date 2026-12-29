@@ -895,6 +895,7 @@ impl Root {
             };
             div()
                 .id("profile-editor-pronouns-preview")
+                .min_w_0()
                 .track_focus(&pronouns_focus)
                 .cursor_text()
                 .on_mouse_down(
