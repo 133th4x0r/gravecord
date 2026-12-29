@@ -8215,6 +8215,12 @@ pub(crate) const DEFS: &[Def] = &[
                 kind: Kind::Switch { default: false },
             },
             Setting {
+                key: "uwuButton",
+                label: "Uwu Button",
+                description: "Show a button in the chat bar that turns Uwu Every Message on and off",
+                kind: Kind::Switch { default: false },
+            },
+            Setting {
                 key: "uwuEverything",
                 label: "Uwu Everything",
                 description: "Makes *all* text uwuified - really bad idea",

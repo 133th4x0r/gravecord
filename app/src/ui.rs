@@ -21214,6 +21214,7 @@ impl Root {
                                             .children(signature_button)
                                             .children(talk_in_reverse_button)
                                             .children(self.ingtoninator_button(cx))
+                                            .children(self.uwu_composer_button(cx))
                                             .children(self.sekai_stickers_button(cx))
                                             .when(
                                                 !docked
