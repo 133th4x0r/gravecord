@@ -2015,9 +2015,17 @@ mod window_tests {
         })
     }
 
+    /// The middle of the channel's tab with the pointer off the bar: a compact tab under it is wider and moves the
+    /// tabs after it.
+    fn tab_centre(cx: &mut VisualTestContext, channel: Id) -> Point<Pixels> {
+        cx.simulate_mouse_move(point(px(600.), px(400.)), None, Modifiers::none());
+        cx.run_until_parked();
+        tab_bounds(cx, channel).center()
+    }
+
     /// A right click on the channel's tab, then a click on the row.
     fn choose(root: &Entity<Root>, cx: &mut VisualTestContext, channel: Id, label: &str) {
-        let at = tab_bounds(cx, channel).center();
+        let at = tab_centre(cx, channel);
         press(cx, at, MouseButton::Right);
         let row = root.read_with(cx, |root, _| {
             let index = root.context_row_index(label).expect("the row");
@@ -2130,7 +2138,7 @@ mod window_tests {
     fn the_tooltip_of_an_icon_tab_names_nothing_in_streamer_mode() {
         run(&[("pinnedTabsAsIcons", true)], |root, cx| {
             choose(root, cx, GENERAL, "Pin Tab");
-            let at = tab_bounds(cx, GENERAL).center();
+            let at = tab_centre(cx, GENERAL);
             let away = point(px(600.), px(400.));
             let hover = |cx: &mut VisualTestContext| {
                 root.update(cx, |_, cx| cx.notify());
@@ -2156,7 +2164,7 @@ mod window_tests {
     #[test]
     fn a_right_click_opens_the_menu_and_its_rows_act() {
         run(&[("openInNewTabAutoSwitch", false)], |root, cx| {
-            let at = tab_bounds(cx, GENERAL).center();
+            let at = tab_centre(cx, GENERAL);
             press(cx, at, MouseButton::Right);
             assert_eq!(tabs(), [(GENERAL, false)], "the click alone pins nothing");
             assert_eq!(
@@ -2191,7 +2199,7 @@ mod window_tests {
             assert_eq!(tabs()[0], (SECOND, false));
             choose(root, cx, SECOND, "Pin Tab");
 
-            let at = tab_bounds(cx, SECOND).center();
+            let at = tab_centre(cx, SECOND);
             press(cx, at, MouseButton::Right);
             assert_eq!(
                 rows(root, cx),
@@ -2263,7 +2271,7 @@ mod window_tests {
             assert_eq!(tabs()[3], (ELSEWHERE, false));
 
             // A click on the pinned tab opens its channel.
-            let at = tab_bounds(cx, DM).center();
+            let at = tab_centre(cx, DM);
             press(cx, at, MouseButton::Left);
             root.read_with(cx, |root, _| {
                 assert_eq!((root.guild, root.channel), (None, Some(DM)));
