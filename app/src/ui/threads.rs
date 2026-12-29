@@ -441,10 +441,10 @@ impl Root {
         let link_ml = 28. + space_xs;
         let row_width = self.sidebar_row_width() + 8.;
         let now = chrono::Utc::now();
-        let parent_nsfw = self
+        let parent_channel = self
             .current_guild()
-            .and_then(|g| g.channels.iter().find(|c| c.id == parent))
-            .is_some_and(|c| c.nsfw);
+            .and_then(|g| g.channels.iter().find(|c| c.id == parent));
+        let parent_nsfw = parent_channel.is_some_and(|c| c.nsfw);
         threads
             .into_iter()
             .enumerate()
@@ -553,7 +553,11 @@ impl Root {
                                             mentions,
                                         )
                                     }),
-                                ),
+                                )
+                                // Not in the pinned client: TypingIndicator and FastDeleteChannels
+                                // (`plugin_hooks/typing_indicator.rs`, `plugin_hooks/fast_delete_channels.rs`).
+                                .children(self.typing_indicator(id, guild, cx))
+                                .children(self.fast_delete_channel_button(id, parent_channel, cx)),
                         ),
                     )
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {

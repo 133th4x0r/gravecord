@@ -12572,11 +12572,7 @@ impl Root {
                                     }),
                             )
                         })
-                        .children(self.fast_delete_channel_button(
-                            target,
-                            self.can_in_channel(channel, dc_state::permissions::MANAGE_CHANNELS),
-                            cx,
-                        )),
+                        .children(self.fast_delete_channel_button(target, Some(channel), cx)),
                 )
                 .children(
                     two_line
@@ -22732,7 +22728,7 @@ impl Render for Root {
                 }
             }))
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
-                this.fast_delete_key_up(cx);
+                this.fast_delete_key(&event.keystroke, cx);
                 this.voice_key_up(&event.keystroke, cx);
             }))
             .on_modifiers_changed(cx.listener(
@@ -22766,7 +22762,7 @@ impl Render for Root {
                 }
                 this.confirm_chat_input(window, cx);
                 this.keyboard_sounds_on_key(keys, event.is_held);
-                this.fast_delete_key_down(keys, cx);
+                this.fast_delete_key(keys, cx);
                 if !event.is_held && plugin_hooks::toggle_video_bind::should_toggle_camera(keys) {
                     this.voice_camera_toggle(cx);
                     cx.stop_propagation();
