@@ -4033,6 +4033,16 @@ mod gravecord_gpui_tests {
         assert!(faults.is_empty(), "{faults:#?}");
     }
 
+    #[gpui::test]
+    fn a_sentence_without_spaces_is_not_one_long_word(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let mut wide = |text: &str| render::longest_word(window, text, 14., 400.);
+            assert_eq!(wide("Discordをあなただけの特別なテーマに"), wide("Discord"));
+            assert_eq!(wide("a longer sentence"), wide("sentence"));
+        });
+    }
+
     /// A label without spaces and a word wider than the 184px column take the rows they are drawn on, so the height
     /// of the list holds its last entry.
     #[gpui::test]

@@ -149,6 +149,15 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
     width
 }
 
+/// The widest piece of `text` that has no place to break. Chinese and Japanese break between any two characters.
+pub(super) fn longest_word(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
+    text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
+    })
+    .map(|word| measure(window, word, size, weight))
+    .fold(px(0.), Pixels::max)
+}
+
 /// Max-content and min-content widths of a label column: the title line and the description as one line,
 /// and the widest single word of either.
 pub(super) fn label_extent(
@@ -168,13 +177,9 @@ pub(super) fn label_extent(
     let widest = measure(window, label, 16., 500.)
         .max(measure(window, &text, 14., 400.).min(description_cap));
     let max_content = (measure(window, label, 16., 500.) + badge_width).max(widest);
-    let mut min_content = badge_width;
-    for word in label.split_whitespace() {
-        min_content = min_content.max(measure(window, word, 16., 500.));
-    }
-    for word in text.split_whitespace() {
-        min_content = min_content.max(measure(window, word, 14., 400.));
-    }
+    let min_content = badge_width
+        .max(longest_word(window, label, 16., 500.))
+        .max(longest_word(window, &text, 14., 400.));
     (max_content, min_content)
 }
 

@@ -8,8 +8,8 @@ use super::swatches::SWATCHES;
 use super::{Root, button, color, mask_icon};
 use dc_tokens::Theme;
 use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, Image, ImageFormat, IntoElement, Pixels,
-    SharedString, Window, div, img, point, prelude::*, px,
+    AnyElement, BoxShadow, Context, FontWeight, Image, ImageFormat, IntoElement, SharedString,
+    Window, div, img, point, prelude::*, px,
 };
 use std::sync::Arc;
 
@@ -544,12 +544,8 @@ impl Root {
         let body = dc_intl::tr(
             "Create your own custom theme to make Discord uniquely yours. Only with Nitro.",
         );
-        let widest = |window: &mut Window, text: &str, size: f32, weight: f32| {
-            text.split_whitespace()
-                .map(|word| super::render::measure_text(window, word, size, weight))
-                .fold(px(0.), Pixels::max)
-        };
-        let column_min = widest(window, title, 20., 600.).max(widest(window, body, 14., 400.));
+        let column_min = super::render::longest_word(window, title, 20., 600.)
+            .max(super::render::longest_word(window, body, 14., 400.));
         let banner = self.images.get("theme_upsell_banner").cloned();
         div()
             .py(px(8.))
