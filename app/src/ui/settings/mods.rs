@@ -370,6 +370,31 @@ fn report_lines(report: &Report) -> Vec<String> {
             }
         ));
     }
+    if let Some(accounts) = report
+        .pinned_categories
+        .as_ref()
+        .and_then(|categories| categories.as_object())
+    {
+        let count: usize = accounts
+            .values()
+            .filter_map(|list| Some(list.as_array()?.len()))
+            .sum();
+        lines.push(format!(
+            "PinDMs: {count} {}.",
+            if count == 1 { "category" } else { "categories" }
+        ));
+    }
+    if let Some(icons) = report
+        .folder_icons
+        .as_ref()
+        .and_then(|icons| icons.as_object())
+    {
+        lines.push(format!(
+            "CustomFolderIcons: the icons of {} {}.",
+            icons.len(),
+            if icons.len() == 1 { "folder" } else { "folders" }
+        ));
+    }
     for skipped in &report.skipped {
         lines.push(format!("Not imported: {skipped}."));
     }
@@ -392,11 +417,21 @@ fn import_file(path: &std::path::Path) -> Result<Report, String> {
         outcome = plugins::import(state, &value).map_err(|error| error.to_string());
     });
     if let Ok(Report {
-        voice_totals: Some(totals),
+        voice_totals,
+        pinned_categories,
+        folder_icons,
         ..
     }) = &outcome
     {
-        crate::ui::plugin_hooks::import_voice_totals(totals);
+        if let Some(totals) = voice_totals {
+            crate::ui::plugin_hooks::import_voice_totals(totals);
+        }
+        if let Some(categories) = pinned_categories {
+            crate::ui::plugin_hooks::import_pinned_categories(categories);
+        }
+        if let Some(icons) = folder_icons {
+            crate::ui::plugin_hooks::import_folder_icons(icons);
+        }
     }
     outcome
 }
@@ -2627,6 +2662,8 @@ mod tests {
             invalid: vec![],
             skipped: vec!["Quick CSS and themes"],
             voice_totals: Some(serde_json::json!({"7": 1, "8": 2})),
+            pinned_categories: Some(serde_json::json!({"11": [{}, {}], "12": [{}]})),
+            folder_icons: Some(serde_json::json!({"31": {}})),
         };
         assert_eq!(
             report_lines(&report),
@@ -2635,6 +2672,8 @@ mod tests {
                 "2 plugins it turns on are not built in yet. Their settings are kept and apply once they are built in.",
                 "Built into gravecord, no plugin needed: ForceOwnerCrown, NoTrack.",
                 "VoiceStats: voice time with 2 people.",
+                "PinDMs: 3 categories.",
+                "CustomFolderIcons: the icons of 1 folder.",
                 "Not imported: Quick CSS and themes.",
             ]
         );

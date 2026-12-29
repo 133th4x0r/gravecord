@@ -1272,6 +1272,8 @@ impl Root {
                 .size(px(FOLDER))
                 .p(px(4.))
                 .rounded(px(folder_outer_radius))
+                // An icon may be up to twice the tile.
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1280,6 +1282,7 @@ impl Root {
                 }))
                 .child(
                     img(image)
+                        .flex_none()
                         .size(px(icon_px))
                         .rounded(px(folder_radius_or(8.))),
                 )
