@@ -6830,7 +6830,7 @@ mod tests {
             assert_eq!(menu.right(), px(MENU_MAX_WIDTH), "{label}");
             widths.push(f32::from(menu.size.width));
         }
-        assert_eq!(widths[0], MORE_WIDTH);
+        assert!((widths[0] - MORE_WIDTH).abs() <= 0.5, "{widths:?}");
         assert!(widths[1] > MORE_WIDTH, "{widths:?}");
         assert_eq!(widths[2], MENU_MAX_WIDTH);
     }

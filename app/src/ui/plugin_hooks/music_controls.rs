@@ -850,7 +850,7 @@ impl Root {
                     s.bg(if active {
                         green(0x33)
                     } else {
-                        color("--background-mod-strong")
+                        color("--background-mod-strong").into()
                     })
                 })
                 .child(
