@@ -117,6 +117,16 @@ pub(super) fn under_lockdown(invites_until: Option<&String>, dms_until: Option<&
 }
 
 impl Root {
+    /// The Create Webhook button of a channel's Integrations page.
+    pub(super) fn create_channel_webhook(&mut self, channel: Id) {
+        let name = WEBHOOK_NAMES[(chrono::Utc::now().timestamp_subsec_nanos() % 2) as usize];
+        self.create_once(
+            format!("channel-webhook-created:{channel}"),
+            format!("/channels/{channel}/webhooks"),
+            serde_json::json!({"name": name}),
+        );
+    }
+
     /// The `server-lockdown` item of module 664967 (the server header menu and the server context menu): shown in a
     /// Community server to a member holding any of `Sz` (`shouldShowIncidentActions` of module 585510), labelled Edit
     /// Security Actions while a pause runs (`isUnderLockdown`) and Security Actions otherwise. `Some(lockdown)` when
@@ -1102,13 +1112,7 @@ impl Root {
                     count(webhooks, "webhook", "webhooks"),
                     button("channel-create-webhook", "Create Webhook")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let name = WEBHOOK_NAMES[(chrono::Utc::now().timestamp_subsec_nanos() % 2) as usize];
-                            let _ = this.requests.send(Request::Rest {
-                                key: Some(format!("channel-webhook-created:{channel}")),
-                                method: reqwest::Method::POST,
-                                route: format!("/channels/{channel}/webhooks"),
-                                body: Some(serde_json::json!({"name": name})),
-                            });
+                            this.create_channel_webhook(channel);
                             cx.notify();
                         }))
                         .into_any_element(),

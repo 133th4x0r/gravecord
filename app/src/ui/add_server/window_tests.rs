@@ -4,7 +4,7 @@ use super::Step;
 use super::create::{CREATE_GUILD_KEY, FormError};
 use crate::net::{Request, RequestQueue, Update};
 use crate::ui::discover::hub_add_server::{HUB_ADD_ENTRY_KEY, HubAddSlide};
-use crate::ui::jump::first_page_tests::{GUILD, root, with_window};
+use crate::ui::jump::first_page_tests::{CHAT, GUILD, root, with_window};
 use crate::ui::rest_captcha::{CaptchaContext, PendingRestRequest, parse_captcha_response};
 use crate::ui::{Root, motion};
 use dc_state::Id;
@@ -701,5 +701,53 @@ fn going_back_in_the_hub_makes_no_second_server() {
         let again = posts(&mut queue);
         assert_eq!(again.len(), 1, "{again:?}");
         assert_eq!(again[0].route, entry[0].route);
+    });
+}
+
+#[test]
+fn a_second_click_is_not_a_second_role_webhook_or_template() {
+    with_window(|cx| {
+        let (root, mut queue, cx) = root(cx);
+        posts(&mut queue);
+        root.update(cx, |root, _| {
+            root.create_role(GUILD);
+            root.create_role(GUILD);
+            root.create_server_webhook(GUILD);
+            root.create_server_webhook(GUILD);
+        });
+        let sent = posts(&mut queue);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        answer(&root, cx, &sent[0].key, no_answer());
+        posts(&mut queue);
+        root.update(cx, |root, _| root.create_role(GUILD));
+        let sent = posts(&mut queue);
+        assert_eq!(sent.len(), 1);
+        answer(&root, cx, &sent[0].key, no_answer());
+        posts(&mut queue);
+        root.update(cx, |root, cx| {
+            root.duplicate_role(GUILD, GUILD);
+            root.duplicate_role(GUILD, GUILD);
+            root.create_channel_webhook(CHAT);
+            root.create_channel_webhook(CHAT);
+            root.open_server_settings(GUILD, cx);
+            root.request_template_page(GUILD, cx);
+            let open = root.server_settings.as_ref().unwrap();
+            let title = open.template.as_ref().unwrap().title.clone();
+            title.update(cx, |title, _| title.set_text("club"));
+            root.generate_template(GUILD, cx);
+            root.generate_template(GUILD, cx);
+        });
+        let routes: Vec<String> = posts(&mut queue)
+            .into_iter()
+            .map(|sent| sent.route)
+            .collect();
+        assert_eq!(
+            routes,
+            [
+                format!("/guilds/{GUILD}/roles"),
+                format!("/channels/{CHAT}/webhooks"),
+                format!("/guilds/{GUILD}/templates"),
+            ]
+        );
     });
 }

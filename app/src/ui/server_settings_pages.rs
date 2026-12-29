@@ -477,12 +477,11 @@ impl Root {
         };
         let name = super::channel_settings_pages::WEBHOOK_NAMES
             [(chrono::Utc::now().timestamp_subsec_nanos() % 2) as usize];
-        let _ = self.requests.send(Request::Rest {
-            key: Some(format!("{WEBHOOK_MADE_PREFIX}{guild}")),
-            method: reqwest::Method::POST,
-            route: format!("/channels/{channel}/webhooks"),
-            body: Some(serde_json::json!({"name": name})),
-        });
+        self.create_once(
+            format!("{WEBHOOK_MADE_PREFIX}{guild}"),
+            format!("/channels/{channel}/webhooks"),
+            serde_json::json!({"name": name}),
+        );
     }
 
     /// Integrations (module 989433 `uM`, measured in `guild-integrations-darker-cozy.json`): the intro, the Webhooks

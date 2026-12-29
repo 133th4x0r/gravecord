@@ -181,6 +181,27 @@ impl Root {
         );
     }
 
+    /// Generate Template: `POST /guilds/{id}/templates`.
+    pub(super) fn generate_template(&mut self, guild: Id, cx: &mut Context<Self>) {
+        let Some(state) = self
+            .server_settings
+            .as_ref()
+            .and_then(|open| open.template.as_ref())
+        else {
+            return;
+        };
+        let name = state.title.read(cx).text().to_owned();
+        if !title_ok(&name) {
+            return;
+        }
+        let description = state.description.read(cx).text().to_owned();
+        self.create_once(
+            format!("{CHANGED_PREFIX}{guild}"),
+            format!("/guilds/{guild}/templates"),
+            serde_json::json!({"name": name, "description": description}),
+        );
+    }
+
     fn template_of(&self, guild: Id) -> Option<Value> {
         self.fetched
             .get(&format!("{TEMPLATES_PREFIX}{guild}"))?
@@ -332,26 +353,7 @@ impl Root {
                     true,
                 )
                 .when(!ready, |this| this.opacity(0.5))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(state) = this
-                        .server_settings
-                        .as_ref()
-                        .and_then(|open| open.template.as_ref())
-                    else {
-                        return;
-                    };
-                    let name = state.title.read(cx).text().to_owned();
-                    if !title_ok(&name) {
-                        return;
-                    }
-                    let description = state.description.read(cx).text().to_owned();
-                    this.template_change(
-                        guild,
-                        reqwest::Method::POST,
-                        format!("/guilds/{guild}/templates"),
-                        Some(serde_json::json!({"name": name, "description": description})),
-                    );
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.generate_template(guild, cx)))
                 .into_any_element()
             }
             Some(found) => {

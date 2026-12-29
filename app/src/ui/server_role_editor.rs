@@ -2096,7 +2096,7 @@ impl Root {
     }
 
     /// Module 989433 `hK`: a copy named "{name} copy" (numbered until free), with the role's settings.
-    fn duplicate_role(&mut self, guild: Id, role: Id) {
+    pub(super) fn duplicate_role(&mut self, guild: Id, role: Id) {
         let Some(source) = self.role_value(guild, role) else {
             return;
         };
@@ -2116,6 +2116,14 @@ impl Root {
         let colors = source["colors"].clone();
         let mut held = source;
         held["name"] = Value::String(name.clone());
+        let sent = self.create_once(
+            format!("{}{guild}", super::server_roles::ROLE_CREATED_PREFIX),
+            format!("/guilds/{guild}/roles"),
+            serde_json::json!({"name": name, "color": color, "colors": colors, "permissions": "0"}),
+        );
+        if !sent {
+            return;
+        }
         if let Some(state) = self
             .server_settings
             .as_mut()
@@ -2123,12 +2131,6 @@ impl Root {
         {
             state.duplicating = Some(held);
         }
-        let _ = self.requests.send(Request::Rest {
-            key: Some(format!("{}{guild}", super::server_roles::ROLE_CREATED_PREFIX)),
-            method: reqwest::Method::POST,
-            route: format!("/guilds/{guild}/roles"),
-            body: Some(serde_json::json!({"name": name, "color": color, "colors": colors, "permissions": "0"})),
-        });
     }
 
     /// The copy exists: it takes the source's settings (`updateRole`). True when this creation was a duplicate.
