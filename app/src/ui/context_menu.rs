@@ -492,6 +492,7 @@ pub(super) enum Act {
     PluginMakeGif,
     /// Not in the pinned client: ExpressionManager's rows (`plugin_hooks/expression_manager.rs`).
     PluginCloneSticker,
+    PluginCloneEmoji,
     PluginEditExpression,
     PluginDeleteExpression,
     PluginCopyStickerLink,
@@ -847,6 +848,7 @@ impl Act {
         Act::PluginClearMessageLog,
         Act::PluginMessageLogger,
         Act::PluginCloneSticker,
+        Act::PluginCloneEmoji,
         Act::PluginEditExpression,
         Act::PluginDeleteExpression,
         Act::PluginCopyStickerLink,
@@ -1121,6 +1123,7 @@ impl Act {
             Act::PluginViewPermissions => 158,
             Act::PluginClearMessageLog => 159,
             Act::PluginCloneSticker => 160,
+            Act::PluginCloneEmoji => 277,
             Act::PluginEditExpression => 161,
             Act::PluginDeleteExpression => 162,
             Act::PluginCopyStickerLink => 163,
@@ -1332,6 +1335,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginClearMessageLog
         | Act::PluginMessageLogger
         | Act::PluginCloneSticker
+        | Act::PluginCloneEmoji
         | Act::PluginEditExpression
         | Act::PluginDeleteExpression
         | Act::PluginCopyStickerLink
@@ -7378,6 +7382,7 @@ impl Root {
             // Not in the pinned client: ExpressionManager (`plugin_hooks/expression_manager.rs`).
             (
                 Act::PluginCloneSticker
+                | Act::PluginCloneEmoji
                 | Act::PluginEditExpression
                 | Act::PluginDeleteExpression
                 | Act::PluginCopyStickerLink

@@ -50,6 +50,8 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
     if matches!(
         run,
         Action::PluginCloneSticker
+            | Action::PluginCloneEmoji
+            | Action::PluginUploadAsEmoji
             | Action::PluginCopyStickerLink
             | Action::PluginOpenStickerLink
             | Action::PluginTranslate
@@ -209,8 +211,10 @@ pub(super) enum Action {
     PluginQuote,
     /// Not in the pinned client: GifMaker's "Make GIF" (`plugin_hooks/gif_maker.rs`).
     PluginMakeGif,
-    /// Not in the pinned client: ExpressionManager's sticker rows (`plugin_hooks/expression_manager.rs`).
+    /// Not in the pinned client: ExpressionManager's rows (`plugin_hooks/expression_manager.rs`).
     PluginCloneSticker,
+    PluginCloneEmoji,
+    PluginUploadAsEmoji,
     PluginCopyStickerLink,
     PluginOpenStickerLink,
     /// Not in the pinned client: MessageLogger's rows (`plugin_hooks/message_logger.rs`).
@@ -319,6 +323,9 @@ pub(super) struct SavedState {
     /// Not in the pinned client: ExpressionManager's rows for the sticker under the pointer, and whether its links
     /// come too (`stickerCopyAndOpen`).
     pub clone_sticker: Option<bool>,
+    /// ExpressionManager's Clone Emoji and Upload as Emoji.
+    pub clone_emoji: bool,
+    pub upload_emoji: bool,
     /// Not in the pinned client: MessageLogger's state of a message with history: deleted, and the diff toggle
     /// (whether it is off) while diffs are shown.
     pub logged: Option<(bool, Option<bool>)>,
@@ -1062,6 +1069,15 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
     // the delete group when the menu is the hover bar's or a right press's (`to`).
     // `tz`: the picture rows (`tP`), then Save File of a voice message (`tB`).
     let mut pictures = Vec::new();
+    // Not in the pinned client: ExpressionManager puts Clone Emoji first in the favourite group.
+    if saved.clone_emoji {
+        pictures.push(Item::Entry(
+            "Clone Emoji",
+            "plugin_plus",
+            Action::PluginCloneEmoji,
+            false,
+        ));
+    }
     // `tw` (module 253925) opens the group: the emoji's favourite row.
     match saved.favorite_emoji {
         Some(true) => pictures.push(Item::Entry(
@@ -1134,6 +1150,15 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
         ));
     }
     push_saved_image_rows(&mut pictures, saved);
+    // Not in the pinned client: ExpressionManager's row after the picture's own.
+    if saved.upload_emoji {
+        pictures.push(Item::Entry(
+            "Upload as Emoji",
+            "plugin_plus",
+            Action::PluginUploadAsEmoji,
+            false,
+        ));
+    }
     if saved.remix_image {
         pictures.push(Item::Entry(
             "Remix",
@@ -1428,6 +1453,12 @@ impl Root {
             Some(Hit::Sticker { id }) => self.expression_manager_message_sticker(*id),
             _ => None,
         };
+        let clone_emoji = match &self.menu_extra.hit {
+            Some(Hit::Emoji { key }) => {
+                found.is_some_and(|known| self.expression_manager_message_emoji(key, known))
+            }
+            _ => false,
+        };
         let pinned = found.is_some_and(|known| known.pinned);
         let reacted = found.is_some_and(|known| !known.reactions.is_empty());
         // The message's own server, not the one open in the main window: a message of the popped-out call's chat
@@ -1466,6 +1497,9 @@ impl Root {
             translate,
             decrypt_invisible,
             clone_sticker,
+            clone_emoji,
+            upload_emoji: matches!(&self.menu_extra.hit, Some(Hit::Media { url, .. }) if can_save_image(url))
+                && super::plugin_hooks::expression_manager_on(),
             logged,
             message_logger: super::plugin_hooks::message_logger_enhanced_on(),
             decode_base64: !empty && super::plugin_hooks::decode_base64::on(),
@@ -1715,6 +1749,13 @@ impl Root {
                 false,
                 cx,
             ),
+            Action::PluginCloneEmoji => self.expression_manager_act(
+                super::context_menu::Act::PluginCloneEmoji,
+                super::context_menu::Target::Composer,
+                false,
+                cx,
+            ),
+            Action::PluginUploadAsEmoji => self.expression_manager_upload_picture(cx),
             Action::PluginCopyStickerLink => self.expression_manager_act(
                 super::context_menu::Act::PluginCopyStickerLink,
                 super::context_menu::Target::Composer,
