@@ -190,7 +190,7 @@ analytics service, so there is nothing of yours that I receive, keep or could se
 | `raw.githubusercontent.com` (`VenPlugs/petpet`) | PetPet plugin, to download hand overlay frames when `/petpet` runs | No, plugin only |
 | `manti.vendicated.dev` | ReviewDB plugin, to read and post profile user reviews | No, plugin only |
 | `fonts.google.com`, `fonts.googleapis.com`, `fonts.gstatic.com` | FontLoader plugin, to search and load Google Fonts | No, plugin only |
-| User-configured servers (AudioBookShelf, Jellyfin, Plex, Navidrome, tosu), `api.stats.fm`, `gensokyoradio.net`, `ws.audioscrobbler.com` | RichPresence plugin, to poll active media and presence status | No, plugin only |
+| User-configured servers (AudioBookShelf, Jellyfin, Plex, Navidrome, tosu), `api.stats.fm`, `gensokyoradio.net`, `ws.audioscrobbler.com`, `www.omdbapi.com` (if an OMDb key is set) | RichPresence plugin, to poll active media and presence status, plus the configured OMDb key and the playing movie or TV title or IMDb ID for poster art | No, plugin only |
 | `cdn.jsdelivr.net` or configured `customTheme` URL | ShikiCodeblocks plugin, to download VS Code code block themes | No, plugin only |
 | `store.line.me`, sticker CDNs | MoreStickers plugin, to import LINE packs and download sticker files | No, plugin only |
 | `lyrica.thororen.com`, `clients5.google.com`, local Tidal WebSocket | MusicControls plugin, for synced lyrics, translations, and TidaLuna controls | No, plugin only |
