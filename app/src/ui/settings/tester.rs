@@ -167,15 +167,19 @@ pub(crate) fn version_subtitle(version: &Version, tester: bool, build_date: &str
     let date = version
         .nightly_stamp_date()
         .or_else(|| parse_iso_date(build_date))
-        .and_then(|(year, month, day)| {
-            let date = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
-            let name = crate::ui::timestamps::date_words(date, "MMMM");
-            Some((day, name))
+        .and_then(|(year, month, day)| chrono::NaiveDate::from_ymd_opt(year, month, day))
+        .map(|date| {
+            // The day and the month go to the language together: a month beside a day has its own form in many.
+            if dc_intl::locale() == dc_intl::DEFAULT_LOCALE {
+                date.format("%-d %B").to_string()
+            } else {
+                crate::ui::timestamps::date_words(date, "MMMMd")
+            }
         });
     match date {
-        Some((day, month)) => {
+        Some(date) => {
             let key = if nightly { "gravecord.nightly-build-of" } else { "gravecord.stable-build-of" };
-            dc_intl::msg!(key, version = ver, day = day, month = month)
+            dc_intl::msg!(key, version = ver, date = date)
         }
         None => {
             let key = if nightly { "gravecord.nightly-build" } else { "gravecord.stable-build" };
@@ -1039,6 +1043,36 @@ mod tests {
             "0.6.0 stable, 16 December"
         );
         assert_eq!(version_subtitle(&stable, false, ""), "0.6.0 stable");
+    }
+
+    /// The build date stands in the form its language gives a day with its month. The language is the whole process's,
+    /// so the check runs in one of its own.
+    #[cfg(windows)]
+    #[test]
+    fn the_build_date_follows_the_language() {
+        const CHILD: &str = "GRAVECORD_TEST_BUILD_DATE";
+        const NAME: &str = "the_build_date_follows_the_language";
+        if std::env::var_os(CHILD).is_none() {
+            let path = module_path!().split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{path}::{NAME}")])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let version = Version::parse("0.6.0").unwrap();
+        for (locale, words) in [
+            ("ru", "0.6.0 \u{441}\u{442}\u{430}\u{431}\u{438}\u{43b}\u{44c}\u{43d}\u{430}\u{44f}, 16 \u{434}\u{435}\u{43a}\u{430}\u{431}\u{440}\u{44f}"),
+            ("de", "0.6.0 stabil, 16. Dezember"),
+            ("tr", "0.6.0 kararl\u{131}, 16 Aral\u{131}k"),
+            ("es-ES", "0.6.0 estable, 16 de diciembre"),
+        ] {
+            dc_intl::set_locale(locale);
+            assert_eq!(version_subtitle(&version, false, "2026-12-16"), words);
+        }
     }
 
     #[test]

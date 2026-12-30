@@ -45,8 +45,8 @@ update.too-many = GitHub takes no more requests from your network for now, the n
 # Settings > Gravecord.
 gravecord.nightly-build = {version} nightly
 gravecord.stable-build = {version} stable
-gravecord.nightly-build-of = {version} nightly, {day} {month}
-gravecord.stable-build-of = {version} stable, {day} {month}
+gravecord.nightly-build-of = {version} nightly, {date}
+gravecord.stable-build-of = {version} stable, {date}
 gravecord.new-in = New in {version}
 gravecord.new-here = New in this version
 gravecord.releases = All releases

@@ -163,6 +163,6 @@ Zulu
 {size} KB
 {size} MB
 {version} nightly
-{version} nightly, {day} {month}
+{version} nightly, {date}
 {version} stable
-{version} stable, {day} {month}
+{version} stable, {date}

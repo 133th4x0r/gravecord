@@ -44,8 +44,8 @@ update.too-many = o GitHub não aceita mais pedidos da sua rede por enquanto, a 
 # Settings > Gravecord.
 gravecord.nightly-build = {version} nightly
 gravecord.stable-build = {version} estável
-gravecord.nightly-build-of = {version} nightly, {day} de {month}
-gravecord.stable-build-of = {version} estável, {day} de {month}
+gravecord.nightly-build-of = {version} nightly, {date}
+gravecord.stable-build-of = {version} estável, {date}
 gravecord.new-in = Novidades da {version}
 gravecord.new-here = Novidades desta versão
 gravecord.releases = Todas as versões
