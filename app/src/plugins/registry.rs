@@ -5749,6 +5749,16 @@ pub(crate) const DEFS: &[Def] = &[
         settings: &[],
     },
     Def {
+        id: "FolderNotificationSettings",
+        name: "FolderNotificationSettings",
+        description: "Adds notification settings to folders for bulk changes",
+        origin: Origin::Equicord,
+        source: "src/equicordplugins/folderNotificationSettings/index.tsx",
+        authors: &["rusk"],
+        default_on: false,
+        settings: &[],
+    },
+    Def {
         id: "FollowVoiceUser",
         name: "FollowVoiceUser",
         description: "Follow a friend in voice chat.",

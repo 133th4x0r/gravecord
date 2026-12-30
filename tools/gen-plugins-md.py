@@ -29,7 +29,7 @@ RENAMED = {
     'LimitMiddleClickPaste': 'MiddleClickTweaks',
 }
 # Plugins upstream added after the checkout of 2026-11-14 that are here.
-NEWER = ['FlattenCopyServerInfo']
+NEWER = ['FlattenCopyServerInfo', 'FolderNotificationSettings']
 # Plugins removed upstream since the backup, with the commit that says why.
 REMOVED = {
     'BetterNotesBox': 'removed from Equicord (last seen in dbca8ef2); the private note box is the client\'s own here.',
@@ -287,6 +287,7 @@ PORTED = {
     'SteamStatusSync': "plugin_hooks/steam_status_sync.rs: a change of your status (or of game activity sharing) opens steam://friends/status/ with the Steam status chosen for it (Disabled leaves Steam alone; Invisible while game activity is hidden with goInvisibleIfActivityIsHidden); the first status seen only starts the watch, a capture run opens nothing.",
     'FixYoutubeEmbeds': "dc-webhost/src/youtube.rs + dc-webhost/src/lib.rs + plugin_hooks/fix_youtube_embeds.rs + ui/provider_player.rs + ui/activity_host.rs: intercepts YouTube responses natively from Rust via WebView2 CDP Fetch without injecting JS into YouTube pages (`fixBlockedEmbeds` redirects blocked `/embed/` responses to `www.youtube-nocookie.com` with HTTP 302; `blockAds` strips `adPlacements`, `playerAds`, and `adSlots` from `/youtubei/v1/player` JSON in embeds and Activity iframes), and `youtubeDescription` shows folded video embed descriptions.",
     'FlattenCopyServerInfo': "plugin_hooks/flatten_copy_server_info.rs: in developer mode the server menu has the items of the official Copy Server Info submenu (module 810263) after Copy Server ID: the links of the server's icon and banner, when it has them. The app has no such submenu, so there is none to take away.",
+    'FolderNotificationSettings': "plugin_hooks/folder_notification_settings.rs + rail_folder_menu.rs: a folder's menu ends with Mute Folder and Unmute Folder (each while a server of the folder is not so yet) and Notification Settings, which shows the level the servers share or Mixed and opens the three levels and the two suppressions. A choice goes to the servers that differ from it, in one request where the original sends one for each, and a toast counts them.",
     'TenorGifSearch': "plugin_hooks/gif_provider_switcher.rs + plugins/gif_provider.rs (now GifProviderSwitcher upstream): the GIF picker's category tiles, trending results, searches and shares go to Tenor or Giphy (provider; Klipy keeps Discord's), their answers turned into Discord's shapes off the UI thread (Request::GifProvider, paged to the picker's 50); the search field reads Search Tenor and each result tile has its source's badge (in the pinned client's primary badge colours: the client mod's --badge-background-brand is not a token of this Discord build). GAP: the provider choice beside the search field and several providers at once (provider is set in the plugin settings), search suggestions and the /tenor command (the app has neither).",
     'SpotifyCrack': 'plugin_hooks/spotify_crack.rs: every Spotify account reads as Premium in SPOTIFY_PROFILE_UPDATE (listen along without Premium); noSpotifyAutoPause keeps speaking in voice from pausing Spotify after 30 seconds. keepSpotifyActivityOnIdle keeps sharing what plays while the account is idle.',
     'SearchFix': "plugin_hooks/search_fix.rs: a search page past offset 5000 is asked for in the other sort order from offset 0, as the plugin rewrites the query; the card carries its note.",
@@ -656,6 +657,7 @@ TESTS = {
     'SteamStatusSync': '`statuses_map_as_the_original`',
     'FixYoutubeEmbeds': '`dc_webhost::youtube::tests` (3), `long_descriptions_fold_to_twenty_characters`, `youtube_policy_defaults_off_when_plugin_disabled`',
     'FlattenCopyServerInfo': '`plugin_hooks::flatten_copy_server_info::tests` (1)',
+    'FolderNotificationSettings': '`plugin_hooks::folder_notification_settings::tests` (2), `a_folder_menu_changes_the_notifications_of_its_servers`',
     'TenorGifSearch': '`the_provider_and_badges_follow_the_original`, `answers_take_discord_shapes`',
     'SpotifyCrack': '`the_defaults_follow_the_original`',
     'SearchFix': '`past_5000_the_order_flips_from_the_start`',

@@ -1957,6 +1957,7 @@ plugin.fix-youtube-embeds.block-ads-about = Blocks ads in YouTube embeds and Wat
 plugin.fix-youtube-embeds.youtube-description = Youtube Description
 plugin.fix-youtube-embeds.youtube-description-about = Adds descriptions to youtube video embeds
 plugin.flatten-copy-server-info = Moves the Copy Server Info submenu items back into the server context menu.
+plugin.folder-notification-settings = Adds notification settings to folders for bulk changes
 plugin.follow-voice-user = Follow a friend in voice chat.
 plugin.follow-voice-user.only-when-in-voice = Only When In Voice
 plugin.follow-voice-user.only-when-in-voice-about = Only follow the user when you are in a voice channel
@@ -4097,6 +4098,14 @@ plugin.more-user-tags.admin = Admin
 plugin.more-user-tags.staff = Staff
 plugin.more-user-tags.vc-mod = VC Mod
 plugin.more-user-tags.chat-mod = Chat Mod
+
+# FolderNotificationSettings: the rows of a server folder's menu, and what a choice did.
+plugin.folder-notification-settings.mute-folder = Mute Folder
+plugin.folder-notification-settings.unmute-folder = Unmute Folder
+plugin.folder-notification-settings.folder-muted = Muted {count, plural, one {# server} other {# servers}} in {folder}
+plugin.folder-notification-settings.folder-unmuted = Unmuted {count, plural, one {# server} other {# servers}} in {folder}
+plugin.folder-notification-settings.folder-level = Updated notification settings for {count, plural, one {# server} other {# servers}} in {folder}
+plugin.folder-notification-settings.folder-suppression = Updated suppression settings for {count, plural, one {# server} other {# servers}} in {folder}
 
 # Features a plugin of the same name brings to other clients, after "{name} is built into gravecord:".
 plugins.native-roles = profiles always show every role a member has

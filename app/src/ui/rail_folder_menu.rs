@@ -20,6 +20,8 @@ pub(super) struct FolderMenu {
     pub folder: u64,
     pub at: Point<Pixels>,
     pub sub: bool,
+    /// Not in the pinned client: FolderNotificationSettings' submenu is out instead.
+    pub notifications: bool,
 }
 
 /// `Folder Name` is capped at 32 characters (`maxLength` of the input, module 672551).
@@ -111,6 +113,51 @@ pub(super) fn submenu_bounds(bounds: super::keyboard::Beside) -> impl IntoElemen
         .inset_0()
 }
 
+/// One row: 34 high with 8px of padding, 14/18 medium text; hover is the interactive wash.
+pub(super) fn menu_row(
+    id: &'static str,
+    label: &'static str,
+    disabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    empty_row(id, disabled).child(div().min_w_0().truncate().child(label))
+}
+
+/// [`menu_row`] without its text.
+pub(super) fn empty_row(id: &'static str, disabled: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(34.))
+        .flex_none()
+        .p(px(8.))
+        .rounded(px(2.))
+        .flex()
+        .items_center()
+        .text_size(px(14.))
+        .line_height(px(18.))
+        .font_weight(FontWeight(500.))
+        .whitespace_nowrap()
+        .text_color(color(if disabled {
+            "--text-muted"
+        } else {
+            "--text-strong"
+        }))
+        .when(!disabled, |this| {
+            this.cursor_pointer().hover(|style| {
+                style
+                    .bg(color("--interactive-background-hover"))
+                    .rounded(px(4.))
+            })
+        })
+}
+
+pub(super) fn menu_separator() -> gpui::Div {
+    div()
+        .my(px(8.))
+        .h(px(1.))
+        .flex_none()
+        .bg(color("--border-subtle"))
+}
+
 impl Root {
     /// Right click on a folder header: the menu opens with its corner at the pointer (capture: 36,113).
     pub(super) fn open_folder_menu(
@@ -124,6 +171,7 @@ impl Root {
             folder,
             at,
             sub: false,
+            notifications: false,
         });
         cx.notify();
     }
@@ -159,41 +207,7 @@ impl Root {
         let placements = (self.stores.folders.roots().len() > 1)
             .then(|| self.stores.folders.placement_disabled(folder))
             .flatten();
-        // One row: 34 high with 8px of padding, 14/18 medium text; hover is the interactive wash.
-        let row = |id: &'static str, label: &'static str, disabled: bool| {
-            div()
-                .id(id)
-                .h(px(34.))
-                .flex_none()
-                .p(px(8.))
-                .rounded(px(2.))
-                .flex()
-                .items_center()
-                .text_size(px(14.))
-                .line_height(px(18.))
-                .font_weight(FontWeight(500.))
-                .whitespace_nowrap()
-                .text_color(color(if disabled {
-                    "--text-muted"
-                } else {
-                    "--text-strong"
-                }))
-                .when(!disabled, |this| {
-                    this.cursor_pointer().hover(|style| {
-                        style
-                            .bg(color("--interactive-background-hover"))
-                            .rounded(px(4.))
-                    })
-                })
-                .child(div().min_w_0().truncate().child(label))
-        };
-        let separator = || {
-            div()
-                .my(px(8.))
-                .h(px(1.))
-                .flex_none()
-                .bg(color("--border-subtle"))
-        };
+        let (row, separator) = (menu_row, menu_separator);
         let mut rows: Vec<AnyElement> = vec![
             row(
                 "folder-menu-read",
@@ -232,6 +246,7 @@ impl Root {
                     .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                         if *inside && let Some(menu) = this.rail_folders.menu.as_mut() {
                             menu.sub = true;
+                            menu.notifications = false;
                             cx.notify();
                         }
                     }))
@@ -334,6 +349,8 @@ impl Root {
                     .into_any_element(),
             );
         }
+        // Not in the pinned client: FolderNotificationSettings' rows (`plugin_hooks/folder_notification_settings.rs`).
+        rows.extend(self.folder_notification_rows(open, cx));
         let frame = div()
             .id("folder-menu")
             .occlude()

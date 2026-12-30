@@ -2238,6 +2238,7 @@ plugin.fix-youtube-embeds.block-ads-about = YouTube gömülerinde ve WatchTogeth
 plugin.fix-youtube-embeds.youtube-description = YouTube açıklaması
 plugin.fix-youtube-embeds.youtube-description-about = YouTube video gömülerine açıklama ekler
 plugin.flatten-copy-server-info = Sunucu Bilgilerini Kopyala alt menüsündeki satırları sunucu menüsüne geri taşır.
+plugin.folder-notification-settings = Klasörlere, sunucuların hepsini birden değiştiren bildirim ayarları ekler
 plugin.follow-voice-user = Sesli sohbette bir arkadaşını takip et.
 plugin.follow-voice-user.only-when-in-voice = Sadece ses kanalındayken
 plugin.follow-voice-user.only-when-in-voice-about = Kullanıcıyı sadece sen de bir ses kanalındayken takip et
@@ -4376,6 +4377,13 @@ plugin.more-user-tags.admin = Yönetici
 plugin.more-user-tags.staff = Yetkili
 plugin.more-user-tags.vc-mod = Ses Mod
 plugin.more-user-tags.chat-mod = Sohbet Mod
+
+plugin.folder-notification-settings.mute-folder = Klasörü Sessize Al
+plugin.folder-notification-settings.unmute-folder = Klasörün Sesini Aç
+plugin.folder-notification-settings.folder-muted = {folder} klasöründe {count, plural, one {# sunucu} other {# sunucu}} sessize alındı
+plugin.folder-notification-settings.folder-unmuted = {folder} klasöründe {count, plural, one {# sunucunun} other {# sunucunun}} sesi açıldı
+plugin.folder-notification-settings.folder-level = {folder} klasöründe {count, plural, one {# sunucunun} other {# sunucunun}} bildirim ayarları güncellendi
+plugin.folder-notification-settings.folder-suppression = {folder} klasöründe {count, plural, one {# sunucunun} other {# sunucunun}} engelleme ayarları güncellendi
 
 plugins.native-roles = profiller bir üyenin bütün rollerini her zaman gösterir
 plugins.native-settings = ayarlar hiçbir şey yüklemeden hemen açılır

@@ -1,6 +1,6 @@
 //! What a click on a row does besides opening it: the mute row of a context menu mutes by itself, and the middle
 //! button opens a channel, conversation or server in a tab behind the open one, and the links and pictures of a message.
-//! The submenu of a folder's menu takes its clicks.
+//! The submenus of a folder's menu take their clicks.
 
 use crate::net::request_channel;
 use crate::ui::Root;
@@ -277,5 +277,31 @@ fn a_folder_moves_to_the_start_from_its_submenu() {
         cx.run_until_parked();
         assert_eq!(place(cx, false), folder);
         root.read_with(cx, |root, _| assert!(root.rail_folders.menu.is_none()));
+    });
+}
+
+#[test]
+fn a_folder_menu_changes_the_notifications_of_its_servers() {
+    run(|root, cx| {
+        let folder = folder_menu(root, cx, &[GUILD, SERVER]);
+        assert_eq!(crate::parity::locate("folder-menu-notifications"), None);
+        crate::plugins::update_on_this_thread(|state| {
+            state.master = true;
+            state.set_enabled("FolderNotificationSettings", true);
+        });
+        let row = middle_of(drawn(root, cx, "folder-menu-notifications"));
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        cx.run_until_parked();
+        let row = middle_of(drawn(root, cx, "folder-notifications-nothing"));
+        cx.simulate_click(row, Modifiers::none());
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            for guild in [GUILD, SERVER] {
+                let settings = &root.stores.guild_settings.guilds[&guild];
+                assert_eq!(settings.message_notifications, 2);
+            }
+            let menu = root.rail_folders.menu.expect("the menu stays");
+            assert_eq!(menu.folder, folder);
+        });
     });
 }
