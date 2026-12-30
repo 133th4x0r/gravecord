@@ -47,7 +47,7 @@ impl Root {
             let field = cx.new(|cx| {
                 let mut ed = Editor::search(editor_style(), cx);
                 ed.set_keeps_text(true);
-                ed.set_placeholder(dc_intl::t("kMgj+e").to_owned());
+                ed.set_placeholder_key("kMgj+e");
                 ed
             });
             let sub = cx.subscribe(&field, |this, ed, event: &EditorEvent, cx| {

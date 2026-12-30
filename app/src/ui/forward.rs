@@ -392,12 +392,12 @@ impl Root {
         }
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
+            editor.set_placeholder_key("5h0QOP");
             editor
         });
         let note = cx.new(|cx| {
             let mut editor = note_editor(cx);
-            editor.set_placeholder(dc_intl::tr("Add an optional message...").to_owned());
+            editor.set_placeholder_message("Add an optional message...");
             editor
         });
         let search_events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -463,12 +463,12 @@ impl Root {
         let search = cx.new(|cx| {
             let mut editor = Editor::search(editor_style(), cx);
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
+            editor.set_placeholder_key("5h0QOP");
             editor
         });
         let note = cx.new(|cx| {
             let mut editor = note_editor(cx);
-            editor.set_placeholder(dc_intl::t("ZroO3G").to_owned());
+            editor.set_placeholder_key("ZroO3G");
             editor
         });
         let search_events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -528,12 +528,12 @@ impl Root {
         let search = cx.new(|cx| {
             let mut editor = Editor::search(editor_style(), cx);
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
+            editor.set_placeholder_key("5h0QOP");
             editor
         });
         let note = cx.new(|cx| {
             let mut editor = note_editor(cx);
-            editor.set_placeholder(dc_intl::t("ZroO3G").to_owned());
+            editor.set_placeholder_key("ZroO3G");
             editor
         });
         let search_events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -631,12 +631,12 @@ impl Root {
     ) {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_placeholder(dc_intl::t("5h0QOP").to_owned());
+            editor.set_placeholder_key("5h0QOP");
             editor
         });
         let note = cx.new(|cx| {
             let mut editor = note_editor(cx);
-            editor.set_placeholder(dc_intl::tr("Add an optional message...").to_owned());
+            editor.set_placeholder_message("Add an optional message...");
             editor
         });
         let search_events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {

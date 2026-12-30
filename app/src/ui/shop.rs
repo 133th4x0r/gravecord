@@ -1239,7 +1239,7 @@ impl Root {
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::new(style, cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::tr("Search the Shop").into());
+            editor.set_placeholder_message("Search the Shop");
             editor
         });
         let events = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
@@ -1925,9 +1925,12 @@ impl Root {
             upgraded && !crate::ui::motion::reduced() && !self.shop.suggestions.is_empty();
         if self.shop.search_placeholder_animated != Some(animated) {
             self.shop.search_placeholder_animated = Some(animated);
-            let placeholder = if animated { "" } else { dc_intl::t("arz34K") };
             editor.update(cx, |editor, _| {
-                editor.set_placeholder(placeholder.to_owned())
+                if animated {
+                    editor.set_placeholder(String::new());
+                } else {
+                    editor.set_placeholder_key("arz34K");
+                }
             });
         }
         if focused != self.shop.search_was_focused {

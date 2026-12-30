@@ -627,7 +627,7 @@ impl Root {
         let field = cx.new(|cx| {
             let mut editor = Editor::search(super::editor_style(), cx);
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::tr("Filter").to_string());
+            editor.set_placeholder_message("Filter");
             editor
         });
         let events = cx.subscribe(&field, |this, editor, event: &EditorEvent, cx| {

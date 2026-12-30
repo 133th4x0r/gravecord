@@ -974,7 +974,7 @@ impl Root {
                                 },
                                 163.,
                             ))
-                            .child(head(dc_intl::t("erWrmA"), 71.))
+                            .child(head(dc_intl::t("erWrmA"), 71.).pr(px(8.)).truncate())
                             .child(head(dc_intl::t("1aM27d"), 121.))
                             .child(head(dc_intl::t("LPJmL/"), 102.)),
                     )

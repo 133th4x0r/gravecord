@@ -940,7 +940,7 @@ impl Root {
         // The description's box takes this page's words.
         if let Some(editor) = discovery.description.clone() {
             editor.update(cx, |editor, _| {
-                editor.set_placeholder(dc_intl::tr(DESCRIPTION_PLACEHOLDER).to_owned())
+                editor.set_placeholder_message(DESCRIPTION_PLACEHOLDER)
             });
         }
         let primary_name = discovery

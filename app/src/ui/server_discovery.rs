@@ -906,7 +906,7 @@ impl Root {
             style.line_height = 21.;
             let mut editor = Editor::new(style, cx);
             editor.set_max_height(px(3. * 21.));
-            editor.set_placeholder(dc_intl::tr("Tell the world a bit about this server.").to_owned());
+            editor.set_placeholder_message("Tell the world a bit about this server.");
             editor.set_text(bits.description.as_deref().unwrap_or_default());
             editor
         });
@@ -975,7 +975,7 @@ impl Root {
         let filter = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::tr("Select...").to_owned());
+            editor.set_placeholder_message("Select...");
             editor
         });
         let filter_events = cx.subscribe(&filter, |_, _, _: &EditorEvent, cx| cx.notify());
@@ -1191,7 +1191,7 @@ impl Root {
         // The description box is shared with the Server Web Page, which words its hint differently.
         if let Some(editor) = self.discovery_state_description() {
             editor.update(cx, |editor, _| {
-                editor.set_placeholder(dc_intl::tr("Tell the world a bit about this server.").to_owned())
+                editor.set_placeholder_message("Tell the world a bit about this server.")
             });
         }
         match self.discovery_view(guild) {

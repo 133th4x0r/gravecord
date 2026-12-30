@@ -400,7 +400,7 @@ impl Root {
         let role_search = cx.new(|cx| {
             let mut editor = Editor::search(super::editor_style(), cx);
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::t("ZveC7e").to_owned());
+            editor.set_placeholder_key("ZveC7e");
             editor
         });
         let events = cx.subscribe(

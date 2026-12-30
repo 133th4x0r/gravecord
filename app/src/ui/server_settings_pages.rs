@@ -302,7 +302,7 @@ impl Root {
                 {
                     let search = cx.new(|cx| {
                         let mut editor = Editor::search(super::editor_style(), cx);
-                        editor.set_placeholder(dc_intl::tr("Search Bans by User Id or Username").to_owned());
+                        editor.set_placeholder_message("Search Bans by User Id or Username");
                         editor
                     });
                     let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -1753,7 +1753,7 @@ impl Root {
                         },
                         163.,
                     ))
-                    .child(head(dc_intl::t("erWrmA"), 71.))
+                    .child(head(dc_intl::t("erWrmA"), 71.).pr(px(8.)).truncate())
                     .child(head(dc_intl::t("1aM27d"), 121.))
                     .child(head(dc_intl::t("LPJmL/"), 102.)),
             )

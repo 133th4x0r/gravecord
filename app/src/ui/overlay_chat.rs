@@ -865,7 +865,7 @@ impl Root {
                 style.text = "--text-strong".into();
                 let mut editor = Editor::new(style, cx);
                 editor.set_scrolling_single_line();
-                editor.set_placeholder(dc_intl::t("UyA6ST").to_owned());
+                editor.set_placeholder_key("UyA6ST");
                 editor
             });
             let sub = cx.subscribe(&editor, |this, ed, event: &EditorEvent, cx| match event {

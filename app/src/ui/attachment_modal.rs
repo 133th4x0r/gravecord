@@ -81,7 +81,7 @@ impl Root {
         let description = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
             editor.set_max_height(px(63.));
-            editor.set_placeholder(dc_intl::tr("Add a description").to_owned());
+            editor.set_placeholder_message("Add a description");
             if let Some(text) = &described {
                 editor.set_text(text);
             }

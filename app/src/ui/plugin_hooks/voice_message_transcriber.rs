@@ -417,7 +417,7 @@ impl Root {
         let search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_single_line(true);
-            editor.set_placeholder(dc_intl::tr("Search").to_owned());
+            editor.set_placeholder_message("Search");
             editor
         });
         let sub = cx.subscribe(

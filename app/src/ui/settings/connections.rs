@@ -746,7 +746,7 @@ impl Root {
         let editor = cx.new(|cx| {
             let mut editor = crate::editor::Editor::new(crate::ui::editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("5prvKe").to_owned());
+            editor.set_placeholder_key("5prvKe");
             if !query.is_empty() {
                 editor.set_text(&query);
             }

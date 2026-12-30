@@ -201,7 +201,7 @@ impl Root {
         let search = (kind == FileMenuKind::Language).then(|| {
             let editor = cx.new(|cx| {
                 let mut editor = Editor::search(editor_style(), cx);
-                editor.set_placeholder(dc_intl::tr("Search languages").to_owned());
+                editor.set_placeholder_message("Search languages");
                 editor
             });
             let events = cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {

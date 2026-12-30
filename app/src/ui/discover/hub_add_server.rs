@@ -130,7 +130,7 @@ impl Root {
         let new_guild_name = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
             ed.set_scrolling_single_line();
-            ed.set_placeholder(dc_intl::tr("Server Name").to_owned());
+            ed.set_placeholder_message("Server Name");
             ed
         });
         let description = cx.new(|cx| {
@@ -138,7 +138,7 @@ impl Root {
             // `.textArea_uI0xjn` keeps `line-height: normal`: 21px for gg sans at 16px.
             style.line_height = 21.;
             let mut ed = Editor::new(style, cx);
-            ed.set_placeholder(dc_intl::t("VzuITC").to_owned());
+            ed.set_placeholder_key("VzuITC");
             ed
         });
         let s1 = cx.subscribe_in(&new_guild_name, window, |_, _, _: &EditorEvent, _, cx| {

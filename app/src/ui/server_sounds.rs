@@ -351,7 +351,7 @@ impl Root {
         let name = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("NpJGaM").to_owned());
+            editor.set_placeholder_key("NpJGaM");
             editor
         });
         let events = cx.subscribe(&name, |this, editor, event: &EditorEvent, cx| {

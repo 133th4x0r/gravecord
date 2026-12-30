@@ -100,14 +100,11 @@ impl Root {
     ) {
         let query = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_placeholder(
-                if detected.is_some() {
-                    dc_intl::tr("Search correct game")
-                } else {
-                    dc_intl::tr("Search game")
-                }
-                .to_owned(),
-            );
+            editor.set_placeholder_message(if detected.is_some() {
+                "Search correct game"
+            } else {
+                "Search game"
+            });
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
             editor
@@ -117,7 +114,7 @@ impl Root {
             // `.textArea_uI0xjn` keeps `line-height: normal`: 21px for gg sans at 16px.
             style.line_height = 21.;
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder(dc_intl::tr("Describe issues").to_owned());
+            editor.set_placeholder_message("Describe issues");
             editor.set_enter_inserts_newline(true);
             editor.set_max_height(px(4. * 21.));
             editor.set_keeps_text(true);

@@ -2193,7 +2193,7 @@ impl Root {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
             // `ZwWruY`.
-            editor.set_placeholder(dc_intl::tr("The debate is over: diet is better than regular").to_owned());
+            editor.set_placeholder_message("The debate is over: diet is better than regular");
             editor.set_text(&topic);
             editor
         });

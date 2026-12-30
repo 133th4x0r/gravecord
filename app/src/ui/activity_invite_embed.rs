@@ -1413,7 +1413,7 @@ impl Root {
         let query = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
             ed.set_scrolling_single_line();
-            ed.set_placeholder(dc_intl::t("5h0QOP").to_owned());
+            ed.set_placeholder_key("5h0QOP");
             ed
         });
         self.activity_invite_modal = Some(ActivityInviteModalState {

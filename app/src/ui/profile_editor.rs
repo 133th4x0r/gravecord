@@ -781,7 +781,7 @@ impl Root {
             );
             let mut editor = Editor::new(style, cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t!("5h0QOP").to_owned());
+            editor.set_placeholder_key("5h0QOP");
             editor
         });
         name.update(cx, |editor, _| editor.set_text(me.display_name()));

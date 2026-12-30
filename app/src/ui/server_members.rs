@@ -561,7 +561,7 @@ impl Root {
             style.caret = "--input-text-default".into();
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::search(style, cx);
-            editor.set_placeholder(dc_intl::tr("Search by username or id").to_owned());
+            editor.set_placeholder_message("Search by username or id");
             editor
         });
         let events = cx.subscribe(&search, move |this, editor, event: &EditorEvent, cx| {
@@ -584,7 +584,7 @@ impl Root {
         });
         let join_search = cx.new(|cx| {
             let mut editor = Editor::search(super::editor_style(), cx);
-            editor.set_placeholder(dc_intl::t("YwJnGz").to_owned());
+            editor.set_placeholder_key("YwJnGz");
             editor
         });
         let join_events = cx.subscribe(

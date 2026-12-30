@@ -227,7 +227,7 @@ impl Root {
         cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("09Q8yp").to_owned());
+            editor.set_placeholder_key("09Q8yp");
             editor.set_max_utf16(32);
             editor
         })

@@ -190,7 +190,7 @@ impl Root {
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
             editor.set_max_utf16(MAX_TAG_LEN);
-            editor.set_placeholder(dc_intl::t("5vpeb4").to_owned());
+            editor.set_placeholder_key("5vpeb4");
             editor.set_text(&clamped_name);
             editor
         });

@@ -1123,7 +1123,7 @@ impl Root {
             style.line_height = 21.;
             let mut input = crate::editor::Editor::new(style, cx);
             input.set_keeps_text(true);
-            input.set_placeholder(dc_intl::t("PAM+JR").to_owned());
+            input.set_placeholder_key("PAM+JR");
             input
         });
         self.chat_extra.lockdown_other = Some(input);

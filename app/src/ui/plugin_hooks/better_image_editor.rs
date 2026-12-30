@@ -221,7 +221,7 @@ fn ensure_search_editor(cx: &mut Context<Root>) -> Entity<Editor> {
                 let ed = cx.new(|cx| {
                     let mut e = Editor::new(editor_style(), cx);
                     e.set_single_line(true);
-                    e.set_placeholder(dc_intl::tr("Search").to_owned());
+                    e.set_placeholder_message("Search");
                     e
                 });
                 cx.subscribe(&ed, |_, entity, event: &EditorEvent, cx| {

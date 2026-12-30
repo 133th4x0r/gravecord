@@ -98,7 +98,7 @@ impl Root {
         };
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
-            ed.set_placeholder(dc_intl::tr("New Category").to_owned());
+            ed.set_placeholder_message("New Category");
             ed.set_text(&name);
             ed
         });

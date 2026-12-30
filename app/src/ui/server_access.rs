@@ -279,7 +279,7 @@ impl Root {
     fn make_rule(&mut self, text: &str, cx: &mut Context<Self>) -> Rule {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_placeholder(dc_intl::tr("Enter a rule").to_owned());
+            editor.set_placeholder_message("Enter a rule");
             editor.set_text(text);
             editor
         });

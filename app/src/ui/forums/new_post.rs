@@ -1560,7 +1560,7 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::t("MbhGm7").into());
+            editor.set_placeholder_key("MbhGm7");
             editor
         });
         let events = cx.subscribe(&search, |this, _, event: &EditorEvent, cx| {

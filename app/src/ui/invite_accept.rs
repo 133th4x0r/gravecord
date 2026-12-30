@@ -261,7 +261,7 @@ impl Root {
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
             ed.set_scrolling_single_line();
-            ed.set_placeholder(dc_intl::t("09Q8yp").to_owned());
+            ed.set_placeholder_key("09Q8yp");
             ed
         });
         let events = cx.subscribe(&editor, |this, ed, event: &EditorEvent, cx| {

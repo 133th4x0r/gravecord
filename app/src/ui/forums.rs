@@ -972,13 +972,13 @@ impl Root {
             style.line_height = 24.;
             style.font.weight = FontWeight(600.);
             let mut editor = Editor::new(style, cx);
-            editor.set_placeholder(dc_intl::tr("Title").into());
+            editor.set_placeholder_message("Title");
             editor.set_keeps_text(true);
             editor
         });
         let body = cx.new(|cx| {
             let mut editor = Editor::new(super::message_box_style(), cx);
-            editor.set_placeholder(dc_intl::tr("Enter a message...").into());
+            editor.set_placeholder_message("Enter a message...");
             editor.set_markdown_preview(true);
             editor.set_max_height(px(360.));
             editor.set_enter_inserts_newline(true);
@@ -1087,14 +1087,11 @@ impl Root {
                 style.font.weight = FontWeight(600.);
                 let mut editor = Editor::new(style, cx);
                 editor.set_scrolling_single_line();
-                editor.set_placeholder(
-                    if can_post {
-                        dc_intl::tr("Search or create a post...")
-                    } else {
-                        dc_intl::t("5h0QOP")
-                    }
-                    .to_owned(),
-                );
+                if can_post {
+                    editor.set_placeholder_message("Search or create a post...");
+                } else {
+                    editor.set_placeholder_key("5h0QOP");
+                }
                 editor
             });
             let events = cx.subscribe(&field, move |this, editor, event: &EditorEvent, cx| {

@@ -689,7 +689,7 @@ impl Root {
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::new(style, cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("yD9+dN").to_owned());
+            editor.set_placeholder_key("yD9+dN");
             editor
         });
         let events = cx.subscribe(&editor, Self::mod_view_permission_search_event);

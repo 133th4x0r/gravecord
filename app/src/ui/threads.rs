@@ -612,7 +612,7 @@ impl Root {
             style.caret = "--input-text-default".into();
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::search(style, cx);
-            editor.set_placeholder(dc_intl::tr("Search for Thread Name").to_owned());
+            editor.set_placeholder_message("Search for Thread Name");
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -936,14 +936,12 @@ impl Root {
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::tr("New Thread").to_owned());
+            editor.set_placeholder_message("New Thread");
             editor
         });
         let message = cx.new(|cx| {
             let mut editor = Editor::new(super::message_box_style(), cx);
-            editor.set_placeholder(
-                dc_intl::tr("Enter a message to start the conversation!").to_owned(),
-            );
+            editor.set_placeholder_message("Enter a message to start the conversation!");
             editor
         });
         let name_events = cx.subscribe(&name, |this, editor, event: &EditorEvent, cx| {

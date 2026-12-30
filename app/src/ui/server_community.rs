@@ -1627,7 +1627,7 @@ impl Root {
             style.line_height = 21.;
             let mut editor = Editor::new(style, cx);
             editor.set_max_height(px(3. * 21.));
-            editor.set_placeholder(dc_intl::tr("Tell the world a bit about this server.").to_owned());
+            editor.set_placeholder_message("Tell the world a bit about this server.");
             editor.set_text(&values.description);
             editor
         });

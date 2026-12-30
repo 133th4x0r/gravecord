@@ -369,7 +369,7 @@ impl Root {
             let mut editor = Editor::new(style, cx);
             editor.set_keeps_text(true);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("m1UwbP").to_owned());
+            editor.set_placeholder_key("m1UwbP");
             editor
         });
         let sub = cx.subscribe(&input, |this, _, event: &EditorEvent, cx| {

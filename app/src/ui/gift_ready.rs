@@ -259,7 +259,7 @@ impl Root {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("J019jZ").to_owned());
+            editor.set_placeholder_key("J019jZ");
             editor
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {

@@ -377,7 +377,7 @@ impl Root {
     ) {
         let search = cx.new(|cx| {
             let mut editor = Editor::search(editor_style(), cx);
-            editor.set_placeholder(dc_intl::t("CmSHYx").to_owned());
+            editor.set_placeholder_key("CmSHYx");
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {
@@ -403,7 +403,7 @@ impl Root {
         });
         let role_search = cx.new(|cx| {
             let mut editor = Editor::search(editor_style(), cx);
-            editor.set_placeholder(dc_intl::t("/djIh7").to_owned());
+            editor.set_placeholder_key("/djIh7");
             editor
         });
         let role_events = cx.subscribe(&role_search, |this, editor, event: &EditorEvent, cx| {

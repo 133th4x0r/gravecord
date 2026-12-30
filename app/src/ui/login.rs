@@ -374,7 +374,7 @@ impl LoginView {
             let mut editor = Editor::new(style, cx);
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::t("hGOODh").to_owned());
+            editor.set_placeholder_key("hGOODh");
             editor
         });
         cx.subscribe(&country_query, |_, _, _: &EditorEvent, cx| cx.notify())

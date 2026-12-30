@@ -240,14 +240,7 @@ impl Root {
         let name = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(
-                if category {
-                    dc_intl::tr("New Category")
-                } else {
-                    dc_intl::tr("new-channel")
-                }
-                .to_owned(),
-            );
+            editor.set_placeholder_message(if category { "New Category" } else { "new-channel" });
             editor
         });
         let events = cx.subscribe(&name, |this, editor, event: &EditorEvent, cx| {
@@ -362,13 +355,13 @@ impl Root {
                     if kind == Kind::Stage {
                         form.private = false;
                     }
-                    let hint = if kind == Kind::Forum {
-                        dc_intl::tr("forum-discussion")
-                    } else {
-                        dc_intl::tr("new-channel")
-                    };
-                    form.name
-                        .update(cx, |editor, _| editor.set_placeholder(hint.to_owned()));
+                    form.name.update(cx, |editor, _| {
+                        editor.set_placeholder_message(if kind == Kind::Forum {
+                            "forum-discussion"
+                        } else {
+                            "new-channel"
+                        })
+                    });
                     if matches!(kind, Kind::Text | Kind::Forum | Kind::Announcement) {
                         let text = form.name.read(cx).text().to_owned();
                         let slug = channel_slug_live(&text);

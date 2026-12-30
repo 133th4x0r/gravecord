@@ -87,7 +87,7 @@ impl StickerPicker {
     fn clear_inspection(&mut self, cx: &mut Context<Root>) {
         if self.hovered.take().is_some() {
             self.search.update(cx, |editor, cx| {
-                editor.set_placeholder(dc_intl::tr("Find the perfect sticker").to_owned());
+                editor.set_placeholder_message("Find the perfect sticker");
                 cx.notify();
             });
         }
@@ -436,7 +436,7 @@ impl Root {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::tr("Find the perfect sticker").to_owned());
+            editor.set_placeholder_message("Find the perfect sticker");
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {

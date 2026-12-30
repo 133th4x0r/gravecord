@@ -353,7 +353,7 @@ impl Root {
         let search = cx.new(|cx| {
             let mut editor = Editor::search(editor_style(), cx);
             editor.set_keeps_text(true);
-            editor.set_placeholder(dc_intl::tr("Search").to_owned());
+            editor.set_placeholder_message("Search");
             editor
         });
         let events = cx.subscribe(&search, |this, editor, event: &EditorEvent, cx| {

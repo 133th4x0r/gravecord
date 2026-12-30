@@ -327,8 +327,8 @@ impl Root {
                 input.set_max_height(px(rows * 21.));
             }
             if kind == Kind::Timeout {
-                input.set_placeholder(
-                    dc_intl::tr("Enter a reason. This will only be visible in the Audit Log and will not be shown to the member.").to_owned(),
+                input.set_placeholder_message(
+                    "Enter a reason. This will only be visible in the Audit Log and will not be shown to the member.",
                 );
             }
             input

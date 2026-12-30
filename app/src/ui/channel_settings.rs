@@ -407,7 +407,7 @@ impl Root {
         });
         let topic = cx.new(|cx| {
             let mut editor = Editor::new(super::editor_style(), cx);
-            editor.set_placeholder(dc_intl::tr("Let everyone know how to use this channel!").to_owned());
+            editor.set_placeholder_message("Let everyone know how to use this channel!");
             editor.set_text(&saved.topic);
             editor
         });

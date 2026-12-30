@@ -513,7 +513,7 @@ impl Root {
         let favorites_search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder(dc_intl::t("+Kakw+").to_owned());
+            editor.set_placeholder_key("+Kakw+");
             editor
         });
         let favorites_events = cx.subscribe_in(
@@ -662,7 +662,7 @@ impl Root {
             });
             gifs.favorites_search.update(cx, |editor, _| {
                 editor.set_text("");
-                editor.set_placeholder(dc_intl::t("+Kakw+").to_owned());
+                editor.set_placeholder_key("+Kakw+");
             });
         }
         if self.gifs.is_none() {

@@ -209,11 +209,10 @@ impl Root {
         {
             return ed;
         }
-        let placeholder = dc_intl::t("Kd5RaI").to_owned();
         let editor = cx.new(|cx| {
             let mut ed = crate::editor::Editor::new(editor_style(), cx);
             ed.set_scrolling_single_line();
-            ed.set_placeholder(placeholder);
+            ed.set_placeholder_key("Kd5RaI");
             ed
         });
         if let Some(m) = self.nitro_trials_picker.as_mut() {

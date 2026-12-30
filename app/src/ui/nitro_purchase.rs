@@ -6546,7 +6546,7 @@ impl Root {
         let editor = cx.new(|cx| {
             let mut ed = Editor::new(super::editor_style(), cx);
             ed.set_scrolling_single_line();
-            ed.set_placeholder(dc_intl::tr("Search friends").to_owned());
+            ed.set_placeholder_message("Search friends");
             ed
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {

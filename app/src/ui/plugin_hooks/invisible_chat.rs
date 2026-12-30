@@ -175,7 +175,7 @@ impl Root {
             let mut e = Editor::new(editor_style(), cx);
             e.set_single_line(true);
             e.set_text("password");
-            e.set_placeholder(dc_intl::tr("Password").to_owned());
+            e.set_placeholder_message("Password");
             e
         });
         let sub = cx.subscribe(&password, |this, _, ev: &EditorEvent, cx| {
