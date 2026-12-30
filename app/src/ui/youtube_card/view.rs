@@ -73,8 +73,8 @@ fn clock_text(clock: Clock) -> String {
     match clock {
         Clock::Time { at, of: Some(of) } => format!("{} / {}", time(at), time(of)),
         Clock::Time { at, of: None } => time(at),
-        Clock::Ad { of: 0, .. } => "Ad".to_owned(),
-        Clock::Ad { at, of } => format!("Ad {} / {}", time(at), time(of)),
+        Clock::Ad { of: 0, .. } => dc_intl::tr("Ad").to_owned(),
+        Clock::Ad { at, of } => dc_intl::msg!("youtube.ad-of", n = time(at), total = time(of)),
         Clock::Live => dc_intl::tr("Live").to_owned(),
     }
 }

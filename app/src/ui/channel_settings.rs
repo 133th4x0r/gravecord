@@ -1248,7 +1248,7 @@ impl Root {
                     div()
                         .flex()
                         .flex_col()
-                        .child(Self::field_label("Default Sort Order"))
+                        .child(Self::field_label(dc_intl::tr("Default Sort Order")))
                         .child(self.select_field(
                             Select::ForumSort,
                             sort_label,

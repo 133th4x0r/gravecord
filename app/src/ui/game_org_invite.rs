@@ -39,9 +39,9 @@ impl GameOrgDisplayNoun {
         if dc_intl::has_key(key) {
             dc_intl::t(key)
         } else if lowercase {
-            "guild"
+            dc_intl::t("server.org-small")
         } else {
-            "Guild"
+            dc_intl::t("server.org")
         }
     }
 }
@@ -71,7 +71,7 @@ pub(crate) fn game_org_error_copy(
     let title = if dc_intl::has_key("DinVUQ") {
         dc_intl::format("DinVUQ", &[("noun", Arg::Str(Cow::Borrowed(noun)))])
     } else {
-        format!("You can't join this {noun}")
+        dc_intl::msg!("server.join-refused", noun = noun)
     };
     let sub_key = match reason {
         GameOrgErrorReason::NoCharacters => "lXyJMS",
@@ -86,15 +86,9 @@ pub(crate) fn game_org_error_copy(
             ],
         )
     } else if reason == GameOrgErrorReason::NoCharacters {
-        format!(
-            "You don't have any eligible characters to join this {noun}. Check out the server linked to this {noun}, {}, instead.",
-            invite.guild_name
-        )
+        dc_intl::msg!("server.join-no-character", noun = noun, name = invite.guild_name)
     } else {
-        format!(
-            "Unfortunately something went wrong. Check out the server linked to this {noun}, {}, instead.",
-            invite.guild_name
-        )
+        dc_intl::msg!("server.join-failed", noun = noun, name = invite.guild_name)
     };
     (title, subtitle)
 }

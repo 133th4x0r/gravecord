@@ -440,7 +440,7 @@ impl Root {
             Load::Failed => {
                 page = page.child(self.discover_message(
                     dc_intl::tr("Something went wrong"),
-                    "We couldn't load servers. Try again.",
+                    dc_intl::tr("We couldn't load servers. Try again."),
                     Some("discover-servers-retry"),
                     cx,
                 ));
@@ -859,7 +859,7 @@ impl Root {
         } else if results.failed && results.guilds.is_empty() {
             page = page.child(self.discover_message(
                 dc_intl::tr("Something went wrong"),
-                "We couldn't load servers. Try again.",
+                dc_intl::tr("We couldn't load servers. Try again."),
                 Some("discover-results-retry"),
                 cx,
             ));

@@ -163,7 +163,7 @@ pub(crate) fn parse_invite_target(body: &Value) -> InviteTarget {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
-            inviter_name: inviter_name.unwrap_or_else(|| "Someone".to_owned()),
+            inviter_name: inviter_name.unwrap_or_else(|| dc_intl::tr("Someone").to_owned()),
         };
     }
     if let Some(inviter) = inviter_name {

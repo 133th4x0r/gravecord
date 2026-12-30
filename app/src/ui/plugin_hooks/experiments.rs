@@ -291,7 +291,7 @@ impl Root {
                     .text_color(color("--text-muted"))
                     .child(match definition.kind {
                         Kind::User => dc_intl::tr("User"),
-                        Kind::Guild => "Guild",
+                        Kind::Guild => dc_intl::t("plugin.guild"),
                     }),
             );
         let mut row = div()

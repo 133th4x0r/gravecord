@@ -416,9 +416,9 @@ impl Root {
         let Some(body) = poll_body_with_emojis(&question, &paired, form.multiple, form.duration)
         else {
             form.error = Some(if question.trim().is_empty() {
-                "Please enter a question."
+                dc_intl::tr("Please enter a question.")
             } else {
-                "Please enter at least one answer."
+                dc_intl::tr("Please enter at least one answer.")
             });
             cx.notify();
             return;

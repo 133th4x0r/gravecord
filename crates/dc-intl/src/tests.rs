@@ -877,7 +877,11 @@ fn own_messages_stand_beside_the_official_ones() {
     let mut seen = HashMap::new();
     for (text, key) in OWN_TEXTS {
         if let Some(other) = seen.insert(*text, *key) {
-            panic!("{other} and {key} both read {text:?}, one is enough");
+            // Two keys for one English text are for a language that says it in two ways.
+            let apart = OWN.iter().filter_map(|Own { locale, .. }| own(locale)).any(|catalog| {
+                catalog.get(other).map(|message| &message.text) != catalog.get(key).map(|message| &message.text)
+            });
+            assert!(apart, "{other} and {key} both read {text:?}, one is enough");
         }
     }
     // Without the official catalog of the language, by its text and by its key.

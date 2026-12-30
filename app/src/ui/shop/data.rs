@@ -2046,9 +2046,7 @@ pub fn collected_copy(product: &Product, consumed: bool) -> Collected {
         return if consumed {
             Collected {
                 title: dc_intl::tr("Nitro Activated").to_owned(),
-                subtitle: format!(
-                    "Your {days}-day Nitro credit begins now! Enjoy your premium perks. Learn more."
-                ),
+                subtitle: dc_intl::msg!("nitro.credit", days = days),
                 buttons: vec![
                     (dc_intl::tr("Close"), false, CollectedAction::Close),
                     (dc_intl::tr("Explore Perks"), true, CollectedAction::ExplorePerks),
@@ -2700,7 +2698,7 @@ pub(crate) fn parse_purchase_error(status: u16, body: &serde_json::Value) -> Pur
         let msg = if invalid {
             dc_intl::t("3s/vDN").to_owned()
         } else {
-            "CAPTCHA verification is required. Please try again.".to_owned()
+            dc_intl::tr("CAPTCHA verification is required. Please try again.").to_owned()
         };
         return PurchaseError::Message(msg);
     }
@@ -2712,7 +2710,7 @@ pub(crate) fn parse_purchase_error(status: u16, body: &serde_json::Value) -> Pur
         top_msg.map(str::to_owned).or(nested)
     }
     .or_else(|| crate::ui::rest_captcha::extract_flat_field_error(body))
-    .unwrap_or_else(|| format!("Purchase failed (HTTP {status})."));
+    .unwrap_or_else(|| dc_intl::msg!("pay.failed", status = status));
     PurchaseError::Message(msg)
 }
 

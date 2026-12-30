@@ -447,7 +447,7 @@ impl Root {
                 let err = dec.error;
                 let card = plugin_modal::shell("ic-decrypt-modal", 360.)
                     .child(plugin_modal::header(
-                        "Decrypt Message",
+                        dc_intl::tr("Decrypt Message"),
                         Some("Enter the password used to hide this secret".into()),
                         cx.listener(|_, _, _, cx| {
                             close_modals();

@@ -284,7 +284,7 @@ impl Root {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Stats for Nerds"),
+                            .child(dc_intl::tr("Stats for Nerds")),
                     )
                     .child(
                         div()

@@ -288,7 +288,7 @@ impl Root {
             rows.push(
                 row(
                     "folder-menu-new-guild-settings",
-                    "Apply NewGuildSettings to Folder",
+                    dc_intl::tr("Apply NewGuildSettings to Folder"),
                     false,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -302,7 +302,7 @@ impl Root {
         // Not in the pinned client: HideServers' Hide Folder row (`plugin_hooks/hide_servers.rs`).
         if super::plugin_hooks::hide_servers::hide_servers_on() {
             rows.push(
-                row("folder-menu-hide-folder", "Hide Folder", false)
+                row("folder-menu-hide-folder", dc_intl::tr("Hide Folder"), false)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.rail_folders.menu = None;
                         this.hide_folder_action(folder, cx);

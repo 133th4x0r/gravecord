@@ -587,7 +587,7 @@ impl Root {
                                         color("--text-default")
                                     })
                                     .child(if val.is_empty() {
-                                        "Enter your response...".to_owned()
+                                        dc_intl::tr("Enter your response...").to_owned()
                                     } else {
                                         val
                                     }),

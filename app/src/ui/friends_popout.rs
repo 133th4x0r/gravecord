@@ -144,7 +144,7 @@ impl Root {
                 let user = self.stores.users.get(&uid);
                 let name = user
                     .map(|u| u.display_name().to_owned())
-                    .unwrap_or_else(|| format!("User {uid}"));
+                    .unwrap_or_else(|| dc_intl::msg!("cards.user", id = uid));
                 let game_name = self.stores.presence.get(uid, None).and_then(|p| {
                     p.visible_activities()
                         .iter()
@@ -217,9 +217,9 @@ impl Root {
                         .text_color(color("--text-muted"))
                         .text_center()
                         .child(match tab {
-                            FriendsPopoutTab::Online => "No friends online right now.",
-                            FriendsPopoutTab::All => "No friends added yet.",
-                            FriendsPopoutTab::Pending => "No pending friend requests.",
+                            FriendsPopoutTab::Online => dc_intl::tr("No friends online right now."),
+                            FriendsPopoutTab::All => dc_intl::tr("No friends added yet."),
+                            FriendsPopoutTab::Pending => dc_intl::tr("No pending friend requests."),
                         }),
                 )
                 .into_any_element()

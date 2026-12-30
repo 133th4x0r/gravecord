@@ -91,7 +91,7 @@ impl Root {
         ) || (matches!(target, Target::RoleChip(_)) && self.guild.is_some());
         if show {
             items.push(Entry::Row(
-                Row::new(Act::PluginInRole, "View Members in Role").icon("plugin_role_members"),
+                Row::new(Act::PluginInRole, dc_intl::tr("View Members in Role")).icon("plugin_role_members"),
             ));
         }
         items

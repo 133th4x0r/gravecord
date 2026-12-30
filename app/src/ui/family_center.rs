@@ -1403,7 +1403,7 @@ impl Root {
                 let email = modal
                     .guardian_email
                     .as_deref()
-                    .unwrap_or("your email");
+                    .unwrap_or(dc_intl::tr("your email"));
                 let body = dc_intl::format("dVtWId", &[("email", email.into())]);
                 div()
                     .p(px(24.))

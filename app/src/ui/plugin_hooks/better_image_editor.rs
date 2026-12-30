@@ -1059,7 +1059,7 @@ impl Root {
             ConfirmDialog::SaveCropped(p) => (
                 "Keep the cropped copy?",
                 format!("It goes on the {} shelf, next to your originals.", cropped_label(&p.kind).to_ascii_lowercase()),
-                "Keep",
+                dc_intl::tr("Keep"),
                 dc_intl::t("01Jl9Z"),
             ),
         };

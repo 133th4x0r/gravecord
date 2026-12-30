@@ -842,7 +842,7 @@ impl Root {
         } else if previous {
             "Open Previous Chat"
         } else {
-            "Open Sidebar Chat"
+            dc_intl::tr("Open Sidebar Chat")
         };
         let glyph = if open {
             "modal_close"

@@ -1101,7 +1101,7 @@ impl Root {
                     })
                     .unwrap_or_else(|| {
                         (
-                            "Quest Video".to_owned(),
+                            dc_intl::tr("Quest Video").to_owned(),
                             String::new(),
                             dc_intl::t("l7E81v").to_owned(),
                         )

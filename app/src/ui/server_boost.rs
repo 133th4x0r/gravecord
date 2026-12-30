@@ -477,7 +477,7 @@ impl Root {
             .child(if splash {
                 dc_intl::tr("Upload Background")
             } else {
-                "Upload Banner"
+                dc_intl::tr("Upload Banner")
             })
             .on_click(cx.listener(move |this, _, _, cx| this.pick_boost_image(splash, cx)));
         let id = if splash {

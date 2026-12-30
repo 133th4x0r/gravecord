@@ -70,9 +70,9 @@ pub(super) fn ignored_count(count: usize) -> String {
 /// Not in the pinned client: MessageLogger's `DELETED_MESSAGE_COUNT` (`plugin_hooks/message_logger.rs`).
 pub(super) fn deleted_count(count: usize) -> String {
     match count {
-        0 => "No deleted messages".to_owned(),
-        1 => "1 deleted message".to_owned(),
-        _ => format!("{count} deleted messages"),
+        0 => dc_intl::tr("No deleted messages").to_owned(),
+        1 => dc_intl::tr("1 deleted message").to_owned(),
+        _ => dc_intl::msg!("server.deleted", count = count),
     }
 }
 

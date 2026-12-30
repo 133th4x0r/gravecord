@@ -235,7 +235,7 @@ impl Root {
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
                                             .text_color(color("--white"))
-                                            .child(format!("{app_name} — Update available")),
+                                            .child(dc_intl::msg!("activity.update", name = app_name)),
                                     )
                                     .child(
                                         div()

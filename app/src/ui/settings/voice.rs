@@ -480,9 +480,10 @@ pub(super) fn collapsed_subtitle(titles: &[&str], limit: usize) -> String {
         .collect()
 }
 
-/// `formatter` of `j6` in module 565133: small letters, the first title's first letter a capital.
+/// `formatter` of `j6` in module 565133: small letters, the first title's first letter a capital. A title that ends in
+/// a full stop, as one of the Turkish ones does, loses it before the comma.
 fn as_one_sentence(titles: &[&str]) -> Vec<String> {
-    let mut titles: Vec<String> = titles.iter().map(|title| dc_intl::lowercase(title)).collect();
+    let mut titles: Vec<String> = titles.iter().map(|title| dc_intl::lowercase(title.trim_end_matches('.'))).collect();
     if let Some(first) = titles.first_mut()
         && let Some(letter) = first.chars().next()
     {
@@ -4015,6 +4016,7 @@ mod tests {
             collapsed_subtitle(&titles(super::super::render::VOICE_SOUNDS_LIST, hidden), 3),
             "Camera On, Camera Off, Voice Disconnected, and more"
         );
+        assert_eq!(as_one_sentence(&["Bir gecikme", "Komutlara izin ver."]), ["Bir gecikme", "komutlara izin ver"]);
         let titles = as_one_sentence(&titles(NOTIFICATIONS_ACCORDION, 0));
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
         assert_eq!(

@@ -3455,7 +3455,7 @@ impl Root {
                     count,
                     limit,
                     lowest: true,
-                    hint: ALLOW_HINT,
+                    hint: dc_intl::tr(ALLOW_HINT),
                     error,
                 },
                 cx,

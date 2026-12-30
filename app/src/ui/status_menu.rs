@@ -2167,7 +2167,7 @@ impl Root {
                     (
                         match c {
                             ClearAfter::Today => dc_intl::tr("Today"),
-                            ClearAfter::Hours4 => "For 4 Hours",
+                            ClearAfter::Hours4 => dc_intl::tr("For 4 Hours"),
                             ClearAfter::Hour1 => dc_intl::tr("For 1 Hour"),
                             ClearAfter::Minutes30 => dc_intl::tr("For 30 Minutes"),
                             ClearAfter::Never => dc_intl::tr("Don't clear"),
@@ -2333,7 +2333,7 @@ impl Root {
                 0,
                 modal::button(
                     "custom-status-keep",
-                    "Keep",
+                    dc_intl::tr("Keep"),
                     Tone::Secondary,
                     |this, _, cx| {
                         this.keep_status_preset(cx);

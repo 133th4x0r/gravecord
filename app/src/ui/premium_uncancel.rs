@@ -413,7 +413,7 @@ impl Root {
         } else {
             let msg = body
                 .and_then(|v| v["message"].as_str())
-                .unwrap_or("Failed to reinstate subscription. Please try again.");
+                .unwrap_or(dc_intl::tr("Failed to reinstate subscription. Please try again."));
             modal.error = Some(msg.to_owned());
         }
         cx.notify();

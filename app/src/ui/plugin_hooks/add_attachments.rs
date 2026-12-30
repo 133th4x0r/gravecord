@@ -58,7 +58,7 @@ impl Root {
                 files: true,
                 directories: false,
                 multiple: true,
-                prompt: Some("Add Attachments".into()),
+                prompt: Some(dc_intl::tr("Add Attachments").into()),
             },
             super::super::native_dialog::ALL_FILTERS,
             cx,

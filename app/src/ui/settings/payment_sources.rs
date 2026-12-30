@@ -601,7 +601,7 @@ impl Root {
                                         "/billing/payment-sources/create",
                                     );
                                     this.put_app_toast(
-                                        "Complete payment method setup in your browser, then refresh.".to_owned(),
+                                        dc_intl::tr("Complete payment method setup in your browser, then refresh.").to_owned(),
                                         true,
                                         cx,
                                     );
@@ -1856,7 +1856,7 @@ impl crate::ui::Root {
                                         );
                                         this.add_payment_method_modal = None;
                                         this.put_app_toast(
-                                            "Complete payment method setup in your browser, then refresh.".to_owned(),
+                                            dc_intl::tr("Complete payment method setup in your browser, then refresh.").to_owned(),
                                             true,
                                             cx,
                                         );

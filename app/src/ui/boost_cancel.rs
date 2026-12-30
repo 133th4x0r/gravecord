@@ -289,7 +289,7 @@ impl Root {
                     .as_deref()
                     .and_then(super::settings::billing::medium_date)
             })
-            .unwrap_or_else(|| "the end of your billing period".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("the end of your billing period").to_owned());
         self.boost_cancel_modal = Some(BoostCancelModal::new(
             slot_id,
             guild_id,

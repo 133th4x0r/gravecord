@@ -430,7 +430,7 @@ impl Root {
                     .account
                     .email
                     .clone()
-                    .unwrap_or_else(|| "your email".to_owned()),
+                    .unwrap_or_else(|| dc_intl::tr("your email").to_owned()),
                 send_failed: false,
             });
             cx.notify();
@@ -567,7 +567,7 @@ impl Root {
                 };
                 (name, video)
             })
-            .unwrap_or_else(|| (String::from("this Quest"), false));
+            .unwrap_or_else(|| (String::from(dc_intl::tr("this Quest")), false));
         self.open_quest_survey_modal(quest_id.to_owned(), entity_name, is_video, cx);
         cx.notify();
     }

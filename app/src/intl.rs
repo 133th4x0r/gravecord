@@ -510,7 +510,7 @@ mod tests {
         };
         assert_eq!(body("slider_row").matches("label_text(").count(), 2);
         assert_eq!(body("slider_row").matches("label_text(dc_intl::tr(label))").count(), 2);
-        assert!(body("voice_accordion_subtitle").contains(".map(dc_intl::tr)"));
+        assert!(body("accordion_subtitle").contains(".map(dc_intl::tr)"));
     }
 
     /// A log line, a page's name or a setting's key is the same in every language.

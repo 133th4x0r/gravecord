@@ -55,7 +55,7 @@ impl Root {
         let me = self.stores.current_user.as_ref().map(|u| u.id);
         let is_self = me == Some(user_id);
         let user = self.stores.users.get(&user_id);
-        let display_name = user.map_or("Someone", |u| u.display_name());
+        let display_name = user.map_or(dc_intl::tr("Someone"), |u| u.display_name());
         let nickname = self
             .stores
             .members

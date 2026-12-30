@@ -1484,7 +1484,7 @@ impl Root {
         } else {
             self.with_tip(
                 "voice-krisp-tip",
-                Tip::text("Noise Suppression powered by DPDFNet", Side::Top),
+                Tip::text(dc_intl::tr("Noise Suppression powered by DPDFNet"), Side::Top),
                 noise,
                 cx,
             )

@@ -289,7 +289,7 @@ impl Root {
                 camera: None,
                 latest: Arc::default(),
                 image: None,
-                error: Some(crate::ui::voice_video::GO_LIVE_CAMERA_CONFLICT.to_owned()),
+                error: Some(dc_intl::tr(crate::ui::voice_video::GO_LIVE_CAMERA_CONFLICT).to_owned()),
                 _task: Task::ready(()),
             });
             cx.notify();

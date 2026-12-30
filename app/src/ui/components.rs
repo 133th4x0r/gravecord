@@ -2191,7 +2191,7 @@ impl Root {
 /// "bytes", "KB", "MB", ..., a comma between thousands, "0 bytes" for nothing.
 pub(super) fn humanize_filesize(bytes: u64) -> String {
     if bytes == 0 {
-        return "0 bytes".to_owned();
+        return dc_intl::tr("0 bytes").to_owned();
     }
     let units = ["bytes", "KB", "MB", "GB", "TB", "PB"];
     let value = bytes as f64;

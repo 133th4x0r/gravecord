@@ -2048,7 +2048,7 @@ impl Root {
         };
         let subtitle = if plugin {
             div()
-                .child("It's permanent, if that wasn't obvious.")
+                .child(dc_intl::tr("It's permanent, if that wasn't obvious."))
                 .into_any_element()
         } else {
             let mut text = String::new();
@@ -2077,7 +2077,7 @@ impl Root {
                 "delete-server-modal"
             },
             title: if plugin {
-                "Delete server?".into()
+                dc_intl::tr("Delete server?").into()
             } else {
                 dc_intl::format("us7mC1", &[("name", name.as_str().into())]).into()
             },

@@ -144,7 +144,7 @@ impl Root {
             .map_or(items.len(), |at| at + 1);
         items.insert(
             at,
-            Entry::Row(Row::new(Act::PluginServerInfo, "Server Info")),
+            Entry::Row(Row::new(Act::PluginServerInfo, dc_intl::tr("Server Info"))),
         );
         items
     }

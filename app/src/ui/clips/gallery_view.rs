@@ -978,7 +978,7 @@ impl Root {
             .child(
                 row(
                     "clips-card-menu-export",
-                    "Export Video File",
+                    dc_intl::tr("Export Video File"),
                     "clips_download",
                     false,
                 )

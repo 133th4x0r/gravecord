@@ -671,21 +671,13 @@ pub(crate) fn render_purchase_legal_fine_print(
     plan_or_item: &str,
 ) -> AnyElement {
     let main_copy: String = match variant {
-        LegalFinePrintVariant::Subscription => format!(
-            "By completing your purchase of {plan_or_item}, you agree to Discord's Paid Services Terms. Your subscription will automatically renew until you cancel in User Settings."
-        ),
-        LegalFinePrintVariant::SubscriptionTrial => format!(
-            "By starting your {plan_or_item} trial, you agree to Discord's Paid Services Terms. After the trial ends, your subscription will renew automatically unless canceled."
-        ),
+        LegalFinePrintVariant::Subscription => dc_intl::msg!("pay.terms-plan", item = plan_or_item),
+        LegalFinePrintVariant::SubscriptionTrial => dc_intl::msg!("pay.terms-trial", item = plan_or_item),
         LegalFinePrintVariant::OrbsRedemption => {
-            "By redeeming Orbs for this item, you agree to Discord's Paid Services Terms and Virtual Goods Policy.".to_owned()
+            dc_intl::tr("By redeeming Orbs for this item, you agree to Discord's Paid Services Terms and Virtual Goods Policy.").to_owned()
         }
-        LegalFinePrintVariant::GiftNitro | LegalFinePrintVariant::GiftShop => format!(
-            "By purchasing a gift of {plan_or_item}, you agree to Discord's Paid Services Terms."
-        ),
-        LegalFinePrintVariant::Shop => format!(
-            "By purchasing {plan_or_item}, you agree to Discord's Paid Services Terms."
-        ),
+        LegalFinePrintVariant::GiftNitro | LegalFinePrintVariant::GiftShop => dc_intl::msg!("pay.terms-gift", item = plan_or_item),
+        LegalFinePrintVariant::Shop => dc_intl::msg!("pay.terms", item = plan_or_item),
     };
     let source_notice: Option<&'static str> = match method {
         Some(CheckoutMethod::Paysafecard) => Some(intl_or(

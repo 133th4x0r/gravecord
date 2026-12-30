@@ -764,7 +764,7 @@ impl Root {
                             .font_weight(FontWeight(700.))
                             .text_color(color("--white"))
                             .cursor_pointer()
-                            .child("Copy 3y3")
+                            .child(dc_intl::tr("Copy 3y3"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.fake_profile_themes_copy_from_editor(theme_colors, cx);

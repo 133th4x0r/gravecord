@@ -1006,7 +1006,7 @@ impl Root {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if nitro_gated && this.stores.account.premium_type != Some(2) {
-                        this.show_app_toast("Auto Clips requires Discord Nitro", cx);
+                        this.show_app_toast(dc_intl::tr("Auto Clips requires Discord Nitro"), cx);
                         cx.notify();
                         return;
                     }

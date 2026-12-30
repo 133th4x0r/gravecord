@@ -71,7 +71,7 @@ pub(in crate::ui) fn group_label(stores: &Stores, channel: &PrivateChannel) -> S
 /// Label for the mutual count pill / full-profile tab.
 pub(in crate::ui) fn count_label(count: usize) -> String {
     match count {
-        0 => "No Mutual Groups".to_owned(),
+        0 => dc_intl::tr("No Mutual Groups").to_owned(),
         1 => "1 Mutual Group".to_owned(),
         _ => format!("{count} Mutual Groups"),
     }

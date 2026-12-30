@@ -756,7 +756,7 @@ impl Root {
                 }
                 Step::Basics => {
                     let helper = if wizard.updates_channel.is_none() && !wizard.has_alerts_channel {
-                        "Optional Without a moderator channel, raid alerts and lockdown notices won't be delivered."
+                        dc_intl::tr("Optional Without a moderator channel, raid alerts and lockdown notices won't be delivered.")
                     } else {
                         dc_intl::tr("Optional")
                     };
@@ -2042,7 +2042,7 @@ impl Root {
             dc_state::permissions::can_in_guild(known, me, dc_state::permissions::ADMINISTRATOR)
         });
         let updates_helper = if now.updates.is_none() && now.alerts.is_none() {
-            "Optional Without a moderator channel, raid alerts and lockdown notices won't be delivered."
+            dc_intl::tr("Optional Without a moderator channel, raid alerts and lockdown notices won't be delivered.")
         } else {
             dc_intl::tr("Optional")
         };

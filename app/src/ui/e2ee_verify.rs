@@ -130,7 +130,7 @@ impl Root {
                     .unwrap_or(&u.username)
                     .to_owned()
             })
-            .unwrap_or_else(|| format!("User {user_id}"));
+            .unwrap_or_else(|| dc_intl::msg!("cards.user", id = user_id));
         let verified = self.e2ee_verified_users.contains(&user_id);
         let chunks = E2eeVerifyModal::synthetic_chunks(me, user_id);
         let _ = self

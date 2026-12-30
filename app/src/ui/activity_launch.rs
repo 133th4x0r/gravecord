@@ -225,7 +225,7 @@ impl Activities {
     /// The page could not be created: say so.
     pub(super) fn host_failed(&mut self, why: &str) {
         self.dialog = Some(Dialog::Failed {
-            text: format!("The activity could not be shown. {why}"),
+            text: dc_intl::msg!("activity.failed", why = why),
         });
     }
 
@@ -627,7 +627,7 @@ impl Root {
         let Some((_, channel)) = target else {
             tracing::warn!("activity not launched: no channel to start it in");
             self.activities.dialog = Some(Dialog::Failed {
-                text: "Select a channel or join a voice channel to start an Activity.".to_owned(),
+                text: dc_intl::tr("Select a channel or join a voice channel to start an Activity.").to_owned(),
             });
             cx.notify();
             return;

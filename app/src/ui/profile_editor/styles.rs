@@ -378,7 +378,7 @@ fn effect_name(effect: u32) -> &'static str {
         5 => dc_intl::tr("Pop"),
         8 => dc_intl::tr("Gummy"),
         7 => dc_intl::tr("Prism"),
-        _ => "Glow",
+        _ => dc_intl::tr("Glow"),
     }
 }
 
@@ -1104,7 +1104,7 @@ impl Root {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(color("--text-subtle"))
-                            .child("Note: Display name colors and effects will not appear in servers. Styles may also look different on other devices."),
+                            .child(dc_intl::tr("Note: Display name colors and effects will not appear in servers. Styles may also look different on other devices.")),
                     )
                     .child(
                         div()

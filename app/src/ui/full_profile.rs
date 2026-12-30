@@ -1074,7 +1074,7 @@ impl Root {
                         .text_size(px(16.))
                         .font_weight(FontWeight(500.))
                         .text_color(strong)
-                        .child("No Mutual Groups"),
+                        .child(dc_intl::tr("No Mutual Groups")),
                 )
                 .into_any_element();
         }
@@ -4087,7 +4087,7 @@ impl Root {
                 this.child(tab_item(Tab::GitHub, "GitHub".to_owned()))
             })
             .when(tab_list.contains(&Tab::SongSpotlight), |this| {
-                this.child(tab_item(Tab::SongSpotlight, "Song Spotlight".to_owned()))
+                this.child(tab_item(Tab::SongSpotlight, dc_intl::tr("Song Spotlight").to_owned()))
             });
         // `sn`: the empty tab's heading (`heading-sm/medium` `text-strong`) over one line (`body-sm/normal`), centred,
         // at most 320px wide (`empty_7q_A1n`, `textContainer_7q_A1n`), in the panel scroller's 20px top padding

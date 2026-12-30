@@ -701,7 +701,7 @@ impl Root {
                     return;
                 }
                 let Ok((bytes, _)) = result else {
-                    this.put_critical_toast("Could not load the original emoji.".to_owned(), cx);
+                    this.put_critical_toast(dc_intl::tr("Could not load the original emoji.").to_owned(), cx);
                     return;
                 };
                 this.open_existing_emoji(guild, original, filename, bytes, cx);
@@ -1053,13 +1053,13 @@ impl Root {
                 if answer["ok"] != true {
                     self.emoji_studio = None;
                     self.request_emojis(guild);
-                    self.put_critical_toast("New emoji uploaded, but the original could not be replaced. Check both entries.".to_owned(), cx);
+                    self.put_critical_toast(dc_intl::tr("New emoji uploaded, but the original could not be replaced. Check both entries.").to_owned(), cx);
                     return;
                 }
                 self.emoji_originals.remove(guild, original);
                 self.emoji_studio = None;
                 self.request_emojis(guild);
-                self.put_app_toast(format!("Updated :{name}:"), true, cx);
+                self.put_app_toast(dc_intl::msg!("media.emoji-updated", name = name), true, cx);
                 return;
             }
             if answer["ok"] == true {
@@ -1067,7 +1067,7 @@ impl Root {
                     self.emoji_studio = None;
                     self.request_emojis(guild);
                     self.put_critical_toast(
-                        "Could not verify the new emoji. The original was kept.".to_owned(),
+                        dc_intl::tr("Could not verify the new emoji. The original was kept.").to_owned(),
                         cx,
                     );
                     return;
@@ -1086,7 +1086,7 @@ impl Root {
                     .is_err()
                 {
                     self.emoji_studio = None;
-                    self.put_critical_toast("New emoji uploaded, but the original could not be replaced. Check both entries.".to_owned(), cx);
+                    self.put_critical_toast(dc_intl::tr("New emoji uploaded, but the original could not be replaced. Check both entries.").to_owned(), cx);
                 }
                 return;
             }

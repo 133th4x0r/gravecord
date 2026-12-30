@@ -535,7 +535,7 @@ impl Root {
                             .child(if subscribed {
                                 dc_intl::t("RXsxqb").to_owned()
                             } else {
-                                format!("Subscribe to {tier_name}")
+                                dc_intl::msg!("subscriptions.subscribe", name = tier_name)
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if subscribed {
@@ -543,7 +543,7 @@ impl Root {
                                     this.open_settings_section("Subscriptions", cx);
                                 } else {
                                     this.put_app_toast(
-                                        format!("Selected {tier_name} subscription tier."),
+                                        dc_intl::msg!("subscriptions.selected", name = tier_name),
                                         true,
                                         cx,
                                     );

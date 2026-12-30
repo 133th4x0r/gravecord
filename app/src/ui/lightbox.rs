@@ -1114,7 +1114,7 @@ impl Root {
                 let remix_url = item.url.clone();
                 self.with_tip(
                     "lightbox-remix-tip",
-                    super::tooltip::Tip::text("Remix Image", super::tooltip::Side::Bottom),
+                    super::tooltip::Tip::text(dc_intl::tr("Remix Image"), super::tooltip::Side::Bottom),
                     self.lightbox_button(
                         "lightbox-remix",
                         "clips_pencil",

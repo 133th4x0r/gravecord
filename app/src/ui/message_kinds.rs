@@ -241,19 +241,16 @@ impl Root {
             message_kinds::PREMIUM_REFERRAL => Some(self.premium_dm_card(
                 format!("premium-referral-{}", message.id),
                 "gift",
-                content_or(format!(
-                    "{} invited you to try Discord Nitro",
-                    self.guild_display_name(&message.author)
-                )),
+                content_or(dc_intl::msg!("nitro.trial-from", name = self.guild_display_name(&message.author))),
                 "gift",
-                "Redeem Trial",
+                dc_intl::tr("Redeem Trial"),
                 |this, _, cx| this.open_nitro(cx),
                 cx,
             )),
             message_kinds::GIFTING_PROMPT => Some(self.premium_dm_card(
                 format!("gifting-prompt-{}", message.id),
                 "gift",
-                content_or("Celebrate with a Nitro gift!".to_owned()),
+                content_or(dc_intl::tr("Celebrate with a Nitro gift!").to_owned()),
                 "gift",
                 dc_intl::tr("Send Gift"),
                 |this, _, cx| this.open_purchase(true, cx),
@@ -262,12 +259,9 @@ impl Root {
             message_kinds::PREMIUM_GROUP_INVITE => Some(self.premium_dm_card(
                 format!("premium-group-invite-{}", message.id),
                 "nitro_wheel",
-                content_or(format!(
-                    "{} invited you to a Nitro Family Plan",
-                    self.guild_display_name(&message.author)
-                )),
+                content_or(dc_intl::msg!("nitro.family-from", name = self.guild_display_name(&message.author))),
                 "nitro_wheel",
-                "View Plan",
+                dc_intl::tr("View Plan"),
                 |this, _, cx| this.open_nitro(cx),
                 cx,
             )),

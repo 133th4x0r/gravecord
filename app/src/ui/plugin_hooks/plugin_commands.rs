@@ -232,7 +232,7 @@ fn silent_typing_options() -> Vec<super::super::slash::Opt> {
     toggle.choices = vec![
         ("Global".to_owned(), json!("global")),
         (dc_intl::tr("Channel").to_owned(), json!("channel")),
-        ("Guild".to_owned(), json!("guild")),
+        (dc_intl::t("plugin.guild").to_owned(), json!("guild")),
     ];
     let mut options = vec![toggle];
     for (name, description) in [

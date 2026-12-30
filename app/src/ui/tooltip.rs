@@ -1166,7 +1166,7 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .font_weight(FontWeight(700.))
-                    .child("In Voice Chat")
+                    .child(dc_intl::tr("In Voice Chat"))
                     .child(channel.clone())
                     .child(
                         div()

@@ -320,7 +320,7 @@ impl Root {
         if !permissions_viewer() {
             return items;
         }
-        let row = || Entry::Row(Row::new(Act::PluginViewPermissions, "View Permissions"));
+        let row = || Entry::Row(Row::new(Act::PluginViewPermissions, dc_intl::tr("View Permissions")));
         let after = |items: &[Entry], acts: &[Act]| {
             items
                 .iter()
@@ -870,7 +870,7 @@ impl Root {
             self.with_tip(
                 "permissions-viewer-button-tip",
                 super::super::tooltip::Tip::text(
-                    "View Permissions",
+                    dc_intl::tr("View Permissions"),
                     super::super::tooltip::Side::Top,
                 ),
                 button,

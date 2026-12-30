@@ -1301,7 +1301,7 @@ impl Root {
             modal.error = Some(
                 body["message"]
                     .as_str()
-                    .unwrap_or("Unable to load server template.")
+                    .unwrap_or(dc_intl::tr("Unable to load server template."))
                     .to_owned(),
             );
         }
@@ -1506,7 +1506,7 @@ impl Root {
                     div()
                         .text_size(px(13.))
                         .text_color(color("--text-muted"))
-                        .child("Loading template..."),
+                        .child(dc_intl::tr("Loading template...")),
                 )
             })
             .when_some(preview, |col, p| {

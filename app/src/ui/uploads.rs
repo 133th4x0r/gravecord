@@ -1159,7 +1159,7 @@ impl Root {
                                         self.with_tip(
                                             format!("upload-remix-tip-{index}"),
                                             super::tooltip::Tip::body(
-                                                super::tooltip::Body::Text("Remix Image".into()),
+                                                super::tooltip::Body::Text(dc_intl::tr("Remix Image").into()),
                                                 super::tooltip::Side::Top,
                                             ),
                                             action(

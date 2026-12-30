@@ -356,10 +356,7 @@ impl Root {
                                                 div()
                                                     .text_size(px(13.))
                                                     .text_color(color("--text-muted"))
-                                                    .child(format!(
-                                                        "Applicant: {}",
-                                                        state.applicant_name
-                                                    )),
+                                                    .child(dc_intl::msg!("server.applicant", name = state.applicant_name)),
                                             ),
                                     )
                                     .child(
@@ -401,7 +398,7 @@ impl Root {
                                                 "--text-default"
                                             }))
                                             .child(if state.reason.is_empty() {
-                                                "Optional rejection reason (max 160 characters)"
+                                                dc_intl::tr("Optional rejection reason (max 160 characters)")
                                                     .to_owned()
                                             } else {
                                                 state.reason.clone()

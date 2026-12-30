@@ -770,7 +770,7 @@ impl Root {
                         }
                         let msg = super::rest_captcha::extract_rest_error_message(
                             &body,
-                            "Failed to accept quest.",
+                            dc_intl::tr("Failed to accept quest."),
                         );
                         self.put_app_toast(msg, false, cx);
                     }
@@ -838,7 +838,7 @@ impl Root {
                             );
                             let msg = super::rest_captcha::extract_rest_error_message(
                                 &body,
-                                "Failed to claim quest reward.",
+                                dc_intl::tr("Failed to claim quest reward."),
                             );
                             rollback_quest_claim(
                                 &mut self.quests.store.quests,
@@ -954,7 +954,7 @@ impl Root {
                         );
                         let msg = super::rest_captcha::extract_rest_error_message(
                             &body,
-                            "Failed to claim quest reward.",
+                            dc_intl::tr("Failed to claim quest reward."),
                         );
                         rollback_quest_claim(
                             &mut self.quests.store.quests,

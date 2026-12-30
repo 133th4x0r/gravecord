@@ -258,9 +258,9 @@ pub(super) fn subscriptions_heading(listings: &[Listing]) -> (&'static str, &'st
 /// `STOREFRONT_MORE_BENEFITS` of the legacy catalog (module 855522; en-US).
 pub(super) fn more_benefits(count: usize) -> String {
     if count == 1 {
-        "+ 1 more benefit".to_owned()
+        dc_intl::tr("+ 1 more benefit").to_owned()
     } else {
-        format!("+ {count} more benefits")
+        dc_intl::msg!("storefront.more", count = count)
     }
 }
 
@@ -1294,7 +1294,7 @@ impl Root {
                                         .font_weight(FontWeight(500.))
                                         .text_color(color("--text-default"))
                                         // `STOREFRONT_BENEFITS_TITLE` of the legacy catalog (en-US).
-                                        .child("Exclusive to this tier"),
+                                        .child(dc_intl::tr("Exclusive to this tier")),
                                 )
                                 .children(benefits)
                                 .when(more > 0, |list| {

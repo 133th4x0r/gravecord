@@ -26,7 +26,7 @@ fn parse_app_test_mode_error(body: &Value) -> Option<String> {
             .as_str()
             .or_else(|| body["message"].as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("Do not have access!");
+            .unwrap_or(dc_intl::tr("Do not have access!"));
         Some(msg.to_owned())
     } else {
         None

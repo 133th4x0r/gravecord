@@ -892,7 +892,7 @@ fn automod_trigger_metadata_text(value: &Value) -> Option<String> {
     if let Some(allow) = map.get("allow_list").and_then(Value::as_array)
         && !allow.is_empty()
     {
-        parts.push(format!("allowed: {}", automod_quoted_list(allow)));
+        parts.push(dc_intl::msg!("server.audit-allowed", list = automod_quoted_list(allow)));
     }
     if let Some(presets) = map.get("presets").and_then(Value::as_array)
         && !presets.is_empty()
@@ -901,28 +901,25 @@ fn automod_trigger_metadata_text(value: &Value) -> Option<String> {
             .iter()
             .filter_map(Value::as_u64)
             .map(|preset| match preset {
-                1 => "Profanity",
+                1 => dc_intl::tr("Profanity"),
                 2 => dc_intl::t("URSMet"),
-                3 => "Slurs",
+                3 => dc_intl::tr("Slurs"),
                 _ => dc_intl::t("SP9BBx"),
             })
             .collect::<Vec<_>>()
             .join(", ");
         if !names.is_empty() {
-            parts.push(format!("presets: {names}"));
+            parts.push(dc_intl::msg!("server.audit-presets", list = names));
         }
     }
     if let Some(limit) = map.get("mention_total_limit").and_then(Value::as_u64) {
-        parts.push(format!("mention limit: {limit}"));
+        parts.push(dc_intl::msg!("server.audit-mentions", limit = limit));
     }
     if let Some(raid) = map
         .get("mention_raid_protection_enabled")
         .and_then(Value::as_bool)
     {
-        parts.push(format!(
-            "raid protection: {}",
-            if raid { "enabled" } else { "disabled" }
-        ));
+        parts.push(dc_intl::msg!("server.audit-raid", state = dc_intl::t(if raid { "server.audit-on" } else { "server.audit-off" })));
     }
     Some(if parts.is_empty() {
         value.to_string()

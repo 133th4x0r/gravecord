@@ -1752,7 +1752,7 @@ impl Root {
                 .justify_center()
                 .text_size(px(14.))
                 .text_color(color("--text-muted"))
-                .child("No GIFs in this collection yet.")
+                .child(dc_intl::tr("No GIFs in this collection yet."))
                 .into_any_element();
         }
         let scroll = self
@@ -2417,7 +2417,7 @@ impl Root {
                                     this.child(
                                         super::plugin_hooks::action_chip(
                                             "gifs-export-btn",
-                                            "Save GIFs",
+                                            dc_intl::tr("Save GIFs"),
                                             false,
                                             false,
                                         )

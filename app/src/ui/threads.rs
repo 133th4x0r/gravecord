@@ -120,7 +120,7 @@ fn clamp_words(window: &mut Window, text: &str, size: f32, free: f32) -> (String
 pub(super) fn short_ago(milliseconds: i64) -> String {
     let seconds = (milliseconds / 1000).max(0);
     if seconds < 60 {
-        "1m ago".to_owned()
+        dc_intl::msg!("N9M4N1", count = 1)
     } else if seconds < 3600 {
         dc_intl::msg!("N9M4N1", count = seconds / 60)
     } else if seconds < 86_400 {

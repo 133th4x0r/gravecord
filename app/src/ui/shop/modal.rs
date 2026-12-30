@@ -214,7 +214,7 @@ impl Root {
             .shop_product(sku)
             .map(|p| p.name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Collectible Item".to_owned());
+            .unwrap_or_else(|| dc_intl::tr("Collectible Item").to_owned());
         let card = div()
             .id("wishlist-nux-modal")
             .occlude()

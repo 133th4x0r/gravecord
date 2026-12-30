@@ -1227,7 +1227,7 @@ impl Root {
                 let source_guild = w["source_guild"]["name"]
                     .as_str()
                     .or_else(|| w["name"].as_str())
-                    .unwrap_or("Followed Channel")
+                    .unwrap_or(dc_intl::tr("Followed Channel"))
                     .to_owned();
                 let source_channel = w["source_channel"]["name"]
                     .as_str()

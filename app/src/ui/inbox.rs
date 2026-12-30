@@ -2261,8 +2261,8 @@ impl Root {
                 list.sort_by(|a, b| a.1.cmp(&b.1));
                 if list.is_empty() {
                     return vec![self.inbox_empty(
-                        "No reminders",
-                        "Right-click any message and pick Remind Me to get a nudge later.",
+                        dc_intl::tr("No reminders"),
+                        dc_intl::tr("Right-click any message and pick Remind Me to get a nudge later."),
                     )];
                 }
                 list.iter()

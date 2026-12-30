@@ -554,7 +554,7 @@ impl Root {
                     }));
                 let tip_text = match badge.pack_name {
                     Some(pack) if !pack.is_empty() => {
-                        dc_intl::t!("ECl8SQ", packName = pack)
+                        dc_intl::t!("ECl8SQ", packName = dc_intl::tr(pack))
                     }
                     _ => badge_label(id).to_owned(),
                 };

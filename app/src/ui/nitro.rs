@@ -996,24 +996,24 @@ impl Root {
             }
         } else if key == GIFT_CODE_CREATE_KEY {
             if report["ok"] == true {
-                self.show_success_toast("Gift link generated!".to_owned(), cx);
+                self.show_success_toast(dc_intl::tr("Gift link generated!").to_owned(), cx);
                 self.refresh_gift_inventory();
             } else {
                 let msg = report["body"]["message"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Failed to generate gift link.");
+                    .unwrap_or(dc_intl::tr("Failed to generate gift link."));
                 self.put_app_toast(msg.to_owned(), false, cx);
             }
         } else if key.starts_with(GIFT_CODE_REVOKE_PREFIX) {
             if report["ok"] == true {
-                self.show_success_toast("Gift link revoked.".to_owned(), cx);
+                self.show_success_toast(dc_intl::tr("Gift link revoked.").to_owned(), cx);
                 self.refresh_gift_inventory();
             } else {
                 let msg = report["body"]["message"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Failed to revoke gift link.");
+                    .unwrap_or(dc_intl::tr("Failed to revoke gift link."));
                 self.put_app_toast(msg.to_owned(), false, cx);
             }
         } else if key == PURCHASE_PREVIEW_KEY || key == PURCHASE_SUBMIT_KEY {

@@ -474,3 +474,56 @@ drawn ui/settings/clips.rs const DECOUPLED_MIC_DESCRIPTION
 drawn ui/settings/clips.rs const AUTOCLIP_DESCRIPTION
 drawn ui/settings/clips.rs const VOICE_COMMAND_DESCRIPTION
 drawn ui/settings/clips.rs const VOICE_COMMAND_CALL_DESCRIPTION
+
+# Dialogs, menus and toasts.
+drawn ui/av_errors.rs const WINDOW_WAIT_MESSAGE
+drawn ui/guild_menu.rs const PLUGIN_ROWS
+drawn ui/login.rs const QR_CAPTCHA_REFUSED
+drawn ui/rest_captcha.rs const IN_BROWSER
+drawn ui/rest_captcha.rs const OPEN_AGAIN
+drawn ui/rest_captcha.rs const OFFER_BROWSER
+drawn ui/server_automod.rs const ALLOW_HINT
+drawn ui/server_tag.rs const BADGE_PACKS
+drawn ui/voice_video.rs const GO_LIVE_CAMERA_CONFLICT
+drawn ui/destructive.rs const FAKE_NITRO_EMBED_NOTICE
+drawn ui/destructive.rs const FAKE_NITRO_ATTACH_NOTICE
+hidden ui/clips/actions.rs fn clip_date_label
+hidden ui/clips/actions.rs fn file_stem
+hidden ui/clips/actions.rs let stem
+hidden ui/voice_panel.rs fn inbound_audio_label
+hidden ui/voice_alerts.rs fn capture_permission_text
+hidden ui/server_audit.rs fn calendar
+hidden ui/server_audit.rs fn target_type
+hidden ui/server_members.rs fn from_now
+hidden ui/server_members.rs let plural
+hidden ui/audit_spec.rs const HIDDEN_CHANGES
+hidden ui/audit_spec.rs const LOCALES
+hidden ui/audit_spec.rs const TITLES
+hidden ui/audit_spec.rs const MESSAGES
+hidden ui/discover/data.rs const LANGUAGES
+hidden ui/settings/payment_sources.rs const IDEAL_BANKS
+hidden ui/settings/payment_sources.rs const EPS_BANKS
+hidden ui/settings/payment_sources.rs const CARD_TYPES
+hidden ui/nitro_purchase.rs const EURO_CURRENCY_COUNTRIES
+hidden ui/nitro_purchase.rs let brand_pills
+hidden ui/splash.rs const HOOK_KEYS
+hidden ui/splash.rs const MONOSPACE
+hidden ui/guild_join.rs const DESKTOP_INVITE_MODAL
+hidden ui/guild_join.rs const JOIN_GUILD
+hidden ui/guild_join.rs const INVITE_BUTTON_EMBED
+hidden ui/guild_join.rs const CHAT_INPUT_BLOCKER
+hidden ui/guild_join.rs const NOTICE_BAR
+hidden ui/group_dm_create.rs const GROUP_DM_INVITE
+hidden ui/relationship_write.rs const USER_PROFILE_POPOUT
+hidden ui/relationship_write.rs const USER_PROFILE_MODAL_V2
+hidden ui/relationship_write.rs const USER_PROFILE_SIDEBAR
+hidden ui/relationship_write.rs const DM_CHANNEL
+hidden ui/render_health.rs *
+hidden ui/mem_report.rs *
+hidden ui/memory_trim.rs *
+hidden ui/badge_paths.rs *
+hidden ui/image_cache.rs step
+hidden ui/clips/system_shell.rs fn report
+hidden ui/clips/system_shell.rs write!
+hidden ui/favorites.rs const AUTO_ADDED_THREADS_CATEGORY
+drawn ui/mfa_step.rs const UNSUPPORTED

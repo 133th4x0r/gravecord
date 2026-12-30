@@ -608,7 +608,7 @@ impl Root {
                                     .line_height(px(18.))
                                     .text_color(color("--text-subtle"))
                                     .child(if category {
-                                        "By making a category private, only selected members and roles will be able to view this category. Synced channels in this category will automatically match to this setting."
+                                        dc_intl::t("RQUk61")
                                     } else {
                                         dc_intl::tr("Only selected members and roles will be able to view this channel.")
                                     }),
@@ -778,7 +778,7 @@ impl Root {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(color("--text-subtle"))
-                    .child("Add individual members by starting with @ or type a role name"),
+                    .child(dc_intl::tr("Add individual members by starting with @ or type a role name")),
             )
             .child(div().max_h(px(240.)).flex().flex_col().children(rows))
             .into_any_element();
