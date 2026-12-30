@@ -218,7 +218,7 @@ pub(in crate::ui) fn built_in(
         name: name.to_owned(),
         description: description.to_owned(),
         app_id: BUILT_IN_APP.to_owned(),
-        app_name: "Built-In".to_owned(),
+        app_name: dc_intl::tr("Built-In").to_owned(),
         app_description: String::new(),
         icon: None,
         built_in: Some(which),
@@ -345,7 +345,7 @@ pub(super) fn built_in_commands(ctx: CommandScope) -> Vec<Cmd> {
         -1,
         "shrug",
         Builtin::Shrug,
-        "Appends ¯\\_(ツ)_/¯ to your message.",
+        dc_intl::tr("Appends ¯\\_(ツ)_/¯ to your message."),
         vec![message_option(dc_intl::tr("Your message"), false)],
     ));
     add(built_in(

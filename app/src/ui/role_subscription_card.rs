@@ -207,7 +207,7 @@ pub(crate) fn format_welcome_benefits(
     let joined = match parts.len() {
         0 => return None,
         1 => parts.remove(0),
-        2 => format!("{} and {}", parts[0], parts[1]),
+        2 => dc_intl::msg!("t1DyC1", user1 = parts[0], user2 = parts[1]),
         _ => {
             let last = parts.pop().unwrap_or_default();
             dc_intl::msg!("PIMweg", items = parts.join(", "), last = last)

@@ -114,7 +114,7 @@ pub(super) fn set_owner_request(channel: Id, user: Id) -> Request {
 /// `{n} Members`: the group's people with this account.
 fn member_count_text(channel: &PrivateChannel) -> String {
     let count = channel.recipients.len() + 1;
-    format!("{count} Member{}", if count == 1 { "" } else { "s" })
+    dc_intl::format("pAQJsJ", &[("count", dc_intl::Arg::Num(count as f64))])
 }
 
 /// The body of `PATCH /channels/{id}` for the edits: `name` when it changed, `icon` when it was set or removed.

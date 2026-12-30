@@ -244,7 +244,7 @@ impl Root {
                 if category {
                     dc_intl::tr("New Category")
                 } else {
-                    "new-channel"
+                    dc_intl::tr("new-channel")
                 }
                 .to_owned(),
             );
@@ -363,9 +363,9 @@ impl Root {
                         form.private = false;
                     }
                     let hint = if kind == Kind::Forum {
-                        "forum-discussion"
+                        dc_intl::tr("forum-discussion")
                     } else {
-                        "new-channel"
+                        dc_intl::tr("new-channel")
                     };
                     form.name
                         .update(cx, |editor, _| editor.set_placeholder(hint.to_owned()));
@@ -668,7 +668,7 @@ impl Root {
                     .find(|known| known.id == parent)
                     .map(|known| known.name.clone())
             })
-            .map(|name| div().child(format!("in {name}")).into_any_element());
+            .map(|name| div().child(dc_intl::msg!("5YBAcS", guildName = name)).into_any_element());
         // A Stage goes on to pick its moderators (`g` in module 410380: "Next").
         let stage_next = form.kind == Kind::Stage;
         Some(modal::render(

@@ -124,7 +124,7 @@ fn fallback_body_with(message: &Value, text: &dyn Fn(&dc_markdown::Span) -> Stri
         return dc_intl::tr("Sent a voice message").to_owned();
     }
     if let Some(question) = message["poll"]["question"]["text"].as_str() {
-        return format!("[poll] {question}");
+        return dc_intl::msg!("ImizdM", question = question);
     }
     if let Some(content) = message["content"].as_str().filter(|text| !text.is_empty()) {
         use dc_markdown::Block;

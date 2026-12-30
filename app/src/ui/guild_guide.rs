@@ -508,7 +508,7 @@ impl Root {
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .font_weight(FontWeight(500.))
-                                        .child(format!("{completed} of {total}")),
+                                        .child(dc_intl::msg!("wmUSiy", count = completed, max = total)),
                                 )
                                 .child(icon("menu_caret_right", 16., "--text-strong").flex_none()),
                         )

@@ -92,7 +92,7 @@ pub fn format_cover_tooltip(song: &Song, render: &RenderSongInfo) -> String {
     if matches!(song.kind.as_str(), "user" | "artist") {
         format!("{}'s {}", render.label, render.sublabel)
     } else {
-        format!("{} by {}", render.label, render.sublabel)
+        dc_intl::msg!("ulevAb", guild = render.label, username = render.sublabel)
     }
 }
 

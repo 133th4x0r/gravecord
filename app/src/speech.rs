@@ -286,7 +286,7 @@ pub fn utterance(
             .or_else(|| inner.strip_prefix('@'))
             .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
         {
-            out.push_str(&resolve_user(id).unwrap_or_else(|| "unknown-user".to_owned()));
+            out.push_str(&resolve_user(id).unwrap_or_else(|| dc_intl::tr("unknown-user").to_owned()));
         } else if let Some(emoji) = inner.strip_prefix("a:").or_else(|| inner.strip_prefix(':')) {
             let name = emoji.split(':').next().unwrap_or_default();
             out.push_str(&format!("Emoji {name}"));
@@ -298,7 +298,7 @@ pub fn utterance(
     out.push_str(text);
     match reply_to {
         Some(reply) => dc_intl::msg!("Ix4H+j", username = username, replyUsername = reply, body = out),
-        None => format!("{username} said {out}"),
+        None => dc_intl::msg!("uIj77/", username = username, body = out),
     }
 }
 

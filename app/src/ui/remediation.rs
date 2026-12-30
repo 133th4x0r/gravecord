@@ -36,7 +36,7 @@ impl Root {
         });
         self.stores.set_ignored(user, true);
         let name = self.user_name(user);
-        self.show_success_toast(format!("{name} ignored"), cx);
+        self.show_success_toast(dc_intl::msg!("+joqrP", username = name), cx);
     }
 
     /// Unignore (`unignoreUser`): the DELETE and `showUnignoreSuccessToast`.
@@ -49,21 +49,21 @@ impl Root {
         });
         self.stores.set_ignored(user, false);
         let name = self.user_name(user);
-        self.show_success_toast(format!("{name} unignored"), cx);
+        self.show_success_toast(dc_intl::msg!("THExKa", username = name), cx);
     }
 
     /// Block (`blockUser`) and `showBlockSuccessToast`.
     pub(super) fn block_user(&mut self, user: Id, cx: &mut Context<Self>) {
         self.set_relationship(user, true, cx);
         let name = self.user_name(user);
-        self.show_success_toast(format!("{name} blocked"), cx);
+        self.show_success_toast(dc_intl::msg!("XXPrIs", username = name), cx);
     }
 
     /// Unblock from a menu: the DELETE and `showUnblockSuccessToast`.
     pub(super) fn unblock_user(&mut self, user: Id, cx: &mut Context<Self>) {
         self.set_relationship(user, false, cx);
         let name = self.user_name(user);
-        self.show_success_toast(format!("{name} unblocked"), cx);
+        self.show_success_toast(dc_intl::msg!("uExcGX", username = name), cx);
     }
 
     /// `getName`: the display name, else the username.

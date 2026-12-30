@@ -132,7 +132,7 @@ pub(in crate::ui) fn indicator_for(channel: Id) -> Option<(String, String, Hsla)
     let display = if cfg.show_ms {
         format!("{ms}ms")
     } else {
-        format!("{secs}s")
+        dc_intl::format("pyvjRp", &[("seconds", dc_intl::Arg::Num(secs as f64))])
     };
     let tooltip = format!(
         "Messages loaded in {ms}ms ({})",

@@ -169,7 +169,7 @@ fn decoration(enabled: bool, ever_enabled: bool, step: Step) -> Option<String> {
         return Some(dc_intl::tr("OFF").to_owned());
     }
     let index = STEPS.iter().position(|known| *known == step)?;
-    (index > 0).then(|| format!("{index} of {}", STEPS.len() - 1))
+    (index > 0).then(|| dc_intl::msg!("wmUSiy", count = index, max = STEPS.len() - 1))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -4101,10 +4101,10 @@ impl Root {
             .child(task(dc_intl::tr("Introduce yourself"), dc_intl::tr("in #introductions")))
             .child(task(dc_intl::tr("Share your favorite thing"), dc_intl::tr("in #showcase")));
         let picks = [
-            ("ob_announce", 16., "announcements", true),
-            ("ob_text", 16., "introductions", true),
-            ("ob_text", 16., "bot-spam", false),
-            ("ob_forum", 16., "book-recs", true),
+            ("ob_announce", 16., dc_intl::tr("announcements"), true),
+            ("ob_text", 16., dc_intl::tr("introductions"), true),
+            ("ob_text", 16., dc_intl::tr("bot-spam"), false),
+            ("ob_forum", 16., dc_intl::tr("book-recs"), true),
         ];
         let mut channels = preview();
         for (index, (glyph, size, name, selected)) in picks.into_iter().enumerate() {
@@ -4773,11 +4773,11 @@ impl Root {
                             .gap(px(8.))
                             .child(
                                 text(12., 16., 600., "--text-brand")
-                                    .child(format!("{shown_chat} chattable")),
+                                    .child(dc_intl::msg!("kvroKO", count = shown_chat)),
                             )
                             .child(
                                 text(12., 16., 600., "--text-muted")
-                                    .child(format!("{shown_all} total")),
+                                    .child(dc_intl::msg!("0MjxJ5", count = shown_all)),
                             ),
                     )
                     .when(advanced, |this| {

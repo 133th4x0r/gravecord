@@ -2107,7 +2107,7 @@ impl Root {
             .collect();
         let mut name = source["name"].as_str().unwrap_or_default().to_owned();
         loop {
-            name = format!("{name} copy");
+            name = dc_intl::msg!("775dKw", name = name);
             if !names.contains(&name) {
                 break;
             }

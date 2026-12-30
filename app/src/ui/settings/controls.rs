@@ -64,7 +64,7 @@ fn saturation_text(value: f32) -> String {
 }
 
 fn seconds(value: f32) -> String {
-    format!("{value:.0}s")
+    dc_intl::format("pyvjRp", &[("seconds", dc_intl::Arg::Num(f64::from(value.round())))])
 }
 
 /// `x${e.toFixed(2)}`, module 158935 `formatValue`.

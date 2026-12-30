@@ -62,7 +62,7 @@ pub(super) fn format_ping_body(
         if let Some(id_str) = inner.strip_prefix("@&")
             && let Ok(role_id) = id_str.parse::<Id>()
         {
-            let name = role_name(role_id).unwrap_or_else(|| "unknown-role".to_owned());
+            let name = role_name(role_id).unwrap_or_else(|| dc_intl::tr("unknown-role").to_owned());
             out.push('@');
             out.push_str(&name);
             rest = &tail[close + 1..];
@@ -71,7 +71,7 @@ pub(super) fn format_ping_body(
         if let Some(id_str) = inner.strip_prefix("@!").or_else(|| inner.strip_prefix('@'))
             && let Ok(user_id) = id_str.parse::<Id>()
         {
-            let name = user_name(user_id).unwrap_or_else(|| "unknown-user".to_owned());
+            let name = user_name(user_id).unwrap_or_else(|| dc_intl::tr("unknown-user").to_owned());
             out.push('@');
             out.push_str(&name);
             rest = &tail[close + 1..];
@@ -80,7 +80,7 @@ pub(super) fn format_ping_body(
         if let Some(id_str) = inner.strip_prefix('#')
             && let Ok(ch_id) = id_str.parse::<Id>()
         {
-            let name = channel_name(ch_id).unwrap_or_else(|| "unknown-channel".to_owned());
+            let name = channel_name(ch_id).unwrap_or_else(|| dc_intl::tr("unknown-channel").to_owned());
             out.push('#');
             out.push_str(&name);
             rest = &tail[close + 1..];

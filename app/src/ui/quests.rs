@@ -4412,7 +4412,7 @@ impl Root {
                                 .text_size(px(12.))
                                 .font_weight(gpui::FontWeight(700.))
                                 .text_color(color("--white"))
-                                .child(format!("{remaining}s"))
+                                .child(dc_intl::format("pyvjRp", &[("seconds", dc_intl::Arg::Num(remaining as f64))]))
                                 .into_any_element()
                         })
                         .child(

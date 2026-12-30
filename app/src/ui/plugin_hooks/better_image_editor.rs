@@ -829,7 +829,7 @@ impl Root {
                                 .child(if q.is_empty() {
                                     format!("{total} kept")
                                 } else {
-                                    format!("{} of {total}", strip_children.len())
+                                    dc_intl::msg!("wmUSiy", count = strip_children.len(), max = total)
                                 }),
                         )
                         .when_some(search_ed, |d, ed| {

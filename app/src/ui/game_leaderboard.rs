@@ -244,7 +244,7 @@ impl Root {
                     None => dc_intl::t("J8r/7L").to_owned(),
                 };
                 let updated =
-                    dc_intl::format("1bt50t", &[("timestamp", Arg::Str(Cow::Borrowed("today")))]);
+                    dc_intl::format("1bt50t", &[("timestamp", Arg::Str(Cow::Borrowed(dc_intl::t("HYiVEQ"))))]);
                 let podium_order = [1usize, 0, 2]; // Silver (#2), Gold (#1), Bronze (#3)
                 let podium_colors = [rgb(0xc0c4cc), rgb(0xf0b232), rgb(0xcd7f32)];
                 let podium_heights = [76., 96., 64.];
@@ -831,7 +831,7 @@ impl Root {
                                     .text_size(px(13.))
                                     .text_color(color("--text-default"))
                                     .child(SharedString::from(g.clone()))
-                                    .child(SharedString::from(format!("{count} players")))
+                                    .child(dc_intl::msg!("T3isFF", nPlayers = count))
                             })),
                     )
                     .child(

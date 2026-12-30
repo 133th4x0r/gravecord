@@ -168,20 +168,18 @@ pub(super) fn shown_length_ms(clip: &Clip) -> u64 {
 /// `{time} ago` with the abbreviated units (module 381849 `i` with strings `XIGt+W` ... `I1E8p6`).
 pub(super) fn ago(created_ms: u64, now_ms: u64) -> String {
     let seconds = now_ms.saturating_sub(created_ms) / 1000;
-    let text = if seconds < 60 {
-        "1m".to_owned()
-    } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
+    let (key, unit, count) = if seconds < 3600 {
+        ("XIGt+W", "minutes", (seconds / 60).max(1))
     } else if seconds < 86_400 {
-        format!("{}h", seconds / 3600)
+        ("rhY1Rs", "hours", seconds / 3600)
     } else if seconds < 2_592_000 {
-        format!("{}d", seconds / 86_400)
+        ("GBLpQ8", "days", seconds / 86_400)
     } else if seconds < 31_104_000 {
-        format!("{}mo", seconds / 2_592_000)
+        ("XzBNbS", "months", seconds / 2_592_000)
     } else {
-        format!("{}y", seconds / 31_104_000)
+        ("I1E8p6", "years", seconds / 31_104_000)
     };
-    format!("{text} ago")
+    dc_intl::msg!("0QCBug", time = dc_intl::format(key, &[(unit, dc_intl::Arg::Num(count as f64))]))
 }
 
 #[cfg(test)]

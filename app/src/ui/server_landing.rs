@@ -261,7 +261,7 @@ impl Root {
         let mut platforms = Vec::new();
         for (index, link) in current.iter().enumerate() {
             let platform = platform_of(link);
-            let editor = Self::landing_editor("ex: https://twitter.com/discord", false, cx);
+            let editor = Self::landing_editor(dc_intl::tr("ex: https://twitter.com/discord"), false, cx);
             let tail = link_tail(link, platform);
             editor.update(cx, |editor, _| {
                 editor.set_text(&tail);

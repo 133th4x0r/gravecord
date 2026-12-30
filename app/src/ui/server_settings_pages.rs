@@ -528,12 +528,8 @@ impl Root {
             .iter()
             .filter(|hook| hook["type"].as_u64() == Some(2))
             .count();
-        let plural = |count: usize, one: &str| {
-            if count == 1 {
-                format!("1 {one}")
-            } else {
-                format!("{count} {one}s")
-            }
+        let counted = |count: usize, key: &str| {
+            dc_intl::format(key, &[("count", dc_intl::Arg::Num(count as f64))])
         };
         // The button's width is the text's in Chromium (`button_F7qvhY sm`: 123.125 and 93.2656 in the dump); gpui's
         // text is a little wider, so the dump's width is fixed here.
@@ -683,7 +679,7 @@ impl Root {
             .child(card(
                 "integrations_webhook",
                 dc_intl::tr("Webhooks"),
-                plural(incoming, "webhook"),
+                counted(incoming, "6HqDfT"),
                 if incoming == 0 {
                     small_button("server-integrations-webhook", dc_intl::t("lOQqJK"), 123.125)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -704,7 +700,7 @@ impl Root {
             .child(card(
                 "integrations_followed",
                 dc_intl::tr("Channels Followed"),
-                plural(followed, "channel"),
+                counted(followed, "puxS4+"),
                 // `t0`: with followed channels the card's chevron opens their page, else Learn More opens the article.
                 if followed > 0 {
                     div()

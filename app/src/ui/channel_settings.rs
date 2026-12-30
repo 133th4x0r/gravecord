@@ -274,23 +274,19 @@ fn overview_topic_label(kind: ChannelKind) -> &'static str {
 
 /// Module 879631 `$(seconds, false)`: "Off", "N seconds", "N minutes", "N hours", "N days".
 pub(super) fn slowmode_label(seconds: u64) -> String {
-    let plural = |count: u64, unit: &str| {
-        if count == 1 {
-            format!("1 {unit}")
-        } else {
-            format!("{count} {unit}s")
-        }
+    let span = |count: u64, key: &str, unit: &str| {
+        dc_intl::format(key, &[(unit, dc_intl::Arg::Num(count as f64))])
     };
     if seconds == 0 {
         dc_intl::t("Yl1D84").to_owned()
     } else if seconds >= 86_400 {
-        plural(seconds / 86_400, "day")
+        span(seconds / 86_400, "k2UNz+", "days")
     } else if seconds >= 3_600 {
-        plural(seconds / 3_600, "hour")
+        span(seconds / 3_600, "xCjYxK", "hours")
     } else if seconds >= 60 {
-        plural(seconds / 60, "minute")
+        span(seconds / 60, "iXLF9W", "minutes")
     } else {
-        plural(seconds, "second")
+        span(seconds, "geSp4K", "seconds")
     }
 }
 

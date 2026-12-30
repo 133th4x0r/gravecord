@@ -218,7 +218,7 @@ fn extract_specs(value: &Value) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(m) = meta {
         if let Some(players) = m["max_players"].as_u64().or_else(|| m["player_cap"].as_u64()) {
-            parts.push(format!("{players} players"));
+            parts.push(dc_intl::msg!("T3isFF", nPlayers = players));
         }
         if let Some(ram) = non_empty_str(&m["ram"]).or_else(|| non_empty_str(&m["memory"])) {
             parts.push(ram.to_owned());

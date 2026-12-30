@@ -77,15 +77,15 @@ pub(super) fn relative(diff_ms: u64) -> String {
     let hours = diff_ms / 3_600_000;
     let days = diff_ms / 86_400_000;
     if days >= 365 {
-        format!("{}y", days / 365)
+        dc_intl::format("I1E8p6", &[("years", dc_intl::Arg::Num((days / 365) as f64))])
     } else if days >= 30 {
-        format!("{}mo", days / 30)
+        dc_intl::format("XzBNbS", &[("months", dc_intl::Arg::Num((days / 30) as f64))])
     } else if days > 0 {
-        format!("{days}d")
+        dc_intl::format("GBLpQ8", &[("days", dc_intl::Arg::Num(days as f64))])
     } else if hours > 0 {
-        format!("{hours}h")
+        dc_intl::format("rhY1Rs", &[("hours", dc_intl::Arg::Num(hours as f64))])
     } else {
-        format!("{}m", minutes.max(1))
+        dc_intl::format("XIGt+W", &[("minutes", dc_intl::Arg::Num(minutes.max(1) as f64))])
     }
 }
 

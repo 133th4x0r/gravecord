@@ -213,7 +213,7 @@ impl Root {
             )
         });
         let sub_text = match time_label {
-            Some(ts) => format!("{} at {ts}", user.username),
+            Some(ts) => dc_intl::msg!("HSGxPr", date = user.username, time = ts),
             None => user.username.clone(),
         };
         div()

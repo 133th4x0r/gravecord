@@ -1099,7 +1099,7 @@ impl Root {
                 .into_any_element();
                 let mut byline = Vec::new();
                 if !item.meta.author.is_empty() {
-                    byline.push(format!("by {}", item.meta.author));
+                    byline.push(dc_intl::msg!("uU9le8", artists = item.meta.author));
                 }
                 if !item.meta.version.is_empty() {
                     byline.push(format!("v{}", item.meta.version));

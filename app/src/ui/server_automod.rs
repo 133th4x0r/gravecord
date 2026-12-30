@@ -726,21 +726,12 @@ fn rule_subtext(rule: &AutoRule) -> String {
     if !rule.is_saved() || rule.trigger_type != KEYWORD {
         return String::new();
     }
-    let plural = |count: usize, one: &str| {
-        if count == 1 {
-            format!("{count} {one}")
-        } else if one == "regex" {
-            format!("{count} regexes")
-        } else {
-            format!("{count} {one}s")
-        }
-    };
-    let words = rule.list("keyword_filter").len();
+    let words = ("keywordCount", dc_intl::Arg::Num(rule.list("keyword_filter").len() as f64));
     let patterns = rule.list("regex_patterns").len();
     if patterns > 0 {
-        format!("({}, {})", plural(words, "word"), plural(patterns, "regex"))
+        dc_intl::format("xZUvxR", &[words, ("regexPatternCount", dc_intl::Arg::Num(patterns as f64))])
     } else {
-        format!("({})", plural(words, "word"))
+        dc_intl::format("dJN7Lk", &[words])
     }
 }
 

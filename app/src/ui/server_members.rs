@@ -456,6 +456,9 @@ fn es_cursor_for_entry(entry: &Value) -> Option<Value> {
 
 /// Relative times as the table's cells read: "12 hrs ago", "3 years ago", with moment's rounding thresholds.
 pub(super) fn from_now(seconds: i64) -> String {
+    if !dc_intl::locale().starts_with("en") {
+        return dc_intl::humanize(-seconds.max(0).saturating_mul(1000), true);
+    }
     let seconds = seconds.max(0) as f64;
     let round = |unit: f64| (seconds / unit).round() as i64;
     let (minutes, hours, days) = (round(60.), round(3600.), round(86400.));
