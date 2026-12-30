@@ -1158,11 +1158,18 @@ fn a_dialog_around_cached_views_redraws_them_while_it_scales() {
     reset_for_tests();
     freeze(Some(0.));
     let root = gpui::EntityId::from(44u64);
+    let pane = gpui::EntityId::from(45u64);
     set_main_view(root);
     begin_frame(false);
     begin_view(root);
-    assert!(modal_pose_around_views("settings").scale < 1.);
-    with(|motion| assert!(motion.active_views.contains(&root)));
+    assert!(modal_pose("settings").scale < 1.);
+    begin_view(pane);
+    assert!(modal_pose("settings").scale < 1.);
+    // The pane drives itself, and the main view draws its own layer without its regions.
+    with(|motion| {
+        assert!(motion.active_views.contains(&pane) && !motion.active_views.contains(&root));
+        assert!(motion.local_views.contains(&root) && !motion.active);
+    });
     leave_view();
     freeze(None);
 }

@@ -1248,13 +1248,14 @@ pub fn pose_keys(id: &str) -> [u64; 4] {
 /// A modal's pose. Entering: the scrim fades in on `hP` (module 462824, `useTransition`), the dialog on the same
 /// spring after 64 ms, from opacity 0 and `scale(.9)` to 1 and `scale(1)` (module 150591). Leaving: the scrim on
 /// `hP` back to 0, the dialog on `{1200, 80}` with no delay. Reduced motion keeps the scale at 1.
+///
+/// A cached view in the dialog (the settings' two panes) reads the pose too while it is built: what it painted is
+/// replayed at the scale it was painted at, so it is built again until the dialog rests, and nothing else is.
 pub fn modal_pose(id: &str) -> Pose {
-    over_regions(|| modal_pose_around_views(id))
+    over_regions(|| modal_pose_in(id))
 }
 
-/// As [`modal_pose`], for a dialog with cached views in it (the settings). A cached view replays what it painted at
-/// the scale it was painted at, so every view is built again until the dialog rests.
-pub fn modal_pose_around_views(id: &str) -> Pose {
+fn modal_pose_in(id: &str) -> Pose {
     let leaving = is_leaving(id);
     let target = if leaving { 0. } else { 1. };
     let scrim = enter_between(
