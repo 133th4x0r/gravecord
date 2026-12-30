@@ -644,8 +644,7 @@ impl Root {
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .text_color(color("--text-subtle"))
-                                .child("If a channel is selected then an invite link will be generated with the widget,
-otherwise only online members and voice channels will be provided."),
+                                .child(dc_intl::tr("If a channel is selected then an invite link will be generated with the widget,\notherwise only online members and voice channels will be provided.")),
                         ),
                 )
             })

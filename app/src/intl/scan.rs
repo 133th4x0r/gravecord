@@ -1115,7 +1115,8 @@ pub fn sources(src: &std::path::Path) -> BTreeMap<String, String> {
                 && let Ok(text) = std::fs::read_to_string(&path)
                 && let Ok(name) = path.strip_prefix(src)
             {
-                out.insert(name.to_string_lossy().replace('\\', "/"), text);
+                // As the compiler reads a text that runs over a line end.
+                out.insert(name.to_string_lossy().replace('\\', "/"), text.replace("\r\n", "\n"));
             }
         }
     }
