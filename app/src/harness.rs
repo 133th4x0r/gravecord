@@ -3339,6 +3339,13 @@ pub async fn run(
             ["perf", "heaptrim"] => {
                 let _ = writeln!(output, "perf heaptrim: {}", crate::heap_trim::stats());
             }
+            // `perf trim <passes>`: what one pass of the memory timer costs, part by part, when none of the program's
+            // memory is in reach: the time and the pages it has to bring back.
+            ["perf", "trim", passes] => {
+                let passes = passes.parse().unwrap_or(1);
+                let cost = root.update(cx, |root, cx| root.script_trim_cost(passes, cx));
+                let _ = writeln!(output, "perf trim: {cost}");
+            }
             // `perf power`: the process's EcoQoS state as Windows reports it.
             ["perf", "power"] => {
                 let _ = writeln!(output, "perf power: {}", crate::power::describe());
