@@ -773,6 +773,12 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// The language Windows shows its own windows in, as its number.
+pub fn ui_language() -> u16 {
+    // SAFETY: the function takes nothing and only reads a setting.
+    unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }
+}
+
 pub enum Kind {
     Info,
     Error,
@@ -814,7 +820,7 @@ pub fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
             .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
             .ok()?;
         dialog
-            .SetTitle(PCWSTR(wide("Choose where to install gravecord").as_ptr()))
+            .SetTitle(PCWSTR(wide(crate::words::tr("Choose where to install gravecord")).as_ptr()))
             .ok()?;
         let existing = start.ancestors().find(|dir| dir.is_dir());
         if let Some(existing) = existing
