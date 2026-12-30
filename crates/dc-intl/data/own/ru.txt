@@ -57,6 +57,9 @@ gravecord.memory = Используемая память
 gravecord.memory-about = Сколько gravecord занимает прямо сейчас.
 gravecord.server = Сервер Gravecord
 gravecord.server-about = Новости Nightly, помощь и предложения.
+emoji-style.title = Стиль эмодзи
+emoji-style.about = Меняет вид эмодзи только на этом компьютере. В сообщениях по-прежнему отправляются обычные эмодзи, поэтому другие люди видят их в своём стиле.
+emoji-style.theme = В вашей теме есть свои эмодзи. Они показываются вместо выбранного здесь стиля.
 # "Open" as what a button does; the official text of the same word is an adjective in some languages.
 gravecord.open = Открыть
 

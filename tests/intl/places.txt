@@ -284,6 +284,8 @@ drawn ui/settings/clips.rs const STORAGE_DESCRIPTION
 drawn ui/settings/connection_card.rs fn connection_upsell
 drawn ui/settings/connection_dialogs.rs Landing.body
 drawn ui/settings/controls.rs const TTS_SAMPLE
+drawn ui/settings/emoji_style.rs const CATEGORY
+drawn ui/settings/emoji_style.rs const TERMS
 drawn ui/settings/gift_inventory_page.rs const TIERS
 drawn ui/settings/keybinds.rs const ACTIONS
 drawn ui/settings/mfa.rs const KEY_DEFAULT_NAME
@@ -411,6 +413,7 @@ hidden ui/settings/connection_link.rs = last_url
 hidden ui/settings/account_dialogs.rs = last
 hidden ui/settings/gift_redeem.rs = last
 hidden ui/settings/gift_inventory_page.rs String.match
+hidden ui/settings/emoji_style.rs const TERMS
 hidden ui/settings/search_terms.rs const TERMS
 hidden ui/settings/voice.rs const WINDOWS_KEYS
 hidden ui/settings/voice.rs fn windows_key_name
@@ -575,6 +578,7 @@ hidden plugins/registry.rs Def.id
 hidden plugins/registry.rs Def.name
 hidden plugins/registry.rs Lit::Str
 hidden plugins/registry.rs Text.default
+hidden ui/emoji_sets.rs EmojiSet.name
 hidden plugins/registry.rs const SHOWN_WHEN
 hidden ui/settings/phone_countries.rs Country.alpha2
 hidden ui/feedback.rs problem#0

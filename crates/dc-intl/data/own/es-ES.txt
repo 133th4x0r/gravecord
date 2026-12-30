@@ -58,6 +58,9 @@ gravecord.memory = Memoria en uso
 gravecord.memory-about = Lo que gravecord usa ahora mismo.
 gravecord.server = Servidor de Gravecord
 gravecord.server-about = Publicaciones de Nightly, ayuda y sugerencias.
+emoji-style.title = Estilo de emojis
+emoji-style.about = Cambia el aspecto de los emojis solo en este equipo. Tus mensajes siguen enviando el emoji normal, así que los demás ven su propio estilo.
+emoji-style.theme = Tu tema trae sus propios emojis. Se muestran en lugar del estilo elegido aquí.
 # "Open" as what a button does; the official text of the same word is an adjective in some languages.
 gravecord.open = Abrir
 

@@ -126,6 +126,8 @@ impl Root {
             Accuracy::Exact,
         ));
         rows.push(row("images.without_bytes", thin, Accuracy::Count));
+        let (items, bytes) = super::emoji_sets::size();
+        rows.push(row("emoji_sets", Size { items, bytes }, Accuracy::Exact));
         let mut generated = Size::default();
         for image in self.generated_images.borrow().values() {
             generated.add(1, image.bytes.len());

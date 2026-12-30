@@ -54,6 +54,9 @@ gravecord.memory = Kullanılan bellek
 gravecord.memory-about = gravecord'un şu anda kullandığı bellek.
 gravecord.server = Gravecord sunucusu
 gravecord.server-about = Nightly duyuruları, yardım ve öneriler.
+emoji-style.title = Emoji Stili
+emoji-style.about = Emojilerin görünümünü yalnızca bu bilgisayarda değiştirir. Mesajların yine normal emojiyi gönderir, bu yüzden diğer kişiler kendi stillerini görür.
+emoji-style.theme = Temanın kendi emojileri var. Burada seçilen stilin yerine onlar gösterilir.
 gravecord.open = Aç
 
 report.row = Hata bildir

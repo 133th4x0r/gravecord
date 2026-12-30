@@ -298,6 +298,7 @@ mod coded_link_cards;
 mod command_permissions;
 mod discover;
 mod drafts;
+pub(crate) mod emoji_sets;
 mod emoji_studio;
 mod favorite_nickname;
 mod favorites;
@@ -2285,6 +2286,8 @@ pub struct Root {
     /// The downloaded pictures, with the retry state of the ones asked for through `request_image`.
     images: image_retry::Images,
     requested: HashSet<String>,
+    /// The look of the emoji the pictures here were asked for with (`emoji_sets::generation`).
+    emoji_look: u64,
     emoji_cells: picker::CellLoadState,
     /// The select image and image crop modals (`image_crop`).
     image_crop: image_crop::State,
@@ -3316,6 +3319,7 @@ impl Root {
             recent_dm_cycle: None,
             images: image_retry::Images::default(),
             requested: HashSet::new(),
+            emoji_look: emoji_sets::generation(),
             emoji_cells: picker::CellLoadState::default(),
             image_crop: Default::default(),
             emoji_studio: None,
@@ -6937,6 +6941,20 @@ impl Root {
         let _ = self.requests.send(Request::EmojiButtonSprites);
     }
 
+    /// Once a frame: after another set was chosen, or a theme brought or took away its emoji, the emoji that are drawn
+    /// are asked for again. Each keeps its old picture until the new one is here.
+    fn sync_emoji_look(&mut self, cx: &mut Context<Self>) {
+        let look = emoji_sets::generation();
+        if std::mem::replace(&mut self.emoji_look, look) == look {
+            return;
+        }
+        self.images.outdate(emoji_sets::is_discord_emoji);
+        self.request_emoji_button();
+        self.request_visible_picker_cells();
+        self.each_chat(Self::request_open_autocomplete_emoji_cells);
+        cx.defer(|cx| cx.refresh_windows());
+    }
+
     fn sync_ready_dm_cache(&mut self, force: bool) {
         if !start_cache::enabled() || !self.cached_ready.has_ready() {
             return;
@@ -7816,6 +7834,9 @@ impl Root {
             }
         }
         self.images.forget_lost();
+        for (key, url) in self.images.take_outdated() {
+            let _ = self.requests.send(Request::Image { key, url });
+        }
         for (key, url) in self.images.take_wants() {
             if self.images.take_evicted_url(&key).is_some() {
                 self.requested.remove(&key);
@@ -22408,18 +22429,21 @@ fn window_controls_tinted(size: f32, tint: fn(&str) -> gpui::Rgba) -> AnyElement
 
 /// How a downloaded picture is decoded: by its key for the vector kinds, else by its first bytes.
 fn image_format(key: &str, bytes: &[u8]) -> ImageFormat {
-    if key.starts_with("emoji:")
-        || key.starts_with("filekind:")
-        || bytes.starts_with(b"<svg")
-        || bytes.starts_with(b"<?xml")
-    {
-        ImageFormat::Svg
-    } else if bytes.starts_with(b"\x89PNG") {
+    // The bytes first: an emoji of another set (`emoji_sets`) may be a picture.
+    if bytes.starts_with(b"\x89PNG") {
         ImageFormat::Png
     } else if bytes.starts_with(b"RIFF") {
         ImageFormat::Webp
     } else if bytes.starts_with(b"GIF8") {
         ImageFormat::Gif
+    } else if bytes.starts_with(b"\xff\xd8") {
+        ImageFormat::Jpeg
+    } else if key.starts_with("emoji:")
+        || key.starts_with("filekind:")
+        || bytes.starts_with(b"<svg")
+        || bytes.starts_with(b"<?xml")
+    {
+        ImageFormat::Svg
     } else {
         ImageFormat::Jpeg
     }
@@ -22559,6 +22583,7 @@ impl Render for Root {
         self.font_loader_ensure_registered(window);
         note_ui_letter_spacing(window);
         self.themes_sync_runtime(window, cx);
+        self.sync_emoji_look(cx);
         let frame_background = self.frame_background(window);
         #[cfg(target_os = "windows")]
         self.sync_glass_caption(window, cx);

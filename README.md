@@ -169,6 +169,7 @@ analytics service, so there is nothing of yours that I receive, keep or could se
 | GitHub API and downloads | Update checks and update downloads (installed copies only) | Yes |
 | Cloudflare and Google DNS-over-HTTPS | Looking up Discord's hosts when the system DNS fails to reach them | Yes, only after that failure |
 | BetterDiscord theme store | The Store tab in Themes settings | Only when you open it |
+| jsDelivr (`cdn.jsdelivr.net`) | Pictures of another emoji style (Settings > Appearance > Emoji Style) | Only when you choose one or look at the list |
 | Spotify (images, embedded player; API only if your Discord account has Spotify connected) | Activities, Spotify link players, Listen Along | Yes, as in the official app |
 | Twitch and YouTube image servers, the GIF provider's image host | Activity pictures and GIF previews | Yes, as in the official app |
 | hCaptcha, Activities (`*.discordsays.com`) | Captcha when Discord asks for one; an Activity you launch | When needed |
