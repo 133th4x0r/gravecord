@@ -3069,7 +3069,7 @@ pub(crate) const DEFS: &[Def] = &[
     Def {
         id: "ChannelTabs",
         name: "ChannelTabs",
-        description: "Allows you to open channels in new tabs and bookmarks, similar to web browsers.",
+        description: "Replaces the built-in tabs with a bar that also has bookmarks, more than nine tabs and more options.",
         origin: Origin::Equicord,
         source: "src/equicordplugins/channelTabs/index.tsx",
         authors: &[
