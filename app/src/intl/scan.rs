@@ -753,7 +753,9 @@ impl Catalog {
         let skeleton = if literal.template { skeleton(&literal.text) } else { literal.text.clone() };
         if !skeleton.contains(dc_intl::TEMPLATE_HOLE) {
             let text = skeleton.trim();
-            return text.contains([' ', '-']) && dc_intl::keys_of(text).any(|key| key != text);
+            // A word with capitals inside or a sign (`GIFs`, `@mentions`) is a message when the catalog has it.
+            let more = text.contains([' ', '-', '@', '/']) || text.starts_with(char::is_uppercase);
+            return more && dc_intl::keys_of(text).any(|key| key != text);
         }
         // Units are the same everywhere.
         let word = |word: &str| !word.is_empty() && !["x", "p", "K", "KB", "MB", "GB", "kbps", "FPS"].contains(&word);

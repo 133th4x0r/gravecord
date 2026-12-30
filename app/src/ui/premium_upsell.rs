@@ -654,7 +654,7 @@ impl Root {
         if !self.nitro_upload_badge_upsell {
             return None;
         }
-        let max_size = "500MB";
+        let max_size = dc_intl::t("EaBfeq");
         let subtitle = video_upload_upsell_subtitle(self.premium(), max_size);
         Some(self.premium_upsell(
             Spec {

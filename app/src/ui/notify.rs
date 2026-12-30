@@ -467,8 +467,7 @@ impl Root {
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
-                            .child("Only\u{a0}")
-                            .child(div().font_weight(FontWeight(600.)).child("@mentions"))
+                            .child(super::message_text::bold_message("L2hmYy", &[]))
                             .into_any_element(),
                         None,
                     ),

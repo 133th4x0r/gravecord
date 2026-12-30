@@ -442,7 +442,7 @@ impl Root {
             let editor = cx.new(|cx| {
                 let mut editor = crate::editor::Editor::search(super::search::field_style(), cx);
                 editor.set_keeps_text(true);
-                editor.set_placeholder_message("Search plugins");
+                editor.set_placeholder("Search plugins".to_owned());
                 editor
             });
             self.settings_extra.mods.search_sub = Some(
@@ -456,7 +456,7 @@ impl Root {
             let tag_editor = cx.new(|cx| {
                 let mut editor = crate::editor::Editor::search(super::search::field_style(), cx);
                 editor.set_keeps_text(true);
-                editor.set_placeholder_message("Filter by Tags");
+                editor.set_placeholder("Filter by Tags".to_owned());
                 editor
             });
             self.settings_extra.mods.tag_search_sub = Some(cx.subscribe(

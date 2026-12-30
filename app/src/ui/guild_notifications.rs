@@ -171,9 +171,7 @@ impl Root {
                             .child(level(
                                 ONLY_MENTIONS,
                                 div()
-                                    .flex()
-                                    .child("Only\u{a0}")
-                                    .child(div().font_weight(FontWeight(600.)).child("@mentions"))
+                                    .child(super::message_text::bold_message("L2hmYy", &[]))
                                     .into_any_element(),
                             ))
                             .child(level(NO_MESSAGES, div().child(dc_intl::tr("Nothing")).into_any_element())),

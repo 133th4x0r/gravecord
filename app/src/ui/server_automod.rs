@@ -2184,7 +2184,7 @@ impl Root {
                     .line_height(px(24.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("AutoMod"),
+                    .child(dc_intl::tr("AutoMod")),
             )
             .child(
                 div()

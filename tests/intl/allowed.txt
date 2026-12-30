@@ -2,6 +2,7 @@
 # and a text.
 App Store
 Apple Music
+Battle.net
 Bluesky
 Crunchyroll
 Discord
@@ -14,23 +15,30 @@ League of Legends
 Linux
 Meta Quest
 Nitro
+OpenCritic
+PayPal
+PlayStation
 PlayStation Network
 Reddit
 Roblox
 Spotify
 Steam
+TikTok
 Twitch
 Twitter
 Windows
 Xbox
 YouTube
 gg sans
+https://discord.gg/example
  FPS
 {:.1} MB
 {:.2} KB
 {:.2} MB
 {megabytes:.2} MB
 plugins/shiki_codeblocks.rs	Go
+crates/dc-state/autocomplete.rs	@game
+crates/dc-state/autocomplete.rs	@time
 plugins/shiki_codeblocks.rs	Ruby
 plugins/keyboard_navigation.rs	Shift
 plugins/keyboard_navigation.rs	Alt

@@ -122,7 +122,7 @@ impl Root {
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::new(style, cx);
             editor.set_single_line(true);
-            editor.set_placeholder_message("Type a message to test rules on");
+            editor.set_placeholder("Type a message to test rules on".to_owned());
             editor
         });
         let sub = cx.subscribe(&editor, |_, _, _: &EditorEvent, cx| cx.notify());

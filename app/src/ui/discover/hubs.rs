@@ -83,7 +83,7 @@ impl Root {
     pub(in crate::ui) fn hub_dialog_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_placeholder("name@school.edu".to_owned());
+            editor.set_placeholder_key("ImAOh5");
             editor.set_scrolling_single_line();
             editor
         });

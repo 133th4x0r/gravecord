@@ -465,7 +465,7 @@ impl Root {
                     .when(!available, |this| {
                         this.text_color(color("--interactive-text-default"))
                     })
-                    .child(number.unwrap_or_else(|| "N/A".to_owned())),
+                    .child(number.unwrap_or_else(|| dc_intl::tr("N/A").to_owned())),
             )
             .child(
                 div()

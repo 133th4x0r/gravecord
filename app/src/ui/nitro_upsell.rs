@@ -133,7 +133,7 @@ pub fn upsell_body_copy(kind: UpsellKind, is_tier0: bool) -> (Option<String>, St
             let max_size = if is_tier0 {
                 dc_intl::t("C/Rhb9")
             } else {
-                "500MB"
+                dc_intl::t("EaBfeq")
             };
             (
                 None,

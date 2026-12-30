@@ -208,7 +208,7 @@ impl Root {
         if can_manage {
             steps.push((
                 AUTOMOD_ART,
-                "AutoMod",
+                dc_intl::tr("AutoMod"),
                 count(enabled, total),
                 SafetyStep::AutoMod,
             ));

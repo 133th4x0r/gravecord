@@ -603,6 +603,7 @@ mod tests {
             assert_eq!(found(&source), [], "{text}");
         }
         assert_eq!(found("fn view() { text(format!(\"Level {tier}\")); }"), [('b', 1, "Level {tier}".to_owned())]);
+        assert_eq!(found("fn tab() { tab(\"GIFs\"); }"), [('a', 1, "GIFs".to_owned())]);
         // One form of a message that counts, also in a table; a unit or a word of the code is not one.
         for (source, line) in [
             ("fn votes(count: u64) -> String {\n    format!(\"{count} votes\")\n}\n", 2),
@@ -612,7 +613,7 @@ mod tests {
             let kinds: Vec<_> = found(source).into_iter().map(|(kind, at, _)| (kind, at)).collect();
             assert_eq!(kinds, [('b', line)], "{source}");
         }
-        assert_eq!(found("fn view() { toast(format!(\"{size} KB\")); }"), []);
+        assert_eq!(found("fn view() { toast(format!(\"{size} ms\")); }"), []);
         // Another sentence between the words of a message is not its value.
         assert_eq!(
             found("fn view() { div().child(\"User lost all of their things and was kicked from the server.\"); }"),

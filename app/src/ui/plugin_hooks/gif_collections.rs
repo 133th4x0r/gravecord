@@ -815,7 +815,7 @@ impl Root {
                     .flex_col()
                     .gap(px(6.))
                     .child(info_row(dc_intl::tr("Name"), display))
-                    .child(info_row("GIFs", col.gifs.len().to_string()))
+                    .child(info_row(dc_intl::t("6gUTsS"), col.gifs.len().to_string()))
                     .child(info_row(
                         "Created At (epoch ms)",
                         col.created_at.to_string(),

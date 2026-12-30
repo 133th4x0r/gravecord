@@ -51,7 +51,7 @@ impl VideoStats {
             }
             let rate = self
                 .frame_rate
-                .map_or_else(|| "N/A".to_owned(), |rate| format!("{rate} fps"));
+                .map_or_else(|| dc_intl::tr("N/A").to_owned(), |rate| format!("{rate} fps"));
             let dropped = if self.dropped_frames > 0 {
                 format!(" ({} dropped)", self.dropped_frames)
             } else {

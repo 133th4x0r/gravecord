@@ -1927,7 +1927,7 @@ impl Root {
         let field = cx.new(|cx| {
             let mut editor = crate::editor::Editor::new(super::editor_style(), cx);
             editor.set_scrolling_single_line();
-            editor.set_placeholder("Role/Member".to_owned());
+            editor.set_placeholder_key("V2pZRh");
             editor
         });
         let events = cx.subscribe(&field, |this, editor, event: &crate::editor::EditorEvent, cx| {

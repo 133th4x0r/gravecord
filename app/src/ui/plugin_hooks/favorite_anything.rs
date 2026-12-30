@@ -47,7 +47,7 @@ fn tabs_when(on: bool) -> Vec<(&'static str, &'static str, Tab)> {
             ("picker-tab-files", dc_intl::tr("Files"), Tab::Files),
         ]
     } else {
-        vec![("picker-tab-gifs", "GIFs", Tab::Gifs)]
+        vec![("picker-tab-gifs", dc_intl::t("6gUTsS"), Tab::Gifs)]
     }
 }
 

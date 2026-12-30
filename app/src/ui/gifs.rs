@@ -99,9 +99,11 @@ pub(crate) fn category_tile_flags(
     }
 }
 
-fn gif_search_placeholder() -> String {
-    super::plugin_hooks::gif_provider_placeholder()
-        .unwrap_or_else(|| dc_intl::t("T1Frnm").to_owned())
+fn show_gif_placeholder(editor: &mut Editor) {
+    match super::plugin_hooks::gif_provider_placeholder() {
+        Some(text) => editor.set_placeholder(text),
+        None => editor.set_placeholder_key("T1Frnm"),
+    }
 }
 
 fn skeleton_masonry(heights: &[f32], count: usize) -> Vec<(usize, f32, f32)> {
@@ -485,7 +487,7 @@ impl Root {
             // `GIF_PICKER_QUERY` follows every change of the field, deleting included: a shortened query searches
             // again, and an emptied one returns to the front page.
             // Not in the pinned client: GifProviderSwitcher's provider (`plugin_hooks/gif_provider_switcher.rs`).
-            editor.set_placeholder(gif_search_placeholder());
+            show_gif_placeholder(&mut editor);
             editor
         });
         let events = cx.subscribe_in(&search, window, move |this, editor, event: &EditorEvent, window, cx| {
@@ -565,7 +567,6 @@ impl Root {
             .retain(|key, _| key != "gif:trending-preview" && !key.starts_with("gif-category:"));
         self.requested
             .retain(|key| key != "gif:trending-preview" && !key.starts_with("gif-category:"));
-        let placeholder = gif_search_placeholder();
         for target in [GifPickerTarget::SendToChat, GifPickerTarget::PickForCrop] {
             if let Some(gifs) = self.gifs_slot_mut(target) {
                 gifs.provider_menu_open = false;
@@ -574,8 +575,7 @@ impl Root {
                 gifs.categories_scroll.set_offset(gpui::point(px(0.), px(0.)));
                 gifs.results_scroll.set_offset(gpui::point(px(0.), px(0.)));
                 let search = gifs.search.clone();
-                let placeholder = placeholder.clone();
-                search.update(cx, |editor, _| editor.set_placeholder(placeholder));
+                search.update(cx, |editor, _| show_gif_placeholder(editor));
             }
         }
         true
@@ -655,10 +655,9 @@ impl Root {
             gifs.shown_search = None;
             gifs.categories_scroll = gpui::ScrollHandle::new();
             gifs.results_scroll = gpui::ScrollHandle::new();
-            let placeholder = gif_search_placeholder();
             gifs.search.update(cx, |editor, _| {
                 editor.set_text("");
-                editor.set_placeholder(placeholder);
+                show_gif_placeholder(editor);
             });
             gifs.favorites_search.update(cx, |editor, _| {
                 editor.set_text("");
